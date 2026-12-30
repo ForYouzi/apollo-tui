@@ -302,6 +302,50 @@ impl Window {
     fn press(&mut self, keys: &str) {
         self.keys.write_all(keys.as_bytes()).unwrap();
     }
+
+    /// The screen as a person sees it.
+    fn shown(&self) -> String {
+        let screen = self.screen.lock().unwrap().clone();
+        terminal_screen::text(&screen, 200, 30)
+    }
+
+    /// Waits until the screen has `text`, for at most `patience`.
+    fn sees_within(&self, text: &str, patience: Duration) {
+        let end = Instant::now() + patience;
+        // The name of a workspace is in capitals.
+        while !self.shown().to_uppercase().contains(&text.to_uppercase()) {
+            assert!(Instant::now() < end, "no {text:?} on:\n{}", self.shown());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn sees(&self, text: &str) {
+        self.sees_within(text, PATIENCE);
+    }
+
+    /// Types a command again until its output is there: a window that connects takes no keys.
+    fn types_until(&mut self, command: &str, text: &str, patience: Duration) {
+        let end = Instant::now() + patience;
+        while !self.shown().contains(text) {
+            assert!(Instant::now() < end, "no {text:?} on:\n{}", self.shown());
+            self.press(&format!("{command}\r"));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// Clicks on what the screen shows as `text`, at its last place in a row.
+    fn click(&mut self, text: &str) {
+        let screen = self.shown().to_uppercase();
+        let (row, column) = screen
+            .lines()
+            .enumerate()
+            .find_map(|(row, line)| {
+                let at = line.rfind(&text.to_uppercase())?;
+                Some((row + 1, line[..at].chars().count() + 1))
+            })
+            .unwrap_or_else(|| panic!("no {text:?} on:\n{screen}"));
+        self.press(&format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"));
+    }
 }
 
 impl Drop for Window {
@@ -752,4 +796,225 @@ fn programs_there_use_the_ssh_agent_from_here_also_after_a_reconnect() {
     has("second-key");
     window.see("ssh-add");
     assert_eq!(world.panes("there").len(), 1, "the program ran on");
+}
+
+impl World {
+    /// Lets the next window start with the saved machine in front, and with all machines in view.
+    fn select_machine(&self) {
+        let mut found = 0;
+        for app in ["apollo", "apollo-dev"] {
+            std::fs::write(
+                self.path("here/c").join(app).join("config.toml"),
+                "onboarding = false\n[ui]\nsidebar_start_collapsed = false\n",
+            )
+            .unwrap();
+        }
+        for app in ["apollo", "apollo-dev"] {
+            let file = self.path("here/s").join(app).join("client/endpoints.json");
+            let Ok(text) = std::fs::read(&file) else {
+                continue;
+            };
+            let mut saved: Value = serde_json::from_slice(&text).unwrap();
+            saved["selected_profile"] = saved["ssh"][0]["id"].clone();
+            std::fs::write(&file, saved.to_string()).unwrap();
+            found += 1;
+        }
+        assert_eq!(found, 1, "the saved machine");
+    }
+
+    /// The programs that carry a connection to the other machine.
+    fn bridges(&self) -> Vec<i32> {
+        let bridge = format!(
+            "{}/there/bin/apollo.*remote-client-bridge",
+            self.root.display()
+        );
+        let output = Command::new("pgrep")
+            .args(["-f", &bridge])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        text.split_whitespace()
+            .map(|pid| pid.parse().unwrap())
+            .collect()
+    }
+
+    fn signal_bridges(&self, signal: i32) -> Vec<i32> {
+        let bridges = self.bridges();
+        assert!(!bridges.is_empty());
+        for pid in &bridges {
+            // SAFETY: a program of this test.
+            unsafe { libc::kill(*pid, signal) };
+        }
+        bridges
+    }
+
+    fn core_pid(&self, computer: &str) -> i32 {
+        let output = self
+            .command(computer, "apollo-core")
+            .args(["--json", "server", "ls"])
+            .output()
+            .unwrap();
+        let list: Value = serde_json::from_slice(&output.stdout).unwrap();
+        list["sessions"][0]["pid"].as_i64().unwrap() as i32
+    }
+
+    /// Makes a workspace whose shell has its name as the prompt.
+    fn workspace(&self, more: &[&str], label: &str) {
+        let made = self.json(&[more, &["workspace", "create", "--label", label]].concat());
+        let pane = made["result"]["root_pane"]["pane_id"].as_str().unwrap();
+        let prompt = format!("PS1='{label}> '; clear");
+        self.says(&[more, &["pane", "run", pane, &prompt]].concat());
+    }
+}
+
+const SOON: Duration = Duration::from_secs(5);
+
+#[test]
+fn a_person_types_on_in_the_same_shell_after_the_connection_came_back() {
+    let Some(world) = World::new("typ") else {
+        return;
+    };
+    world.add_machine();
+    world.workspace(&["--machine", "office"], "faraway");
+    world.select_machine();
+    let mut window = world.window(&[]);
+    window.sees("faraway");
+    window.goes_to("faraway", PATIENCE);
+    window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
+    let shells = world.panes("there");
+    for cycle in 1..=3 {
+        let lost = world.signal_bridges(libc::SIGKILL);
+        wait("another connection", || {
+            let now = world.bridges();
+            (!now.is_empty() && now.iter().all(|pid| !lost.contains(pid))).then_some(())
+        });
+        window.types_until(
+            &format!("echo {cycle}-$kept"),
+            &format!("{cycle}-alive"),
+            PATIENCE,
+        );
+    }
+    let pids =
+        |panes: &[Value]| -> Vec<Value> { panes.iter().map(|pane| pane["pid"].clone()).collect() };
+    assert_eq!(pids(&world.panes("there")), pids(&shells));
+    assert!(world.panes("here").len() <= 1, "nothing was typed here");
+}
+
+impl Window {
+    /// Clicks on a workspace of [`World::workspace`] until it is in front.
+    fn goes_to(&mut self, label: &str, patience: Duration) {
+        let end = Instant::now() + patience;
+        let prompt = format!("{label}> ");
+        while !self.shown().contains(&prompt) {
+            assert!(Instant::now() < end, "not in {label}:\n{}", self.shown());
+            self.click(label);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+}
+
+/// A window with a workspace of each machine, in which a person types on the other one.
+fn on_the_other_machine(world: &World) -> Window {
+    world.add_machine();
+    world.workspace(&["--machine", "office"], "faraway");
+    world.workspace(&[], "nearby");
+    world.select_machine();
+    let mut window = world.window(&[]);
+    window.sees("faraway");
+    window.sees("nearby");
+    window.goes_to("faraway", PATIENCE);
+    window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
+    window
+}
+
+#[test]
+fn a_person_stays_on_the_other_machine_while_the_core_here_goes_and_returns() {
+    let Some(world) = World::new("loc") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+
+    // SAFETY: the core that this test started.
+    unsafe { libc::kill(world.core_pid("here"), libc::SIGKILL) };
+    window.types_until("echo while-$kept", "while-alive", SOON);
+    world.workspace(&[], "returned");
+    window.sees("returned");
+    window.types_until("echo then-$kept", "then-alive", SOON);
+}
+
+/// The window here ends its own part of a session that somebody stops, and goes on without it.
+#[test]
+fn a_person_stays_on_the_other_machine_when_the_session_here_is_stopped() {
+    let Some(world) = World::new("stp") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+    assert!(world.run(&["server", "stop"]).status.success());
+    window.sees("reconnecting");
+    window.types_until("echo stopped-$kept", "stopped-alive", SOON);
+    assert!(window.child.try_wait().unwrap().is_none());
+}
+
+#[test]
+#[ignore = "a window doesn't take a session back that was stopped under it"]
+fn a_session_that_was_stopped_here_comes_back_in_a_window_on_another_machine() {
+    let Some(world) = World::new("cmb") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+    assert!(world.run(&["server", "stop"]).status.success());
+    window.sees("reconnecting");
+    world.workspace(&[], "returned");
+    window.sees("returned");
+    window.types_until("echo then-$kept", "then-alive", SOON);
+}
+
+#[test]
+fn a_machine_that_hangs_does_not_hold_up_this_one() {
+    struct GoOn(Vec<i32>);
+    impl Drop for GoOn {
+        fn drop(&mut self) {
+            for pid in &self.0 {
+                // SAFETY: a program of this test.
+                unsafe { libc::kill(*pid, libc::SIGCONT) };
+            }
+        }
+    }
+
+    let Some(world) = World::new("hang") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+
+    let stopped = GoOn(world.signal_bridges(libc::SIGSTOP));
+    window.goes_to("nearby", SOON);
+    window.types_until("echo he''llo", "hello", SOON);
+    window.sees_within("reconnecting", Duration::from_secs(40));
+    window.types_until("echo still-he''llo", "still-hello", SOON);
+
+    // It answers again: the shell there is the same.
+    drop(stopped);
+    let end = Instant::now() + PATIENCE;
+    while window.shown().contains("reconnecting") {
+        assert!(Instant::now() < end, "{}", window.shown());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    window.goes_to("faraway", PATIENCE);
+    window.types_until("echo back-$kept", "back-alive", PATIENCE);
+}
+
+#[test]
+fn a_machine_that_never_answers_does_not_hold_up_a_new_window() {
+    let Some(world) = World::new("mute") else {
+        return;
+    };
+    world.add_machine();
+    world.workspace(&[], "nearby");
+    world.select_machine();
+    // Says nothing and does not end by itself.
+    world.program("here/bin/ssh", "#!/bin/sh\nexec sleep 300\n");
+    let mut window = world.window(&[]);
+    window.sees_within("nearby", Duration::from_secs(10));
+    window.goes_to("nearby", SOON);
+    window.types_until("echo he''llo", "hello", SOON);
 }

@@ -368,13 +368,8 @@ impl HeadlessServer {
             (original, proxy_rx)
         });
         match &ev {
-            AppEvent::TerminalBell { pane_id, count } => {
-                if !self.send_to_foreground_client(ServerMessage::TerminalBell { count: *count }) {
-                    debug!(
-                        pane = pane_id.raw(),
-                        count, "dropped terminal bell without a foreground client"
-                    );
-                }
+            AppEvent::TerminalBell { count } => {
+                self.send_to_foreground_client(ServerMessage::TerminalBell { count: *count });
                 false
             }
             AppEvent::ClipboardWrite { content } => {

@@ -160,7 +160,6 @@ impl App {
             let workspace_id = self.public_workspace_id(ws_idx);
             if let Some(ws) = self.state.workspaces.get_mut(ws_idx) {
                 ws.set_custom_name(label.clone());
-                crate::logging::workspace_renamed(&ws.id);
             }
             if !created_workspace {
                 self.emit_event(EventEnvelope {

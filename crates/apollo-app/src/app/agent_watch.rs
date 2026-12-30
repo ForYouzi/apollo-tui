@@ -98,6 +98,11 @@ impl AgentWatch {
     }
 }
 
+/// Whether two processes are one agent: a launcher and its child are.
+fn is_same_agent(one: Owner, other: Owner) -> bool {
+    one == other || (one.group.is_some() && one.group == other.group)
+}
+
 /// What core says about the processes of a terminal, or none when it can't tell.
 pub(super) fn processes(core: &Core, terminal: &str) -> Option<Processes> {
     processes_within(core, terminal, Duration::from_secs(20))
@@ -110,7 +115,13 @@ pub(super) fn processes_within(
     patience: Duration,
 ) -> Option<Processes> {
     core.call_for("terminal.processes", json!({"terminal": terminal}), patience)
-        .map_err(|error| tracing::debug!(%error, terminal, "no list of processes"))
+        .map_err(|error| {
+            tracing::debug!(
+                "no list of the processes of {}: {}",
+                crate::logging::terminal(terminal),
+                crate::logging::known(&error)
+            );
+        })
         .ok()
         .map(|answer| Processes::read(&answer))
 }
@@ -145,7 +156,7 @@ impl App {
         let holds = watch.lease.keep(store.as_ref(), &SystemClock);
         let turned = std::mem::replace(&mut watch.holds, holds) != holds;
         if turned {
-            tracing::info!(holds, "watching the agents");
+            tracing::debug!("{} the agents", if holds { "watches" } else { "no longer watches" });
             watch.looks.clear();
             if holds {
                 let document = watch.lease.document().to_owned();
@@ -160,6 +171,7 @@ impl App {
         }
         if holds {
             self.look_at_processes(&core);
+            self.forget_ended_conversations();
         }
     }
 
@@ -172,12 +184,20 @@ impl App {
         ];
         let name = method.operation().name;
         let (Some(core), Some(store)) = (self.core(), self.store()) else { return };
-        if !about_terminals.iter().any(|start| name.starts_with(start))
-            || lease::is_held(store.as_ref(), &SystemClock, LEASE)
-        {
+        if !about_terminals.iter().any(|start| name.starts_with(start)) {
             return;
         }
-        crate::helper::ensure(&core);
+        if !lease::is_held(store.as_ref(), &SystemClock, LEASE) {
+            crate::helper::ensure(&core);
+            self.recognize_busy();
+        }
+        if matches!(name, "agent.get" | "agent.list" | "pane.get" | "pane.list") {
+            self.wait_for_screens();
+        }
+    }
+
+    /// Looks which agents run where the shell is not in front.
+    fn recognize_busy(&mut self) {
         let Some(on) = &self.on_core else { return };
         let busy: Vec<TerminalId> = self
             .state
@@ -238,7 +258,10 @@ impl App {
                 let _ = events.blocking_send(AppEvent::Core(CoreNews::Processes(id, list)));
             });
             if let Err(error) = asking {
-                tracing::warn!(%error, "could not look at the processes of a terminal");
+                tracing::debug!(
+                    "cannot look at the processes of a terminal: {}",
+                    crate::logging::known(&error)
+                );
             }
         }
     }
@@ -285,30 +308,29 @@ impl App {
         });
         match sight {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
-                let same = known.is_some_and(|(old, before)| {
-                    old == agent && owner.group.is_some() && before.group == owner.group
-                });
+                let same = known
+                    .is_some_and(|(old, before)| old == agent && is_same_agent(before, owner));
                 if !same {
                     look.appeared = Some(now);
                 }
-                self.agent_appeared(id, agent, owner, same);
+                self.agent_appeared(id, agent, owner);
             }
-            Sight::Gone if known.is_some() => self.agent_ended(id),
+            Sight::Gone => {
+                if let Some((_, owner)) = known {
+                    self.agent_ended(id, owner);
+                }
+            }
             _ => {}
         }
         self.aim_screen(id);
     }
 
-    /// Notes which agent runs. `same` when only its process is another one.
-    pub(super) fn agent_appeared(
-        &mut self,
-        id: &TerminalId,
-        agent: Agent,
-        owner: Owner,
-        same: bool,
-    ) {
-        tracing::info!(terminal = id.as_str(), agent = agent_label(agent), "an agent runs");
-        self.change_agent_of(id, Some(owner), |terminal| {
+    /// Notes which agent runs.
+    pub(super) fn agent_appeared(&mut self, id: &TerminalId, agent: Agent, owner: Owner) {
+        tracing::debug!("{} runs in {}", agent_label(agent), crate::logging::terminal(id.as_str()));
+        self.change_seen_agent(id, Some(owner), |terminal, known| {
+            let same = terminal.detected_agent == Some(agent)
+                && known.is_some_and(|known| is_same_agent(known, owner));
             if !same && terminal.detected_agent.is_some() {
                 terminal.end_agent();
             }
@@ -316,10 +338,19 @@ impl App {
         });
     }
 
-    fn agent_ended(&mut self, id: &TerminalId) {
-        tracing::info!(terminal = id.as_str(), "an agent ended");
-        self.change_agent(id, crate::terminal::TerminalState::end_agent);
-        self.report_screen(id, None, AgentState::Unknown);
+    /// Notes that the agent with the process `owner` is gone.
+    pub(super) fn agent_ended(&mut self, id: &TerminalId, owner: Owner) {
+        tracing::debug!("the agent of {} ended", crate::logging::terminal(id.as_str()));
+        let mut ended = false;
+        self.change_seen_agent(id, None, |terminal, known| {
+            ended = known == Some(owner);
+            if ended {
+                terminal.end_agent();
+            }
+        });
+        if ended {
+            self.report_screen(id, None, AgentState::Unknown);
+        }
     }
 
     /// Lets the pane of an agent that tells nothing read its screen. The helper shows only such

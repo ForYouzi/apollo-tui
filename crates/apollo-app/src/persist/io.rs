@@ -1,8 +1,6 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use tracing::warn;
-
 use super::snapshot::{
     parse_history_snapshot, parse_snapshot, snapshot_file_version, SessionHistorySnapshot,
     SessionSnapshot, SNAPSHOT_VERSION,
@@ -89,7 +87,10 @@ pub(super) fn clear_path(path: &Path) -> std::io::Result<()> {
 pub fn clear_history() {
     let path = session_history_path();
     if let Err(err) = clear_path(&path) {
-        crate::logging::session_clear_failed(&path, &err.to_string());
+        tracing::error!(
+            "the saved history was not removed: {}",
+            crate::logging::known(&err)
+        );
     }
 }
 
@@ -117,10 +118,6 @@ pub(crate) fn read_saved(folder: &Path) -> SessionLoad {
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            tracing::info!(
-                event = "persist.restore", subsystem = "persist", outcome = "missing",
-                path = %path.display(), "session file is missing"
-            );
             // An intentional clear leaves recovery copies. Never resurrect them here.
             return SessionLoad {
                 protect_unloaded: true,
@@ -128,9 +125,9 @@ pub(crate) fn read_saved(folder: &Path) -> SessionLoad {
             };
         }
         Err(err) => {
-            warn!(
-                event = "persist.restore", subsystem = "persist", outcome = "read_error",
-                path = %path.display(), err = %err, "failed to read session file; session writes disabled"
+            tracing::error!(
+                "cannot read the saved session; it stays as it is: {}",
+                crate::logging::known(&err)
             );
             return SessionLoad {
                 protect_unloaded: true,
@@ -142,11 +139,7 @@ pub(crate) fn read_saved(folder: &Path) -> SessionLoad {
     };
     if let Ok(content) = std::str::from_utf8(&bytes) {
         if snapshot_file_version(content).is_some_and(|version| version > SNAPSHOT_VERSION) {
-            warn!(
-                event = "persist.restore", subsystem = "persist", outcome = "unsupported_version",
-                path = %path.display(), supported = SNAPSHOT_VERSION,
-                "session file is from a newer apollo version; session writes disabled"
-            );
+            tracing::error!("the saved session is of a newer apollo; it stays as it is");
             return SessionLoad {
                 protect_unloaded: true,
                 writes_blocked: true,
@@ -168,7 +161,10 @@ pub(crate) fn read_saved(folder: &Path) -> SessionLoad {
             Ok(files) => candidates.extend(files),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                warn!(event = "persist.restore", subsystem = "persist", outcome = "recovery_read_error", path = %directory.display(), err = %err, "cannot inspect session recovery directory")
+                tracing::debug!(
+                    "cannot look for copies of the saved session: {}",
+                    crate::logging::known(&err)
+                )
             }
         }
     }
@@ -180,9 +176,7 @@ pub(crate) fn read_saved(folder: &Path) -> SessionLoad {
         let Ok(snapshot) = parse_snapshot(&content) else {
             continue;
         };
-        warn!(event = "persist.restore", subsystem = "persist", outcome = "recovered",
-            path = %path.display(), recovery_path = %candidate.display(),
-            "restored saved session from recovery copy; corrupt primary remains protected");
+        tracing::error!("the saved session is damaged; a copy of it is used");
         return SessionLoad {
             snapshot: Some(snapshot),
             protect_unloaded: true,
@@ -190,8 +184,7 @@ pub(crate) fn read_saved(folder: &Path) -> SessionLoad {
             diagnostic: Some(format!("Recovered saved session from {} because {} is corrupt. The corrupt primary will be preserved before replacement.", candidate.display(), path.display())),
         };
     }
-    warn!(event = "persist.restore", subsystem = "persist", outcome = "parse_error",
-        path = %path.display(), "saved session is corrupt and no usable recovery copy was found");
+    tracing::error!("the saved session is damaged, and there is no copy to use");
     SessionLoad {
         protect_unloaded: true,
         diagnostic: Some(format!("Saved session {} is corrupt; no usable recovery copy was found. The original will be preserved before replacement.", path.display())),
@@ -207,24 +200,23 @@ pub fn load_history() -> Option<SessionHistorySnapshot> {
     let content = match std::fs::read_to_string(&path) {
         Ok(content) => content,
         Err(err) => {
-            warn!(err = %err, "failed to read session history file");
+            tracing::error!(
+                "cannot read the saved history: {}",
+                crate::logging::known(&err)
+            );
             return None;
         }
     };
     match parse_history_snapshot(&content) {
         Ok(snapshot) => Some(snapshot),
-        Err(err) => {
+        Err(_) => {
             if let Some(version) = snapshot_file_version(&content) {
                 if version > SNAPSHOT_VERSION {
-                    warn!(
-                        file_version = version,
-                        supported = SNAPSHOT_VERSION,
-                        "session history file is from a newer apollo version, ignoring"
-                    );
+                    tracing::error!("the saved history is of a newer apollo and is not used");
                     return None;
                 }
             }
-            warn!(err = %err, "failed to parse session history file, ignoring");
+            tracing::error!("cannot read the saved history");
             None
         }
     }

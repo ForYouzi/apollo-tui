@@ -124,7 +124,7 @@ impl EndpointCommands {
             let request = match serde_json::to_string(&queued.request) {
                 Ok(request) => request,
                 Err(error) => {
-                    tracing::warn!(%error, %request_id, "could not encode endpoint request");
+                    tracing::error!("cannot write a request: {}", crate::logging::known(&error));
                     cancelled.push(request_id);
                     continue;
                 }

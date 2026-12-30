@@ -236,6 +236,44 @@ fn a_window_survives_the_death_of_core() {
 }
 
 #[test]
+fn what_is_typed_while_core_restarts_arrives_whole_and_once() {
+    let Some(world) = World::new("typed") else {
+        return;
+    };
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let file = world.root.join("lines");
+    window.types(&format!("cat >'{}'\r", file.display()));
+    let read = || std::fs::read_to_string(&file).unwrap_or_default();
+    wait_until("cat runs", || file.exists());
+    let mut lines = String::new();
+    for round in 0..6 {
+        let pid = world.call("server.status", serde_json::json!({}))["pid"].take();
+        let line: String = (0..200)
+            .map(|at| char::from(b'a' + (at + round) % 26))
+            .collect();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100 + 70 * u64::from(round)));
+                if round % 2 == 0 {
+                    // SAFETY: the core that this test started.
+                    unsafe { libc::kill(pid.as_i64().unwrap() as i32, libc::SIGKILL) };
+                } else {
+                    world.core(&["server", "restart"]);
+                }
+            });
+            for letter in line.chars().chain(['\r']) {
+                window.types(&letter.to_string());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        lines += &format!("{line}\n");
+        wait_until("the line arrived", || read().lines().count() > round.into());
+        assert_eq!(read(), lines, "round {round}");
+    }
+}
+
+#[test]
 fn a_window_whose_terminal_goes_leaves_nothing_behind() {
     let Some(world) = World::new("hangup") else {
         return;

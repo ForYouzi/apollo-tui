@@ -17,8 +17,12 @@ pub(crate) fn install_target(
     target: crate::api::schema::IntegrationTarget,
 ) -> io::Result<Vec<String>> {
     let result = install_target_inner(target);
-    let outcome = if result.is_ok() { "ok" } else { "error" };
-    crate::logging::integration_action("install", integration_target_label(target), outcome);
+    if result.is_ok() {
+        tracing::info!(
+            "installed the hooks of {}",
+            integration_target_label(target)
+        );
+    }
     result
 }
 
@@ -37,8 +41,9 @@ pub(crate) fn install_experimental_letta() -> io::Result<Vec<String>> {
             ),
         ]
     });
-    let outcome = if result.is_ok() { "ok" } else { "error" };
-    crate::logging::integration_action("install", "letta", outcome);
+    if result.is_ok() {
+        tracing::info!("installed the hooks of letta");
+    }
     result
 }
 
@@ -70,8 +75,9 @@ pub(crate) fn uninstall_experimental_letta() -> io::Result<Vec<String>> {
         }
         messages
     });
-    let outcome = if result.is_ok() { "ok" } else { "error" };
-    crate::logging::integration_action("uninstall", "letta", outcome);
+    if result.is_ok() {
+        tracing::info!("removed the hooks of letta");
+    }
     result
 }
 
@@ -769,6 +775,6 @@ pub(crate) fn uninstall_target(
         }
     };
 
-    crate::logging::integration_action("uninstall", integration_target_label(target), "ok");
+    tracing::info!("removed the hooks of {}", integration_target_label(target));
     Ok(messages)
 }

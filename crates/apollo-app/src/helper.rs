@@ -18,7 +18,7 @@ const VERSION_LABEL: &str = "tui.helper-version";
 const REPLACE_FOR: Duration = Duration::from_secs(10);
 
 /// Where the helper finds the same files and programs as the one who starts it.
-const VARIABLES: [&str; 13] = [
+const VARIABLES: [&str; 12] = [
     "HOME",
     "PATH",
     "SHELL",
@@ -31,13 +31,12 @@ const VARIABLES: [&str; 13] = [
     "LOCALAPPDATA",
     crate::config::CONFIG_PATH_ENV_VAR,
     crate::session::SESSION_ENV_VAR,
-    "APOLLO_LOG",
 ];
 
 /// Starts the helper if none runs.
 pub(crate) fn ensure(core: &Core) {
     if let Err(error) = start(core) {
-        tracing::warn!(%error, "could not start the helper");
+        tracing::error!("cannot start the helper: {}", crate::logging::known(&error));
     }
 }
 
@@ -97,7 +96,8 @@ fn start(core: &Core) -> std::io::Result<()> {
 #[derive(Debug, PartialEq)]
 enum Holder {
     Helper,
-    /// The helper of another version of Apollo, by its address.
+    /// The helper of another version of Apollo, or one that died and that core doesn't start again,
+    /// by its address.
     OldHelper(String),
     /// A program of somebody else, which is never ended.
     SomebodyElse,
@@ -116,7 +116,8 @@ fn who_is(record: &serde_json::Value) -> Holder {
     let labels = &record["labels"];
     match record["address"].as_str() {
         Some(address) if labels[HELPER_LABEL] == "1" => {
-            if labels[VERSION_LABEL] == APOLLO_VERSION {
+            let runs = record["pid"].is_u64();
+            if runs && labels[VERSION_LABEL] == APOLLO_VERSION {
                 Holder::Helper
             } else {
                 Holder::OldHelper(address.to_owned())
@@ -128,7 +129,7 @@ fn who_is(record: &serde_json::Value) -> Holder {
 
 /// Runs until core ends it.
 pub(crate) fn run() -> std::io::Result<()> {
-    crate::logging::init_file_logging("apollo-helper.log");
+    crate::logging::started();
     crate::engine::start(crate::engine::Role::Helper)?;
     loop {
         std::thread::park();
@@ -140,10 +141,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_helper_of_another_version_is_ended() {
-        let record = |labels| json!({"address": "t3", "labels": labels});
+    fn only_a_helper_that_is_dead_or_of_another_version_is_ended() {
+        let record = |labels| json!({"address": "t3", "pid": 7, "labels": labels});
         let helper = record(json!({HELPER_LABEL: "1", VERSION_LABEL: APOLLO_VERSION}));
         assert_eq!(who_is(&helper), Holder::Helper);
+        let mut dead = helper;
+        dead["pid"] = json!(null);
+        assert_eq!(who_is(&dead), Holder::OldHelper("t3".into()));
         let old = record(json!({HELPER_LABEL: "1", VERSION_LABEL: "0.0.1"}));
         assert_eq!(who_is(&old), Holder::OldHelper("t3".into()));
         for labels in [json!({}), json!(null), json!({VERSION_LABEL: "0.0.1"})] {

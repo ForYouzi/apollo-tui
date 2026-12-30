@@ -14,9 +14,6 @@ use ratatui::{layout::Rect, Frame};
 #[cfg(test)]
 use tokio::sync::watch;
 use tokio::sync::{mpsc, Notify};
-#[cfg(not(windows))]
-use tracing::debug;
-use tracing::{error, info, warn};
 
 use crate::detect::{Agent, AgentState};
 use crate::events::{AppEvent, CoreNews};
@@ -298,7 +295,8 @@ async fn publish_state_changed_event(
     // This runs on the async detector task, not the PTY reader thread.
     // Waiting for queue space here preserves correctness-critical state transitions
     // without blocking pane I/O.
-    if let Err(e) = state_events
+    // Nobody reads the events any more when that fails.
+    let _ = state_events
         .send(AppEvent::StateChanged {
             pane_id,
             agent,
@@ -308,14 +306,7 @@ async fn publish_state_changed_event(
             process_exited,
             observed_at,
         })
-        .await
-    {
-        warn!(
-            pane = pane_id.raw(),
-            err = %e,
-            "failed to deliver StateChanged event"
-        );
-    }
+        .await;
 }
 
 async fn publish_agent_process_detected_event(
@@ -324,20 +315,14 @@ async fn publish_agent_process_detected_event(
     agent: Agent,
     observed_at: std::time::Instant,
 ) {
-    if let Err(e) = state_events
+    // Nobody reads the events any more when that fails.
+    let _ = state_events
         .send(AppEvent::AgentProcessDetected {
             pane_id,
             agent,
             observed_at,
         })
-        .await
-    {
-        warn!(
-            pane = pane_id.raw(),
-            err = %e,
-            "failed to deliver AgentProcessDetected event"
-        );
-    }
+        .await;
 }
 
 async fn publish_terminal_command_observation(
@@ -350,16 +335,14 @@ async fn publish_terminal_command_observation(
     let Some(observation) = changed_observation(previous, observation) else {
         return;
     };
-    if let Err(e) = state_events
+    // Nobody reads the events any more when that fails.
+    let _ = state_events
         .send(AppEvent::TerminalCommandObserved {
             pane_id,
             observation,
             observed_at,
         })
-        .await
-    {
-        warn!(pane = pane_id.raw(), err = %e, "failed to deliver TerminalCommandObserved event");
-    }
+        .await;
 }
 
 async fn publish_codex_prompt_observation(
@@ -379,12 +362,10 @@ async fn publish_codex_prompt_observation(
         return;
     }
     *last_ready = ready;
-    if let Err(err) = state_events
+    // Nobody reads the events any more when that fails.
+    let _ = state_events
         .send(AppEvent::CodexPromptObserved { pane_id, ready })
-        .await
-    {
-        warn!(pane = pane_id.raw(), %err, "failed to deliver Codex prompt observation");
-    }
+        .await;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -941,7 +922,6 @@ fn observe_foreground_agent(
     foreground_shell_exit_reported: &mut bool,
     observation: ForegroundAgentObservation,
     processes: &impl AgentProcessLiveness,
-    pane_id: PaneId,
 ) -> (ForegroundShellAgentAction, bool) {
     let previous_agent = agent_presence.current_agent();
     let same_agent_in_front = previous_agent.is_some()
@@ -976,7 +956,6 @@ fn observe_foreground_agent(
         pending_foreground_shell_clear,
         foreground_shell_exit_reported,
     );
-    let was_in_background = agent_job.in_background();
     agent_job.observe(
         agent_job_status,
         agent_presence.current_agent(),
@@ -984,14 +963,6 @@ fn observe_foreground_agent(
         observation.agent_pid,
         |pid| processes.start_token(pid),
     );
-    if was_in_background != agent_job.in_background() {
-        info!(
-            pane = pane_id.raw(),
-            agent = ?agent_presence.current_agent(),
-            in_background = agent_job.in_background(),
-            "agent job foreground changed"
-        );
-    }
     (action, changed)
 }
 
@@ -1159,7 +1130,6 @@ struct ProcessProbeResult {
     agent: Option<Agent>,
     /// The process that identified as `agent`, which need not lead its job.
     agent_pid: Option<u32>,
-    process_name: Option<String>,
     command_observation: CommandObservation,
 }
 
@@ -1208,32 +1178,15 @@ fn identify_process_group_leader_in_job(
 fn process_probe_result(
     job: &crate::platform::ForegroundJob,
     pid: u32,
-    (agent, process_name, agent_pid): (Agent, String, u32),
+    (agent, agent_pid): (Agent, u32),
 ) -> ProcessProbeResult {
     ProcessProbeResult {
         process_group_id: Some(job.process_group_id),
         foreground_is_pane_shell: job.processes.iter().any(|process| process.pid == pid),
         agent: Some(agent),
         agent_pid: Some(agent_pid),
-        process_name: Some(process_name),
         command_observation: command_observation_from_job(job),
     }
-}
-
-fn hinted_process_probe_result(
-    job: &crate::platform::ForegroundJob,
-    pid: u32,
-    (agent, agent_pid): (Agent, u32),
-) -> ProcessProbeResult {
-    process_probe_result(
-        job,
-        pid,
-        (
-            agent,
-            crate::detect::agent_label(agent).to_string(),
-            agent_pid,
-        ),
-    )
 }
 
 fn probe_foreground_process_from_jobs(
@@ -1245,33 +1198,32 @@ fn probe_foreground_process_from_jobs(
 ) -> ProcessProbeResult {
     if let Some(job) = leader_job.as_ref() {
         if let Some(hinted) = agent_hint_for_foreground_job_members(job, read_hint) {
-            return hinted_process_probe_result(job, pid, hinted);
+            return process_probe_result(job, pid, hinted);
         }
-        if let Some(identified) = crate::detect::identify_agent_process_in_job(job) {
-            return process_probe_result(job, pid, identified);
+        if let Some((agent, _, agent_pid)) = crate::detect::identify_agent_process_in_job(job) {
+            return process_probe_result(job, pid, (agent, agent_pid));
         }
     }
 
     let foreground_job = foreground_job();
     if let Some(job) = foreground_job.as_ref() {
         if let Some(agent) = read_hint(job.process_group_id) {
-            return hinted_process_probe_result(job, pid, (agent, job.process_group_id));
+            return process_probe_result(job, pid, (agent, job.process_group_id));
         }
-        if let Some((agent, process_name)) = identify_process_group_leader_in_job(job) {
-            return process_probe_result(job, pid, (agent, process_name, job.process_group_id));
+        if let Some((agent, _)) = identify_process_group_leader_in_job(job) {
+            return process_probe_result(job, pid, (agent, job.process_group_id));
         }
         if let Some(hinted) = agent_hint_for_non_leader_foreground_job_members(job, read_hint) {
-            return hinted_process_probe_result(job, pid, hinted);
+            return process_probe_result(job, pid, hinted);
         }
-        if let Some(identified) = crate::detect::identify_agent_process_in_job(job) {
-            return process_probe_result(job, pid, identified);
+        if let Some((agent, _, agent_pid)) = crate::detect::identify_agent_process_in_job(job) {
+            return process_probe_result(job, pid, (agent, agent_pid));
         }
         return ProcessProbeResult {
             process_group_id: Some(job.process_group_id),
             foreground_is_pane_shell: job.processes.iter().any(|process| process.pid == pid),
             agent: None,
             agent_pid: None,
-            process_name: None,
             command_observation: command_observation_from_job(job),
         };
     }
@@ -1281,7 +1233,6 @@ fn probe_foreground_process_from_jobs(
         foreground_is_pane_shell: false,
         agent: None,
         agent_pid: None,
-        process_name: None,
         command_observation: leader_job.as_ref().map_or(
             CommandObservation::Unavailable,
             command_observation_from_job,
@@ -1551,7 +1502,6 @@ fn spawn_basic_detection_task(
                         foreground_is_pane_shell,
                     },
                     &PlatformAgentProcesses,
-                    pane_id,
                 );
                 last_foreground_pgid = tracked_process_group_id;
                 pending_restore_probe = false;
@@ -1805,7 +1755,7 @@ impl Drop for TerminalCompressionTask {
 }
 
 impl TerminalCompressionTask {
-    fn spawn(pane_id: PaneId, terminal: Arc<PaneTerminal>) -> Self {
+    fn spawn(terminal: Arc<PaneTerminal>) -> Self {
         let wake = TerminalCompressionWake {
             notify: Arc::new(Notify::new()),
             generation: Arc::new(AtomicU64::new(0)),
@@ -1818,7 +1768,6 @@ impl TerminalCompressionTask {
         let task_completed_passes = completed_passes.clone();
         let handle = tokio::spawn(async move {
             run_terminal_compression_task(
-                pane_id,
                 terminal,
                 task_notify,
                 task_generation,
@@ -1855,7 +1804,6 @@ impl TerminalCompressionTask {
 }
 
 async fn run_terminal_compression_task(
-    pane_id: PaneId,
     terminal: Arc<PaneTerminal>,
     notify: Arc<Notify>,
     generation: Arc<AtomicU64>,
@@ -1869,7 +1817,10 @@ async fn run_terminal_compression_task(
             Ok(Some(activity)) => break activity,
             Ok(None) => tokio::time::sleep(TERMINAL_COMPRESSION_IDLE).await,
             Err(err) => {
-                warn!(pane = pane_id.raw(), err = %err, "failed to read terminal compression activity");
+                tracing::debug!(
+                    "cannot make the history of a pane smaller: {}",
+                    crate::logging::known(&err)
+                );
                 return;
             }
         }
@@ -1882,7 +1833,10 @@ async fn run_terminal_compression_task(
                 Ok(Some(current)) => current,
                 Ok(None) => continue,
                 Err(err) => {
-                    warn!(pane = pane_id.raw(), err = %err, "failed to read terminal compression activity");
+                    tracing::debug!(
+                        "cannot make the history of a pane smaller: {}",
+                        crate::logging::known(&err)
+                    );
                     return;
                 }
             };
@@ -1919,11 +1873,17 @@ async fn run_terminal_compression_task(
             let step = match step {
                 Ok(Ok(step)) => step,
                 Ok(Err(err)) => {
-                    warn!(pane = pane_id.raw(), err = %err, "failed to compress terminal scrollback");
+                    tracing::debug!(
+                        "cannot make the history of a pane smaller: {}",
+                        crate::logging::known(&err)
+                    );
                     return;
                 }
                 Err(err) => {
-                    warn!(pane = pane_id.raw(), err = %err, "terminal compression worker failed");
+                    tracing::debug!(
+                        "cannot make the history of a pane smaller: {}",
+                        crate::logging::known(&err)
+                    );
                     return;
                 }
             };
@@ -2412,7 +2372,11 @@ impl crate::core::Viewer for PaneViewer {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    error!(pane = self.pane_id.raw(), %error, "could not show a snapshot");
+                    tracing::error!(
+                        "cannot show {}: {}",
+                        crate::logging::terminal(self.id.as_str()),
+                        crate::logging::known(&error)
+                    );
                 }
             }
             self.content_seq.fetch_add(1, Ordering::Release);
@@ -2467,7 +2431,6 @@ impl Drop for PaneRuntime {
         self.io.shutdown();
         if !self.preserve_processes_on_drop {
             shutdown_pane_processes(
-                self.pane_id,
                 self.child_pid.load(Ordering::Acquire),
                 self.child_wait_completed.as_deref(),
             );
@@ -2515,7 +2478,6 @@ fn wait_for_processes_to_exit(
 }
 
 fn shutdown_pane_processes(
-    pane_id: PaneId,
     child_pid: u32,
     child_wait_completed: Option<&AtomicBool>,
 ) {
@@ -2546,22 +2508,11 @@ fn shutdown_pane_processes(
     ] {
         crate::platform::signal_processes(&pids, signal);
         if wait_for_processes_to_exit(&pids, child_pid, child_wait_completed, grace) {
-            info!(
-                pane = pane_id.raw(),
-                pid = child_pid,
-                ?signal,
-                "pane session terminated"
-            );
             return;
         }
     }
 
-    warn!(
-        pane = pane_id.raw(),
-        pid = child_pid,
-        pids = ?pids,
-        "pane session still alive after forced shutdown"
-    );
+    tracing::debug!("a program is still there after it was ended");
 }
 
 #[cfg(unix)]
@@ -2868,9 +2819,9 @@ pub(crate) const WINDOWS_POWERSHELL_SHELL_INTEGRATION_COMMAND: &str = r"if ($nul
 
 /// What makes a login shell of a shell that is started by its name.
 ///
-/// Only shells of the POSIX kind that have such a flag get it. Shells such as cmd.exe and
-/// PowerShell know no login and start plain.
-fn login_shell_args(shell: &str) -> &'static [&'static str] {
+/// Shells such as cmd.exe and elvish know no login and start plain. On Windows some shells that
+/// know one always started plain, and still do.
+fn login_shell_args(shell: &str, target: ShellLaunchTarget) -> &'static [&'static str] {
     let name = shell
         .rsplit(['/', '\\'])
         .next()
@@ -2879,6 +2830,11 @@ fn login_shell_args(shell: &str) -> &'static [&'static str] {
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     match name {
         "sh" | "bash" | "zsh" | "ksh" | "dash" | "ash" | "mksh" | "fish" | "csh" | "tcsh" => {
+            &["-l"]
+        }
+        "nu" | "xonsh" | "yash" | "rc" | "osh" | "ysh" | "pwsh"
+            if target != ShellLaunchTarget::Windows =>
+        {
             &["-l"]
         }
         _ => &[],
@@ -2899,7 +2855,7 @@ fn pane_shell_command_builder_for_target(
             CommandBuilder::new_default_prog()
         } else {
             let mut cmd = CommandBuilder::new(&shell);
-            cmd.args(login_shell_args(&shell));
+            cmd.args(login_shell_args(&shell, target));
             cmd
         };
         cmd.env("SHELL", shell);
@@ -2908,7 +2864,7 @@ fn pane_shell_command_builder_for_target(
 
     let mut cmd = CommandBuilder::new(&shell);
     if login {
-        cmd.args(login_shell_args(&shell));
+        cmd.args(login_shell_args(&shell, target));
     }
     if uses_windows_powershell_pane_shell_for_target(shell_config, target) {
         cmd.args([
@@ -2979,17 +2935,12 @@ fn usable_reported_cwd(cwd: std::path::PathBuf) -> Option<std::path::PathBuf> {
     place().may_be_folder(&cwd).then_some(cwd)
 }
 
-fn publish_terminal_bells(pane_id: PaneId, count: u16, events: &mpsc::Sender<AppEvent>) {
+fn publish_terminal_bells(count: u16, events: &mpsc::Sender<AppEvent>) {
     if count == 0 {
         return;
     }
-    if let Err(err) = events.try_send(AppEvent::TerminalBell { pane_id, count }) {
-        warn!(
-            pane = pane_id.raw(),
-            count,
-            err = %err,
-            "failed to queue terminal bell"
-        );
+    if events.try_send(AppEvent::TerminalBell { count }).is_err() {
+        tracing::debug!("a bell was lost");
     }
 }
 
@@ -3008,12 +2959,8 @@ fn publish_reported_cwd(
         }
         *current = Some(cwd.clone());
     }
-    if let Err(err) = events.try_send(AppEvent::TerminalCwdReported { pane_id, cwd }) {
-        warn!(
-            pane = pane_id.raw(),
-            err = %err,
-            "failed to send terminal cwd report"
-        );
+    if events.try_send(AppEvent::TerminalCwdReported { pane_id, cwd }).is_err() {
+        tracing::debug!("a new folder of a pane was lost");
     }
 }
 
@@ -3033,7 +2980,6 @@ impl PaneRuntime {
             return;
         }
         shutdown_pane_processes(
-            self.pane_id,
             self.child_pid.load(Ordering::Acquire),
             self.child_wait_completed.as_deref(),
         );
@@ -3047,11 +2993,7 @@ impl PaneRuntime {
     #[cfg(unix)]
     pub fn preserve_for_handoff(mut self) {
         if let Err(err) = self.io.release_after_commit() {
-            warn!(
-                pane = self.pane_id.raw(),
-                err = %err,
-                "failed to release PTY actor after handoff commit; dropping runtime will still close the actor handle"
-            );
+            tracing::debug!("a pane was not given over: {}", crate::logging::known(&err));
         }
         if let Some(handle) = self.detect_handle.take() {
             handle.abort();
@@ -3068,12 +3010,7 @@ impl PaneRuntime {
     #[cfg(unix)]
     pub fn set_handoff_reader_paused(&self, paused: bool) {
         if let Err(err) = self.io.set_handoff_paused(paused) {
-            warn!(
-                pane = self.pane_id.raw(),
-                err = %err,
-                paused,
-                "failed to update PTY actor handoff pause state"
-            );
+            tracing::debug!("a pane was not given over: {}", crate::logging::known(&err));
         }
     }
 
@@ -3389,7 +3326,7 @@ impl PaneRuntime {
             pane_terminal.seed_history_ansi(ansi);
         }
         let terminal = Arc::new(PaneTerminal::new(pane_terminal));
-        let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
+        let compression = TerminalCompressionTask::spawn(terminal.clone());
         let child_pid = Arc::new(AtomicU32::new(child_pid));
         let reported_cwd = Arc::new(Mutex::new(None));
         let cwd_process_exited = Arc::new(AtomicBool::new(false));
@@ -3425,7 +3362,7 @@ impl PaneRuntime {
                 drop(_content_write_guard);
                 compression_wake.wake();
                 terminal.queue_program_status_reports(result.program_status_reports);
-                publish_terminal_bells(pane_id, result.terminal_bells, &read_events);
+                publish_terminal_bells(result.terminal_bells, &read_events);
                 observe_detection_content_change(bytes, &detection_content_seq);
                 let title_requested =
                     result.terminal_title_changed && render_dirty.request_terminal_title(pane_id);
@@ -3447,12 +3384,8 @@ impl PaneRuntime {
                     publish_reported_cwd(pane_id, cwd, &reported_cwd, &read_events);
                 }
                 for content in result.clipboard_writes {
-                    if let Err(err) = read_events.try_send(AppEvent::ClipboardWrite { content }) {
-                        warn!(
-                            pane = pane_id.raw(),
-                            err = %err,
-                            "failed to queue OSC 52 clipboard write"
-                        );
+                    if read_events.try_send(AppEvent::ClipboardWrite { content }).is_err() {
+                        tracing::error!("what a program copied did not reach the clipboard");
                     }
                 }
                 PtyReadResult {
@@ -3469,7 +3402,6 @@ impl PaneRuntime {
                     pane_id,
                     exit_reason: crate::platform::ChildExitReason::Handoff,
                 }));
-                debug!(pane = pane_id.raw(), "handoff PTY actor exiting");
             });
             PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
                 pane_id: pane_id.raw(),
@@ -3573,8 +3505,6 @@ impl PaneRuntime {
         initial_state: SpawnInitialState<'_>,
         agent_detection: AgentDetection,
     ) -> std::io::Result<Self> {
-        crate::logging::pane_spawn_started(pane_id.raw(), rows, cols, scrollback_limit_bytes);
-
         let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
         let mut terminal = crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -3592,7 +3522,7 @@ impl PaneRuntime {
             pane_terminal.seed_history_ansi(ansi);
         }
         let terminal = Arc::new(PaneTerminal::new(pane_terminal));
-        let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
+        let compression = TerminalCompressionTask::spawn(terminal.clone());
         let kitty_keyboard_flags = Arc::new(AtomicU16::new(0));
         let content_write_lock = Arc::new(Mutex::new(()));
 
@@ -3612,14 +3542,24 @@ impl PaneRuntime {
             (PaneProgram::Start(cmd), Some((core, view))) => {
                 let record = run_on_core(core, &cmd, scrollback_limit_bytes, agent_detection, view)
                     .inspect_err(
-                        |err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"),
+                        |err| {
+                            tracing::error!(
+                                "{spawn_error_message}: {}",
+                                crate::logging::known(err)
+                            );
+                        },
                     )?;
                 (None, record)
             }
             (PaneProgram::Start(cmd), None) => {
                 let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
                     .inspect_err(
-                        |err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"),
+                        |err| {
+                            tracing::error!(
+                                "{spawn_error_message}: {}",
+                                crate::logging::known(err)
+                            );
+                        },
                     )?;
                 (Some(spawned), serde_json::Value::Null)
             }
@@ -3635,7 +3575,6 @@ impl PaneRuntime {
         let reported_cwd = Arc::new(Mutex::new(None));
         if let Some(pid) = pid_here(&record) {
             child_pid.store(pid, Ordering::Release);
-            crate::logging::pane_spawned(pane_id.raw(), pid);
         }
         let folder = |record: &serde_json::Value| Some(record["cwd"].as_str()?.into());
         let told_folders = ToldFolders {
@@ -3670,31 +3609,27 @@ impl PaneRuntime {
             }
             if let Some(pid) = child.process_id() {
                 child_pid.store(pid, Ordering::Release);
-                crate::logging::pane_spawned(pane_id.raw(), pid);
             }
             tokio::spawn(async move {
                 let exit_reason = match crate::pty::backend::wait_for_child(child).await {
                     Ok(status) => {
-                        let exit_reason = crate::platform::classify_child_exit(&status);
-                        let status_text = format!("{status:?}");
-                        crate::logging::pane_exited(pane_id.raw(), &status_text);
-                        exit_reason
+                        crate::platform::classify_child_exit(&status)
                     }
                     Err(e) => {
-                        crate::logging::pane_exit_failed(pane_id.raw(), &e.to_string());
+                        tracing::debug!(
+                            "the end of a program is not known: {}",
+                            crate::logging::known(&e)
+                        );
                         crate::platform::ChildExitReason::WaitFailed
                     }
                 };
                 child_wait_completed.store(true, Ordering::Release);
-                if let Err(e) = events
+                let _ = events
                     .send(AppEvent::PaneDied {
                         pane_id,
                         exit_reason,
                     })
-                    .await
-                {
-                    error!(pane = pane_id.raw(), err = %e, "failed to send PaneDied event");
-                }
+                    .await;
             });
         }
 
@@ -3733,7 +3668,7 @@ impl PaneRuntime {
                 compression_wake.wake();
                 // Core tells about bells and the clipboard once, and not again after a paint.
                 if !shown_by_core {
-                    publish_terminal_bells(pane_id, result.terminal_bells, &events);
+                    publish_terminal_bells(result.terminal_bells, &events);
                 }
                 if agent_detection == AgentDetection::Enabled {
                     if !shown_by_core {
@@ -3761,12 +3696,8 @@ impl PaneRuntime {
                     publish_reported_cwd(pane_id, cwd, &reported_cwd, &events);
                 }
                 for content in result.clipboard_writes.into_iter().filter(|_| !shown_by_core) {
-                    if let Err(err) = events.try_send(AppEvent::ClipboardWrite { content }) {
-                        warn!(
-                            pane = pane_id.raw(),
-                            err = %err,
-                            "failed to send OSC 52 clipboard write"
-                        );
+                    if events.try_send(AppEvent::ClipboardWrite { content }).is_err() {
+                        tracing::error!("what a program copied did not reach the clipboard");
                     }
                 }
                 PtyReadResult {
@@ -4009,7 +3940,7 @@ impl PaneRuntime {
                     .await;
                     // Keep theme restoration running even when the program owns detection.
                     #[allow(clippy::collapsible_if)]
-                    if pid > 0 && terminal.maybe_restore_host_terminal_theme(pane_id, pid) {
+                    if pid > 0 && terminal.maybe_restore_host_terminal_theme(pid) {
                         if render_dirty.request_pty(pane_id) {
                             render_notify.notify_one();
                         }
@@ -4085,7 +4016,6 @@ impl PaneRuntime {
                                 &mut last_command_observation,
                             )
                             .await;
-                            let process_name = probe.process_name;
                             let process_group_id = probe.process_group_id;
                             let tracked_process_group_id = process_group_for_change_tracking(
                                 foreground_pgid,
@@ -4118,7 +4048,6 @@ impl PaneRuntime {
                                     foreground_is_pane_shell,
                                 },
                                 &PlatformAgentProcesses,
-                                pane_id,
                             );
                             last_foreground_pgid = tracked_process_group_id;
                             if new_agent.is_some() {
@@ -4166,24 +4095,6 @@ impl PaneRuntime {
                                     } else {
                                         agent_startup_grace_until = None;
                                     }
-                                }
-                                if let Some(process_name) = process_name {
-                                    info!(
-                                        pane = pane_id.raw(),
-                                        previous_agent = ?previous_agent,
-                                        ?agent,
-                                        process = %process_name,
-                                        pgid = ?process_group_id,
-                                        "agent changed"
-                                    );
-                                } else {
-                                    info!(
-                                        pane = pane_id.raw(),
-                                        previous_agent = ?previous_agent,
-                                        ?agent,
-                                        pgid = ?process_group_id,
-                                        "agent changed"
-                                    );
                                 }
                                 agent_changed = true;
                             }
@@ -4914,7 +4825,7 @@ impl PaneRuntime {
             return true;
         }
         if let Err(err) = self.try_send_bytes(Bytes::from(bytes)) {
-            warn!(err = %err, ?event, "failed to forward pane focus event");
+            tracing::debug!("a pane did not hear about the focus: {}", crate::logging::known(&err));
         }
         true
     }
@@ -5110,7 +5021,7 @@ impl PaneRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.content_seq.fetch_add(1, Ordering::AcqRel);
         if let Err(error) = self.terminal.ghostty.forget() {
-            warn!(pane = self.pane_id.raw(), %error, "could not forget a screen");
+            tracing::debug!("a pane keeps its old screen: {}", crate::logging::known(&error));
         }
         self.content_seq.fetch_add(1, Ordering::Release);
         drop(guard);
@@ -5384,7 +5295,7 @@ impl PaneRuntime {
         let terminal = Arc::new(PaneTerminal::new(
             GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap(),
         ));
-        let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
+        let compression = TerminalCompressionTask::spawn(terminal.clone());
 
         (
             Self {
@@ -6360,7 +6271,7 @@ mod tests {
             "C:\\Program Files\\Git\\bin\\bash.exe",
         ] {
             assert_eq!(
-                login_shell_args(shell),
+                login_shell_args(shell, ShellLaunchTarget::Windows),
                 &["-l"],
                 "shell {shell:?} should get the login flag"
             );
@@ -6381,10 +6292,17 @@ mod tests {
             "C:\\Windows\\System32\\cmd.exe",
         ] {
             assert_eq!(
-                login_shell_args(shell),
+                login_shell_args(shell, ShellLaunchTarget::Windows),
                 &[] as &[&str],
                 "shell {shell:?} must not get a login flag"
             );
+        }
+        for (shell, args) in [
+            ("/opt/homebrew/bin/nu", &["-l"][..]),
+            ("/usr/local/bin/pwsh", &["-l"]),
+            ("/usr/bin/elvish", &[]),
+        ] {
+            assert_eq!(login_shell_args(shell, ShellLaunchTarget::Macos), args);
         }
     }
 
@@ -6794,7 +6712,7 @@ mod tests {
         let terminal = Arc::new(PaneTerminal::new(
             GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap(),
         ));
-        let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
+        let compression = TerminalCompressionTask::spawn(terminal.clone());
         let runtime = PaneRuntime {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
@@ -6837,7 +6755,7 @@ mod tests {
         let terminal = Arc::new(PaneTerminal::new(
             GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap(),
         ));
-        let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
+        let compression = TerminalCompressionTask::spawn(terminal.clone());
         let runtime = PaneRuntime {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
@@ -7071,7 +6989,6 @@ mod tests {
                         foreground_is_pane_shell: foreground_group == SHELL,
                     },
                     &self.processes,
-                    PaneId::from_raw(1),
                 );
                 // The loop publishes the pending exit before the next probe.
                 if self.pending_clear {
@@ -7362,7 +7279,6 @@ mod tests {
             |_| Some(Agent::Claude),
         );
         assert_eq!(result.agent, Some(Agent::Claude));
-        assert_eq!(result.process_name.as_deref(), Some("claude"));
         assert_eq!(
             result.command_observation,
             crate::terminal::command::CommandObservation::from_process(99, "vim")
@@ -7483,7 +7399,6 @@ mod tests {
         );
 
         assert_eq!(result.agent, Some(Agent::Claude));
-        assert_eq!(result.process_name.as_deref(), Some("claude"));
     }
 
     #[test]
@@ -7502,7 +7417,6 @@ mod tests {
         );
 
         assert_eq!(result.agent, Some(Agent::Claude));
-        assert_eq!(result.process_name.as_deref(), Some("claude"));
     }
 
     #[test]
@@ -7525,7 +7439,6 @@ mod tests {
 
         assert_eq!(result.agent, Some(Agent::Codex));
         assert_eq!(result.agent_pid, Some(99));
-        assert_eq!(result.process_name.as_deref(), Some("codex"));
     }
 
     #[test]
@@ -7564,7 +7477,6 @@ mod tests {
         );
 
         assert_eq!(result.agent, Some(Agent::Claude));
-        assert_eq!(result.process_name.as_deref(), Some("claude"));
     }
 
     fn process_probe_input() -> ProcessProbeInput {
@@ -11359,19 +11271,15 @@ mod tests {
 
         let bell = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
-                if let Some(AppEvent::TerminalBell {
-                    pane_id: delivered_pane,
-                    count,
-                }) = event_rx.recv().await
-                {
-                    break (delivered_pane, count);
+                if let Some(AppEvent::TerminalBell { count }) = event_rx.recv().await {
+                    break count;
                 }
             }
         })
         .await
         .expect("PTY reader should publish terminal bells");
 
-        assert_eq!(bell, (pane_id, 2));
+        assert_eq!(bell, 2);
         runtime.shutdown();
     }
 

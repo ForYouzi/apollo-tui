@@ -1,13 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use tracing::warn;
-
 use super::{model::LoadedConfig, Config, CONFIG_PATH_ENV_VAR};
 
 const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "advanced",
     "experimental",
     "keys",
+    "log",
     "onboarding",
     "remote",
     "server",
@@ -133,6 +132,13 @@ pub(super) fn read_optional_config(path: &Path) -> std::io::Result<Option<String
     }
 }
 
+/// The setting `log`, for a process that needs nothing else yet.
+pub(crate) fn log_setting() -> Option<String> {
+    let content = read_optional_config(&config_path()).ok()??;
+    let table = content.parse::<toml::Table>().ok()?;
+    Some(table.get("log")?.as_str().unwrap_or_default().to_owned())
+}
+
 impl Config {
     pub fn load() -> LoadedConfig {
         load_with_content().0
@@ -156,7 +162,7 @@ fn load_with_content() -> (LoadedConfig, Option<String>) {
             );
         }
         Err(err) => {
-            warn!(err = %err, "config read error, using defaults");
+            log_mistake(&format!("cannot be read ({})", crate::logging::known(&err)));
             return (
                 LoadedConfig {
                     config: Config::default(),
@@ -174,7 +180,38 @@ fn load_with_content() -> (LoadedConfig, Option<String>) {
     } else {
         loaded
     };
+    log_mistakes(&content, &loaded.diagnostics);
     (loaded, Some(content))
+}
+
+const MISTAKES: &str = "settings";
+
+/// Says once what is wrong with the settings, without a word of them. Only a process that stays
+/// does it: commands come one after the other, and read the same file.
+fn log_mistake(what: &str) {
+    if crate::logging::is_command() {
+        tracing::debug!("config.toml {what}");
+    } else {
+        crate::logging::failing!(MISTAKES, "config.toml {what}");
+    }
+}
+
+fn log_mistakes(content: &str, diagnostics: &[String]) {
+    if diagnostics.is_empty() {
+        if crate::logging::over(MISTAKES) {
+            tracing::info!("config.toml has no mistakes any more");
+        }
+        return;
+    }
+    let broken_at = content
+        .parse::<toml::Table>()
+        .err()
+        .and_then(|error| Some(1 + content.get(..error.span()?.start)?.matches('\n').count()));
+    match (broken_at, diagnostics.len()) {
+        (Some(line), _) => log_mistake(&format!("isn't valid at line {line}")),
+        (None, 1) => log_mistake("has a mistake: see `apollo config check`"),
+        (None, count) => log_mistake(&format!("has {count} mistakes: see `apollo config check`")),
+    }
 }
 
 /// Stock apollo's one-pass startup parse (upstream `Config::load`, unchanged).
@@ -202,7 +239,6 @@ fn load_from_str(content: &str) -> LoadedConfig {
             }
         }
         Err(err) => {
-            warn!(err = %err, "config parse error, using defaults");
             LoadedConfig {
                 config: Config::default(),
                 diagnostics: vec![format!("config parse error: {err}; using defaults")],
@@ -294,6 +330,7 @@ fn load_live_config_with_content() -> (Result<LoadedConfig, Vec<String>>, Option
             );
         }
         Err(err) => {
+            log_mistake(&format!("cannot be read ({})", crate::logging::known(&err)));
             return (
                 Err(vec![format!(
                     "config read error: {err}; keeping current config"
@@ -308,6 +345,13 @@ fn load_live_config_with_content() -> (Result<LoadedConfig, Vec<String>>, Option
     } else {
         loaded
     };
+    log_mistakes(
+        &content,
+        match &loaded {
+            Ok(loaded) => &loaded.diagnostics,
+            Err(diagnostics) => diagnostics,
+        },
+    );
     (loaded, Some(content))
 }
 
@@ -334,6 +378,11 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
                 "invalid onboarding setting: {err}; keeping current onboarding state"
             )),
         }
+    }
+
+    if let Some(value) = table.get("log") {
+        config.log = value.as_str().unwrap_or_default().to_owned();
+        diagnostics.extend(config.log_diagnostic());
     }
 
     load_live_section(
@@ -903,7 +952,6 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
                     .any(|section| section == "ui")
         }
         Err(err) => {
-            warn!(err = %err, "apollo config error; {fallback}");
             loaded
                 .diagnostics
                 .push(format!("invalid apollo config: {err}; {fallback}"));
@@ -929,7 +977,6 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
             loaded.config.apollo = root.apollo;
         }
         Err(err) => {
-            warn!(err = %err, "apollo config error; {fallback}");
             loaded
                 .diagnostics
                 .push(format!("invalid apollo config: {err}; {fallback}"));

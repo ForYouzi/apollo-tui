@@ -350,10 +350,7 @@ impl Drop for InputSourceRestore {
     fn drop(&mut self) {
         let status = self.previous.select();
         if status != 0 {
-            tracing::debug!(
-                status,
-                "failed to restore host input source after prefix mode"
-            );
+            tracing::debug!("cannot set the input source back: status {status}");
         }
     }
 }
@@ -374,7 +371,7 @@ pub(crate) fn switch_to_ascii_input_source() -> Option<InputSourceRestore> {
 
     let status = ascii.select();
     if status != 0 {
-        tracing::debug!(status, "failed to switch host input source for prefix mode");
+        tracing::debug!("cannot set an ASCII input source: status {status}");
         return None;
     }
 
@@ -385,9 +382,12 @@ pub fn raise_server_nofile_limit() {
     match raise_nofile_limit(SERVER_NOFILE_LIMIT_TARGET) {
         Ok(None) => {}
         Ok(Some((previous, target))) => {
-            tracing::info!(previous, target, "raised server file descriptor soft limit")
+            tracing::debug!("the limit of open files was {previous} and is {target}");
         }
-        Err(err) => tracing::warn!(err = %err, "failed to raise server file descriptor limit"),
+        Err(err) => tracing::info!(
+            "the limit of open files stays as low as it was: {}",
+            crate::logging::known(&err)
+        ),
     }
 }
 
@@ -1066,6 +1066,12 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     }
     let buf = kern_procargs2(pid)?;
     super::parse_agent_env_hint(procargs2_env(&buf)?)
+}
+
+/// A variable that a process was started with, empty without one. `None`: it can't be read.
+pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
+    let buf = kern_procargs2(pid)?;
+    Some(super::variable_in(procargs2_env(&buf)?, name))
 }
 
 fn procargs2_argv_start(rest: &[u8]) -> Option<usize> {

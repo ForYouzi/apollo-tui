@@ -290,12 +290,8 @@ fn process_detection_mode() -> ProcessDetectionMode {
     static MODE: OnceLock<ProcessDetectionMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let value = std::env::var(PROCESS_DETECTION_ENV_VAR).ok();
-        parse_process_detection_mode(value.as_deref()).unwrap_or_else(|value| {
-            tracing::warn!(
-                variable = PROCESS_DETECTION_ENV_VAR,
-                %value,
-                "unknown process detection mode; using native detection"
-            );
+        parse_process_detection_mode(value.as_deref()).unwrap_or_else(|_| {
+            tracing::error!("{PROCESS_DETECTION_ENV_VAR} has a value that isn't known: it is left out");
             ProcessDetectionMode::Native
         })
     })
@@ -820,6 +816,12 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
         return None;
     }
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// A variable that a process was started with, empty without one. `None`: it can't be read.
+pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    Some(super::variable_in(&environ, name))
 }
 
 /// Read a Apollo agent identity hint from a process environment.

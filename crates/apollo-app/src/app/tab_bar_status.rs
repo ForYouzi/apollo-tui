@@ -144,7 +144,11 @@ impl App {
         let core = match self.core_of_tab_bar() {
             Ok(core) => core,
             Err(error) => {
-                tracing::warn!(%error, "no connection for tab bar status commands");
+                crate::logging::failing!(
+                    "status commands",
+                    "cannot run the commands of the tab bar: {}",
+                    crate::logging::known(&error)
+                );
                 None
             }
         };
@@ -172,8 +176,15 @@ impl App {
                 });
             });
             match started {
-                Ok(_) => runtime.running = true,
-                Err(error) => tracing::warn!(%error, "could not start a tab bar status command"),
+                Ok(_) => {
+                    crate::logging::works("status commands");
+                    runtime.running = true;
+                }
+                Err(error) => crate::logging::failing!(
+                    "status commands",
+                    "cannot run a command of the tab bar: {}",
+                    crate::logging::known(&error)
+                ),
             }
         }
 
@@ -223,10 +234,14 @@ impl App {
         };
         runtime.running = false;
 
+        let what = format!("the command at place {} of the tab bar", segment_index + 1);
         let output = match result {
-            Ok(output) => output,
-            Err(error) => {
-                tracing::warn!(command = %runtime.command, error, "tab bar status command failed");
+            Ok(output) => {
+                crate::logging::works(&what);
+                output
+            }
+            Err(_) => {
+                crate::logging::failing!(&what, "{what} failed");
                 None
             }
         };
