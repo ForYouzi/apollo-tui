@@ -618,7 +618,7 @@ impl Shared {
         let emit = host.take_emits();
 
         let (used, unused) = {
-            let mut core = self.core();
+            let core = self.core();
             {
                 let before = core.layout.pane_ids();
                 let after = next.pane_ids();

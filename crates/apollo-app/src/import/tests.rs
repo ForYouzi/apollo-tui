@@ -404,13 +404,13 @@ fn run(first: (usize, Fault), second: Option<(usize, Fault)>, resumes: bool) -> 
     let all = ["claude --resume back", "claude --resume front"];
     assert_eq!(resumed, all[..if resumes { 2 } else { 0 }]);
     for (space, _, id, pane) in layout.panes() {
-        let labels = &core.terminals[&pane.terminal].labels;
+        let labels = &core.terminals[pane.terminal.as_ref().unwrap()].labels;
         assert_eq!(labels["apollo.pane"], id);
         assert!(labels["tui.import"].starts_with("work/"), "{}", space.id);
     }
     let detached = &core.terminals[&layout.detached[0].terminal].labels;
     assert_eq!(detached["apollo.detached"], "1");
-    let builder = &layout.workspaces[0].tabs[0].panes["w1:p2"].terminal;
+    let builder = layout.workspaces[0].tabs[0].panes["w1:p2"].terminal.as_deref().unwrap();
     let names = &core.documents["tui.names"].0;
     assert_eq!(names["dormant"][builder]["name"], "builder");
     let left: HashSet<&str> = core
