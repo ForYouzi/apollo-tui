@@ -38,6 +38,7 @@ Press the prefix to enter control mode. The whole tab bar turns red, and the hos
 - After a command, pressing the prefix again keeps you in control mode. To send the prefix key itself to a pane, press it twice with no other key between.
 - When the terminal reports held keys, holding a key repeats commands that move, resize or step. It does not repeat commands that create, close, open or toggle.
 - `prefix+x` and `prefix+&` close at once when they are the first key after the prefix. After any other key, Apollo asks first, because the key may be text you meant to type. Set `confirm_close = false` under `[ui]` to turn off all close questions.
+- A close key does nothing for one second after the pane or popup in front ended by itself, so it does not close the next one by accident.
 
 If the hostname is not on the tab bar, free space there shows `Control Mode`. When there is no room for the full label, a red bar on the bottom row shows it instead.
 
