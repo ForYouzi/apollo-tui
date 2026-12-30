@@ -47,6 +47,7 @@ mod platform;
 mod plugin_command;
 mod plugin_installations;
 mod plugin_paths;
+mod plugin_hooks;
 mod plugin_runs;
 mod plugin_there;
 mod popup_size;
@@ -655,11 +656,6 @@ fn main() -> io::Result<()> {
     }
 
     finish_cli(cli::maybe_run(&args))?;
-
-    // Started for each command of a plugin.
-    if args.get(1).map(String::as_str) == Some(plugin_runs::COMMAND) {
-        return plugin_runs::run_from_input();
-    }
 
     // Subcommands and flags (no TUI, no logging needed)
     if args.get(1).map(|s| s.as_str()) == Some("remote-client-bridge") {

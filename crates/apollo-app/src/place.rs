@@ -431,6 +431,30 @@ impl Place {
         }
     }
 
+    /// Gives a folder another name in the same file system. Nothing may be there yet.
+    pub(crate) fn move_folder(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let Self::There { .. } = self else {
+            return std::fs::rename(from, to);
+        };
+        let (from, to) = (text(from), text(to));
+        let argv = if self.facts().is_windows() {
+            let rename = "[System.IO.Directory]::Move($env:APOLLO_PATH, $env:APOLLO_TO)";
+            [&POWERSHELL[..], &[rename]].concat()
+        } else {
+            vec!["mv", from.as_str(), to.as_str()]
+        };
+        let ended = self.run(&Run {
+            argv: &argv,
+            env: &[("APOLLO_PATH", from.as_str()), ("APOLLO_TO", to.as_str())],
+            limit: REMOVE_FOLDER,
+            ..Run::default()
+        })?;
+        if ended.succeeded() {
+            return Ok(());
+        }
+        Err(io::Error::other(ended.failure("moving the folder")))
+    }
+
     /// Runs a small program of the other system on one path, which is absolute.
     fn do_with(&self, path: &Path, unix: &[&str], windows: &str) -> io::Result<()> {
         let path = text(path);

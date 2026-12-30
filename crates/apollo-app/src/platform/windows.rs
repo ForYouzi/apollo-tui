@@ -588,7 +588,7 @@ use windows_sys::{
             Threading::{
                 GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, IsWow64Process2,
                 OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,
-                CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS, PROCESS_BASIC_INFORMATION,
+                CREATE_NO_WINDOW, CREATE_SUSPENDED, PROCESS_BASIC_INFORMATION,
                 PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
                 THREAD_SUSPEND_RESUME,
             },
@@ -1343,12 +1343,6 @@ pub(crate) fn configure_background_command_platform(command: &mut std::process::
     use std::os::windows::process::CommandExt;
 
     command.creation_flags(CREATE_NO_WINDOW);
-}
-
-pub fn detach_command(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-
-    command.creation_flags(DETACHED_PROCESS);
 }
 
 pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
@@ -3669,28 +3663,20 @@ mod tests {
 
         let parent_pid = std::process::id().to_string();
         let test_exe = std::env::current_exe().expect("resolve test executable");
-        type ConfigureCommand = fn(&mut Command);
-        let configurations: [(&str, ConfigureCommand); 2] = [
-            ("background", super::configure_background_command_platform),
-            ("detached", super::detach_command),
-        ];
-        for (mode, configure) in configurations {
-            let mut child = Command::new(&test_exe);
-            child
-                .arg("windows_background_and_detached_commands_do_not_have_consoles")
-                .env(CONSOLE_TEST_CHILD_ENV, mode)
-                .env(CONSOLE_TEST_PARENT_PID_ENV, &parent_pid)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            configure(&mut child);
-
-            let status = child.status().expect("spawn console isolation test child");
-            assert!(
-                status.success(),
-                "{mode} child opened or inherited a console"
-            );
-        }
+        let mut child = Command::new(&test_exe);
+        child
+            .arg("windows_background_and_detached_commands_do_not_have_consoles")
+            .env(CONSOLE_TEST_CHILD_ENV, "background")
+            .env(CONSOLE_TEST_PARENT_PID_ENV, &parent_pid)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        super::configure_background_command_platform(&mut child);
+        let status = child.status().expect("spawn console isolation test child");
+        assert!(
+            status.success(),
+            "background child opened or inherited a console"
+        );
 
         let command = format!(
             r#""{}" windows_background_and_detached_commands_do_not_have_consoles"#,

@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::process::Command;
 
 use super::{ClipboardImage, ForegroundJob};
 
@@ -144,10 +143,6 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     command.args(&argv[1..]);
     command
 }
-
-/// Unsupported platform stub.
-#[cfg(not(test))]
-pub fn detach_command(_command: &mut Command) {}
 
 pub(crate) fn available_pane_shell(_child_pid: u32) -> Option<String> {
     None

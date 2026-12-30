@@ -90,6 +90,8 @@ pub(crate) fn plugin_platform() -> crate::api::schema::PluginPlatform {
     api::plugins::current_platform()
 }
 
+pub(crate) use api::plugins::{is_for_this_system, plugin_manifest_available};
+
 pub(crate) fn reload_plugin_manifests(
     entries: Vec<crate::api::schema::InstalledPluginInfo>,
 ) -> Vec<crate::api::schema::InstalledPluginInfo> {
@@ -588,11 +590,7 @@ impl App {
             custom_commands::EndpointCommandRegistry::new(&state.keybinds.custom_commands);
 
         let mut app = Self {
-            plugin_runs: if policy.persist_plugin_registry {
-                crate::plugin_runs::Runs::of_session()
-            } else {
-                crate::plugin_runs::Runs::private()
-            },
+            plugin_runs: crate::plugin_runs::Runs::default(),
             plugin_installation_leases,
             plugin_installation_cleanup_allowed: true,
             config_diagnostic_deadline: None,

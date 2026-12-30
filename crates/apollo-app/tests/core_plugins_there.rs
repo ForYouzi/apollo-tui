@@ -3,7 +3,6 @@
 #![cfg(unix)]
 
 use std::io::Write as _;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -124,7 +123,7 @@ impl World {
         self.core_there(&["ls"]);
     }
 
-    /// The terminals there in which the hooks run without a window.
+    /// The terminals there in which the script runs that starts the hooks.
     fn followers(&self) -> Vec<Value> {
         let mut terminals = self.panes("there");
         terminals.retain(|one| one["name"] == "apollo-hooks");
@@ -161,7 +160,7 @@ command = ["sh", "-c", "\"$APOLLO_BIN_PATH\" workspace list"]
 [[actions]]
 id = "leave"
 title = "Leave something"
-command = ["sh", "-c", "echo said; (sleep 3; echo later; touch done) &"]
+command = ["/bin/sh", "-c", "echo said; (sleep 3; echo later; touch done) &"]
 [[panes]]
 id = "view"
 title = "View"
@@ -333,7 +332,7 @@ fn a_plugin_from_github_is_installed_updated_and_removed_there() {
     let said = world.fails(&office(&["install", "example/nothing", "--yes"]));
     assert!(said.contains("git failed"), "{said}");
 
-    publish("0.1.0", r#"["sh", "-c", "pwd >built"]"#);
+    publish("0.1.0", r#"["/bin/sh", "-c", "pwd >built"]"#);
     let said = world.says(&office(&["install", "example/far", "--yes"]));
     assert!(said.contains("Installed example.far"), "{said}");
     let first = installed().remove(0);
@@ -387,7 +386,7 @@ command = ["sh", "-c", "echo $APOLLO_PANE_ID"]
 "#;
 
 #[test]
-fn hooks_run_there_once_with_and_without_a_window() {
+fn hooks_run_there_once_with_a_window_and_without_one() {
     let Some(world) = World::new("pl-hook") else {
         return;
     };
@@ -445,14 +444,14 @@ fn hooks_run_there_once_with_and_without_a_window() {
         programs.contains("bin/claude").then_some(())
     });
 
-    // No window is open. The helper here runs them.
+    // No window is open.
     std::thread::sleep(QUIET);
     for state in ["working", "blocked", "working", "idle"] {
         report(state);
     }
     heard(&["working", "blocked", "working", "done"]);
 
-    // A window for that machine is open, and its helper takes over.
+    // A window for that machine is open.
     // The list of machines is on the screen from the start.
     for app in ["apollo", "apollo-dev"] {
         let config = world.path("here/c").join(app).join("config.toml");
@@ -461,18 +460,13 @@ fn hooks_run_there_once_with_and_without_a_window() {
     }
     let mut window = world.window(&[]);
     window.sees("office");
-    let holder = || {
-        let lease = world.ask_there("doc.get", json!({"name": "apollo.lease.hooks"}));
-        lease["result"]["value"]["expires_ms"].as_u64().unwrap_or(0)
-    };
-    wait("the helper runs the hooks", || (holder() > 0).then_some(()));
     report("working");
     report("blocked");
     heard(&[
         "working", "blocked", "working", "done", "working", "blocked",
     ]);
 
-    // It is closed, and the helper goes on.
+    // It is closed.
     window.child.kill().unwrap();
     window.child.wait().unwrap();
     report("working");
@@ -480,10 +474,8 @@ fn hooks_run_there_once_with_and_without_a_window() {
         "working", "blocked", "working", "done", "working", "blocked", "working",
     ]);
 
-    // This computer is away: the script goes on where the helper was.
+    // This computer is away.
     world.connected(false);
-    // The script waits as long as the helper could come back.
-    std::thread::sleep(Duration::from_secs(25));
     for state in ["blocked", "working", "idle", "working"] {
         report(state);
     }
@@ -514,15 +506,15 @@ fn hooks_run_there_once_with_and_without_a_window() {
     assert_eq!(world.followers().len(), 0);
 }
 
-/// A session begins, and nobody else is there. A process that died left others.
+/// A session begins there while this computer is away.
 #[test]
-fn hooks_that_nobody_else_runs_run_there() {
+fn hooks_run_there_when_core_starts_without_this_computer() {
     let Some(world) = World::new("pl-left") else {
         return;
     };
     world.add_machine();
     // This one can't start anything, and comes before the other.
-    let bad = "[[startup]]\ncommand = [\"true\"]\n[[events]]\non = \"tab.renamed\"\ncommand = [\"true\"]\n";
+    let bad = "[[startup]]\ncommand = [\"true\"]\n";
     world.link_there("example.bad", bad);
     let config = world.path("there/c/apollo-dev/plugins/config/example.bad");
     let _ = std::fs::remove_dir_all(&config);
@@ -532,9 +524,6 @@ fn hooks_that_nobody_else_runs_run_there() {
         r#"
 [[startup]]
 command = ["sh", "-c", "echo $APOLLO_PLUGIN_EVENT"]
-[[events]]
-on = "tab.renamed"
-command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TAB_ID >&2"]
 "#,
     );
     let follower = world.followers();
@@ -543,15 +532,22 @@ command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TA
     world.connected(false);
     // The computer goes down: core comes back with the terminals it keeps.
     world.kill_core_there(true);
-    let folder = format!("there/s/apollo.plugins/sessions/{}/runs", world.session);
-    let run = |number: u32, file: &str| {
-        let file = world.path(&format!("{folder}/{number}/{file}"));
-        std::fs::read_to_string(file).ok()
+    let runs = world.path(&format!(
+        "there/s/apollo.hooks/sessions/{}/runs",
+        world.session
+    ));
+    let outputs = || -> Vec<String> {
+        let runs = std::fs::read_dir(&runs).into_iter().flatten().flatten();
+        let runs = runs.map(|run| run.path());
+        let ended = runs.filter(|run| run.join("code").exists());
+        ended
+            .filter_map(|run| std::fs::read_to_string(run.join("out")).ok())
+            .collect()
     };
+    let started = || outputs().iter().filter(|out| *out == "startup\n").count();
     wait("the start hook runs without Apollo", || {
-        (run(1, "code")? == "0\n").then_some(())
+        (started() == 1).then_some(())
     });
-    assert_eq!(run(1, "out").unwrap(), "startup\n");
 
     // Core crashes and the programs live on, so nothing begins. When a program began is only known
     // to the second.
@@ -560,51 +556,12 @@ command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TA
     assert_eq!(program(&world), 2);
     world.kill_core_there(false);
     wait("somebody looked whether a session begins", || {
-        let hooks = world.ask_there("doc.get", json!({"name": "apollo.hooks"}));
-        (hooks["result"]["value"]["started"] == true).then_some(())
+        let told = world.ask_there("doc.get", json!({"name": "apollo.hooks.told"}));
+        (told["result"]["value"]["started"] == true).then_some(())
     });
     std::thread::sleep(QUIET);
-    assert!(run(2, "about").is_none());
+    assert_eq!(started(), 1);
     assert_eq!(world.followers()[0]["address"], follower[0]["address"]);
-
-    // The owner of a hook is on another computer, so only time tells that it is gone.
-    let event = |tab: &str| {
-        json!({"event": "tab_renamed", "data": {
-            "type": "tab_renamed", "tab_id": tab, "workspace_id": "w7", "label": "a \"b\" \\ c\nd é",
-        }})
-    };
-    let waiting = |owner: &str, layout: u64, tab: &str| json!({"owner": owner, "teller": owner, "since_ms": 1, "layout": layout, "event": event(tab)});
-    let hooks = world.ask_there("doc.get", json!({"name": "apollo.hooks"}));
-    assert_eq!(hooks["result"]["value"]["waiting"], json!({}));
-    // Somebody started this one, and died before it was noted as over.
-    let mark = format!("004-{}-0", run(1, "plugin").unwrap().trim());
-    let marks = world.path(&format!("{folder}/../once"));
-    symlink("1", marks.join(mark)).unwrap();
-    let left = json!({"started": true, "waiting": {
-        "001": waiting("77-a.gone", 0, "w7:t1"),
-        // The layout never got its change.
-        "002": waiting("script", 9999, "w7:t2"),
-        "003": waiting("script", 0, "w7:t3"),
-        "004": waiting("script", 0, "w7:t4"),
-    }});
-    let version = &hooks["result"]["version"];
-    let write =
-        json!({"name": "apollo.hooks", "ephemeral": true, "version": version, "value": left});
-    world.ask_there("doc.set", write);
-    for (number, tab) in [(2, "w7:t3"), (3, "w7:t1")] {
-        let end = std::time::Instant::now() + Duration::from_secs(100);
-        while run(number, "code").is_none() {
-            assert!(std::time::Instant::now() < end, "no hook for {tab}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let heard: Value = serde_json::from_str(&run(number, "out").unwrap()).unwrap();
-        assert_eq!(heard, event(tab));
-        assert_eq!(run(number, "err").unwrap(), format!("{tab}\n"));
-    }
-    wait("they are noted as over", || {
-        let hooks = world.ask_there("doc.get", json!({"name": "apollo.hooks"}));
-        (hooks["result"]["value"]["waiting"] == json!({})).then_some(())
-    });
 
     // The script dies twice in a short time, so core puts a shell in its place.
     let script = || {
@@ -638,7 +595,13 @@ command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TA
     assert!(script().is_some(), "the next command repairs it");
     std::thread::sleep(QUIET);
     let logs = world.logs_there();
-    assert_eq!(logs.len(), 3, "{logs:?}");
+    assert_eq!(
+        logs.iter()
+            .filter(|log| log["status"] == "succeeded")
+            .count(),
+        1,
+        "{logs:?}"
+    );
 }
 
 /// Each reads the list, adds its own and writes all of it.
@@ -717,7 +680,8 @@ fn at_most_32_commands_of_plugins_run_there_at_once() {
             String::from_utf8(ps.stdout).unwrap()
         }
     };
-    let runs = format!("there/s/apollo.plugins/sessions/{}/runs", world.session);
+    let session = format!("there/s/apollo.hooks/sessions/{}", world.session);
+    let runs = format!("{session}/runs");
     for number in 1..=32 {
         let run = format!("{runs}/{number}");
         world.write(
@@ -725,6 +689,7 @@ fn at_most_32_commands_of_plugins_run_there_at_once() {
             &format!("{me}\n{}\n", since.trim_end()),
         );
         world.write(&format!("{run}/plugin"), "example.other\n");
+        world.write(&format!("{session}/going/{number}"), "");
     }
     let invoke = ["--machine", "office", "plugin", "action", "invoke", "go"];
     let refused = world.run(&invoke);

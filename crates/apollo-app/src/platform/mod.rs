@@ -231,20 +231,6 @@ pub(crate) fn terminal_grid_size() -> std::io::Result<(u16, u16)> {
     Ok((cols, rows))
 }
 
-#[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
-pub fn detach_command(command: &mut std::process::Command) {
-    use std::os::unix::process::CommandExt;
-
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 /// Everything a [`spawn_separate_session`] child starts, to be ended as a whole.
 pub(crate) struct SeparateSession {
     /// Closing the job ends every process in it.
