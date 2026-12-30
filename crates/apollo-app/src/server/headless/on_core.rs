@@ -72,9 +72,17 @@ impl HeadlessServer {
             return false;
         };
         self.app.recover_for_command(&message.request.method);
+        // Where the focus falls when something ends is not told.
+        let name = message.request.method.operation().name;
+        let ends = name.ends_with("close") || name == "worktree.remove";
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(&mut message.respond_to, proxy);
         let changed = self.answer_public_request(message);
+        if ends {
+            self.app.accept_current_focus_without_events();
+        } else {
+            self.app.tell_focus_of_command();
+        }
         self.answer_when_shown(answer, respond_to);
         changed
     }
@@ -99,6 +107,7 @@ impl HeadlessServer {
         let changed = self
             .app
             .handle_internal_event_with_render_impact(event.take()?);
+        self.app.tell_focus_of_command();
         self.answer_when_shown(answer, respond_to);
         Some(changed)
     }
@@ -109,7 +118,6 @@ impl HeadlessServer {
         answer: std::sync::mpsc::Receiver<String>,
         respond_to: std::sync::mpsc::Sender<String>,
     ) {
-        self.app.tell_focus_of_command();
         self.app.sync_core();
         let (there, followed) = std::sync::mpsc::channel();
         let follows = self.app.follow_in_window(there);
