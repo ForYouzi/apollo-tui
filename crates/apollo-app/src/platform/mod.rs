@@ -483,7 +483,16 @@ pub(crate) fn quote_powershell_arg(value: &str) -> String {
     {
         return value.to_string();
     }
-    format!("'{}'", value.replace('\'', "''"))
+    // PowerShell has five signs for a quote.
+    let mut quoted = String::from("'");
+    for letter in value.chars() {
+        if matches!(letter, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(letter);
+        }
+        quoted.push(letter);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 pub(crate) use apollo_agents::is_shell as is_pane_shell_process_name;
