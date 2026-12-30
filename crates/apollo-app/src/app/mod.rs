@@ -24,6 +24,7 @@ mod creation;
 mod command_places;
 mod custom_commands;
 mod dismissed;
+mod background_agents;
 mod followed_agents;
 mod followed_metadata;
 mod followed_panes;
