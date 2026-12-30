@@ -1,12 +1,12 @@
 # Every method of apollo-api.schema.json: the command that runs it, what becomes of it in v1.0.0,
 # and a test that covers it. "-" means none. Test files are relative to crates/apollo-app.
 method	command	v1.0.0	test
-ping	status	gone: answered by the socket of apollo-server, which goes	tests/api_ping.rs::ping_over_socket_returns_version
+ping	status	gone: answered by the socket of apollo-server, which goes	-
 server.stop	server stop	stays	tests/core_commands.rs::server_stop_ends_what_apollo_runs_and_leaves_the_rest
-server.live_handoff	-	gone: core keeps programs over its own restart (B2)	tests/live_handoff.rs::live_server_holds_one_pty_master_fd_per_pane_and_refuses_live_handoff
+server.live_handoff	-	gone: core keeps programs over its own restart (B2)	tests/cli/surface.rs::server_live_handoff_is_refused_and_starts_nothing
 server.reload_config	server reload-config	stays	tests/core_commands.rs::a_window_reads_the_settings_again_and_leaves_a_session_that_stops
 server.agent_manifests	server agent-manifests	stays	src/app/api.rs::server_agent_manifests_reports_status_without_resetting_runtimes
-server.reload_agent_manifests	server reload-agent-manifests	stays	tests/api_ping.rs::server_reload_agent_manifests_reports_runtime_override
+server.reload_agent_manifests	server reload-agent-manifests	stays	tests/cli/api.rs::server_reload_agent_manifests_reports_runtime_override
 notification.show	notification show	stays	src/app/mod.rs::notification_show_api_creates_apollo_toast_with_position
 product_announcement.dismiss	api call	stays	src/app/api.rs::product_announcement_dismiss_requires_current_identity
 release_notes.dismiss	api call	stays	src/app/mod.rs::release_notes_dismiss_api_marks_current_seen_but_keeps_preview_unseen
@@ -15,11 +15,11 @@ client.window_title.set	terminal title set	stays	src/server/headless/tests/mod.r
 client.window_title.clear	terminal title clear	stays	src/server/headless/tests/mod.rs::api_window_title_wins_until_it_is_cleared
 client_shell.surface.set	-	gone: each window draws by itself (C4)	src/server/headless/tests/surface_interest.rs::metadata_only_shell_is_isolated_until_surface_activation
 session.snapshot	api snapshot	stays	src/app/api/session.rs::session_snapshot_bootstraps_runtime_resources
-workspace.create	workspace create	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
-workspace.list	workspace list	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
-workspace.get	workspace get	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
+workspace.create	workspace create	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
+workspace.list	workspace list	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
+workspace.get	workspace get	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 workspace.focus	workspace focus	stays	src/server/headless/tests/mod.rs::public_workspace_focus_preserves_each_clients_remembered_tabs
-workspace.rename	workspace rename	stays	tests/api_ping.rs::events_subscribe_streams_tab_and_workspace_close_events
+workspace.rename	workspace rename	stays	tests/core_events.rs::a_command_without_a_window_tells_every_process_once
 workspace.move	api call	stays	src/app/api/workspaces.rs::api_workspace_move_reorders_workspaces
 workspace.move_block	api call	stays	src/app/api/workspaces.rs::api_workspace_move_block_reorders_atomically
 workspace.report_metadata	workspace report-metadata	stays	src/app/api/workspaces.rs::workspace_metadata_tokens_patch_clear_and_emit_snapshot
@@ -28,19 +28,19 @@ worktree.list	worktree list	stays	src/app/api/worktrees.rs::api_worktree_list_re
 worktree.create	worktree create	stays	src/app/api/worktrees.rs::api_worktree_create_opens_workspace_and_marks_membership
 worktree.open	worktree open	stays	src/app/api/worktrees.rs::api_worktree_open_reuses_already_open_checkout_from_subdirectory
 worktree.remove	worktree remove	stays	src/app/api/worktrees.rs::api_worktree_remove_emits_close_event_and_drains_runtime_shutdowns
-tab.create	tab create	stays	tests/api_ping.rs::tab_methods_round_trip_over_socket
-tab.list	tab list	stays	tests/api_ping.rs::tab_methods_round_trip_over_socket
-tab.get	tab get	stays	tests/api_ping.rs::tab_methods_round_trip_over_socket
-tab.focus	tab focus	stays	tests/api_ping.rs::tab_methods_round_trip_over_socket
-tab.rename	tab rename	stays	tests/api_ping.rs::tab_methods_round_trip_over_socket
+tab.create	tab create	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
+tab.list	tab list	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
+tab.get	tab get	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
+tab.focus	tab focus	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
+tab.rename	tab rename	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
 tab.move	api call	stays	src/app/api/tabs.rs::api_tab_move_reorders_tabs_in_target_workspace
-tab.close	tab close	stays	tests/api_ping.rs::tab_methods_round_trip_over_socket
-tab.detach_close	tab close	stays	tests/core_agents.rs::closing_a_tab_can_keep_its_agents
+tab.close	tab close	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
+tab.detach_close	tab close	stays	tests/core_agents.rs::closing_a_tab_keeps_an_agent_that_nobody_has_seen_yet
 agent.list	agent list	stays	tests/core_agents.rs::of_two_agents_that_get_one_name_at_once_one_has_it
 agent.get	agent get	stays	tests/core_agents.rs::a_name_is_back_with_its_agent
-agent.read	agent read	stays	tests/api_ping.rs::agent_methods_round_trip_over_socket
+agent.read	agent read	stays	tests/cli/api.rs::agent_methods_round_trip_over_socket
 agent.explain	agent explain	stays	src/app/api.rs::agent_explain_evaluates_with_server_manifest_cache
-agent.send_keys	agent send-keys	stays	tests/api_ping.rs::agent_methods_round_trip_over_socket
+agent.send_keys	agent send-keys	stays	tests/cli/api.rs::agent_methods_round_trip_over_socket
 agent.rename	agent rename	stays	tests/core_agents.rs::a_name_is_back_with_its_agent
 agent.view.set	api call	stays	src/app/api/agent_view.rs::set_and_source_guarded_clear_replace_transient_view
 agent.view.clear	api call	stays	src/app/api/agent_view.rs::set_and_source_guarded_clear_replace_transient_view
@@ -50,8 +50,8 @@ agent.prompt	agent prompt	stays	tests/core_agents.rs::a_prompt_is_typed_as_each_
 agent.wait	agent wait	stays	tests/core_agents.rs::a_command_waits_for_an_agent_that_only_shows_how_it_is
 agent.detach	agent detach	stays	tests/core_agents.rs::an_agent_in_the_background_goes_on_and_comes_back
 agent.reattach	agent reattach	stays	tests/core_agents.rs::an_agent_in_the_background_goes_on_and_comes_back
-agent.stop	agent stop	stays	tests/core_agents.rs::an_agent_in_the_background_goes_on_and_comes_back
-pane.split	pane split	stays	tests/api_ping.rs::events_subscribe_streams_pane_split_and_close_events
+agent.stop	agent stop	stays	tests/core_agents.rs::a_late_stop_ends_no_other_agent
+pane.split	pane split	stays	tests/core_events.rs::a_command_without_a_window_tells_every_process_once
 pane.swap	pane swap	stays	src/app/api/panes.rs::api_pane_swap_explicit_source_and_target_preserves_focus_and_returns_layout
 pane.move	pane move	stays	src/app/api/panes.rs::api_pane_move_to_existing_tab_preserves_internal_pane_and_terminal
 pane.zoom	pane zoom	stays	src/app/api/panes.rs::api_pane_zoom_on_and_off_are_idempotent
@@ -70,52 +70,52 @@ pane.edit_scrollback	api call	stays	src/app/api/panes.rs::api_edit_scrollback_re
 pane.selection.read	api call	stays	src/app/api/panes.rs::api_pane_selection_read_uses_endpoint_terminal_text
 pane.copy_motion	api call	stays	src/app/api/panes.rs::api_copy_motion_uses_endpoint_terminal_word_semantics
 pane.copy_search	api call	stays	src/app/api/panes.rs::api_copy_search_uses_endpoint_terminal_matches_and_wraps
-pane.list	pane list	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
+pane.list	pane list	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 pane.current	pane current	stays	src/app/api/panes.rs::api_pane_current_dispatches_through_socket_request
-pane.get	pane get	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
+pane.get	pane get	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 pane.focus	api call	stays	src/app/api/panes.rs::api_pane_focus_focuses_direct_target_across_tabs_and_workspaces
 pane.input.set	pane input	stays	src/app/api/panes.rs::pane_input_set_changes_only_the_target_pane
 pane.link.activate	api call	stays	src/app/api/plugins/mod.rs::pane_link_activation_reports_claimed_plugin_launch_failure
 pane.link.resolve	api call	stays	src/app/api/plugins/mod.rs::pane_link_resolve_checks_staleness_without_side_effects
 pane.rename	pane rename	stays	src/app/mod.rs::pane_rename_request_sets_and_clears_manual_label
-pane.send_text	pane send-text	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
+pane.send_text	pane send-text	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 pane.send_keys	pane send-keys	stays	src/app/api/panes.rs::api_pane_send_keys_accepts_control_navigation_chords
 pane.send_input	pane run	stays	src/app/api/panes.rs::api_pane_send_input_brackets_text_and_enter_atomically
-pane.read	pane read	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
+pane.read	pane read	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 pane.report_agent	pane report-agent	stays	tests/core_agents.rs::every_hook_reports_with_no_window_open
 pane.report_agent_session	pane report-agent-session	stays	tests/core_agents.rs::every_hook_reports_with_no_window_open
 pane.report_metadata	pane report-metadata	stays	tests/core_agents.rs::metadata_has_an_order_and_an_end
-pane.clear_agent_authority	api call	stays	tests/api_ping.rs::pane_clear_agent_authority_restores_fallback_state
-pane.release_agent	pane release-agent	stays	tests/api_ping.rs::official_release_waits_for_confirmed_process_exit
-pane.close	pane close	stays	tests/api_ping.rs::events_subscribe_streams_pane_split_and_close_events
+pane.clear_agent_authority	api call	stays	tests/cli/api.rs::pane_clear_agent_authority_restores_fallback_state
+pane.release_agent	pane release-agent	stays	tests/cli/api.rs::official_release_waits_for_confirmed_process_exit
+pane.close	pane close	stays	tests/cli/api.rs::events_subscribe_streams_pane_split_and_close_events
 popup.close	api call	stays	src/app/popup.rs::popup_close_api_closes_only_active_popup
-events.subscribe	api subscribe	stays	tests/core_commands.rs::api_subscribe_runs_until_its_output_closes
-events.wait	api call	stays	src/api/server.rs::events_wait_agent_status_returns_initial_match
-pane.wait_for_output	pane wait-output	stays	tests/api_ping.rs::workspace_list_and_create_round_trip
+events.subscribe	api subscribe	stays	tests/core_events.rs::a_command_without_a_window_tells_every_process_once
+events.wait	api call	stays	tests/core_events.rs::events_wait_answers_with_the_status_that_another_process_reports
+pane.wait_for_output	pane wait-output	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 integration.list	integration status	stays	src/server/headless/tests/mod.rs::client_shell_endpoint_request_uses_the_selected_connection
-integration.install	integration install	stays	tests/cli/sessions.rs::integration_commands_run_locally_when_server_is_missing
-integration.uninstall	integration uninstall	stays	tests/cli/sessions.rs::integration_commands_run_locally_when_server_is_missing
-plugin.link	plugin link	stays	src/app/api/plugins/mod.rs::plugin_link_lists_and_unlinks_manifest
-plugin.list	plugin list	stays	src/app/api/plugins/mod.rs::plugin_link_lists_and_unlinks_manifest
-plugin.unlink	plugin unlink	stays	src/app/api/plugins/mod.rs::plugin_link_lists_and_unlinks_manifest
-plugin.enable	plugin enable	stays	src/app/api/plugins/mod.rs::plugin_enable_disable_updates_registry_state
-plugin.disable	plugin disable	stays	src/app/api/plugins/mod.rs::plugin_enable_disable_updates_registry_state
-plugin.action.list	plugin action list	stays	src/app/api/plugins/mod.rs::manifest_action_list_and_invoke_with_context
-plugin.action.invoke	plugin action invoke	stays	src/app/api/plugins/mod.rs::manifest_action_invoke_runs_command_and_captures_log
-plugin.log.list	plugin log list	stays	src/app/api/plugins/mod.rs::manifest_action_invoke_runs_command_and_captures_log
-plugin.pane.open	plugin pane open	stays	src/app/api/plugins/mod.rs::plugin_pane_open_uses_plugin_root_title_env_and_target_context
-plugin.pane.focus	plugin pane focus	stays	src/app/api/plugins/mod.rs::plugin_pane_record_survives_pane_move
-plugin.pane.close	plugin pane close	stays	-
+integration.install	integration install	stays	tests/cli/sessions.rs::integration_commands_run_locally_when_core_does_not_run
+integration.uninstall	integration uninstall	stays	tests/cli/sessions.rs::integration_commands_run_locally_when_core_does_not_run
+plugin.link	plugin link	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.list	plugin list	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.unlink	plugin unlink	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.enable	plugin enable	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.disable	plugin disable	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.action.list	plugin action list	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.action.invoke	plugin action invoke	stays	tests/core_plugins.rs::an_action_is_logged_and_goes_on_without_the_window_that_ran_it
+plugin.log.list	plugin log list	stays	tests/core_plugins.rs::an_action_is_logged_and_goes_on_without_the_window_that_ran_it
+plugin.pane.open	plugin pane open	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.pane.focus	plugin pane focus	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.pane.close	plugin pane close	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
 agent.list_scoped	agent list	stays	src/app/api/agents.rs::v022_agent_list_scoped_requires_exactly_one_valid_scope
 agent.resolve	agent resolve	stays	tests/core_agents.rs::an_identity_ends_with_the_process_of_the_agent
 agent.validate	api call	stays	tests/core_agents.rs::an_identity_ends_with_the_process_of_the_agent
 agent.report_session_name	agent session-name	stays	src/app/api/agents.rs::v022_identity_api_rejects_restored_or_foreign_session
-team.create	team create	stays	src/app/api/mailbox.rs::mailbox_dispatch_requires_live_identity_and_sweeps_on_retirement
-team.members	team members	stays	src/app/api/mailbox.rs::mailbox_dispatch_requires_live_identity_and_sweeps_on_retirement
-team.enroll	team enroll	stays	src/app/api/mailbox.rs::mailbox_dispatch_requires_live_identity_and_sweeps_on_retirement
-team.revoke	team revoke	stays	src/app/mailbox/tests.rs::retirement_membership_expiry_delete_and_restart_revoke_credentials_and_involved_payloads
-team.delete	team delete	stays	src/app/api/mailbox.rs::mailbox_dispatch_requires_live_identity_and_sweeps_on_retirement
+team.create	team create	stays	tests/core_teams.rs::a_team_works_from_commands_and_ends_with_core
+team.members	team members	stays	tests/core_teams.rs::a_team_works_from_commands_and_ends_with_core
+team.enroll	team enroll	stays	tests/core_teams.rs::a_team_works_from_commands_and_ends_with_core
+team.revoke	team revoke	stays	tests/core_teams.rs::a_team_works_from_commands_and_ends_with_core
+team.delete	team delete	stays	tests/core_teams.rs::a_team_works_from_commands_and_ends_with_core
 team.send.lookup	team send	stays	src/app/mailbox/tests.rs::retry_only_send_never_creates_a_message_when_receipt_is_missing
 team.send	team send	stays	src/app/mailbox/tests.rs::polling_is_fifo_nondestructive_bounded_and_contains_only_recipient_messages
-team.poll	team poll	stays	src/app/api/mailbox.rs::mailbox_dispatch_requires_live_identity_and_sweeps_on_retirement
+team.poll	team poll	stays	tests/core_teams.rs::a_team_works_from_commands_and_ends_with_core
 team.ack	team ack	stays	src/app/mailbox/tests.rs::ack_is_recipient_only_idempotent_and_retains_receipt_without_redelivery

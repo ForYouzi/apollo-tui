@@ -1,76 +1,15 @@
-use super::harness::*;
-use serde_json::{json, Value};
+//! The arguments of a command, and the request that they become.
+
+use super::*;
 
 struct Capture {
-    output: std::process::Output,
+    output: Output,
     requests: Vec<Value>,
 }
 
 fn capture(args: &[&str], response: Value) -> Capture {
-    let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket = base.join("contract.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_apollo"))
-        .args(args)
-        .env("APOLLO_SOCKET_PATH", &socket)
-        .env("XDG_CONFIG_HOME", &base)
-        .env("XDG_RUNTIME_DIR", &base)
-        .env_remove("APOLLO_CLIENT_SOCKET_PATH")
-        .env_remove("APOLLO_ENV")
-        .env_remove("APOLLO_PANE_ID")
-        .env_remove("APOLLO_SESSION")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut requests = Vec::new();
-    loop {
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            let output = child.wait_with_output().unwrap();
-            drop(listener);
-            cleanup_test_base(&base);
-            panic!("CLI timed out: {args:?}; output: {output:?}; requests: {requests:?}");
-        }
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                // BSD-derived platforms inherit the listener's non-blocking flag.
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(1)))
-                    .unwrap();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(1)))
-                    .unwrap();
-                let mut line = String::new();
-                BufReader::new(stream.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .unwrap();
-                let request: Value = serde_json::from_str(&line).unwrap();
-                if request["method"] == "ping" {
-                    write_fake_pong(&mut stream, &request, "contract-baseline", CURRENT_PROTOCOL);
-                } else {
-                    writeln!(stream, "{response}").unwrap();
-                    stream.flush().unwrap();
-                }
-                requests.push(request);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if child.try_wait().unwrap().is_some() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) => panic!("contract listener failed: {error}"),
-        }
-    }
-    let output = child.wait_with_output().unwrap();
-    drop(listener);
-    cleanup_test_base(&base);
+    let api = Api::new();
+    let (output, requests) = api.run(api.command(args), |_| Some(response.clone()));
     Capture { output, requests }
 }
 
@@ -90,12 +29,11 @@ fn assert_request(args: &[&str], expected: Value) {
     );
     assert_eq!(
         captured.requests.len(),
-        2,
+        1,
         "{args:?}: {:?}",
         captured.requests
     );
-    assert_eq!(captured.requests[0]["method"], "ping", "{args:?}");
-    assert_eq!(captured.requests[1], expected, "{args:?}");
+    assert_eq!(captured.requests[0], expected, "{args:?}");
     assert_eq!(
         captured.output.stdout,
         format!("{response}\n").as_bytes(),
@@ -245,9 +183,8 @@ fn workspace_metadata_presence_and_order_contract() {
         );
         assert!(captured.output.stdout.is_empty(), "{args:?}");
         assert!(captured.output.stderr.is_empty(), "{args:?}");
-        assert_eq!(captured.requests.len(), 2, "{args:?}");
-        assert_eq!(captured.requests[0]["method"], "ping");
-        assert_eq!(captured.requests[1], expected, "{args:?}");
+        assert_eq!(captured.requests.len(), 1, "{args:?}");
+        assert_eq!(captured.requests[0], expected, "{args:?}");
     }
 }
 
@@ -425,10 +362,9 @@ fn workspace_normalized_syntax_request_contract() {
         );
         assert!(captured.output.stdout.is_empty(), "{args:?}");
         assert!(captured.output.stderr.is_empty(), "{args:?}");
-        assert_eq!(captured.requests.len(), 2, "{args:?}");
-        assert_eq!(captured.requests[0]["method"], "ping", "{args:?}");
+        assert_eq!(captured.requests.len(), 1, "{args:?}");
         assert_eq!(
-            captured.requests[1],
+            captured.requests[0],
             json!({"id":"cli:request","method":"workspace.report_metadata","params":{"workspace_id":"w1","source":"user","tokens":{"key":"value"}}}),
             "{args:?}"
         );
@@ -506,9 +442,9 @@ fn workspace_json_output_and_error_envelope_contract() {
             assert_eq!(captured.output.stdout, expected.as_bytes());
             assert!(captured.output.stderr.is_empty());
         }
-        assert_eq!(captured.requests.len(), 2);
+        assert_eq!(captured.requests.len(), 1);
         assert_eq!(
-            captured.requests[1],
+            captured.requests[0],
             json!({"id":"cli:workspace:get","method":"workspace.get","params":{"workspace_id":"w:7"}})
         );
     }
@@ -579,8 +515,8 @@ fn pane_and_agent_read_distinct_ansi_contract() {
         );
         assert_eq!(captured.output.stdout, text.as_bytes(), "{args:?}");
         assert!(captured.output.stderr.is_empty(), "{args:?}");
-        assert_eq!(captured.requests.len(), 2, "{args:?}");
-        assert_eq!(captured.requests[1], expected, "{args:?}");
+        assert_eq!(captured.requests.len(), 1, "{args:?}");
+        assert_eq!(captured.requests[0], expected, "{args:?}");
     }
 }
 
@@ -768,6 +704,98 @@ fn text_operands_keep_flag_shaped_words_like_the_legacy_cli() {
             "{args:?}: {:?}",
             captured.output
         );
-        assert_eq!(captured.requests.get(1), Some(&expected), "{args:?}");
+        assert_eq!(captured.requests.first(), Some(&expected), "{args:?}");
     }
+}
+
+#[test]
+fn metadata_commands_send_a_patch() {
+    let ok = json!({"id":"cli:request","result":{"type":"ok"}});
+    let captured = capture(
+        &[
+            "workspace",
+            "report-metadata",
+            "2",
+            "--source",
+            "user:jj",
+            "--token",
+            "jj_status=2 changes",
+            "--token",
+            "summary=clean",
+            "--clear-token",
+            "old",
+            "--ttl-ms",
+            "5000",
+        ],
+        ok.clone(),
+    );
+    assert!(captured.output.status.success(), "{:?}", captured.output);
+    assert_eq!(
+        captured.requests,
+        [
+            json!({"id":"cli:request","method":"workspace.report_metadata","params":{"workspace_id":"2","source":"user:jj","tokens":{"jj_status":"2 changes","summary":"clean","old":null},"ttl_ms":5000}})
+        ]
+    );
+
+    let captured = capture(
+        &[
+            "pane",
+            "report-metadata",
+            "1-1",
+            "--source",
+            "user:claude-title",
+            "--agent",
+            "claude",
+            "--title",
+            "Refactor auth",
+            "--display-agent",
+            "Claude auth",
+            "--state-label",
+            "working=deep in the mines",
+            "--token",
+            "summary=reviewing auth",
+            "--token",
+            "model=opus",
+            "--clear-token",
+            "old",
+            "--ttl-ms",
+            "3600000",
+        ],
+        ok,
+    );
+    assert!(captured.output.status.success(), "{:?}", captured.output);
+    assert_eq!(captured.requests.len(), 1);
+    let request = &captured.requests[0];
+    assert_eq!(request["method"], "pane.report_metadata");
+    let params = &request["params"];
+    assert_eq!(params["pane_id"], "1-1");
+    assert_eq!(params["source"], "user:claude-title");
+    assert_eq!(params["agent"], "claude");
+    assert!(params["applies_to_source"].is_null());
+    assert_eq!(params["title"], "Refactor auth");
+    assert_eq!(params["display_agent"], "Claude auth");
+    assert_eq!(params["state_labels"], json!({"working": "deep in the mines"}));
+    assert_eq!(
+        params["tokens"],
+        json!({"summary": "reviewing auth", "model": "opus", "old": null})
+    );
+    assert_eq!(params["ttl_ms"], 3_600_000);
+}
+
+#[test]
+fn pane_run_and_api_snapshot_send_one_request() {
+    assert_eq!(
+        capture(
+            &["pane", "run", "1-1", "echo hello"],
+            json!({"id":"cli:request","result":{"type":"ok"}})
+        )
+        .requests,
+        [
+            json!({"id":"cli:request","method":"pane.send_input","params":{"pane_id":"1-1","text":"echo hello","keys":["Enter"]}})
+        ]
+    );
+    assert_request(
+        &["api", "snapshot"],
+        json!({"id":"cli:api:snapshot","method":"session.snapshot","params":{}}),
+    );
 }

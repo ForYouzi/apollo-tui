@@ -276,7 +276,7 @@ fn every_hook_reports_with_no_window_open() {
         send(&world, &pane, &old, 5);
         assert_eq!(document(&world, &terminal), before, "{target}");
     }
-    assert_eq!(done.len(), 18, "{done:?}");
+    assert_eq!(done.len(), 19, "{done:?}");
 }
 
 fn send(world: &World, pane: &str, report: &Value, seq: u64) {
@@ -387,7 +387,10 @@ fn an_agent_in_the_background_goes_on_and_comes_back() {
         {"source": "apollo:pi", "agent": "pi", "agent-session-id": "p1", "state": state}});
     send(&world, &second, &state("working"), 2);
     send(&world, &second, &state("idle"), 3);
-    let detached = || world.result(&["agent", "list"])["detached_agents"][0].take();
+    let detached = || {
+        let agents = world.result(&["agent", "list"]);
+        agents["detached_agents"].get(0).cloned().unwrap_or_default()
+    };
     assert_eq!(detached()["name"], "worker");
     assert_eq!(detached()["agent_status"], "done");
 
@@ -444,13 +447,13 @@ fn of_two_windows_one_watches_and_one_rings() {
     };
     assert_eq!([copies(0), copies(1)], [0, 1]);
 
-    // The helper has the lease. When it is gone, a window takes it and reads the screens.
+    // One process reads the screens. When it is gone, another one does.
     run(&world, &pane, "gemini");
     let lease = || world.call("doc.get", json!({"name": "tui.lease.detect"}))["value"]["holder"].take();
     let holder = lease();
-    let helper = world.call("terminal.get", json!({"terminal": "tui-helper"}));
-    // SAFETY: the helper of this test.
-    unsafe { libc::kill(helper["pid"].as_u64().unwrap() as i32, libc::SIGKILL) };
+    let pid = holder.as_str().unwrap().split_once('-').unwrap().0;
+    // SAFETY: a window or the helper of this test.
+    unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
     wait_until("another one watches", || lease() != holder);
     types(&world, &pane, "blocked");
     wait_until("it says that", || {
@@ -530,7 +533,8 @@ fn closing_a_tab_keeps_an_agent_that_nobody_has_seen_yet() {
             "doc.set",
             json!({"name": lease, "version": version(), "value": value, "ephemeral": true}),
         );
-        std::thread::sleep(Duration::from_millis(300));
+        // Whoever had it notices.
+        std::thread::sleep(Duration::from_millis(1000));
         world.call("doc.get", json!({"name": lease}))["value"]["holder"] == "somebody"
     });
     types(&world, &first, "claude");

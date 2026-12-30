@@ -1,9 +1,8 @@
-use super::agent_transport::transport::{assert_error, identity, operations, Fixture};
-use super::harness::*;
-use std::os::unix::fs::PermissionsExt;
-use std::process::Output;
+//! `apollo team`: what it does before and after a request, and what it never prints.
 
-use serde_json::{json, Value};
+use std::fs;
+
+use super::*;
 
 // Synthetic public fixture data, never a provider or operator credential.
 const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -34,11 +33,11 @@ fn enrolled(request: &Value) -> Value {
     }})
 }
 
-fn private_files(fixture: &Fixture) -> (PathBuf, PathBuf) {
-    let credential = fixture.base.join("credential");
+fn private_files(api: &Api) -> (PathBuf, PathBuf) {
+    let credential = api.base.join("credential");
     fs::write(&credential, format!("{SECRET}\n")).unwrap();
     fs::set_permissions(&credential, fs::Permissions::from_mode(0o600)).unwrap();
-    let body = fixture.base.join("body");
+    let body = api.base.join("body");
     fs::write(&body, BODY).unwrap();
     (credential, body)
 }
@@ -47,11 +46,11 @@ fn private_files(fixture: &Fixture) -> (PathBuf, PathBuf) {
 fn team_enroll_reserves_before_rpc_and_revokes_after_real_credential_write_failure() {
     use std::os::unix::process::CommandExt;
 
-    let fixture = Fixture::new();
-    let credential = fixture.base.join("credential");
-    let unrelated = fixture.base.join("keep");
+    let api = Api::new();
+    let credential = api.base.join("credential");
+    let unrelated = api.base.join("keep");
     fs::write(&unrelated, b"unrelated").unwrap();
-    let mut command = fixture.command(&[
+    let mut command = api.command(&[
         "team",
         "enroll",
         "fixture-team",
@@ -76,7 +75,7 @@ fn team_enroll_reserves_before_rpc_and_revokes_after_real_credential_write_failu
             Ok(())
         });
     }
-    let (output, requests) = fixture.run(command, |request| {
+    let (output, requests) = api.run(command, |request| {
         Some(match request["method"].as_str().unwrap() {
             "agent.resolve" => {
                 assert_eq!(request["params"]["target"], "Builder");
@@ -114,7 +113,7 @@ fn team_enroll_reserves_before_rpc_and_revokes_after_real_credential_write_failu
     assert_error(&output, "credential_write_failed");
     assert_private_output(&output);
     assert_eq!(
-        operations(&requests),
+        methods(&requests),
         ["agent.resolve", "team.enroll", "team.revoke"]
     );
     assert!(!credential.exists());
@@ -126,10 +125,10 @@ fn team_enroll_uncertain_reply_requires_membership_inspection_without_secret_or_
     // Both losing the reply and receiving an unparseable enrollment result leave
     // the CLI without a reliable member ID. Neither may guess a revoke or retry.
     for malformed in [false, true] {
-        let fixture = Fixture::new();
-        let credential = fixture.base.join("credential");
-        let (output, requests) = fixture.run(
-            fixture.command(&[
+        let api = Api::new();
+        let credential = api.base.join("credential");
+        let (output, requests) = api.run(
+            api.command(&[
                 "team",
                 "enroll",
                 "fixture-team",
@@ -156,17 +155,17 @@ fn team_enroll_uncertain_reply_requires_membership_inspection_without_secret_or_
             .as_str()
             .unwrap()
             .contains("inspect team membership"));
-        assert_eq!(operations(&requests), ["agent.resolve", "team.enroll"]);
+        assert_eq!(methods(&requests), ["agent.resolve", "team.enroll"]);
         assert!(!credential.exists());
     }
 }
 
 #[test]
 fn team_retry_missing_lookup_does_not_resolve_alias_or_send() {
-    let fixture = Fixture::new();
-    let (credential, body) = private_files(&fixture);
-    let (output, requests) = fixture.run(
-        fixture.command(&[
+    let api = Api::new();
+    let (credential, body) = private_files(&api);
+    let (output, requests) = api.run(
+        api.command(&[
             "team",
             "send",
             "--retry",
@@ -188,15 +187,15 @@ fn team_retry_missing_lookup_does_not_resolve_alias_or_send() {
     );
     assert_error(&output, "not_found");
     assert_private_output(&output);
-    assert_eq!(operations(&requests), ["team.send.lookup"]);
+    assert_eq!(methods(&requests), ["team.send.lookup"]);
 }
 
 #[test]
 fn team_retry_lost_receipt_uses_original_identity_and_never_falls_back_to_fresh_send() {
-    let fixture = Fixture::new();
-    let (credential, body) = private_files(&fixture);
-    let (output, requests) = fixture.run(
-        fixture.command(&[
+    let api = Api::new();
+    let (credential, body) = private_files(&api);
+    let (output, requests) = api.run(
+        api.command(&[
             "team",
             "send",
             "--retry",
@@ -242,5 +241,5 @@ fn team_retry_lost_receipt_uses_original_identity_and_never_falls_back_to_fresh_
     );
     assert_error(&output, "not_found");
     assert_private_output(&output);
-    assert_eq!(operations(&requests), ["team.send.lookup", "team.send"]);
+    assert_eq!(methods(&requests), ["team.send.lookup", "team.send"]);
 }

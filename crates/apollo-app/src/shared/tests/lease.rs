@@ -36,6 +36,8 @@ fn a_lease_that_is_given_back_is_free_at_once() {
     assert!(!lease::is_held(&*fake, &*fake, "detect"));
     second.look_again();
     assert!(second.keep(&*fake, &*fake));
+    first.look_again();
+    assert!(!first.keep(&*fake, &*fake), "it has to notice that somebody else has it");
 }
 
 #[test]

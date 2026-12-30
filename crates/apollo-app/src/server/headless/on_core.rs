@@ -74,6 +74,7 @@ impl HeadlessServer {
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(&mut message.respond_to, proxy);
         let changed = self.answer_public_request(message);
+        self.app.tell_focus_of_command();
         self.app.sync_core();
         let (there, followed) = std::sync::mpsc::channel();
         let follows = self.app.follow_in_window(there);

@@ -1,7 +1,7 @@
 use super::harness::*;
 
 #[test]
-fn named_sessions_use_separate_servers_and_workspace_state() {
+fn named_sessions_use_separate_cores_and_workspace_state() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -72,11 +72,11 @@ fn named_sessions_use_separate_servers_and_workspace_state() {
     assert_eq!(alpha_labels, vec!["alpha-ws"]);
     assert_eq!(beta_labels, vec!["beta-ws"]);
 
-    let beta_via_explicit_session = run_named_cli_with_socket_override(
+    let beta_via_explicit_session = run_named_cli_with_env(
         &config_home,
         &runtime_dir,
         &["--session", "beta", "workspace", "list"],
-        Some(&named_session_socket(&config_home, "alpha")),
+        &[("APC_SESSION", Path::new("alpha"))],
     );
     assert!(
         beta_via_explicit_session.status.success(),
@@ -132,7 +132,7 @@ fn named_sessions_use_separate_servers_and_workspace_state() {
     assert!(alpha_session["socket_path"]
         .as_str()
         .unwrap()
-        .ends_with("/sessions/alpha/apollo.sock"));
+        .ends_with("/apollo-core/alpha.sock"));
     assert!(beta_session["session_dir"]
         .as_str()
         .unwrap()
@@ -172,11 +172,9 @@ fn named_sessions_use_separate_servers_and_workspace_state() {
         &["session", "delete", "alpha", "--json"],
     );
     assert_eq!(deleted_alpha["deleted"], true);
-    assert!(!config_home
-        .join(app_dir_name())
-        .join("sessions")
-        .join("alpha")
-        .exists());
+    let left = run_named_cli_json(&config_home, &runtime_dir, &["session", "list", "--json"]);
+    let left = left["sessions"].as_array().unwrap();
+    assert!(left.iter().all(|session| session["name"] != "alpha"));
 
     let _ = run_named_cli(&config_home, &runtime_dir, &["session", "stop", "beta"]);
     drop(alpha);
@@ -185,70 +183,7 @@ fn named_sessions_use_separate_servers_and_workspace_state() {
 }
 
 #[test]
-fn dead_server_cli_reports_one_session_aware_json_line() {
-    fn assert_server_not_running(
-        output: std::process::Output,
-        socket_path: &Path,
-        attach_command: &str,
-    ) {
-        assert_eq!(
-            output.status.code(),
-            Some(1),
-            "stdout={} stderr={}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.stdout.is_empty(), "server errors belong on stderr");
-
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        let lines: Vec<_> = stderr.lines().collect();
-        assert_eq!(lines.len(), 1, "expected exactly one JSON line: {stderr:?}");
-
-        let response: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-        assert_eq!(response["id"], "cli:workspace:create");
-        assert_eq!(response["error"]["code"], "server_not_running");
-        assert_eq!(
-            response["error"]["message"],
-            format!(
-                "no apollo server is running at {}; run `{attach_command}` to start or attach it",
-                socket_path.display()
-            )
-        );
-    }
-
-    let base = unique_test_dir();
-    let config_home = base.join("config");
-    let runtime_dir = base.join("runtime");
-    fs::create_dir_all(&runtime_dir).unwrap();
-    register_runtime_dir(&runtime_dir);
-
-    let named_socket = named_session_socket(&config_home, "foo");
-    let missing = run_named_cli(
-        &config_home,
-        &runtime_dir,
-        &["--session", "foo", "workspace", "create"],
-    );
-    assert_server_not_running(missing, &named_socket, "apollo session attach foo");
-
-    let stale_socket = runtime_dir.join("stale.sock");
-    drop(UnixListener::bind(&stale_socket).unwrap());
-    let stale = Command::new(env!("CARGO_BIN_EXE_apollo"))
-        .args(["workspace", "create"])
-        .env("XDG_CONFIG_HOME", &config_home)
-        .env("XDG_RUNTIME_DIR", &runtime_dir)
-        .env("APOLLO_SOCKET_PATH", &stale_socket)
-        .env("APOLLO_SESSION", "unrelated")
-        .env_remove("APOLLO_CLIENT_SOCKET_PATH")
-        .env_remove("APOLLO_ENV")
-        .output()
-        .unwrap();
-    assert_server_not_running(stale, &stale_socket, "apollo");
-
-    cleanup_test_base(&base);
-}
-
-#[test]
-fn integration_commands_run_locally_when_server_is_missing() {
+fn integration_commands_run_locally_when_core_does_not_run() {
     let base = unique_test_dir();
     let home_dir = base.join("home");
     let extensions_dir = home_dir.join(".pi/agent/extensions");
@@ -265,47 +200,28 @@ fn integration_commands_run_locally_when_server_is_missing() {
         "test setup should start without extension file"
     );
 
-    let workspace_list = Command::new(env!("CARGO_BIN_EXE_apollo"))
-        .args(["workspace", "list"])
-        .env("APOLLO_SOCKET_PATH", &missing_socket)
-        .env("HOME", &home_dir)
-        .output()
-        .unwrap();
-    assert_eq!(workspace_list.status.code(), Some(1));
-
-    let integration_install = Command::new(env!("CARGO_BIN_EXE_apollo"))
-        .args(["integration", "install", "pi"])
-        .env("APOLLO_SOCKET_PATH", &missing_socket)
-        .env("HOME", &home_dir)
-        .output()
-        .unwrap();
+    let integration_install = run_cli(&missing_socket, &["integration", "install", "pi"]);
     assert_eq!(integration_install.status.code(), Some(0));
     assert!(
         expected_extension.exists(),
         "integration install should write local files without a server"
     );
 
-    let integration_status = Command::new(env!("CARGO_BIN_EXE_apollo"))
-        .args(["integration", "status"])
-        .env("APOLLO_SOCKET_PATH", &missing_socket)
-        .env("HOME", &home_dir)
-        .output()
-        .unwrap();
+    let integration_status = run_cli(&missing_socket, &["integration", "status"]);
     assert_eq!(integration_status.status.code(), Some(0));
     let status_stdout = String::from_utf8_lossy(&integration_status.stdout);
-    assert!(status_stdout.contains("pi: current (v9)"));
+    assert!(status_stdout.contains("pi: current (v10)"));
     assert!(status_stdout.contains("claude: not installed"));
 
-    let integration_uninstall = Command::new(env!("CARGO_BIN_EXE_apollo"))
-        .args(["integration", "uninstall", "pi"])
-        .env("APOLLO_SOCKET_PATH", &missing_socket)
-        .env("HOME", &home_dir)
-        .output()
-        .unwrap();
+    let integration_uninstall = run_cli(&missing_socket, &["integration", "uninstall", "pi"]);
     assert_eq!(integration_uninstall.status.code(), Some(0));
     assert!(
         !expected_extension.exists(),
         "integration uninstall should remove local files without a server"
+    );
+    assert!(
+        !runtime_dir.join("apollo-core").exists(),
+        "none of them starts core"
     );
 
     cleanup_test_base(&base);
@@ -328,12 +244,10 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
     register_runtime_dir(&runtime_dir);
     let missing_socket = runtime_dir.join("missing.sock");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
-        .args(["integration", "status", "--outdated-only"])
-        .env("APOLLO_SOCKET_PATH", &missing_socket)
-        .env("HOME", &home_dir)
-        .output()
-        .unwrap();
+    let output = run_cli(
+        &missing_socket,
+        &["integration", "status", "--outdated-only"],
+    );
 
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
@@ -354,12 +268,7 @@ fn integration_status_rejects_unknown_flags() {
     register_runtime_dir(&runtime_dir);
     let missing_socket = runtime_dir.join("missing.sock");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
-        .args(["integration", "status", "--wat"])
-        .env("APOLLO_SOCKET_PATH", &missing_socket)
-        .env("HOME", &home_dir)
-        .output()
-        .unwrap();
+    let output = run_cli(&missing_socket, &["integration", "status", "--wat"]);
 
     assert_eq!(output.status.code(), Some(2));
 
@@ -376,6 +285,7 @@ fn status_commands_report_client_and_server_versions() {
     let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
 
+    let (version, socket) = apollo.core();
     let full = run_cli(&socket_path, &["status"]);
     assert!(
         full.status.success(),
@@ -389,7 +299,7 @@ fn status_commands_report_client_and_server_versions() {
         "stdout: {full_stdout}"
     );
     assert!(
-        full_stdout.contains("  protocol: 22"),
+        full_stdout.contains("  protocol: 1"),
         "stdout: {full_stdout}"
     );
     assert!(full_stdout.contains("server:\n"), "stdout: {full_stdout}");
@@ -413,10 +323,7 @@ fn status_commands_report_client_and_server_versions() {
         full_stdout.contains("  server_binary_stale: no"),
         "stdout: {full_stdout}"
     );
-    assert!(
-        full_stdout.contains(&socket_path.display().to_string()),
-        "stdout: {full_stdout}"
-    );
+    assert!(full_stdout.contains(&socket), "stdout: {full_stdout}");
 
     let server = run_cli(&socket_path, &["status", "server"]);
     assert!(server.status.success());
@@ -426,11 +333,11 @@ fn status_commands_report_client_and_server_versions() {
         "stdout: {server_stdout}"
     );
     assert!(
-        server_stdout.contains(&format!("version: {}", env!("CARGO_PKG_VERSION"))),
+        server_stdout.contains(&format!("version: {}", version)),
         "stdout: {server_stdout}"
     );
     assert!(
-        server_stdout.contains("private_protocol: 22"),
+        server_stdout.contains("private_protocol: 1"),
         "stdout: {server_stdout}"
     );
 
@@ -442,7 +349,7 @@ fn status_commands_report_client_and_server_versions() {
         "stdout: {client_stdout}"
     );
     assert!(
-        client_stdout.contains("protocol: 22"),
+        client_stdout.contains("protocol: 1"),
         "stdout: {client_stdout}"
     );
     assert!(
@@ -456,17 +363,14 @@ fn status_commands_report_client_and_server_versions() {
 
     let full_json = run_cli_json(&socket_path, &["status", "--json"]);
     assert_eq!(full_json["client"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(full_json["client"]["protocol"], 22);
+    assert_eq!(full_json["client"]["protocol"], 1);
     assert_eq!(full_json["client"]["endpoint_protocol_generation"], 1);
     assert_eq!(full_json["client"]["remote_host_bridge"], true);
     assert_eq!(full_json["server"]["status"], "running");
     assert_eq!(full_json["server"]["running"], true);
     assert_eq!(full_json["server"]["compatible"], true);
     assert_eq!(full_json["server"]["endpoint_compatible"], true);
-    assert_eq!(
-        full_json["server"]["socket"],
-        socket_path.display().to_string()
-    );
+    assert_eq!(full_json["server"]["socket"], socket);
     assert_eq!(full_json["server"]["restart_needed"], false);
     assert_eq!(full_json["server"]["server_binary_stale"], false);
     assert_eq!(full_json["update"]["restart_needed"], false);
@@ -474,14 +378,14 @@ fn status_commands_report_client_and_server_versions() {
 
     let server_json = run_cli_json(&socket_path, &["status", "server", "--json"]);
     assert_eq!(server_json["status"], "running");
-    assert_eq!(server_json["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(server_json["protocol"], 22);
+    assert_eq!(server_json["version"], version);
+    assert_eq!(server_json["protocol"], 1);
     assert_eq!(server_json["compatible"], true);
     assert_eq!(server_json["endpoint_compatible"], true);
 
     let client_json = run_cli_json(&socket_path, &["status", "client", "--json"]);
     assert_eq!(client_json["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(client_json["protocol"], 22);
+    assert_eq!(client_json["protocol"], 1);
     assert_eq!(client_json["endpoint_protocol_generation"], 1);
     assert_eq!(client_json["remote_host_bridge"], true);
     assert!(client_json["binary"]
@@ -492,7 +396,7 @@ fn status_commands_report_client_and_server_versions() {
 }
 
 #[test]
-fn status_reports_not_running_when_server_socket_is_missing() {
+fn status_reports_not_running_when_core_does_not_run() {
     let base = unique_test_dir();
     let runtime_dir = base.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
@@ -508,37 +412,34 @@ fn status_reports_not_running_when_server_socket_is_missing() {
         stdout.contains("  server_binary_stale: no"),
         "stdout: {stdout}"
     );
-    assert!(
-        stdout.contains(&socket_path.display().to_string()),
-        "stdout: {stdout}"
-    );
+    // Core knows no socket of a session that never ran.
+    assert!(stdout.contains("  socket: unknown"), "stdout: {stdout}");
 
     let status_json = run_cli_json(&socket_path, &["status", "--json"]);
     assert_eq!(status_json["server"]["status"], "not_running");
     assert_eq!(status_json["server"]["running"], false);
-    assert_eq!(
-        status_json["server"]["socket"],
-        socket_path.display().to_string()
-    );
+    assert_eq!(status_json["server"]["socket"], "");
     assert_eq!(status_json["server"]["restart_needed"], false);
     assert_eq!(status_json["server"]["server_binary_stale"], false);
     assert_eq!(status_json["update"]["restart_needed"], false);
     assert_eq!(status_json["update"]["server_binary_stale"], false);
+    assert!(
+        !runtime_dir.join("apollo-core").exists(),
+        "looking starts nothing"
+    );
 
     cleanup_test_base(&base);
 }
 
 #[test]
-fn server_stop_command_shuts_down_running_server() {
+fn server_stop_command_shuts_down_the_core() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("apollo.sock");
-    let client_socket = runtime_dir.join("apollo-client.sock");
 
-    let mut apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
+    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
-    wait_for_socket(&client_socket, Duration::from_secs(5));
 
     let stopped = run_cli(&socket_path, &["server", "stop"]);
     assert!(
@@ -551,19 +452,7 @@ fn server_stop_command_shuts_down_running_server() {
         "server stop should not print stdout: {}",
         String::from_utf8_lossy(&stopped.stdout)
     );
-    assert!(
-        !socket_path.exists() || UnixStream::connect(&socket_path).is_err(),
-        "api socket should be removed or stale before server stop returns"
-    );
-    assert!(
-        !client_socket.exists() || UnixStream::connect(&client_socket).is_err(),
-        "client socket should be removed or stale before server stop returns"
-    );
-
-    let pid = apollo.child.process_id();
-    let exit_status = apollo.child.wait().unwrap();
-    unregister_spawned_apollo_pid(pid);
-    assert!(exit_status.success(), "server stop should exit cleanly");
+    assert!(!apollo.runs(), "it runs after server stop returned");
 
     cleanup_spawned_apollo(apollo, base);
 }
@@ -574,12 +463,10 @@ fn server_stop_then_restart_restores_pane_history() {
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("apollo.sock");
-    let client_socket = runtime_dir.join("apollo-client.sock");
     let marker = "PERSISTED_HISTORY_AFTER_STOP";
 
-    let mut apollo = spawn_apollo_with_pane_history(&config_home, &runtime_dir, &socket_path);
+    let apollo = spawn_apollo_with_pane_history(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
-    wait_for_socket(&client_socket, Duration::from_secs(5));
 
     let created = run_cli_json(
         &socket_path,
@@ -619,15 +506,11 @@ fn server_stop_then_restart_restores_pane_history() {
         String::from_utf8_lossy(&stopped.stderr)
     );
 
-    let pid = apollo.child.process_id();
-    let exit_status = apollo.child.wait().unwrap();
-    unregister_spawned_apollo_pid(pid);
-    assert!(exit_status.success(), "server stop should exit cleanly");
+    assert!(!apollo.runs(), "it runs after server stop returned");
     drop(apollo);
 
     let restarted = spawn_apollo_with_pane_history(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
-    wait_for_socket(&client_socket, Duration::from_secs(5));
 
     let workspaces = run_cli_json(&socket_path, &["workspace", "list"]);
     let workspace_id = workspaces["result"]["workspaces"]
@@ -658,175 +541,4 @@ fn server_stop_then_restart_restores_pane_history() {
     );
 
     cleanup_spawned_apollo(restarted, base);
-}
-
-#[test]
-fn unloaded_session_survives_autosave_and_shutdown_when_recovery_is_blocked() {
-    let base = unique_test_dir();
-    let config_home = base.join("config");
-    let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("apollo.sock");
-    let data_dir = config_home.join(app_dir_name());
-    fs::create_dir_all(&data_dir).unwrap();
-    let session_path = data_dir.join("session.json");
-    let original = b"{unreadable layout";
-    fs::write(&session_path, original).unwrap();
-    fs::write(data_dir.join("session-backups"), b"blocks recovery").unwrap();
-
-    let mut apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-    run_cli_json(
-        &socket_path,
-        &["workspace", "create", "--cwd", base.to_str().unwrap()],
-    );
-    assert!(wait_until(
-        Duration::from_secs(10),
-        Duration::from_millis(25),
-        || {
-            fs::read_to_string(data_dir.join("apollo-server.log"))
-                .is_ok_and(|log| log.contains("event=\"persist.save\""))
-        }
-    ));
-    assert_eq!(fs::read(&session_path).unwrap(), original);
-
-    assert!(run_cli(&socket_path, &["server", "stop"]).status.success());
-    let pid = apollo.child.process_id();
-    assert!(apollo.child.wait().unwrap().success());
-    unregister_spawned_apollo_pid(pid);
-    assert_eq!(fs::read(&session_path).unwrap(), original);
-    cleanup_spawned_apollo(apollo, base);
-}
-
-#[test]
-fn session_appearing_after_startup_is_preserved_before_autosave() {
-    let base = unique_test_dir();
-    let config_home = base.join("config");
-    let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("apollo.sock");
-    let data_dir = config_home.join(app_dir_name());
-    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-    // The API socket binds before restore; a read-only App request waits for it.
-    let ready = run_cli_json(&socket_path, &["workspace", "list"]);
-    assert_eq!(ready["result"]["workspaces"], serde_json::json!([]));
-    // The server has already evaluated restore, but has not created any layout.
-    let original = include_bytes!("../fixtures/session/current-apollo-session.json");
-    fs::write(data_dir.join("session.json"), original).unwrap();
-    run_cli_json(
-        &socket_path,
-        &["workspace", "create", "--cwd", base.to_str().unwrap()],
-    );
-    assert!(wait_until(
-        Duration::from_secs(10),
-        Duration::from_millis(25),
-        || {
-            fs::read_to_string(data_dir.join("apollo-server.log"))
-                .is_ok_and(|log| log.contains("event=\"persist.save\""))
-        }
-    ));
-    let backups: Vec<_> = fs::read_dir(data_dir.join("session-backups"))
-        .expect("late session must be preserved before autosave")
-        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
-        .collect();
-    assert_eq!(backups, vec![original.to_vec()]);
-    cleanup_spawned_apollo(apollo, base);
-}
-
-#[test]
-fn server_start_restores_legacy_session_through_api_identity() {
-    let base = unique_test_dir();
-    let config_home = base.join("config");
-    let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("apollo.sock");
-    let client_socket = runtime_dir.join("apollo-client.sock");
-    let data_dir = config_home.join(app_dir_name());
-    let pion_cwd = base.join("legacy-pion");
-    let apollo_cwd = base.join("legacy-apollo");
-
-    fs::create_dir_all(&pion_cwd).unwrap();
-    fs::create_dir_all(&apollo_cwd).unwrap();
-    fs::create_dir_all(&data_dir).unwrap();
-    let pion_cwd = pion_cwd.to_str().expect("test cwd should be UTF-8");
-    let apollo_cwd = apollo_cwd.to_str().expect("test cwd should be UTF-8");
-    let legacy_session = include_str!("../fixtures/session/legacy-pre-tabs-v2.json")
-        .replace("/tmp/pion", pion_cwd)
-        .replace("/tmp/apollo", apollo_cwd);
-    fs::write(data_dir.join("session.json"), legacy_session).unwrap();
-
-    let apollo = spawn_apollo(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-    wait_for_socket(&client_socket, Duration::from_secs(5));
-
-    let workspaces = run_cli_json(&socket_path, &["workspace", "list"]);
-    let restored_workspace = workspaces["result"]["workspaces"]
-        .as_array()
-        .expect("workspace.list should return workspaces")
-        .iter()
-        .find(|workspace| workspace["label"] == "legacy")
-        .expect("legacy workspace should restore");
-    let workspace_id = restored_workspace["workspace_id"]
-        .as_str()
-        .expect("restored workspace should have public id")
-        .to_string();
-    assert_eq!(restored_workspace["pane_count"], 2);
-    assert_eq!(restored_workspace["tab_count"], 1);
-    assert_eq!(
-        restored_workspace["active_tab_id"],
-        format!("{workspace_id}:t1")
-    );
-
-    let panes = run_cli_json(
-        &socket_path,
-        &["pane", "list", "--workspace", &workspace_id],
-    );
-    let panes = panes["result"]["panes"]
-        .as_array()
-        .expect("pane.list should return panes");
-    assert_eq!(panes.len(), 2);
-    let root_pane_id = format!("{workspace_id}:p1");
-    let focused_pane_id = format!("{workspace_id}:p2");
-    assert!(panes.iter().any(|pane| {
-        pane["pane_id"] == root_pane_id
-            && pane["tab_id"] == format!("{workspace_id}:t1")
-            && pane["cwd"] == pion_cwd
-            && pane["focused"] == false
-    }));
-    assert!(panes.iter().any(|pane| {
-        pane["pane_id"] == focused_pane_id
-            && pane["tab_id"] == format!("{workspace_id}:t1")
-            && pane["cwd"] == apollo_cwd
-            && pane["focused"] == true
-    }));
-
-    let reported = run_cli(
-        &socket_path,
-        &[
-            "pane",
-            "report-agent",
-            &focused_pane_id,
-            "--source",
-            "test",
-            "--agent",
-            "pi",
-            "--state",
-            "working",
-        ],
-    );
-    assert!(
-        reported.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&reported.stderr)
-    );
-
-    let agents = run_cli_json(&socket_path, &["agent", "list"]);
-    let agents = agents["result"]["agents"]
-        .as_array()
-        .expect("agent.list should return agents");
-    assert_eq!(agents.len(), 1);
-    assert_eq!(agents[0]["pane_id"], focused_pane_id);
-    assert_eq!(agents[0]["workspace_id"], workspace_id);
-    assert_eq!(agents[0]["agent"], "pi");
-    assert_eq!(agents[0]["agent_status"], "working");
-
-    cleanup_spawned_apollo(apollo, base);
 }

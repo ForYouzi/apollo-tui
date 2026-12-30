@@ -171,6 +171,10 @@ struct Core {
     started: Vec<Started>,
     ops: BTreeSet<String>,
     trouble: Option<Trouble>,
+    /// An id is used up that the state doesn't know about.
+    behind: bool,
+    /// The connection on which the change that is going on started programs.
+    started_on: Option<u64>,
 }
 
 /// The shared layout as this process sees it. Clones are the same thing.
@@ -202,6 +206,8 @@ impl Shared {
                 started: Vec::new(),
                 ops: BTreeSet::new(),
                 trouble: None,
+                behind: false,
+                started_on: None,
             })),
         }
     }
@@ -352,6 +358,12 @@ impl Shared {
             }
             // Pane ids are never used twice, so neither is this.
             let op = format!("op-{}", names::part(pane));
+            if core.layout.pending.contains_key(&op) && !core.ops.contains(&op) {
+                // Its first program may run and know this id.
+                return Err(io::Error::other(format!("the pane id {pane} is used up")));
+            }
+            let connection = core.connection;
+            core.started_on.get_or_insert(connection);
             let mut next = core.layout.clone();
             next.reserve(pane);
             next.pending.insert(
@@ -372,9 +384,11 @@ impl Shared {
         let terminal = match run(&op) {
             Ok(terminal) => terminal,
             Err(error) => {
+                let mut core = self.core();
+                core.behind = true;
                 if !surely_failed(&error) {
                     // It may run. Its entry stays, and a repair finds it by its label.
-                    self.core().ops.remove(&op);
+                    core.ops.remove(&op);
                 }
                 return Err(error);
             }
@@ -403,6 +417,7 @@ impl Shared {
         core.changing = false;
         core.started.clear();
         core.ops.clear();
+        core.started_on = None;
         core.trouble = None;
         result
     }
@@ -514,7 +529,7 @@ impl Shared {
             if !core.has(version, connection) {
                 core.take_over(value, version, connection)
                     .map_err(Trouble::Error)?
-            } else if again {
+            } else if again || std::mem::take(&mut core.behind) {
                 (Some(core.layout.clone()), core.layout.clone())
             } else {
                 return Ok(());
@@ -574,6 +589,11 @@ impl Shared {
             }
             let (written, left) = {
                 let mut core = self.core();
+                if core.started_on != Some(core.connection) {
+                    // Core started again, perhaps from an older layout: somebody may have seen
+                    // these programs in their panes. A repair gives them places.
+                    return;
+                }
                 let named = core.layout.terminals();
                 let left: Vec<TerminalId> = started
                     .iter()

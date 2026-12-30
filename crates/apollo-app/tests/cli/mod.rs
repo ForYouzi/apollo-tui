@@ -1,14 +1,10 @@
 mod agent_options;
-mod agent_transport;
 mod agent_wait;
 mod agents;
-mod contracts;
+mod api;
 mod harness;
 mod panes;
 mod plugins;
-mod protocol;
-mod protocol_guard;
 mod sessions;
 mod surface;
-mod team_transport;
 mod workspace;
