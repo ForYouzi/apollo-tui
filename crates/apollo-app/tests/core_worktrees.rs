@@ -740,3 +740,51 @@ fn workspaces_tabs_and_panes_change_without_a_window() {
     call(&world, "workspace.close", json!({"workspace_id": lab_id}));
     assert!(running(&world).is_empty());
 }
+
+#[test]
+fn ids_are_never_used_twice_and_a_closed_pane_ends_what_runs_in_it() {
+    let Some(world) = World::new("ids") else {
+        return;
+    };
+    let made = |label: &str| {
+        let made = world.result(&["workspace", "create", "--cwd", "/", "--label", label]);
+        text(&made["workspace"]["workspace_id"]).to_owned()
+    };
+    let split = |target: &str| {
+        let made = world.result(&["pane", "split", target, "--direction", "right"]);
+        text(&made["pane"]["pane_id"]).to_owned()
+    };
+    let (first, second) = (made("one"), made("two"));
+    // Places are names too, as people type them.
+    assert_eq!(split("1-1"), format!("{first}:p2"));
+    assert_eq!(split("2-1"), format!("{second}:p2"));
+    assert_eq!(split(&format!("{first}:p1")), format!("{first}:p3"));
+
+    let file = world.root.join("pid");
+    let middle = format!("{first}:p2");
+    let run = format!("sleep 300 & echo $! > '{}'; wait", file.display());
+    assert!(world.run(&["pane", "run", &middle, &run]).status.success());
+    let read = || std::fs::read_to_string(&file).unwrap_or_default();
+    wait_until("the program runs", || read().ends_with('\n'));
+    let pid: i32 = read().trim().parse().unwrap();
+    // SAFETY: signal 0 only asks whether the process is there.
+    let lives = || unsafe { libc::kill(pid, 0) } == 0;
+    assert!(lives());
+    world.json(&["pane", "close", &format!("{first}-2")]);
+    wait_until("the program ends with its pane", || !lives());
+
+    world.json(&["workspace", "close", "2"]);
+    let third = made("three");
+    assert!(third != first && third != second);
+    let panes = world.result(&["pane", "list", "--workspace", &first])["panes"].take();
+    let ids: Vec<_> = panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| text(&one["pane_id"]))
+        .collect();
+    assert_eq!(ids, [format!("{first}:p1"), format!("{first}:p3")]);
+    world.fails(&["pane", "get", &middle]);
+    assert_eq!(split(&format!("{first}:p1")), format!("{first}:p4"));
+    assert_layout_fits(&world);
+}
