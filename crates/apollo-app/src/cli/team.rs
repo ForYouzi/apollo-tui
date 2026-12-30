@@ -297,7 +297,7 @@ fn request(method: Method) -> Result<Value, Value> {
         id: "cli:team".into(),
         method,
     })
-    .map_err(transport_failure)?;
+    .map_err(|_| transport_failure())?;
     if let Some(error) = server_failure(&response) {
         return Err(error);
     }
@@ -356,7 +356,7 @@ fn parse_failure(_error: &clap::Error) -> Value {
     failure("invalid_arguments", "invalid team arguments; use --help")
 }
 
-fn transport_failure(_error: io::Error) -> Value {
+fn transport_failure() -> Value {
     failure(
         "transport_error",
         "team request failed; its outcome may be uncertain",
@@ -366,6 +366,9 @@ fn transport_failure(_error: io::Error) -> Value {
 fn server_failure(response: &Value) -> Option<Value> {
     let error = response.get("error")?;
     let code = error["code"].as_str().unwrap_or_default();
+    if code == "unavailable" {
+        return Some(transport_failure());
+    }
     if matches!(
         code,
         "unsupported_method" | "not_implemented" | "unsupported_feature"
@@ -391,6 +394,7 @@ fn server_failure(response: &Value) -> Option<Value> {
         "idempotency_conflict" => "idempotency_conflict",
         "ambiguous_target" => "ambiguous_target",
         "session_unavailable" => "session_unavailable",
+        "busy" => "busy",
         _ => "request_failed",
     };
     Some(failure(code, "team request was rejected"))
@@ -550,9 +554,7 @@ mod tests {
             parse(&["poll", "--credential-file", "file", "--limit", secret]).unwrap_err();
         let diagnostic = parse_failure(&parse_error);
         assert!(!diagnostic.to_string().contains(secret));
-        let transport = transport_failure(std::io::Error::other(secret));
-        assert!(!transport.to_string().contains(secret));
-        for code in ["unauthorized", secret] {
+        for code in ["unauthorized", "unavailable", secret] {
             let response = serde_json::json!({"id": secret, "error": {"code": code, "message": secret}, "extra": secret});
             let error = server_failure(&response).unwrap();
             assert!(!error.to_string().contains(secret));

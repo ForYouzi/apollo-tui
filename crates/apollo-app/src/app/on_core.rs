@@ -43,7 +43,7 @@ pub(crate) struct OnCore {
     windows: Windows,
 }
 
-struct Documents(Arc<Core>);
+pub(super) struct Documents(Arc<Core>);
 
 impl Store for Documents {
     fn get(&self, name: &str) -> Result<(Value, u64), String> {
@@ -212,6 +212,10 @@ impl App {
 
     pub(super) fn core(&self) -> Option<Arc<Core>> {
         self.on_core.as_ref().map(|on| on.core.clone())
+    }
+
+    pub(super) fn documents(&self) -> Option<Documents> {
+        self.core().map(Documents)
     }
 
     pub(super) fn my_name(&self) -> Option<String> {
