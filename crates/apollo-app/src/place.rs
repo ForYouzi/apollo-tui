@@ -24,6 +24,8 @@ use crate::core::Core;
 const ANSWER: Duration = Duration::from_secs(20);
 /// How long something may take that is done with one path.
 const ONE_PATH: Duration = Duration::from_secs(10);
+/// A file is not any more what somebody read.
+pub(crate) const CHANGED: io::ErrorKind = io::ErrorKind::ResourceBusy;
 /// Runs the command that follows, on a machine with Windows.
 pub(crate) const POWERSHELL: [&str; 5] = [
     "powershell.exe",
@@ -304,6 +306,30 @@ impl Place {
         }
     }
 
+    /// Writes a file that has to be as it was read, `None` when nothing was there. The error is
+    /// [`CHANGED`] when somebody else wrote it meanwhile. Nothing is written then.
+    pub(crate) fn replace(&self, path: &Path, old: Option<&[u8]>, new: &[u8]) -> io::Result<()> {
+        let changed = || io::Error::new(CHANGED, format!("{} was changed meanwhile; try again", path.display()));
+        let Self::There { core, .. } = self else {
+            let same = match (look_here(path)?, old) {
+                (Found::File(now), Some(old)) => now == old,
+                (Found::Nothing, None) => true,
+                _ => false,
+            };
+            return if same { self.write(path, new) } else { Err(changed()) };
+        };
+        let mut params = json!({"path": text(path), "data": BASE64.encode(new)});
+        match old {
+            Some(old) => params["replaces"] = BASE64.encode(old).into(),
+            None => params["create"] = true.into(),
+        }
+        match core.call("file.write", params) {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind == "conflict" => Err(changed()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Writes a file that is ours as a whole. With `program`, everybody may run it.
     pub(crate) fn put(&self, path: &Path, bytes: &[u8], program: bool) -> io::Result<()> {
         if self.is_here() {
@@ -335,7 +361,11 @@ impl Place {
             ..Run::default()
         })?;
         if !ended.succeeded() {
-            return Err(io::Error::other(ended.failure("find")));
+            // It went away meanwhile: then its write says so.
+            return match self.stat(path)? {
+                None => Ok(()),
+                Some(_) => Err(io::Error::other(ended.failure("find"))),
+            };
         }
         if ended.text().is_empty() {
             return Ok(());

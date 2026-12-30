@@ -233,3 +233,50 @@ fn hooks_are_put_on_another_machine_through_its_core() {
     let error = install(Agent::Kimi).unwrap_err().to_string();
     assert!(error.contains("too old"), "{error}");
 }
+
+/// Somebody else writes the settings on the other machine between the look and the write.
+#[cfg(unix)]
+#[test]
+fn what_somebody_else_writes_there_meanwhile_stays() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::place::there_tests::Machine;
+
+    /// How often it wrote, and until when it does.
+    static WROTE: AtomicUsize = AtomicUsize::new(0);
+    static UNTIL: AtomicUsize = AtomicUsize::new(1);
+
+    fn busy(agent: Agent, machine: &hooks::Machine, files: &dyn Files) -> Result<Plan, String> {
+        let plan = hooks::install(agent, machine, files);
+        let round = WROTE.load(Ordering::Relaxed);
+        if round < UNTIL.load(Ordering::Relaxed) {
+            WROTE.store(round + 1, Ordering::Relaxed);
+            let settings = Path::new(&machine.home).join(".qwen/settings.json");
+            fs::write(settings, format!("{{\"round\": {round}}}\n")).unwrap();
+        }
+        plan
+    }
+
+    let Some(there) = Machine::work_there("meanwhile") else {
+        return;
+    };
+    let folder = there.root.join("h/.qwen");
+    fs::create_dir_all(&folder).unwrap();
+    let settings = || fs::read_to_string(folder.join("settings.json")).unwrap();
+    // Nothing was there at the first look, and the second plan has what came.
+    change(place(), Agent::Qwen, busy).unwrap();
+    let text = settings();
+    assert!(
+        text.contains("\"round\": 0") && text.contains("apollo-agent-session"),
+        "{text}"
+    );
+
+    UNTIL.store(usize::MAX, Ordering::Relaxed);
+    let error = change(place(), Agent::Qwen, busy).unwrap_err().to_string();
+    assert!(
+        error.contains("settings.json was changed meanwhile"),
+        "{error}"
+    );
+    assert_eq!(WROTE.load(Ordering::Relaxed), 1 + TRIES);
+    assert_eq!(settings(), format!("{{\"round\": {TRIES}}}\n"));
+}
