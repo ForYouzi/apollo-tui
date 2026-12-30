@@ -244,6 +244,8 @@ apollo agent stop <target>
 
 `apollo agent start` 会把命令输入到 shell 正在等待的窗格中。如果 shell 标记了提示符（OSC 133），而那里已经输入了内容，它会拒绝启动。如果它失败、用时过长，或停在需要你回答的问题上，名称会重新可用。
 
+`apollo agent read <agent> --lines 200` 也会读取全屏智能体（例如 Claude Code）在屏幕上方的内容。为此 core 会滚动该智能体，然后恢复它的视图；两个读取者轮流进行。智能体必须空闲，否则命令以 `agent_not_idle` 失败。当有人用 `apollo agent attach` 连接到它时，不会滚动它：脚本只得到屏幕上的行，也没有错误。如果 core 无法滚动到您要求的位置，您会得到已找到的内容，API 会返回 `truncated: true`。
+
 ## 链接
 
 `link_detect` 让窗格里的普通文本变成可点击的链接：

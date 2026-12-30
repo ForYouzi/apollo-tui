@@ -244,6 +244,8 @@ When the program of a new pane ends with an error within two seconds, the pane i
 
 `apollo agent start` types its command into a pane whose shell waits. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
 
+`apollo agent read <agent> --lines 200` also reads what an agent on the full screen, such as Claude Code, has above its screen. Core scrolls the agent for that and puts its view back; two readers take turns. The agent must be idle, else the command fails with `agent_not_idle`. While somebody is attached to it with `apollo agent attach`, it is not scrolled: a script gets only the lines on the screen, and no error. When core can't scroll as far as you asked, you get what it found, and the API says `truncated: true`.
+
 ## Links
 
 `link_detect` makes plain text in panes clickable:

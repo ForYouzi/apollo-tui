@@ -14,12 +14,12 @@ pub(crate) use agents::{current_unix_ms, follow_clock_of_core, validate_agent_na
 pub(crate) use windows::save_view;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
-pub(crate) use api::{RepositoryLease, WorktreeSubject};
+pub(crate) use api::{RepositoryLease, ScrolledRead, WorktreeSubject};
 #[cfg(test)]
 pub(crate) use api::test_support::exiting_test_command;
 pub(crate) use api::responses::encode_error;
 mod api_helpers;
-pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
+pub(crate) use api_helpers::MAX_METADATA_TOKEN_KEYS_PER_RESOURCE;
 mod closes;
 mod creation;
 mod command_places;

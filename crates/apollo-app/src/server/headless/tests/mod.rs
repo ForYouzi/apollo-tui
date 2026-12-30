@@ -180,8 +180,6 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         away: None,
         server_config_diagnostic_without_keybindings: None,
         terminal_attach_owners: HashMap::new(),
-        pending_alt_screen_reads: Vec::new(),
-        deferred_alt_screen_reads: Vec::new(),
         next_activity_stamp: 1,
         headless_size,
         effective_size: headless_size,
@@ -4696,59 +4694,6 @@ fn terminal_control_resolves_public_pane_id_and_takes_ownership() {
             .state
             .direct_attach_resize_locks
             .contains(&terminal_id));
-    });
-}
-
-#[test]
-fn terminal_control_rejects_attach_during_alt_screen_read() {
-    with_terminal_session_test_server(|server, terminal_id, terminal_id_string, _| {
-        let (respond_to, _response_rx) = std::sync::mpsc::channel();
-        server.pending_alt_screen_reads.push(
-            crate::server::alt_screen_read::PendingAltScreenRead::start(
-                terminal_id,
-                "read".into(),
-                respond_to,
-                "fallback".into(),
-                api::schema::PaneReadResult {
-                    pane_id: "w1:p1".into(),
-                    workspace_id: "w1".into(),
-                    tab_id: "w1:t1".into(),
-                    source: api::schema::ReadSource::Recent,
-                    format: api::schema::ReadFormat::Text,
-                    text: String::new(),
-                    revision: 0,
-                    truncated: false,
-                },
-                120,
-                false,
-                crate::terminal::ScreenSnapshot {
-                    cols: 80,
-                    rows: Vec::new(),
-                },
-                0,
-                Instant::now(),
-            ),
-        );
-        let control_rx = connect_pending_terminal_client_with_control_rx(server, 7);
-
-        assert!(
-            !server.handle_server_event(ServerEvent::ClientControlTerminal {
-                client_id: 7,
-                target: terminal_id_string.clone(),
-                takeover: false,
-            })
-        );
-        assert!(!server.clients.contains_key(&7));
-        assert!(!server
-            .terminal_attach_owners
-            .contains_key(&terminal_id_string));
-        let reason = read_server_shutdown_reason(control_rx.recv().expect("shutdown message"));
-        assert_eq!(
-                reason,
-                Some(format!(
-                    "terminal attach failed: terminal {terminal_id_string} has a read in progress; retry"
-                ))
-            );
     });
 }
 

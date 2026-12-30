@@ -154,20 +154,6 @@ const INTERACTIVE_RENDER_WINDOW: Duration = Duration::from_millis(32);
 // Headless server
 // ---------------------------------------------------------------------------
 
-struct AltScreenReadSpec {
-    terminal_id: crate::terminal::TerminalId,
-    lines: usize,
-    unwrap: bool,
-    initial: crate::terminal::ScreenSnapshot,
-    content_seq: u64,
-}
-
-enum AltScreenReadConflict {
-    None,
-    Frozen(crate::pane::TerminalReadSnapshot),
-    Defer,
-}
-
 /// The headless server — runs the apollo event loop without a real terminal.
 pub struct HeadlessServer {
     app: app::App,
@@ -205,10 +191,6 @@ pub struct HeadlessServer {
     server_config_diagnostic_without_keybindings: Option<String>,
     /// Writable direct attach owner per terminal id string.
     terminal_attach_owners: HashMap<String, u64>,
-    /// Deferred application-history reads currently driving alternate-screen viewports.
-    pending_alt_screen_reads: Vec<crate::server::alt_screen_read::PendingAltScreenRead>,
-    /// Reads waiting for an alternate-screen traversal of the same terminal to finish.
-    deferred_alt_screen_reads: Vec<api::ApiRequestMessage>,
     /// Monotonic activity counter used to pick the most recently active client.
     next_activity_stamp: u64,
     /// Configured virtual terminal size used when no clients are connected.
@@ -343,8 +325,6 @@ impl HeadlessServer {
             away: None,
             server_config_diagnostic_without_keybindings,
             terminal_attach_owners: HashMap::new(),
-            pending_alt_screen_reads: Vec::new(),
-            deferred_alt_screen_reads: Vec::new(),
             next_activity_stamp: 1,
             headless_size,
             effective_size: headless_size,
@@ -454,13 +434,6 @@ impl HeadlessServer {
                 crate::render_prof::event("full_render_cause.scheduled_tasks");
             }
 
-            self.poll_pending_alt_screen_reads(now);
-            if self.process_deferred_alt_screen_reads() {
-                needs_render = true;
-                needs_full_render = true;
-                needs_graphics_render = false;
-            }
-
             if latest_shell_client(&self.clients).is_some() && self.app.ensure_default_workspace() {
                 needs_render = true;
                 needs_full_render = true;
@@ -557,13 +530,6 @@ impl HeadlessServer {
                 )
                 .map(|deadline| deadline.min(now + CLIENT_ACCEPT_POLL_INTERVAL))
                 .or(Some(now + CLIENT_ACCEPT_POLL_INTERVAL));
-            let next_deadline = self
-                .pending_alt_screen_reads
-                .iter()
-                .map(|pending| pending.next_deadline())
-                .fold(next_deadline, |deadline, pending| {
-                    Some(deadline.map_or(pending, |current| current.min(pending)))
-                });
             let event = {
                 tokio::select! {
                     maybe_api = self.app.api_rx.recv() => match maybe_api {
@@ -1593,23 +1559,6 @@ impl HeadlessServer {
             return false;
         };
 
-        if self
-            .pending_alt_screen_reads
-            .iter()
-            .any(|pending| pending.terminal_id == real_terminal_id)
-        {
-            self.send_to_client(
-                client_id,
-                ServerMessage::ServerShutdown {
-                    reason: Some(format!(
-                        "terminal attach failed: terminal {terminal_id} has a read in progress; retry"
-                    )),
-                },
-            );
-            self.remove_client_and_resize_if_needed(client_id);
-            return false;
-        }
-
         if let Some(existing_owner) = self.terminal_attach_owners.get(&terminal_id).copied() {
             if existing_owner != client_id && !takeover {
                 self.send_to_client(
@@ -2463,10 +2412,7 @@ impl HeadlessServer {
             return None;
         }
         let runtime = self.app.terminal_runtimes.get(&terminal.id)?;
-        let (screen, snapshot) = runtime.screen_text_snapshot()?;
-        if screen != crate::ghostty::ActiveScreen::Alternate
-            || snapshot.rows.len() >= requested.min(1000) as usize
-        {
+        if runtime.alternate_screen_rows()? >= requested.min(1000) as usize {
             return None;
         }
         let status = crate::detect::manifest::agent_state_label(terminal.state);
@@ -2479,7 +2425,9 @@ impl HeadlessServer {
         })
     }
 
-    fn alt_screen_read_spec(&self, request: &api::schema::Request) -> Option<AltScreenReadSpec> {
+    /// What a request reads that only scrolling an agent brings up: its history on the alternate
+    /// screen. Nobody may be disturbed by it.
+    fn read_by_scrolling(&self, request: &api::schema::Request) -> Option<crate::app::ScrolledRead> {
         use api::schema::{Method, ReadFormat, ReadIntent, ReadSource};
 
         let (target, source, lines, format) = match &request.method {
@@ -2499,21 +2447,13 @@ impl HeadlessServer {
         };
         if format != ReadFormat::Text
             || !matches!(source, ReadSource::Recent | ReadSource::RecentUnwrapped)
+            || self
+                .terminal_attach_owners
+                .contains_key(target.terminal_id.as_str())
         {
             return None;
         }
         let lines = lines.unwrap_or(80).min(1000) as usize;
-        if lines == 0
-            || self
-                .terminal_attach_owners
-                .contains_key(target.terminal_id.as_str())
-            || self
-                .pending_alt_screen_reads
-                .iter()
-                .any(|pending| pending.terminal_id.as_str() == target.terminal_id)
-        {
-            return None;
-        }
         let terminal = self
             .app
             .state
@@ -2526,93 +2466,19 @@ impl HeadlessServer {
             return None;
         }
         let runtime = self.app.terminal_runtimes.get(&terminal.id)?;
-        if runtime.wheel_routing() != Some(crate::pane::WheelRouting::MouseReport) {
+        let rows = runtime.alternate_screen_rows()?;
+        if rows >= lines
+            || runtime.wheel_routing() != Some(crate::pane::WheelRouting::MouseReport)
+            || self.app.is_held_elsewhere(&terminal.id)
+        {
             return None;
         }
-        let (screen, initial, content_seq) = runtime.screen_text_snapshot_with_seq()?;
-        if screen != crate::ghostty::ActiveScreen::Alternate || initial.rows.len() >= lines {
-            return None;
-        }
-        Some(AltScreenReadSpec {
-            terminal_id: terminal.id.clone(),
+        Some(crate::app::ScrolledRead {
+            terminal: terminal.id.clone(),
             lines,
+            rows,
             unwrap: source == ReadSource::RecentUnwrapped,
-            initial,
-            content_seq,
         })
-    }
-
-    fn poll_pending_alt_screen_reads(&mut self, now: Instant) {
-        let pending = std::mem::take(&mut self.pending_alt_screen_reads);
-        for read in pending {
-            let runtime = self.app.terminal_runtimes.get(&read.terminal_id);
-            let remains_idle = self
-                .app
-                .state
-                .terminals
-                .get(&read.terminal_id)
-                .is_some_and(|terminal| terminal.state == crate::detect::AgentState::Idle);
-            let attached = self
-                .terminal_attach_owners
-                .contains_key(read.terminal_id.as_str());
-            let outcome = if remains_idle && !attached {
-                read.poll(runtime, now)
-            } else {
-                read.abort(runtime, now)
-            };
-            if let Some(read) = outcome {
-                self.pending_alt_screen_reads.push(read);
-            }
-        }
-    }
-
-    fn alt_screen_read_conflict(&self, request: &api::schema::Request) -> AltScreenReadConflict {
-        let (target, source, lines, format) = match &request.method {
-            api::schema::Method::AgentRead(params) => (
-                self.app.resolve_agent_target(&params.target).ok(),
-                params.source,
-                params.lines,
-                params.format,
-            ),
-            api::schema::Method::PaneRead(params) => (
-                self.app.resolve_terminal_target(&params.pane_id).ok(),
-                params.source,
-                params.lines,
-                params.format,
-            ),
-            _ => return AltScreenReadConflict::None,
-        };
-        let Some(target) = target else {
-            return AltScreenReadConflict::None;
-        };
-        let Some(pending) = self
-            .pending_alt_screen_reads
-            .iter()
-            .find(|pending| pending.terminal_id.as_str() == target.terminal_id)
-        else {
-            return AltScreenReadConflict::None;
-        };
-        if format == api::schema::ReadFormat::Text {
-            AltScreenReadConflict::Frozen(pending.frozen_snapshot(source, lines))
-        } else {
-            AltScreenReadConflict::Defer
-        }
-    }
-
-    fn process_deferred_alt_screen_reads(&mut self) -> bool {
-        let deferred = std::mem::take(&mut self.deferred_alt_screen_reads);
-        let mut changed = false;
-        for msg in deferred {
-            match self.alt_screen_read_conflict(&msg.request) {
-                AltScreenReadConflict::None => {
-                    changed |= self.handle_api_request_with_shutdown_check(msg);
-                }
-                AltScreenReadConflict::Frozen(_) | AltScreenReadConflict::Defer => {
-                    self.deferred_alt_screen_reads.push(msg);
-                }
-            }
-        }
-        changed
     }
 
     /// Drains API requests with shutdown awareness.
@@ -2676,15 +2542,6 @@ impl HeadlessServer {
             ));
             return false;
         }
-
-        let frozen_alt_screen_read = match self.alt_screen_read_conflict(&msg.request) {
-            AltScreenReadConflict::None => None,
-            AltScreenReadConflict::Frozen(snapshot) => Some(snapshot),
-            AltScreenReadConflict::Defer => {
-                self.deferred_alt_screen_reads.push(msg);
-                return false;
-            }
-        };
 
         let metadata_expired = self.app.expire_due_metadata(Instant::now());
         if let api::schema::Method::NotificationShow(params) = &msg.request.method {
@@ -2759,7 +2616,7 @@ impl HeadlessServer {
             let _ = msg.respond_to.send(response);
             return changed;
         }
-        let alt_screen_read_spec = self.alt_screen_read_spec(&msg.request);
+        let scrolled = self.read_by_scrolling(&msg.request);
         if let api::schema::Method::PanePathAt(params) = msg.request.method {
             self.app
                 .handle_pane_path_at(msg.request.id, &params, msg.respond_to);
@@ -2811,7 +2668,7 @@ impl HeadlessServer {
                 Rect::new(0, 0, self.effective_size.0, self.effective_size.1);
         }
         let topic = topics::of(&msg.request);
-        let mut response = if matches!(
+        let response = if matches!(
             &msg.request.method,
             api::schema::Method::ServerReloadConfig(_)
         ) {
@@ -2840,37 +2697,9 @@ impl HeadlessServer {
         if let Some(topic) = topic {
             self.app.tell_others(topic, serde_json::Value::Null);
         }
-        if let Some(snapshot) = frozen_alt_screen_read {
-            if let Ok(mut success) = serde_json::from_str::<api::schema::SuccessResponse>(&response)
-            {
-                if let api::schema::ResponseResult::PaneRead { read } = &mut success.result {
-                    read.text = snapshot.text;
-                    read.truncated = snapshot.truncated;
-                    if let Ok(serialized) = serde_json::to_string(&success) {
-                        response = serialized;
-                    }
-                }
-            }
-        }
-        if let Some(spec) = alt_screen_read_spec {
-            if let Ok(success) = serde_json::from_str::<api::schema::SuccessResponse>(&response) {
-                if let api::schema::ResponseResult::PaneRead { read } = success.result {
-                    let pending = crate::server::alt_screen_read::PendingAltScreenRead::start(
-                        spec.terminal_id,
-                        success.id,
-                        msg.respond_to,
-                        response,
-                        read,
-                        spec.lines,
-                        spec.unwrap,
-                        spec.initial,
-                        spec.content_seq,
-                        Instant::now(),
-                    );
-                    self.pending_alt_screen_reads.push(pending);
-                    return changed;
-                }
-            }
+        if let Some(read) = scrolled {
+            self.app.read_scrolled(read, response, msg.respond_to);
+            return changed;
         }
         let _ = msg.respond_to.send(response);
 

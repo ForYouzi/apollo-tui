@@ -1,4 +1,3 @@
-mod alt_screen_read;
 #[cfg(unix)]
 pub(crate) mod client_accept;
 pub(crate) mod client_commands;
