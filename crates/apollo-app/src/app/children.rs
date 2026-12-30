@@ -370,10 +370,11 @@ impl App {
         self.starter_of_kept(id.as_str()).map(|_| id)
     }
 
-    /// Whether a program ends together with the one that started it.
+    /// Whether a program ends together with the one that started it. One that goes on alone comes
+    /// back with core, as every pane does.
     pub(super) fn tie(&mut self, id: &TerminalId, ties: bool) {
         let Some(core) = self.core() else { return };
-        let keep = json!({"terminal": id.as_str(), "outlive_parent": !ties});
+        let keep = json!({"terminal": id.as_str(), "keep": !ties, "outlive_parent": !ties});
         let untied = if ties { "" } else { "1" };
         let label = json!({"terminal": id.as_str(), "labels": {UNTIED: untied}});
         // Whoever sees the label can rely on it.
@@ -463,6 +464,9 @@ impl App {
         }
         for id in self.orphans() {
             let home = self.on_core.as_mut().and_then(|on| on.homes.remove(&id));
+            if let Some(core) = self.core() {
+                core.post("terminal.keep", json!({"terminal": id.as_str(), "keep": true}));
+            }
             let _ = self.change_layout(|app| {
                 let on = app.on_core.as_ref();
                 let runs = on

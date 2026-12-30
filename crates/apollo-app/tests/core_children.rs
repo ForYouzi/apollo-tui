@@ -287,6 +287,77 @@ fn a_child_can_be_kept_as_a_tab_and_sent_back() {
 }
 
 #[test]
+fn a_child_with_a_tab_comes_back_after_a_stop() {
+    let Some((world, window, _, terminal)) = desk("child-stop") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["codex"]);
+    window.wait_for("↳");
+    let keep = || world.terminal(&child)["keep"].take();
+    assert_eq!(keep(), false);
+    let kept = world.result(&["agent", "reattach", &child]);
+    assert_eq!(keep(), true);
+    // Under its starter it ends as before.
+    let pane = kept["agent"]["pane_id"].as_str().unwrap();
+    assert!(world.run(&["agent", "detach", pane]).status.success());
+    wait_until("it is not kept any more", || keep() == false);
+    assert!(world.run(&["agent", "reattach", &child]).status.success());
+
+    assert!(world.run(&["server", "stop"]).status.success());
+    let panes = world.result(&["pane", "list"]);
+    let mut panes = panes["panes"].as_array().unwrap().iter();
+    assert!(panes.any(|pane| pane["terminal_id"] == child.as_str()));
+}
+
+#[test]
+fn an_agent_that_lost_its_starter_comes_back_after_a_stop() {
+    let Some((world, window, pane, terminal)) = desk("orphan-stop") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["--outlive-parent", "codex"]);
+    window.wait_for("↳");
+    assert!(world.run(&["pane", "close", &pane]).status.success());
+    window.wait_for("BACKGROUND");
+    // Long before the next repair.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(world.terminal(&child)["keep"], true);
+
+    assert!(world.run(&["server", "stop"]).status.success());
+    assert_eq!(world.state(&world.session), "stopped");
+    let listed = world.result(&["agent", "list"]);
+    assert!(
+        world
+            .try_call("terminal.get", json!({"terminal": child}))
+            .is_ok(),
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_stop_takes_an_agent_without_a_pane_for_ours() {
+    let Some((world, window, pane, terminal)) = desk("orphan-ours") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["--keep", "--outlive-parent", "codex"]);
+    window.wait_for("↳");
+    assert!(world.run(&["pane", "close", &pane]).status.success());
+    window.wait_for("BACKGROUND");
+    wait_until("its starter is forgotten", || {
+        world
+            .try_call("terminal.get", json!({"terminal": terminal}))
+            .is_err()
+    });
+    let labels = world.terminal(&child)["labels"].take();
+    assert!(labels["apollo.pane"].is_null(), "{labels}");
+    let stopped = world.run(&["server", "stop"]);
+    assert!(
+        stopped.status.success() && stopped.stderr.is_empty(),
+        "{stopped:?}"
+    );
+    assert_eq!(world.state(&world.session), "stopped");
+}
+
+#[test]
 fn a_child_can_be_interrupted_named_and_ended() {
     let Some((world, window, _, terminal)) = desk("child-end") else {
         return;
