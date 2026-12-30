@@ -124,6 +124,7 @@ impl App {
         known
     }
 
+    #[cfg(test)]
     pub(crate) fn run_plugin_startup_hooks(&mut self) {
         self.start_startup_hooks(None);
     }

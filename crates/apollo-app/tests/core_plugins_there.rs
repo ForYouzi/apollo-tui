@@ -533,7 +533,9 @@ command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TA
     });
     assert_eq!(run(1, "out").unwrap(), "startup\n");
 
-    // Core crashes and the programs live on, so nothing begins.
+    // Core crashes and the programs live on, so nothing begins. When a program began is only known
+    // to the second.
+    std::thread::sleep(QUIET);
     let program = |world: &World| world.panes("there").len() + world.followers().len();
     assert_eq!(program(&world), 2);
     world.kill_core_there(false);
@@ -626,6 +628,8 @@ fn at_most_32_commands_of_plugins_run_there_at_once() {
     let me = std::process::id().to_string();
     let since = std::process::Command::new("ps")
         .args(["-o", "lstart=", "-p", &me])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC0")
         .output()
         .unwrap();
     let since = String::from_utf8(since.stdout).unwrap();
