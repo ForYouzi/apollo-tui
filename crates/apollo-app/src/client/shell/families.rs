@@ -59,8 +59,8 @@ pub(super) fn places<K: Eq + Hash>(members: &[Member<K>]) -> Vec<(u8, Rank)> {
         .collect();
     let first = |i: usize| ways[i].last().copied().unwrap_or(i);
     let mut ranks: Vec<Rank> = (0..members.len()).map(own).collect();
-    for i in 0..members.len() {
-        if members[i].status == AgentStatus::Blocked {
+    for (i, member) in members.iter().enumerate() {
+        if member.status == AgentStatus::Blocked {
             let first = first(i);
             ranks[first] = ranks[first].max(own(i));
         }

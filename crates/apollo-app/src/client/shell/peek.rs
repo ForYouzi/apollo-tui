@@ -472,12 +472,12 @@ impl ClientShellState {
                 out.repaint = true;
             }
         }
-        if mouse.kind == MouseEventKind::Down(MouseButton::Right) && point.1 == hit.rect.y {
-            if on(hit.rect) && self.config.mouse_capture {
-                self.open_pane_context_menu(hit.pane_id, mouse.column, mouse.row, None);
-                out.repaint = true;
-                return true;
-            }
+        let on_title = on(hit.rect) && point.1 == hit.rect.y;
+        let is_right = mouse.kind == MouseEventKind::Down(MouseButton::Right);
+        if on_title && is_right && self.config.mouse_capture {
+            self.open_pane_context_menu(hit.pane_id, mouse.column, mouse.row, None);
+            out.repaint = true;
+            return true;
         }
         if on(hit.rect) {
             self.popup_mouse(hit, mouse, out);

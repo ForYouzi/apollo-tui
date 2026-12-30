@@ -199,9 +199,9 @@ fn children(apollo: &Path) -> Result<Stage, String> {
     let desk = desk(&mut stage)?;
     let starter = stage.cli(&["pane", "get", &desk.shop.pane])?;
     let starter = field(&starter, "result.pane.terminal_id")?;
-    for (name, agent, says) in [
-        ("tests", "codex", "working Run the login tests"),
-        ("docs", "claude", "idle Describe the login"),
+    for (name, agent, does) in [
+        ("tests", "codex", "Run the login tests"),
+        ("docs", "claude", "Describe the login"),
     ] {
         let program = stage.world.path(&format!("home/bin/{agent}"));
         let program = program.to_string_lossy();
@@ -210,10 +210,15 @@ fn children(apollo: &Path) -> Result<Stage, String> {
         ];
         stage.world.apc(&run)?;
         stage.see(name)?;
-        stage.world.apc(&["send", name, says])?;
+        stage
+            .world
+            .apc(&["send", name, &format!("working {does}")])?;
+        stage.see(does)?;
     }
-    stage.see("Run the login tests")?;
-    stage.frame("listed", "Describe the login")?;
+    stage
+        .world
+        .apc(&["send", "docs", "idle Describe the login"])?;
+    stage.frame("listed", "○ idle")?;
     stage.command("f6")?;
     stage.frame("by-priority", "priority")?;
     stage.command("f6")?;
