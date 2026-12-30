@@ -202,6 +202,11 @@ impl Other {
     fn hears(&mut self, begun: Instant, mut fits: impl FnMut(&Layout) -> bool) -> Duration {
         loop {
             let (at, line) = self.news.next();
+            assert!(
+                begun.elapsed() < PATIENCE,
+                "it never came: {:#?}",
+                self.layout().0
+            );
             if line["params"]["data"]["name"] == DOCUMENT {
                 // The next answers are later, but this is when it could draw.
                 if fits(&self.layout().0) {
