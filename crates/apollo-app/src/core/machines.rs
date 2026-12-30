@@ -90,7 +90,7 @@ impl Machine {
 
     fn is_too_old(&self) -> String {
         format!(
-            "apollo-core on {} is too old; update it with: apollo-core machine update {0}",
+            "apollo-core on {} is too old; update it with: apollo machine update {0}",
             self.name
         )
     }

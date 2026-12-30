@@ -141,7 +141,7 @@ Before 1.0.0, programs ran in `apollo-server`. A running program can't move to a
 
 If an old server runs when you open the first window, Apollo says once what is in it and how to open it with the old version. Press Enter to go on. Commands and scripts are not told.
 
-`apollo import` makes the workspaces of the old server again on apollo-core: tabs, splits, folders, names, background agents, and the conversations of agents. It reads the old saved files and changes none of them. It never touches a running old server.
+`apollo import` makes the workspaces of the old server again on apollo-core: tabs, splits, folders, names, background agents, and the conversations of agents. It also adds the plugins that you had, for all sessions. It reads the old saved files and changes none of them. It never touches a running old server.
 
 - `apollo import --check` changes nothing. It only says what would be made, and what can't come along: the running programs, the text on the screens, and folders that are gone.
 - Run the import while the old server still runs, if you can. Then it reads how each agent was started, and prints the command that goes on with the conversation with the same options, such as the permission mode. End the agent in the old server, then start it in its new pane.
@@ -149,7 +149,7 @@ If an old server runs when you open the first window, Apollo says once what is i
 - You can run the import again. What it made before is not made twice, also when you closed it since. If an import was cut off, run it again after 15 seconds. It ends no program that it didn't start itself. If the one before left terminals that no pane shows, it prints the commands to remove them.
 - `apollo --session NAME import` imports a named session. apollo-core allows 1 to 32 of `a-z 0-9 - _ .` in a name. For an old name that doesn't fit, choose a new one: `apollo --session NEW import --from OLD`.
 
-When you need the old server no longer, stop it with its own version and delete the old files in `~/.config/apollo`: `session.json`, `session-history.json`, `session-snapshots`, `session-backups`, and the same ones in `sessions/NAME`. Keep `config.toml` and `plugins.json`.
+When you need the old server no longer, stop it with its own version and delete the old files in `~/.config/apollo`: `session.json`, `session-history.json`, `session-snapshots`, `session-backups`, and the same ones in `sessions/NAME`. Keep `config.toml` and the folder `plugins`. `plugins.json` can go too after the import. While it is there, another import adds a plugin again that you uninstalled.
 
 To go back, install the last version with `apollo-server`; its saved session is as it was:
 

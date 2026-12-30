@@ -201,7 +201,7 @@ pub(crate) const LEAVES: [Leaf; 7] = [
 
 pub(crate) fn command() -> Command {
     Command::new("workspace")
-        .about("Manage workspaces over the socket API")
+        .about("Create, list and change workspaces")
         .subcommands(LEAVES.iter().map(Leaf::command))
 }
 

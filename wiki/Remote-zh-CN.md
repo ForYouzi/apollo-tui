@@ -95,7 +95,7 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 如果缺少什么，Apollo 会说明原因和处理方法：
 
-- 那里的 core 太旧：`apollo-core on <machine> is too old; update it with: apollo-core machine update <machine>`
+- 那里的 core 太旧：`apollo-core on <machine> is too old; update it with: apollo machine update <machine>`
 - SSH 需要你操作：`<machine> needs a login: ...`
 - 没有响应：`<machine> is unreachable: ...`
 

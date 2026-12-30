@@ -15,11 +15,11 @@ const HELP: &str = "Usage:
   apollo machine reconnect <label-or-id> [--progress json]
   apollo machine add <ssh-target> [--label <label>] [--remote-session <name>] [--progress json]
   apollo machine edit <label-or-id> [--target <ssh-target>] [--label <label>] [--progress json]
-  apollo machine rename <profile-id> --label <label>
-  apollo machine remove <profile-id>
-  apollo machine enable <profile-id>
-  apollo machine disable <profile-id>
-  apollo machine update <profile-id|local>
+  apollo machine rename <label-or-id> --label <label>
+  apollo machine remove <label-or-id>
+  apollo machine enable <label-or-id>
+  apollo machine disable <label-or-id>
+  apollo machine update <label-or-id|local>
 
 Only apollo-core is needed on the other machine. Add asks before it copies apollo-core there.
 Edit connects to a new target, for example with another username. Until that works,
@@ -491,7 +491,7 @@ fn change(
 }
 
 fn rename(args: &[String]) -> std::io::Result<i32> {
-    const USAGE: &str = "usage: apollo machine rename <profile-id> --label <label>";
+    const USAGE: &str = "usage: apollo machine rename <label-or-id> --label <label>";
     let args = super::expand_equals_args(args, &["--label"]);
     let [id, flag, label] = args.as_slice() else {
         eprintln!("{USAGE}");
@@ -501,7 +501,7 @@ fn rename(args: &[String]) -> std::io::Result<i32> {
         eprintln!("{USAGE}");
         return Ok(2);
     }
-    let Some(id) = one_profile_id(std::slice::from_ref(id), USAGE)? else {
+    let Some(id) = one_machine(std::slice::from_ref(id), USAGE)? else {
         return Ok(2);
     };
     change(id.as_str(), "Renamed", |core, machine| {
@@ -510,7 +510,7 @@ fn rename(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn remove(args: &[String]) -> std::io::Result<i32> {
-    let Some(id) = one_profile_id(args, "usage: apollo machine remove <profile-id>")? else {
+    let Some(id) = one_machine(args, "usage: apollo machine remove <label-or-id>")? else {
         return Ok(2);
     };
     change(id.as_str(), "Removed", |core, machine| {
@@ -520,8 +520,8 @@ fn remove(args: &[String]) -> std::io::Result<i32> {
 
 fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
     let action = if enabled { "enable" } else { "disable" };
-    let usage = format!("usage: apollo machine {action} <profile-id>");
-    let Some(id) = one_profile_id(args, &usage)? else {
+    let usage = format!("usage: apollo machine {action} <label-or-id>");
+    let Some(id) = one_machine(args, &usage)? else {
         return Ok(2);
     };
     let done = if enabled { "Enabled" } else { "Disabled" };
@@ -537,8 +537,8 @@ fn update(args: &[String]) -> std::io::Result<i32> {
             return machines::update_here().map(|updated| if updated { 0 } else { 2 });
         }
     }
-    let usage = "usage: apollo machine update <profile-id|local>";
-    let Some(id) = one_profile_id(args, usage)? else {
+    let usage = "usage: apollo machine update <label-or-id|local>";
+    let Some(id) = one_machine(args, usage)? else {
         return Ok(2);
     };
     change(id.as_str(), "Updated", |core, machine| {
@@ -546,13 +546,15 @@ fn update(args: &[String]) -> std::io::Result<i32> {
     })
 }
 
-fn one_profile_id(args: &[String], usage: &str) -> std::io::Result<Option<ProfileId>> {
-    let [raw] = args else {
+/// The machine that the only argument names, by its name or ID.
+fn one_machine(args: &[String], usage: &str) -> std::io::Result<Option<ProfileId>> {
+    let [selector] = args else {
         eprintln!("{usage}");
         return Ok(None);
     };
-    match ProfileId::parse(raw.clone()) {
-        Ok(id) => Ok(Some(id)),
+    let (_, catalog) = load_catalog()?;
+    match super::target::find_machine(&catalog.ssh, selector) {
+        Ok(profile) => Ok(Some(profile.id.clone())),
         Err(error) => {
             eprintln!("error: {error}");
             Ok(None)
@@ -694,13 +696,6 @@ mod tests {
             let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
             assert!(parse_add_args(&args).is_err(), "{args:?}");
         }
-    }
-
-    #[test]
-    fn profile_id_parser_rejects_target_text() {
-        assert!(one_profile_id(&["build.example".into()], "usage")
-            .unwrap()
-            .is_none());
     }
 
     #[test]
