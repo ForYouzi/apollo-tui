@@ -1,11 +1,15 @@
 use std::fs;
 use std::io::{self, Write};
 use std::process::Stdio;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ratatui::layout::Direction;
 
 use super::{App, Mode};
+use crate::place::{place, Place, Run};
+
+const WRITE_THERE: Duration = Duration::from_secs(20);
+const START_THERE: Duration = Duration::from_secs(10);
 
 /// Names a command by what it does, so that the next window knows it again: each has a registry
 /// of its own. A command with another definition never gets the same id.
@@ -250,12 +254,16 @@ impl App {
     }
 
     pub(crate) fn custom_command_env(&self) -> (Vec<(String, String)>, Option<std::path::PathBuf>) {
-        let mut env: Vec<_> = crate::api::socket_env().into_iter().collect();
-        if let Ok(current_exe) = std::env::current_exe() {
-            env.push((
-                "APOLLO_BIN_PATH".to_string(),
-                current_exe.display().to_string(),
-            ));
+        let mut env = Vec::new();
+        // Apollo is not on another machine.
+        if place().is_here() {
+            env.extend(crate::api::socket_env());
+            if let Ok(current_exe) = std::env::current_exe() {
+                env.push((
+                    "APOLLO_BIN_PATH".to_string(),
+                    current_exe.display().to_string(),
+                ));
+            }
         }
 
         let mut cwd = None;
@@ -280,7 +288,7 @@ impl App {
                             "APOLLO_ACTIVE_PANE_CWD".to_string(),
                             pane_cwd.display().to_string(),
                         ));
-                        if pane_cwd.is_dir() {
+                        if place().may_be_folder(&pane_cwd) {
                             cwd = Some(pane_cwd);
                         }
                     }
@@ -294,6 +302,9 @@ impl App {
         &mut self,
         binding: &crate::config::CustomCommandKeybind,
     ) -> std::io::Result<()> {
+        if !place().is_here() {
+            return self.spawn_custom_command_there(&binding.command);
+        }
         let mut command = crate::platform::detached_custom_command_process(&binding.command);
         command
             .stdin(Stdio::null())
@@ -307,6 +318,38 @@ impl App {
         let child = command.spawn()?;
         self.detached_process_children.push(child);
         Ok(())
+    }
+
+    /// Starts it there and leaves it alone, as here.
+    fn spawn_custom_command_there(&self, command: &str) -> io::Result<()> {
+        let command = command.to_owned();
+        let (env, cwd) = self.custom_command_env();
+        crate::thread_spawn::spawn_named("apollo-command-there", move || {
+            let env: Vec<_> = env
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            let ended = place().run(&Run {
+                argv: &[
+                    "/bin/sh",
+                    "-c",
+                    r#"nohup /bin/sh -lc "$1" >/dev/null 2>&1 </dev/null &"#,
+                    "sh",
+                    &command,
+                ],
+                cwd: cwd.as_deref(),
+                env: &env,
+                limit: START_THERE,
+                ..Run::default()
+            });
+            if let Err(error) = ended {
+                tracing::error!(
+                    "a custom command did not start: {}",
+                    crate::logging::known(&error)
+                );
+            }
+        })
+        .map(drop)
     }
 
     pub(crate) fn open_focused_scrollback_in_editor(&mut self) -> std::io::Result<()> {
@@ -329,20 +372,26 @@ impl App {
             .recent_unwrapped_text_snapshot(usize::MAX)
             .text;
 
-        let path = write_scrollback_temp_file(&scrollback)?;
-
+        let path = match place() {
+            Place::Here(_) => write_scrollback_temp_file(&scrollback)?,
+            there => write_scrollback_there(there, &scrollback)?,
+        };
+        // There the editor's own command removes it.
+        let mine = Some(path.clone()).filter(|_| place().is_here());
+        let forget = || mine.iter().for_each(|path| drop(fs::remove_file(path)));
         let argv = match crate::platform::scrollback_editor_argv(&path) {
             Ok(argv) => argv,
             Err(err) => {
-                let _ = fs::remove_file(&path);
+                forget();
                 return Err(err);
             }
         };
         let (env, _) = self.custom_command_env();
-        let new_pane = match self.spawn_overlay_argv_command(&argv, None, env, vec![path.clone()]) {
+        let files = mine.iter().cloned().collect();
+        let new_pane = match self.spawn_overlay_argv_command(&argv, None, env, files) {
             Ok((_, new_pane)) => new_pane,
             Err(err) => {
-                let _ = fs::remove_file(&path);
+                forget();
                 return Err(err);
             }
         };
@@ -557,6 +606,24 @@ pub(super) fn needs_open_window() -> io::Result<()> {
         return Err(io::Error::other("no apollo window is open"));
     }
     Ok(())
+}
+
+/// The same on another machine.
+fn write_scrollback_there(place: &Place, content: &str) -> io::Result<std::path::PathBuf> {
+    let ended = place.run(&Run {
+        argv: &[
+            "/bin/sh",
+            "-c",
+            r#"umask 077; file=$(mktemp) && cat >"$file" && echo "$file""#,
+        ],
+        input: Some(content.as_bytes()),
+        limit: WRITE_THERE,
+        ..Run::default()
+    })?;
+    if !ended.succeeded() {
+        return Err(io::Error::other(ended.failure("writing the scrollback")));
+    }
+    Ok(ended.text().into())
 }
 
 fn write_scrollback_temp_file(content: &str) -> io::Result<std::path::PathBuf> {
