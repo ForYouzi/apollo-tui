@@ -10,6 +10,8 @@ use crate::workspace::encode_public_number;
 pub(crate) const PANE_LABEL: &str = "tui.pane";
 /// The label with the entry of `pending` that a terminal was started for.
 pub(crate) const OP_LABEL: &str = "tui.op";
+const PANE_NAME_LABEL: &str = "apollo.pane-name";
+const SPACE_NAME_LABEL: &str = "apollo.space-name";
 pub(crate) const DETACHED_LABEL: &str = "tui.detached";
 pub(crate) const POPUP_LABEL: &str = "tui.popup";
 const HELPER_LABEL: &str = "tui.helper";
@@ -45,34 +47,50 @@ fn is_old(since_ms: u64, now_ms: u64) -> bool {
     now_ms.abs_diff(since_ms) >= LIMIT_MS
 }
 
-/// The labels to change after a write: `None` removes one. Every pane that is
-/// new or has another id gets `tui.pane`, a detached agent `tui.detached`.
-pub(crate) fn label_changes(
-    before: &Layout,
-    after: &Layout,
-) -> Vec<(TerminalId, BTreeMap<&'static str, Option<String>>)> {
-    let places = |layout: &Layout| -> BTreeMap<String, (Option<String>, bool)> {
-        let panes = layout
-            .panes()
-            .map(|(_, _, id, pane)| (pane.terminal.clone(), (Some(id.to_owned()), false)));
-        let detached = layout
-            .detached
-            .iter()
-            .map(|entry| (entry.terminal.clone(), (entry.pane.clone(), true)));
-        panes.chain(detached).collect()
-    };
-    let before = places(before);
-    places(after)
+type Labels = BTreeMap<&'static str, Option<String>>;
+
+/// The labels to change after a write: `None` removes one. A pane has its id, and for core's
+/// log and messages its name and that of its workspace; a detached agent has `tui.detached`.
+pub(crate) fn label_changes(before: &Layout, after: &Layout) -> Vec<(TerminalId, Labels)> {
+    let before = labels(before);
+    labels(after)
         .into_iter()
-        .filter(|(terminal, place)| before.get(terminal) != Some(place))
-        .map(|(terminal, (pane, detached))| {
-            let labels = BTreeMap::from([
-                (PANE_LABEL, pane),
-                (DETACHED_LABEL, detached.then(|| "1".to_owned())),
-            ]);
-            (TerminalId::from(terminal.as_str()), labels)
+        .filter_map(|(terminal, mut labels)| {
+            if let Some(before) = before.get(&terminal) {
+                labels.retain(|name, value| before.get(name) != Some(value));
+            }
+            (!labels.is_empty()).then(|| (TerminalId::from(terminal.as_str()), labels))
         })
         .collect()
+}
+
+fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
+    let panes = layout.panes().map(|(space, _, id, pane)| {
+        let space_name = space.name.clone().unwrap_or_else(|| {
+            let folder = std::path::Path::new(&space.cwd).file_name();
+            folder.map_or(space.cwd.clone(), |name| name.to_string_lossy().into_owned())
+        });
+        let number = split_pane_id(id).map_or(0, |(_, number)| number);
+        let pane_name = pane.label.clone();
+        let labels = BTreeMap::from([
+            (PANE_LABEL, Some(id.to_owned())),
+            (DETACHED_LABEL, None),
+            (
+                PANE_NAME_LABEL,
+                Some(pane_name.unwrap_or_else(|| format!("{space_name} #{number}"))),
+            ),
+            (SPACE_NAME_LABEL, Some(space_name)),
+        ]);
+        (pane.terminal.clone(), labels)
+    });
+    let detached = layout.detached.iter().map(|entry| {
+        let labels = BTreeMap::from([
+            (PANE_LABEL, entry.pane.clone()),
+            (DETACHED_LABEL, Some("1".to_owned())),
+        ]);
+        (entry.terminal.clone(), labels)
+    });
+    panes.chain(detached).collect()
 }
 
 /// The terminals must have been listed after the layout was read. Otherwise a

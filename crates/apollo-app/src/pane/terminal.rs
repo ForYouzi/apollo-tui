@@ -1634,6 +1634,78 @@ impl GhosttyPaneTerminal {
         })
     }
 
+    /// Shows a snapshot of core in place of everything before, with the settings of this pane.
+    pub(super) fn load_snapshot(&self, snapshot: &[u8], title: &str) -> std::io::Result<()> {
+        let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
+        let mut core = self
+            .core
+            .lock()
+            .map_err(|_| std::io::Error::other("the pane's terminal is unusable"))?;
+        let old = &mut core.terminal;
+        let mut terminal =
+            crate::ghostty::Terminal::from_snapshot(snapshot, old.max_scrollback()).map_err(failed)?;
+        let responses = self.pending_pty_responses.clone();
+        terminal
+            .set_write_pty_callback(move |bytes| {
+                if let Ok(mut responses) = responses.lock() {
+                    responses.push(Bytes::copy_from_slice(bytes));
+                }
+            })
+            .map_err(failed)?;
+        if crate::kitty_graphics::is_enabled() {
+            crate::kitty_graphics::enable_for_pane(&mut terminal).map_err(failed)?;
+        }
+        let (old_cols, old_rows) = (old.cols().map_err(failed)?, old.rows().map_err(failed)?);
+        let cell_width = old.width_px().map_err(failed)? / u32::from(old_cols.max(1));
+        let cell_height = old.height_px().map_err(failed)? / u32::from(old_rows.max(1));
+        let (cols, rows) = (terminal.cols().map_err(failed)?, terminal.rows().map_err(failed)?);
+        terminal
+            .resize(cols, rows, cell_width, cell_height)
+            .map_err(failed)?;
+        let color_scheme = old.set_color_scheme(None);
+        terminal.set_color_scheme(color_scheme);
+
+        // The snapshot has only the colors that the program chose.
+        core.child_default_foreground_changed =
+            terminal.effective_foreground_color().map_err(failed)?.is_some();
+        core.child_default_background_changed =
+            terminal.effective_background_color().map_err(failed)?.is_some();
+        core.transient_default_color_owner_pgid = None;
+        core.default_color_tracker = DefaultColorOscTracker::default();
+        core.default_color_event_tracker = DefaultColorEventTracker::default();
+        core.c1_xtgettcap_tracker = C1XtgettcapQueryTracker::default();
+        core.kitty_keyboard = KittyKeyboardTracker::default();
+        core.cursor_settle_state = CursorPositionSettleState::default();
+        core.agent_osc_state = AgentOscStateTracker::default();
+        let title: String = title.chars().filter(|c| !c.is_control()).collect();
+        if !title.is_empty() {
+            core.agent_osc_state
+                .observe(format!("\x1b]2;{title}\x07").as_bytes());
+        }
+
+        let mut render_state = crate::ghostty::RenderState::new().map_err(failed)?;
+        render_state.update(&mut terminal).map_err(failed)?;
+        let cursor = render_state.cursor().map_err(failed)?;
+        core.decscusr_tracker = DecscusrTracker::default();
+        if cursor.blinking || cursor.visual_style != crate::ghostty::CursorVisualStyle::Block {
+            core.decscusr_tracker.observe(b"\x1b[1 q");
+        }
+        core.render_state = render_state;
+        core.synchronized_output_epoch = core.synchronized_output_epoch.wrapping_add(1);
+        #[cfg(windows)]
+        {
+            core.recent_fallback = windows_recent_fallback::Cache::default();
+        }
+        if let Ok(mut encoder) = self.key_encoder.lock() {
+            configure_key_encoder(&mut encoder, &terminal);
+        }
+        core.terminal = terminal;
+        let theme = core.host_terminal_theme;
+        drop(core);
+        self.apply_host_terminal_theme(theme);
+        Ok(())
+    }
+
     pub(super) fn set_windows_powershell_prompt_cwd_reporting(&self, enabled: bool) {
         if let Ok(mut core) = self.core.lock() {
             core.windows_powershell_prompt_cwd_reporting = enabled;

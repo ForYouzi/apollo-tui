@@ -136,7 +136,10 @@ impl CoreTerminal {
                 "cols": view.cols,
                 "rows": view.rows,
                 "display": view.display(),
+                // Without a snapshot, as from a core of another version.
                 "history": HISTORY_LINES,
+                "paint": "snapshot",
+                "codec": crate::ghostty::snapshot_codec(),
                 "size_control": true,
                 "resumed": passive,
             }),
