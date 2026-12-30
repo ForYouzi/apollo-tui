@@ -61,7 +61,7 @@ pub(crate) struct OnCore {
     pub(super) watch: AgentWatch,
     pub(super) seen: Seen,
     pub(super) hooks: PluginHooks,
-    store: Arc<dyn Store>,
+    pub(super) store: Arc<dyn Store>,
     /// What happens now is told by every process itself.
     only_here: bool,
     /// When the helper brings the layout and the terminals together again.
@@ -458,6 +458,7 @@ impl App {
         if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
             return Ok(());
         }
+        self.send_events();
         let result = shared.repair(self, |_| live_terminals(&core));
         self.settle(result)
     }
@@ -727,7 +728,10 @@ impl App {
                 return;
             }
             CoreNews::Gone(terminal) => match self.on_core.as_ref().map(|on| on.shared.clone()) {
-                Some(shared) => shared.ended(self, &[terminal]),
+                Some(shared) => {
+                    self.send_events();
+                    shared.ended(self, &[terminal])
+                }
                 None => Ok(()),
             },
             CoreNews::Lost(terminal) => {
@@ -1048,6 +1052,10 @@ impl Host for App {
 
     fn take_emits(&mut self) -> Vec<Emit> {
         self.stage_events()
+    }
+
+    fn take_back_emits(&mut self, surely: bool) {
+        self.take_back_events(surely);
     }
 
     fn written(&mut self, before: &Layout, after: &Layout) {

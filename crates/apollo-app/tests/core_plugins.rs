@@ -771,8 +771,10 @@ fn an_update_loses_against_an_unlink_during_its_build() {
         "{said}"
     );
     assert_eq!(plugins(&world, &world.session), Vec::<Value>::new());
-    let text = std::fs::read_to_string(installed.join("apollo-plugin.toml")).unwrap();
-    assert!(text.contains("0.1.0"), "{text}");
+    // Nobody uses the files any more, so they can be gone, but the update didn't change them.
+    if let Ok(text) = std::fs::read_to_string(installed.join("apollo-plugin.toml")) {
+        assert!(text.contains("0.1.0"), "{text}");
+    }
 }
 
 #[test]
@@ -949,6 +951,79 @@ fn a_hook_runs_although_the_process_that_had_it_died() {
     assert_eq!(count("startup"), 1);
 }
 
+/// The processes that carry the connection of this one to core.
+fn connections(pid: i32) -> Vec<i32> {
+    let list = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,args="])
+        .output()
+        .unwrap();
+    let list = String::from_utf8_lossy(&list.stdout).into_owned();
+    let found: Vec<i32> = list
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let one = words.next()?.parse().ok()?;
+            let parent: i32 = words.next()?.parse().ok()?;
+            (parent == pid && words.any(|word| word == "connect")).then_some(one)
+        })
+        .collect();
+    assert!(!found.is_empty(), "{list}");
+    found
+}
+
+#[test]
+fn a_hook_runs_once_when_the_connection_breaks_while_it_starts() {
+    let Some(world) = World::new("once") else {
+        return;
+    };
+    let folder = link(
+        &world,
+        "example.once",
+        r#"
+[[events]]
+on = "workspace.created"
+command = ["sh", "-c", "echo ran >> runs"]
+"#,
+    );
+    let runs = || {
+        let runs = std::fs::read_to_string(folder.join("runs"));
+        runs.unwrap_or_default().lines().count()
+    };
+    world.json(&["workspace", "list"]);
+    let helper = helper_with_hooks(&world);
+    let blocked = no_start(&world);
+    world.api("workspace.create", json!({"cwd": world.root}));
+    assert!(waits_for(&world, helper as u32));
+    // Until the helper starts the hook, which has to wait.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    // Nobody can tell core any more that the hook ran.
+    let connections = connections(helper);
+    let list = world.core(&["server", "ls"]);
+    let sessions = list["sessions"].as_array().unwrap();
+    let session = sessions.iter().find(|one| one["state"] == "running");
+    let core = session.unwrap()["pid"].as_i64().unwrap() as i32;
+    // SAFETY: the core of this test, and the connections of its helper.
+    let signal = |pid: i32, signal: i32| assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+    signal(core, libc::SIGSTOP);
+    drop(blocked);
+    wait_until("the hook runs", || runs() == 1);
+    for connection in connections {
+        signal(connection, libc::SIGKILL);
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    signal(core, libc::SIGCONT);
+    wait_until("core hears that it ran", || {
+        !waits_for(&world, helper as u32)
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(runs(), 1);
+    assert_eq!(
+        helper_with_hooks(&world),
+        helper,
+        "it is still the same one"
+    );
+}
+
 /// Waits until the helper runs the hooks, and gives its process.
 fn helper_with_hooks(world: &World) -> i32 {
     let mut found = 0;
@@ -979,6 +1054,9 @@ fn hooks_hear_what_an_agent_did_while_there_was_no_helper() {
 [[events]]
 on = "pane.agent_status_changed"
 command = ["sh", "-c", "echo \"$APOLLO_PLUGIN_EVENT_JSON\""]
+[[events]]
+on = "pane.agent_detected"
+command = ["sh", "-c", "echo found"]
 "#,
     );
     let made = world.api("workspace.create", json!({"cwd": world.root}));
@@ -1000,7 +1078,7 @@ command = ["sh", "-c", "echo \"$APOLLO_PLUGIN_EVENT_JSON\""]
             .map(|event| event["data"]["agent_status"].as_str().unwrap().to_owned())
             .collect()
     };
-    let window = Window::open_known(&world);
+    let mut window = Window::open_known(&world);
     let helper = helper_with_hooks(&world);
     report("pi");
     wait_until("the agent is known", || {
@@ -1017,9 +1095,15 @@ command = ["sh", "-c", "echo \"$APOLLO_PLUGIN_EVENT_JSON\""]
     unsafe { libc::kill(helper, libc::SIGKILL) };
     report("blocked");
     wait_until("the next helper tells it", || heard().len() >= 2);
-    drop(window);
+    // Without this, the end of the terminal around it types Ctrl-D for the agent.
+    window.child.kill().unwrap();
+    window.child.wait().unwrap();
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert_eq!(heard(), ["working", "blocked"]);
+    let logs = logs(&world);
+    let found = events_of(&logs).into_iter();
+    let found = found.filter(|event| *event == "pane.agent_detected");
+    assert_eq!(found.count(), 1, "{logs:?}");
 }
 
 #[test]

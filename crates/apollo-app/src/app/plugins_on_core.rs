@@ -26,6 +26,8 @@ pub(super) struct PluginHooks {
     agents_changed: bool,
     /// Counts the hooks that this process gave to somebody.
     count: u64,
+    /// Hooks that are over, but core didn't take that yet.
+    over: Vec<String>,
 }
 
 impl PluginHooks {
@@ -35,6 +37,7 @@ impl PluginHooks {
             look_at: Instant::now() + LOOK_EVERY,
             agents_changed: false,
             count: 0,
+            over: Vec::new(),
         }
     }
 }
@@ -88,7 +91,7 @@ impl App {
         };
         let id = self.hooks_id();
         match hooks::start(store.as_ref(), &SystemClock, &id, &me) {
-            Ok(true) => self.run_waiting_hooks(Some(&id), None),
+            Ok(true) => self.run_waiting_hooks(&id, None, false),
             Ok(false) => return false,
             Err(error) => {
                 tracing::warn!(error, "could not run the start hooks of plugins");
@@ -152,42 +155,56 @@ impl App {
         (self.hooks_id(), waiting)
     }
 
-    /// Notes hooks that wait, and forgets others.
-    pub(super) fn note_hooks(&self, forget: &[String], new: &[(String, Waiting)]) -> bool {
-        if forget.is_empty() && new.is_empty() {
-            return true;
-        }
-        let Some(store) = self.store() else {
+    /// Notes hooks that wait, and forgets others. What core doesn't take is forgotten later.
+    pub(super) fn note_hooks(&mut self, forget: &[String], new: &[(String, Waiting)]) -> bool {
+        let Some(on) = &mut self.on_core else {
             return false;
         };
-        let noted = hooks::put(store.as_ref(), &SystemClock, forget, new);
-        if let Err(error) = &noted {
-            tracing::warn!(error, "hooks of plugins get lost if their process dies");
+        let over = &mut on.hooks.over;
+        over.extend_from_slice(forget);
+        if over.is_empty() && new.is_empty() {
+            return true;
         }
-        noted.is_ok()
+        match hooks::put(on.store.as_ref(), &SystemClock, over, new) {
+            Ok(()) => over.clear(),
+            Err(error) => {
+                tracing::warn!(error, "could not note which hooks of plugins wait");
+                return false;
+            }
+        }
+        true
     }
 
-    /// Runs hooks that were given to this process, unless another one took them over. Without an
-    /// event, these are the start hooks.
-    pub(super) fn run_waiting_hooks(&mut self, id: Option<&str>, event: Option<&EventEnvelope>) {
-        if let (Some(id), Some(store), Some(me)) = (id, self.store(), self.my_name()) {
-            if !hooks::has(store.as_ref(), id, &me) {
-                return;
-            }
+    /// Runs hooks that were given to this process, unless another one took them over or they ran.
+    /// Without an event, these are the start hooks. `unsure` says that they may not wait in core.
+    pub(super) fn run_waiting_hooks(
+        &mut self,
+        id: &str,
+        event: Option<&EventEnvelope>,
+        unsure: bool,
+    ) {
+        let (Some(on), Some(me)) = (&self.on_core, self.my_name()) else {
+            return;
+        };
+        let over = on.hooks.over.iter().any(|over| over == id);
+        if over || !(unsure || hooks::has(on.store.as_ref(), id, &me)) {
+            return;
         }
         match event {
             Some(event) => self.run_plugin_event_hooks(event),
             None => self.run_plugin_startup_hooks(),
         }
-        if let Some(id) = id {
-            self.note_hooks(&[id.to_owned()], &[]);
-        }
+        self.note_hooks(&[id.to_owned()], &[]);
     }
 
     /// Runs the hooks that were given to a process that is gone, and those that this one didn't
     /// hear about.
     pub(super) fn run_left_hooks(&mut self, missed: bool) {
         if !self.has_any_plugin_hooks() {
+            return;
+        }
+        // Else those that ran here would run again.
+        if !self.note_hooks(&[], &[]) {
             return;
         }
         let (Some(store), Some(me)) = (self.store(), self.my_name()) else {
@@ -197,7 +214,7 @@ impl App {
             Ok(left) => {
                 for (id, waiting) in left {
                     tracing::info!(id, "running the hooks that somebody left");
-                    self.run_waiting_hooks(Some(&id), waiting.event.as_ref());
+                    self.run_waiting_hooks(&id, waiting.event.as_ref(), false);
                 }
             }
             Err(error) => tracing::warn!(error, "could not look for hooks that wait"),

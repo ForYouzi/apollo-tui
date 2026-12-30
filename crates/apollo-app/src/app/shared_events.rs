@@ -13,9 +13,10 @@ use crate::shared::layout::{Layout, DOCUMENT};
 use crate::shared::sync::{ChangeError, Clock, Emit, SystemClock};
 
 /// The topic: `{from, events}` with `{event, hooks, id}` for each event, where `hooks` names the
-/// process that runs the hooks of plugins for it, and `id` is where they wait in `shared::hooks`. What goes with a write of the layout has its
-/// version in `layout`, also when there is no event. What is too long for one topic comes in
-/// parts, `{from, id, part, parts, text}`: core gives no word that they arrive in order.
+/// process that runs the hooks of plugins for it, and `id` is where they wait in `shared::hooks`.
+/// What goes with a write of the layout has its version in `layout`, also when there is no event.
+/// What is too long for one topic comes in parts, `{from, id, part, parts, text}`: core gives no
+/// word that they arrive in order.
 pub(super) const TOPIC: &str = "tui.event";
 /// Core takes 64 KiB, and JSON in JSON can become twice as long.
 const LONGEST: usize = 30 * 1024;
@@ -28,6 +29,9 @@ struct Told {
     hooks: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    /// Core didn't say that the hooks wait there, so they run in any case.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsure: bool,
 }
 
 /// The parts of a long message that came, by their number.
@@ -39,6 +43,8 @@ pub(super) struct SharedEvents {
     outbox: Vec<EventEnvelope>,
     /// Events of the change that is going on. They count once it is written.
     staged: Vec<Told>,
+    /// The version that the layout gets with that change.
+    staged_for: u64,
     /// The last layout whose events were all heard here, and what was heard since.
     known: Layout,
     heard: Vec<(EventKind, String)>,
@@ -160,21 +166,35 @@ impl App {
             .shared_events()
             .map(|events| std::mem::take(&mut events.outbox))
             .unwrap_or_default();
-        let version = self.shared_layout().map(|(_, version)| version + 1);
-        let staged = self.with_hooks(events, version);
+        let version = self.shared_layout().map_or(0, |(_, version)| version) + 1;
+        let staged = self.with_hooks(events, Some(version));
         let emits = self.messages(&staged);
         if let Some(events) = self.shared_events() {
             events.staged = staged;
+            events.staged_for = version;
         }
         emits
+    }
+
+    /// The change runs again, or it is over without an answer: its events didn't happen. Unless
+    /// this is `surely` so, `settle_events` decides about those that were staged.
+    pub(super) fn take_back_events(&mut self, surely: bool) {
+        let Some(events) = self.shared_events() else {
+            return;
+        };
+        events.outbox.clear();
+        if surely {
+            let staged = std::mem::take(&mut events.staged);
+            self.note_hooks(&waiting_ids(&staged), &[]);
+        }
     }
 
     /// The change is written, and the other processes got its events with it; or it never
     /// happened.
     pub(super) fn settle_events<R>(&mut self, result: &Result<R, ChangeError>) {
-        let staged = self
+        let (staged, version) = self
             .shared_events()
-            .map(|events| std::mem::take(&mut events.staged))
+            .map(|events| (std::mem::take(&mut events.staged), events.staged_for))
             .unwrap_or_default();
         match result {
             Ok(_) => {
@@ -183,12 +203,21 @@ impl App {
                     self.told(told);
                 }
             }
-            // Its answer can be lost. The hooks wait until the layout says whether it happened.
-            Err(ChangeError::Store(_)) => {}
-            Err(_) => {
-                self.note_hooks(&waiting_ids(&staged), &[]);
+            Err(error) => {
+                let waiting = waiting_ids(&staged);
+                let unclear = matches!(error, ChangeError::Store(_)) && !waiting.is_empty();
+                // Its answer can be lost. The hooks wait until the layout says whether it happened.
+                if !(unclear && self.can_be_written(version)) {
+                    self.note_hooks(&waiting, &[]);
+                }
             }
         }
+    }
+
+    /// Whether the layout has this version, as far as anybody knows.
+    fn can_be_written(&self, version: u64) -> bool {
+        let latest = self.store().map(|store| store.get(DOCUMENT));
+        !matches!(latest, Some(Ok((_, latest))) if latest < version)
     }
 
     /// Tells everybody the events that came without a change of the layout.
@@ -213,13 +242,9 @@ impl App {
         events.into_iter().for_each(|told| self.told(told));
     }
 
-    /// Says who runs the hooks for these events, and notes that they wait. What an earlier round
-    /// of the change noted is over. `layout` is the version that the events come with.
+    /// Says who runs the hooks for these events, and notes that they wait. `layout` is the version
+    /// that the events come with.
     fn with_hooks(&mut self, events: Vec<EventEnvelope>, layout: Option<u64>) -> Vec<Told> {
-        let over = self
-            .shared_events()
-            .map(|events| waiting_ids(&std::mem::take(&mut events.staged)))
-            .unwrap_or_default();
         let mut waiting = Vec::new();
         let mut told: Vec<_> = events
             .into_iter()
@@ -230,11 +255,16 @@ impl App {
                     waiting.push((id.clone(), hooks));
                     id
                 });
-                Told { event, hooks, id }
+                Told {
+                    event,
+                    hooks,
+                    id,
+                    unsure: false,
+                }
             })
             .collect();
-        if !self.note_hooks(&over, &waiting) {
-            told.iter_mut().for_each(|told| told.id = None);
+        if !waiting.is_empty() && !self.note_hooks(&[], &waiting) {
+            told.iter_mut().for_each(|told| told.unsure = true);
         }
         told
     }
@@ -256,7 +286,9 @@ impl App {
     /// Subscribers here hear an event that this process or another one told.
     fn told(&mut self, told: Told) {
         if told.hooks.is_some() && told.hooks == self.my_name() {
-            self.run_waiting_hooks(told.id.as_deref(), Some(&told.event));
+            if let Some(id) = &told.id {
+                self.run_waiting_hooks(id, Some(&told.event), told.unsure);
+            }
         }
         self.event_hub.push(told.event);
     }

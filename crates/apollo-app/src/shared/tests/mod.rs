@@ -322,6 +322,8 @@ struct Process {
     events_seen: u64,
     hidden: HashSet<PaneId>,
     applied: Vec<Applied>,
+    /// What `take_back_emits` was told.
+    taken_back: Vec<bool>,
 }
 
 impl Host for Process {
@@ -359,6 +361,11 @@ impl Host for Process {
                 data: serde_json::to_value(event.data).unwrap(),
             })
             .collect()
+    }
+
+    fn take_back_emits(&mut self, surely: bool) {
+        self.taken_back.push(surely);
+        self.take_emits();
     }
 
     fn written(&mut self, before: &Layout, after: &Layout) {
@@ -440,6 +447,7 @@ impl Process {
             events_seen: 0,
             hidden: HashSet::new(),
             applied: Vec::new(),
+            taken_back: Vec::new(),
         };
         process.refresh();
         process

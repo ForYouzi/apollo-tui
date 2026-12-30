@@ -91,6 +91,9 @@ pub(crate) trait Host {
     fn publish(&mut self, events: &[LayoutEvent]);
     /// The events that today's code sent since the last call.
     fn take_emits(&mut self) -> Vec<Emit>;
+    /// What was sent in this change didn't happen. When `surely` is false, that isn't known for
+    /// what the last `take_emits` gave: the answer to its write can be lost.
+    fn take_back_emits(&mut self, surely: bool);
     /// The layout was written. Put the labels of terminals right here.
     fn written(&mut self, before: &Layout, after: &Layout);
     fn kill(&mut self, terminal: &TerminalId);
@@ -529,7 +532,7 @@ impl Shared {
         self.core().take_lease()?;
         self.fetch(host, again)?;
         // What an earlier round sent never happened.
-        host.take_emits();
+        host.take_back_emits(true);
         {
             let mut core = self.core();
             core.trouble = None;
@@ -662,7 +665,7 @@ impl Shared {
 
     /// Take a change back that didn't get through.
     fn undo<H: Host>(&self, host: &mut H) {
-        host.take_emits();
+        host.take_back_emits(false);
         let (layout, started, ops) = {
             let mut core = self.core();
             if !core.loaded {
