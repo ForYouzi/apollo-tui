@@ -168,14 +168,14 @@ done
 chmod 700 "$RHOME/run"
 for f in "$AE_CONFIG" "$AE_HOME/.shrc" "$AE_HOME/.gitconfig" "$RHOME/.shrc" "$RHOME/.profile" \
     "$RHOME/.config/apollo/config.toml" "$T/bin/isolated" "$T/bin/claude" "$T/bin/review-demo" \
-    "$T/fakebin/ssh" "$T/bin/apollo" "$T/bin/apollo-core" "$T/rbin/apollo" "$T/rbin/apollo-core"; do
+    "$T/fakebin/ssh" "$T/bin/apollo" "$T/bin/apollo-core" "$T/rbin/apollo-core" "$T/offline"; do
     guard_path "$f"
 done
 export PATH="$T/fakebin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-for d in "$T/bin" "$T/rbin"; do
-    ln -s "$APOLLO" "$d/apollo"
-    ln -s "$CORE" "$d/apollo-core"
-done
+ln -s "$APOLLO" "$T/bin/apollo"
+ln -s "$CORE" "$T/bin/apollo-core"
+# Nothing of Apollo is there.
+ln -s "$CORE" "$T/rbin/apollo-core"
 
 {
     # This demo runs both endpoints on the capture machine. Never publish its real hostname.
@@ -186,8 +186,6 @@ sidebar_width = 40
 '
     # Safe glyph-only copy of current appearance; never read the live config here.
     cat "$HERE/fixtures/apollo-capture-icons.toml"
-    # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
-    printf '\n[remote]\nmanage_ssh_config = false\n'
 } >"$AE_CONFIG"
 echo "onboarding = false" >"$RHOME/.config/apollo/config.toml"
 # sh reads $ENV in interactive shells; fixed, fake user and host names.
@@ -359,7 +357,11 @@ while [ \$# -gt 0 ]; do
         *) host=\$1; shift; break ;;
     esac
 done
-if [ "\$host" = offline-host ]; then echo 'ssh: connection refused' >&2; exit 255; fi
+# It answers until the file is there.
+if [ "\$host" = offline-host ]; then
+    [ ! -e '$T/offline' ] || { echo 'ssh: connection refused' >&2; exit 255; }
+    host=demo-host
+fi
 [ "\$host" = demo-host ] || { echo "fake ssh: unknown host \$host" >&2; exit 255; }
 [ -z "\$query" ] || exit 0
 [ \$# -gt 0 ] || { echo "fake ssh: no remote command" >&2; exit 255; }
@@ -388,6 +390,7 @@ remote_env_run() {
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
     remote_env_run "$CORE" server stop >/dev/null 2>&1
+    remote_env_run env APC_SESSION=lab "$CORE" server stop >/dev/null 2>&1
     apollo_env_run "$CORE" server stop >/dev/null 2>&1
 }
 APOLLO_ENV_STOP_HOOK=stop_servers
@@ -716,13 +719,11 @@ shoot ui ledger-long-names
 hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
 
-for appdir in apollo apollo-dev; do
-    catalog="$AE_STATE_HOME/$appdir/client/endpoints.json"
-    guard_path "$catalog"
-    [ ! -e "$catalog" ] || die "unexpected fixture catalog"
-    printf '%s\n' '{"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"Build host","target":"offline-host","session":"default","enabled":true}]}' >"$catalog"
-done
-wait_for ui 'Build host ◐ reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
+hcli machine add offline-host --label build-host --remote-session lab >/dev/null </dev/null || die "could not add the machine"
+hcli machine disable build-host >/dev/null || die "could not turn the machine off"
+: >"$T/offline"
+hcli machine enable build-host >/dev/null || true
+wait_for ui 'build-host ◐ reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
 shoot ui ledger-reconnecting
 
 # --- render, gate, write PNGs -------------------------------------------------------

@@ -96,8 +96,7 @@ impl RepositoryLease {
 /// Whether a holder that still runs works on `checkout`.
 fn works_on(holder: &str, checkout: &Path) -> bool {
     let (process, about) = holder.split_once(' ').unwrap_or_default();
-    let pid = process.split('-').next().and_then(|pid| pid.parse().ok());
-    Path::new(about) == checkout && pid.is_some_and(crate::platform::process_exists)
+    Path::new(about) == checkout && crate::engine::is_alive(process).unwrap_or(true)
 }
 
 impl Drop for RepositoryLease {
