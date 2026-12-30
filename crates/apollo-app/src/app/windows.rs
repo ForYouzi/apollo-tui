@@ -326,21 +326,28 @@ impl App {
 
     /// Another window told something, or closed. Nothing on this screen waits for what it says.
     pub(super) fn ask_about_window(&self, name: String) {
+        if self.window_document().as_ref() != Some(&name) {
+            self.read_later(name.clone(), |doc| CoreNews::Window(name, doc));
+        }
+    }
+
+    /// Reads a document while the main loop goes on, and tells what core has.
+    pub(super) fn read_later(
+        &self,
+        name: String,
+        news: impl FnOnce(Box<Value>) -> CoreNews + Send + 'static,
+    ) {
         let Some(core) = self.core() else {
             return;
         };
-        if self.window_document().as_ref() == Some(&name) {
-            return;
-        }
         let events = self.event_tx.clone();
-        let asked = crate::thread_spawn::spawn_named("apollo-window", move || {
+        let asked = crate::thread_spawn::spawn_named("apollo-read-later", move || {
             if let Ok(doc) = core.call("doc.get", json!({"name": name})) {
-                let news = CoreNews::Window(name, Box::new(doc));
-                let _ = events.blocking_send(AppEvent::Core(news));
+                let _ = events.blocking_send(AppEvent::Core(news(Box::new(doc))));
             }
         });
         if let Err(error) = asked {
-            tracing::debug!("cannot ask about a window: {error}");
+            tracing::debug!("cannot read a document: {error}");
         }
     }
 

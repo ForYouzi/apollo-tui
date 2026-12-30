@@ -2,6 +2,7 @@
 //! late holder can still do must be harmless.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::layout::Extra;
 use super::names::part;
@@ -69,6 +70,32 @@ impl Holder {
         self.changed = true;
     }
 
+    /// Somebody read the document after it changed: nothing waits for that here.
+    pub(crate) fn hear(&mut self, value: Value, version: u64, clock: &dyn Clock) {
+        if self.held.as_ref().is_some_and(|(_, held)| *held == version) {
+            return;
+        }
+        self.held = None;
+        let lease: Lease = serde_json::from_value(value).unwrap_or_default();
+        if self.is_free(&lease, version, clock.now_ms()) {
+            self.look_at_ms = 0;
+        }
+    }
+
+    /// Whether this process can take a lease that it sees now. If not, it knows when to look again.
+    fn is_free(&mut self, lease: &Lease, version: u64, now: u64) -> bool {
+        if self.seen.is_none_or(|(seen, _)| seen != version) {
+            self.seen = Some((version, now));
+        }
+        // The holder may have another clock, on another machine.
+        let still = self.seen.map_or(0, |(_, since)| now.saturating_sub(since));
+        let free = lease.expires_ms <= now || lease.holder == self.me || still >= LEASE_MS;
+        if !free {
+            self.look_at_ms = lease.expires_ms.min(now + LEASE_MS - still);
+        }
+        free
+    }
+
     /// Whether there is enough time left to do something.
     pub(crate) fn may_act(&self, clock: &dyn Clock) -> bool {
         self.held
@@ -102,14 +129,7 @@ impl Holder {
             return false;
         };
         let mut lease: Lease = serde_json::from_value(value).unwrap_or_default();
-        if self.seen.is_none_or(|(seen, _)| seen != version) {
-            self.seen = Some((version, now));
-        }
-        // The holder may have another clock, on another machine.
-        let still = self.seen.map_or(0, |(_, since)| now.saturating_sub(since));
-        let free = lease.expires_ms <= now || lease.holder == self.me || still >= LEASE_MS;
-        if !free {
-            self.look_at_ms = lease.expires_ms.min(now + LEASE_MS - still);
+        if !self.is_free(&lease, version, now) {
             return false;
         }
         if lease.holder != self.me {
