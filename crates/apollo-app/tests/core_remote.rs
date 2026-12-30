@@ -473,6 +473,36 @@ fn a_machine_that_did_not_get_its_new_address_stays_as_it_was() {
 }
 
 #[test]
+fn a_command_finds_its_machine_in_the_session_that_apollo_session_names() {
+    let Some(world) = World::new("name") else {
+        return;
+    };
+    world.add_machine();
+    world.add_third();
+    // Another session here has the same name for another computer.
+    let in_other = |args: &[&str]| {
+        let mut command = world.command("here", "apollo");
+        command
+            .env_remove("APC_SESSION")
+            .env("APOLLO_SESSION", "acr-other");
+        let output = command.args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let session = ["--remote-session", &world.session];
+    in_other(
+        &[
+            &["machine", "add", "crate", "--label", "office"],
+            &session[..],
+        ]
+        .concat(),
+    );
+    let create = ["workspace", "create", "--label", "far"];
+    in_other(&[&["--machine", "office"], &create[..]].concat());
+    assert_eq!(world.panes("third").len(), 1);
+    assert_eq!(world.panes("there").len(), 0);
+}
+
+#[test]
 fn nothing_for_another_machine_happens_here_when_the_line_to_it_is_gone() {
     let Some(world) = World::new("fall") else {
         return;

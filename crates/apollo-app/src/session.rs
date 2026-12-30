@@ -78,7 +78,7 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
     if let Some(session) = requested_session {
         apply_explicit_name(&session)?;
     } else {
-        set_name(named().map_or(Ok(None), |name| normalize_name(&name))?);
+        use_named()?;
         EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
     }
 
@@ -95,6 +95,13 @@ fn named() -> Option<String> {
         .find_map(|name| std::env::var(name).ok())
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
+}
+
+/// Makes the session that the environment names the one of all that this process starts. Core looks
+/// at `APC_SESSION` only.
+pub(crate) fn use_named() -> Result<(), String> {
+    set_name(named().map_or(Ok(None), |name| normalize_name(&name))?);
+    Ok(())
 }
 
 pub fn active_name() -> Option<String> {
@@ -117,9 +124,9 @@ pub fn local_attach_command() -> String {
 
 /// The name after `--session`, which this process doesn't use for itself: its own session is the
 /// one from before.
-pub(crate) fn take_explicit_name() -> Option<String> {
+pub(crate) fn take_explicit_name() -> Result<Option<String>, String> {
     if !EXPLICIT_SESSION_REQUESTED.swap(false, Ordering::Relaxed) {
-        return None;
+        return Ok(None);
     }
     let name = active_name();
     for (variable, value) in BEFORE.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
@@ -128,7 +135,8 @@ pub(crate) fn take_explicit_name() -> Option<String> {
             None => std::env::remove_var(variable),
         }
     }
-    name
+    use_named()?;
+    Ok(name)
 }
 
 pub fn explicit_session_requested() -> bool {
@@ -561,9 +569,18 @@ mod tests {
         std::env::set_var(variable, "mine");
         let args = ["apollo", "--session", "far"].map(str::to_owned);
         configure_from_args(&args).unwrap();
-        assert_eq!(take_explicit_name().as_deref(), Some("far"));
+        assert_eq!(take_explicit_name().unwrap().as_deref(), Some("far"));
         assert_eq!(active_name().as_deref(), Some("mine"));
-        assert_eq!(take_explicit_name(), None);
+        assert_eq!(take_explicit_name(), Ok(None));
+
+        // Core doesn't know this variable.
+        std::env::remove_var(variable);
+        std::env::set_var(SESSION_ENV_VAR, "outer");
+        configure_from_args(&args).unwrap();
+        assert_eq!(take_explicit_name().unwrap().as_deref(), Some("far"));
+        assert_eq!(std::env::var(variable).as_deref(), Ok("outer"));
+        std::env::remove_var(variable);
+        std::env::remove_var(SESSION_ENV_VAR);
         clear_explicit_session_for_test();
     }
 
