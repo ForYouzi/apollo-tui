@@ -94,10 +94,18 @@ impl Desk {
         self.call("doc.get", json!({"name": "apollo.layout"}))["value"].clone()
     }
 
-    pub fn put(&self, name: &str, value: Value) {
-        let version = self.call("doc.get", json!({"name": name}))["version"].clone();
-        let params = json!({"name": name, "value": value, "version": version});
-        self.call("doc.set", params);
+    /// Changes a document. When somebody else wrote it meanwhile, it changes that.
+    pub fn change(&self, name: &str, change: impl Fn(&mut Value)) {
+        loop {
+            let mut document = self.call("doc.get", json!({"name": name}));
+            change(&mut document["value"]);
+            let params = json!({"name": name, "value": document["value"],
+                "version": document["version"]});
+            match self.try_call("doc.set", params) {
+                Ok(_) => return,
+                Err(error) => assert_eq!(error["data"]["kind"], "conflict", "{error}"),
+            }
+        }
     }
 
     /// A workspace in a folder; gives the id of its pane.

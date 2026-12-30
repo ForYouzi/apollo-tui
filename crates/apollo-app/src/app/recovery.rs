@@ -621,12 +621,13 @@ fn agree_patiently(core: &Core, terminal: &str) -> GoesOn {
 /// Tells core to start this shell when the terminal is lost.
 fn give_shell(core: &Core, terminal: &str, shell: &[String]) {
     let params = json!({"terminal": terminal, "argv": shell, "how": "direct"});
-    if let Err(error) = core.call("terminal.resume", params) {
-        tracing::debug!(
-            "core keeps the old command to resume {}: {}",
-            crate::logging::terminal(terminal),
+    let about = crate::logging::terminal(terminal);
+    match core.call("terminal.resume", params) {
+        Ok(_) => tracing::debug!("{about} comes back with a shell"),
+        Err(error) => tracing::debug!(
+            "core keeps the old command to resume {about}: {}",
             crate::logging::known(&error)
-        );
+        ),
     }
 }
 
@@ -811,6 +812,10 @@ impl Agents {
         params["pid"] = json!(keeper.held.pid);
         match self.core.call("terminal.resume", params) {
             Ok(_) => {
+                tracing::debug!(
+                    "{} comes back with its agent",
+                    crate::logging::terminal(terminal)
+                );
                 self.given.insert(terminal.to_owned());
             }
             Err(error) if error.kind == "invalid_params" && has_program(&self.core, terminal) => {
