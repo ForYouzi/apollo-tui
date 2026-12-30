@@ -1240,6 +1240,78 @@ fn typing_goes_on_in_a_remote_window_while_the_line_is_cut() {
     }
 }
 
+#[test]
+fn a_remote_window_waits_for_a_machine_that_is_away_for_long() {
+    let Some(world) = World::new("awy") else {
+        return;
+    };
+    let mut window = world.remote_window(&[]);
+    window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
+
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    let away = "ssh: connect to host box port 22: Connection refused";
+    world.program(
+        "here/bin/ssh",
+        &format!("#!/bin/sh\necho '{away}' >&2\nexit 255\n"),
+    );
+    world.signal_bridges(libc::SIGKILL);
+    let back = Instant::now() + Duration::from_secs(15);
+    window.sees_within("reconnecting", Duration::from_secs(14));
+    while Instant::now() < back {
+        let ended = window.child.try_wait().unwrap();
+        assert!(ended.is_none(), "{ended:?}:\n{}", window.shown());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        window.shown().contains("reconnecting"),
+        "{}",
+        window.shown()
+    );
+
+    world.program("here/bin/ssh", &ssh);
+    window.types_until("echo back-$kept", "back-alive", PATIENCE);
+    assert!(
+        !window.shown().contains("reconnecting"),
+        "{}",
+        window.shown()
+    );
+}
+
+/// Stops the session here, as a person does in another terminal. Nobody may start it again.
+fn core_here_stays_stopped(world: &World) {
+    let output = world.run(&["server", "stop"]);
+    assert!(output.status.success(), "{output:?}");
+    wait("the end of core here", || {
+        (!world.runs("here")).then_some(())
+    });
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        assert!(!world.runs("here"), "somebody started core here again");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_remote_window_ends_with_the_session_here_and_does_not_start_it_again() {
+    let Some(world) = World::new("srr") else {
+        return;
+    };
+    let mut window = world.remote_window(&[]);
+    window.types_until("echo rea''dy", "ready", PATIENCE);
+    core_here_stays_stopped(&world);
+    wait("the end of the window", || window.child.try_wait().unwrap());
+    assert_eq!(world.panes("there").len(), 1, "the program there goes on");
+}
+
+#[test]
+fn a_window_on_a_saved_machine_does_not_start_a_stopped_core_here_again() {
+    let Some(world) = World::new("srs") else {
+        return;
+    };
+    let _window = on_the_other_machine(&world);
+    core_here_stays_stopped(&world);
+}
+
 impl Window {
     /// Clicks on a workspace of [`World::workspace`] until it is in front.
     fn goes_to(&mut self, label: &str, patience: Duration) {
