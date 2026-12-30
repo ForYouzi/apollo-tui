@@ -1759,9 +1759,11 @@ impl PaneRuntime {
         });
     }
 
+    /// The rows and columns that the terminal has, which can be those of another window.
     pub(crate) fn current_size(&self) -> (u16, u16) {
         let (rows, cols, _, _) = self.current_size.get();
-        (rows, cols)
+        let has = self.terminal.dimensions();
+        has.map_or((rows, cols), |(cols, rows)| (rows, cols))
     }
 
     pub(crate) fn content_seq(&self) -> u64 {
@@ -1779,16 +1781,15 @@ impl PaneRuntime {
         self.current_size.set(size);
         if let Some(terminal) = self.io.core() {
             terminal.resize(cols, rows, (cell_width_px, cell_height_px));
-            if !terminal.leads() {
-                // The screen keeps the size that the terminal has. A cell is as large as in this
-                // window.
-                let _guard = self
-                    .content_write_lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                self.terminal.resize_cells(cell_width_px, cell_height_px);
-                return;
-            }
+            // A cell is as large as in this window. The screen keeps the size that the terminal has
+            // until core says in between its output that it has another one.
+            let _guard = self
+                .content_write_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.terminal.resize_cells(cell_width_px, cell_height_px);
+            self.compression.wake();
+            return;
         }
         let _content_write_guard = match self.content_write_lock.lock() {
             Ok(guard) => guard,
@@ -2126,7 +2127,14 @@ impl PaneRuntime {
         Bytes::from(payload)
     }
 
-    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
+    /// `is_sure` when the terminal around the window said that it has the focus. Else nobody knows
+    /// whether another window has it, and this one must not take the size.
+    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent, is_sure: bool) -> bool {
+        let gained = event == crate::ghostty::FocusEvent::Gained;
+        if let Some(terminal) = self.io.core().filter(|_| is_sure || !gained) {
+            terminal.focus(gained);
+            return true;
+        }
         if !self.focus_reporting_enabled() {
             return false;
         }
@@ -2187,7 +2195,8 @@ impl PaneRuntime {
     }
 
     pub(crate) fn pixel_size(&self) -> Option<(u32, u32)> {
-        let (rows, cols, cell_width_px, cell_height_px) = self.current_size.get();
+        let (_, _, cell_width_px, cell_height_px) = self.current_size.get();
+        let (rows, cols) = self.current_size();
         let width = u32::from(cols).checked_mul(cell_width_px)?;
         let height = u32::from(rows).checked_mul(cell_height_px)?;
         (width > 0 && height > 0).then_some((width, height))
@@ -3833,7 +3842,7 @@ mod tests {
         let (runtime, mut rx) = PaneRuntime::test_with_channel(80, 24);
         runtime.test_process_pty_bytes(b"\x1b[?1004h");
 
-        assert!(runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
+        assert!(runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained, true));
         assert_eq!(rx.recv().await.unwrap(), Bytes::from_static(b"\x1b[I"));
     }
 
@@ -3841,7 +3850,7 @@ mod tests {
     async fn focus_events_are_suppressed_when_disabled() {
         let (runtime, mut rx) = PaneRuntime::test_with_channel(80, 24);
 
-        assert!(!runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
+        assert!(!runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained, true));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(10), rx.recv())
                 .await

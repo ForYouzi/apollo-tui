@@ -581,6 +581,45 @@ fn keys_and_the_screen_do_not_wait_for_an_answer_of_core() {
     assert!(slowest < line / 4, "{slowest:?}");
 }
 
+/// What a program wrote for the old size is on its way while the window gets another one. It has its
+/// place on the old screen.
+#[test]
+fn output_from_before_a_new_size_is_drawn_for_the_old_one() {
+    let Some((world, mut window, client, mut app)) = window_with_a_line("sizes") else {
+        return;
+    };
+    let writes = world.root.join("writes");
+    std::fs::write(
+        &writes,
+        "printf '\\033[?1049h'; read -r go; printf '\\033[10;100HX'; exec sleep 60",
+    )
+    .unwrap();
+    window.types(&format!("sh {}\r", writes.display()));
+    std::thread::sleep(Duration::from_secs(1));
+    let line = Duration::from_secs(2);
+    change_line(&world, client, line);
+    let terminal = app
+        .layout()
+        .0
+        .terminals()
+        .into_iter()
+        .next()
+        .unwrap()
+        .to_owned();
+    world.call(
+        "terminal.send",
+        json!({"terminal": terminal, "text": "go", "enter": true}),
+    );
+    // It is there after a second, and the new size after two.
+    std::thread::sleep(line / 8);
+    window.resizes((90, 30));
+    std::thread::sleep(line * 2);
+    let screen = window.screen();
+    assert!(!screen.contains('X'), "{screen}");
+    let cols = world.terminal(&terminal)["cols"].as_u64().unwrap();
+    assert!((60..=90).contains(&cols), "{cols}");
+}
+
 #[test]
 fn what_a_person_does_while_an_answer_is_late_stays() {
     let Some((world, window, client, mut app)) = window_with_a_line("own") else {

@@ -313,6 +313,46 @@ fn closing_and_ending_a_pane_reaches_every_window() {
     assert_eq!(names(&world, "workspace", "label").len(), 1);
 }
 
+/// The person goes from one window to the other, and the first one says so last.
+#[test]
+fn a_program_keeps_the_focus_while_one_of_two_windows_has_it() {
+    let Some(world) = World::new("focus") else {
+        return;
+    };
+    let first = Window::open_known(&world);
+    first.wait_for("$");
+    let heard = world.root.join("heard");
+    let reads = format!(
+        "printf '\\033[?1004h'; stty raw -echo; cat >{}",
+        heard.display()
+    );
+    let output = world.run(&["pane", "run", "w1:p1", &reads]);
+    assert!(output.status.success(), "{output:?}");
+    wait_until("the program reads", || heard.exists());
+    std::thread::sleep(Duration::from_millis(500));
+    let second = Window::open_known(&world);
+    let last = || {
+        let heard = std::fs::read(&heard).unwrap();
+        String::from_utf8_lossy(&heard[heard.len().saturating_sub(3)..]).into_owned()
+    };
+    // Each says at first that it hasn't the focus.
+    for window in [&first, &second] {
+        window.types("\x1b[O");
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    first.types("\x1b[I");
+    wait_until("the focus", || last() == "\x1b[I");
+    for (from, to) in [(&first, &second), (&second, &first)] {
+        to.types("\x1b[I");
+        std::thread::sleep(Duration::from_millis(700));
+        from.types("\x1b[O");
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(last(), "\x1b[I");
+    }
+    first.types("\x1b[O");
+    wait_until("nobody looks", || last() == "\x1b[O");
+}
+
 #[test]
 fn a_window_survives_the_death_of_core() {
     let Some(world) = World::new("death") else {

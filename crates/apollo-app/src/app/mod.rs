@@ -127,6 +127,8 @@ pub struct App {
     pub state: AppState,
     pub(crate) pixel_mouse_available: bool,
     pub(crate) terminal_runtimes: crate::terminal::TerminalRuntimeRegistry,
+    /// Whether the person sees what this process draws. Its window can show another machine.
+    pub(crate) has_viewer: bool,
     /// The terminal that this process shows alone.
     held: Option<held_terminal::Held>,
     followed: followed_panes::Followed,
@@ -599,6 +601,7 @@ impl App {
             state,
             pixel_mouse_available: false,
             terminal_runtimes: crate::terminal::TerminalRuntimeRegistry::new(),
+            has_viewer: true,
             held: None,
             followed: followed_panes::Followed::default(),
             event_tx,

@@ -34,6 +34,8 @@ pub(super) struct Typing {
     was_lost: AtomicBool,
     /// Confirmed bytes that are still in `waits`.
     passed: AtomicU64,
+    /// Whether the person is at this viewer. Core has to hear it again on every stream.
+    focused: AtomicBool,
     typed: Mutex<Typed>,
 }
 
@@ -45,6 +47,7 @@ impl Default for Typing {
             open: AtomicU64::default(),
             was_lost: AtomicBool::default(),
             passed: AtomicU64::default(),
+            focused: AtomicBool::default(),
             typed: Mutex::default(),
         }
     }
@@ -53,6 +56,14 @@ impl Default for Typing {
 impl Typing {
     pub(super) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(super) fn set_focus(&self, focused: bool) {
+        self.focused.store(focused, Ordering::Release);
+    }
+
+    pub(super) fn has_focus(&self) -> bool {
+        self.focused.load(Ordering::Acquire)
     }
 
     fn lock(&self) -> MutexGuard<'_, Typed> {
