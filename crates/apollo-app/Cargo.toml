@@ -7,7 +7,6 @@ default-run = "apollo"
 description = "Apollo: a terminal workspace for AI coding agents, based on apollo"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords = ["terminal", "tui", "ai", "agents", "multiplexer"]
 categories = ["command-line-utilities"]
 include = [

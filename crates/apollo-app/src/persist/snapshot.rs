@@ -509,7 +509,6 @@ fn capture_tab(
 }
 
 pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
-    use sha2::{Digest, Sha256};
 
     let mut value = serde_json::to_value(snapshot).ok()?;
     // Hash only the v3 fields a stock reader sees. The companion may save
@@ -539,7 +538,7 @@ pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     collapsed.sort_unstable();
     value["collapsed_space_keys"] = serde_json::to_value(collapsed).ok()?;
     let bytes = serde_json::to_vec(&value).ok()?;
-    Some(format!("{:x}", Sha256::digest(bytes)))
+    Some(crate::checksum::sha256(bytes))
 }
 
 /// Capture pane screen history separately from the structural session snapshot.
