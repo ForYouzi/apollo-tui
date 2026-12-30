@@ -1,6 +1,7 @@
 //! Which terminal goes on with a conversation, from what the documents
 //! `tui.agent.<terminal>` say: `{kind, session: {kind, value, source, agent},
-//! resume: {source, agent, argv}, owner: {started_ms}}`.
+//! resume: {source, agent, argv}, owner: {started_ms}}`. For an agent that ended just now,
+//! `ended` has its `session` and `resume`.
 
 use serde_json::Value;
 
@@ -42,6 +43,10 @@ pub(crate) struct Decision {
 
 /// `folder` tells the same command of two agents apart.
 fn read(document: &Value, folder: &str) -> Option<Conversation> {
+    open(document, folder).or_else(|| open(&document["ended"], folder))
+}
+
+fn open(document: &Value, folder: &str) -> Option<Conversation> {
     let text = |value: &Value| value.as_str().map(str::to_owned);
     let session = &document["session"];
     let persisted = || {
@@ -133,6 +138,10 @@ fn give_up(
         if let Some(fields) = value.as_object_mut() {
             fields.remove("resume");
         }
+        if let Some(ended) = value.get_mut("ended").and_then(Value::as_object_mut) {
+            ended.remove("session");
+            ended.remove("resume");
+        }
         match store.set(name, value, version, &[]) {
             Ok(_) => return Ok(true),
             Err(SetError::Conflict) => (value, version) = store.get(name)?,
@@ -215,6 +224,29 @@ mod tests {
             cwd: format!("/work/{terminal}"),
         };
         terminals.iter().map(candidate).collect()
+    }
+
+    #[test]
+    fn an_agent_that_ended_just_before_its_terminal_goes_on_unless_another_has_its_conversation() {
+        let ended = |session: &str| {
+            let mut document = claude(session, 0);
+            let session = document["session"].take();
+            document["kind"] = Value::Null;
+            document["owner"] = Value::Null;
+            document["ended"] = json!({"kind": "claude", "at_ms": 5, "session": session});
+            document
+        };
+        let store = Fake::with(&[("t1", ended("s1")), ("t2", ended("s2")), ("t3", claude("s2", 6))]);
+        let all = waiting(&["t1", "t2", "t3"]);
+        let keeps = |terminal| {
+            let decision = decide(&store, terminal, &all).unwrap();
+            decision.keeps.map(|conversation| conversation.plan.argv)
+        };
+        assert_eq!(keeps("t1").unwrap(), ["claude", "--resume", "s1"]);
+        assert_eq!(keeps("t2"), None);
+        assert_eq!(keeps("t3").unwrap(), ["claude", "--resume", "s2"]);
+        let given_up = store.get(&document("t2")).unwrap().0;
+        assert_eq!(given_up["ended"], json!({"kind": "claude", "at_ms": 5}));
     }
 
     #[test]

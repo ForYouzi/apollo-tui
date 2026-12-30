@@ -519,9 +519,14 @@ impl TerminalState {
         if next.kind != before.kind {
             next.owner = None;
         }
-        next.ended = self.recent_agent_process_exit.map(|exit| Ended {
-            kind: agent_label(exit.agent).to_owned(),
-            at_ms: clock::ms(exit.observed_at),
+        next.ended = self.recent_agent_process_exit.map(|exit| {
+            let known = before.ended.as_ref().filter(|_| before.kind.is_none());
+            known.cloned().unwrap_or_else(|| Ended {
+                kind: agent_label(exit.agent).to_owned(),
+                at_ms: clock::ms(exit.observed_at),
+                session: before.session.clone(),
+                resume: before.resume.clone(),
+            })
         });
         next.unclear = self
             .unclear_agent

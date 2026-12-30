@@ -165,6 +165,7 @@ impl App {
         }
         if holds {
             self.look_at_processes(&core);
+            self.forget_ended_conversations();
         }
     }
 

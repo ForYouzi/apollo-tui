@@ -147,6 +147,57 @@ fn an_agent_goes_on_with_its_conversation_once() {
 }
 
 #[test]
+fn an_agent_that_ended_just_before_its_shell_goes_on_and_one_that_ended_before_does_not() {
+    let Some(world) = Desk::new("last") else {
+        return;
+    };
+    let agent = "#!/bin/sh\necho \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile read -r word; do :; done\n";
+    std::fs::write(world.core.join("claude"), agent).unwrap();
+    let left = world.workspace("one");
+    let cut = world.split(&left, "two");
+    let document = |pane: &str| {
+        let name = format!("tui.agent.{}", world.terminal(pane));
+        world.call("doc.get", json!({"name": name}))["value"].take()
+    };
+    for (pane, session) in [(&left, "left"), (&cut, "cut")] {
+        world.types(pane, "claude");
+        world.until("the agent is known", || document(pane)["kind"] == "claude");
+        let args = [
+            &["pane", "report-agent-session", pane][..],
+            &["--source", "apollo:claude", "--agent", "claude"],
+            &["--agent-session-id", session],
+            &["--session-start-source", "startup"],
+        ];
+        assert!(world.run(&args.concat()).status.success());
+        assert_eq!(document(pane)["session"]["value"], *session);
+    }
+    let ends = |pane: &str| {
+        let pid = document(pane)["owner"]["pid"].as_u64().unwrap();
+        // SAFETY: the agent that this test started.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        world.until("its end is known", || document(pane)["kind"].is_null());
+    };
+    // A person left this one: its shell lives on.
+    ends(&left);
+    assert_eq!(document(&left)["ended"]["session"]["value"], "left");
+    world.until("nobody keeps the conversation any more", || {
+        document(&left)["ended"]["session"].is_null()
+    });
+    ends(&cut);
+    world.stop();
+
+    let _window = world.window();
+    world.all_run(2);
+    world.until("the agent runs again", || world.starts().len() == 3);
+    std::thread::sleep(Duration::from_secs(1));
+    let folder = physical(&world.folder("two"));
+    assert_eq!(
+        world.starts()[2..],
+        [format!("--resume cut in {}", folder.display())]
+    );
+}
+
+#[test]
 fn a_pane_that_gave_its_conversation_up_gets_a_shell_whatever_core_still_knows() {
     let Some(world) = Desk::new("lost") else {
         return;

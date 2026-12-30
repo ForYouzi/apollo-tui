@@ -613,6 +613,34 @@ impl App {
         tracing::warn!(terminal = id.as_str(), "an agent is being changed by others");
     }
 
+    /// The terminals of these agents lived on, so nobody has to bring them back.
+    pub(super) fn forget_ended_conversations(&mut self) {
+        let Some(on) = &self.on_core else { return };
+        let now = SystemClock.now_ms();
+        let over: Vec<_> = on
+            .agents
+            .documents
+            .iter()
+            .filter(|(terminal, (agent, _))| {
+                let record = on.agents.record(terminal);
+                record.is_some_and(|record| record.pid.is_some())
+                    && agent.ended.as_ref().is_some_and(|ended| ended.is_over(now))
+            })
+            .map(|(terminal, (agent, version))| {
+                let mut agent = agent.clone();
+                if let Some(ended) = &mut agent.ended {
+                    (ended.session, ended.resume) = (None, None);
+                }
+                (TerminalId::of_core(terminal), agent, *version)
+            })
+            .collect();
+        for (id, agent, version) in over {
+            if self.write_agent(&id, agent, version).is_err() {
+                self.read_agent(&agents::document(id.as_str()));
+            }
+        }
+    }
+
     /// Tells core how an agent is, as its hook said it.
     fn report_hook(&mut self, id: &TerminalId, mut report: Value) {
         let by = self
