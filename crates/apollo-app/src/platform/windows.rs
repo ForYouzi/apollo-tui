@@ -861,8 +861,15 @@ pub(crate) fn remote_private_temp_base() -> PathBuf {
     crate::config::state_dir().join("remote")
 }
 
-pub(crate) fn remote_bridge_endpoint_path(_readable_name: &str, short_name: &str) -> PathBuf {
-    remote_private_temp_base().join(short_name)
+/// Where a bridge listens. Its pipe takes nobody but this user.
+pub(crate) fn remote_bridge_endpoint_path() -> std::io::Result<PathBuf> {
+    use crate::shared::sync::{Clock as _, SystemClock};
+    let name = format!(
+        "bridge-{}-{:016x}.sock",
+        std::process::id(),
+        SystemClock.random()
+    );
+    Ok(remote_private_temp_base().join(name))
 }
 
 pub(crate) fn remote_reattach_program(program: &str) -> String {

@@ -87,8 +87,8 @@ pub(crate) fn remote_private_temp_base() -> PathBuf {
     std::env::temp_dir()
 }
 
-pub(crate) fn remote_bridge_endpoint_path(readable_name: &str, _short_name: &str) -> PathBuf {
-    std::env::temp_dir().join(readable_name)
+pub(crate) fn remote_bridge_endpoint_path() -> std::io::Result<PathBuf> {
+    Ok(crate::engine::private_folder()?.join("bridge.sock"))
 }
 
 pub(crate) fn remote_reattach_program(program: &str) -> String {

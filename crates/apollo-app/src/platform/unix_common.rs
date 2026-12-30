@@ -423,17 +423,9 @@ pub(crate) fn create_remote_ssh_config_file(path: &Path) -> std::io::Result<std:
         .open(path)
 }
 
-pub(crate) fn remote_bridge_endpoint_path(readable_name: &str, short_name: &str) -> PathBuf {
-    let tmp = std::env::temp_dir();
-    let readable = tmp.join(readable_name);
-    if fits_unix_socket_path(&readable) {
-        return readable;
-    }
-    let short = tmp.join(short_name);
-    if fits_unix_socket_path(&short) {
-        return short;
-    }
-    PathBuf::from("/tmp").join(short_name)
+/// Where a bridge listens: alone in a folder of its own.
+pub(crate) fn remote_bridge_endpoint_path() -> std::io::Result<PathBuf> {
+    Ok(crate::engine::private_folder()?.join("bridge.sock"))
 }
 
 pub(crate) fn remote_reattach_program(program: &str) -> String {
