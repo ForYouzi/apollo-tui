@@ -239,7 +239,7 @@ pub(crate) struct CoreTerminal {
     id: String,
     /// Belongs to this window only, as a popup.
     temporary: bool,
-    part: Part,
+    part: Mutex<Part>,
     viewer: MakeViewer,
     view: Mutex<Attach>,
     attached: Mutex<Option<Attached>>,
@@ -262,10 +262,21 @@ impl CoreTerminal {
             core: core.clone(),
             id: id.to_owned(),
             temporary,
-            part,
+            part: Mutex::new(part),
             viewer,
             view: Mutex::new(view),
             attached: Mutex::default(),
+        }
+    }
+
+    fn part(&self) -> Part {
+        *lock(&self.part)
+    }
+
+    /// Takes another part. Whoever follows the terminal begins again.
+    pub(crate) fn take_part(&self, part: Part) {
+        if std::mem::replace(&mut *lock(&self.part), part) != part {
+            self.detach();
         }
     }
 
@@ -286,7 +297,7 @@ impl CoreTerminal {
             "codec": crate::ghostty::snapshot_codec(),
             "size_control": true,
         });
-        match self.part {
+        match self.part() {
             Part::Use => params["display"] = view.display(),
             Part::Observe => params["observe"] = json!(true),
         }
@@ -335,7 +346,7 @@ impl CoreTerminal {
 
     /// Types these bytes. One who only looks waits until core passed them on.
     pub(crate) fn input(&self, bytes: &[u8]) -> Result<(), CoreError> {
-        if let Some(stream) = self.stream().filter(|_| self.part == Part::Use) {
+        if let Some(stream) = self.stream().filter(|_| self.part() == Part::Use) {
             return stream.input(bytes);
         }
         for piece in bytes.chunks(WRITE_PIECE) {
@@ -351,7 +362,7 @@ impl CoreTerminal {
             let mut view = lock(&self.view);
             (view.cols, view.rows, view.cell) = (cols, rows, cell);
         }
-        let Some(stream) = self.stream().filter(|_| self.part == Part::Use) else {
+        let Some(stream) = self.stream().filter(|_| self.part() == Part::Use) else {
             return;
         };
         if cell.0 > 0 && cell.1 > 0 {
@@ -371,7 +382,7 @@ impl CoreTerminal {
     }
 
     fn tell(&self, facts: &Value) {
-        if let Some(stream) = self.stream().filter(|_| self.part == Part::Use) {
+        if let Some(stream) = self.stream().filter(|_| self.part() == Part::Use) {
             stream.facts(facts);
         }
     }

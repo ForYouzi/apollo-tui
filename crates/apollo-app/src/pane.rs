@@ -4859,13 +4859,22 @@ impl PaneRuntime {
         }
     }
 
+    /// Follows the terminal and has a say in its size, in a process that shows only this one.
+    pub(crate) fn use_alone(&self) -> std::io::Result<()> {
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.take_part(crate::core::Part::Use);
+        }
+        self.follow()
+    }
+
     /// Follows the terminal, if core runs it, and waits for its first picture.
-    pub(crate) fn follow(&self, patience: std::time::Duration) -> std::io::Result<()> {
+    pub(crate) fn follow(&self) -> std::io::Result<()> {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
         let PaneRuntimeIo::Core(terminal) = &self.io else {
             return Ok(());
         };
         terminal.attach()?;
-        if terminal.wait_for_picture(patience) {
+        if terminal.wait_for_picture(PATIENCE) {
             return Ok(());
         }
         Err(std::io::Error::new(

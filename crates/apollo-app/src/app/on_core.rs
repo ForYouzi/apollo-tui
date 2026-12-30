@@ -137,6 +137,7 @@ impl Viewer for News {
             let event = message["params"].take();
             match event["type"].as_str() {
                 Some("doc") if event["data"]["name"] == DOCUMENT => self.tell(CoreNews::Layout),
+                Some("doc") => self.tell(CoreNews::Lease),
                 Some("topic") if event["data"]["topic"] == EVENT_TOPIC => {
                     self.tell(CoreNews::Event(Box::new(event["data"]["data"].clone())));
                 }
@@ -261,6 +262,22 @@ impl App {
         self.state.config_diagnostic =
             super::with_recovery_diagnostic(self.state.config_diagnostic.take(), Some(&told));
         Ok(())
+    }
+
+    /// Hears from now on when somebody takes, renews or leaves a lease.
+    pub(super) fn listen_to_lease(&self, document: &str) -> Result<(), crate::core::CoreError> {
+        let Some(on) = &self.on_core else {
+            return Ok(());
+        };
+        let news = News {
+            events: self.event_tx.clone(),
+            line: Vec::new(),
+        };
+        on.core
+            .open("events.subscribe", json!({"docs": [document]}), |_, _| {
+                Box::new(news)
+            })
+            .map(drop)
     }
 
     pub(super) fn core(&self) -> Option<Arc<Core>> {
@@ -464,7 +481,7 @@ impl App {
                 Ok(())
             }
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) => return,
+            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Lease => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;

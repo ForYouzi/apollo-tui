@@ -98,13 +98,26 @@ fn private_folder() -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+type LastWord = Box<dyn FnOnce() + Send>;
+
+/// Runs `last` when this process ends, if it isn't killed.
+pub(crate) fn at_exit(last: impl FnOnce() + Send + 'static) {
+    if let Ok(mut words) = LAST_WORDS.lock() {
+        words.push(Box::new(last));
+    }
+}
+
+static LAST_WORDS: std::sync::Mutex<Vec<LastWord>> = std::sync::Mutex::new(Vec::new());
+
 fn remove_folder_at_exit() {
     extern "C" fn remove() {
+        let words = LAST_WORDS.lock().map(|mut words| std::mem::take(&mut *words));
+        words.into_iter().flatten().for_each(|last| last());
         if let Some(folder) = FOLDER.get() {
             let _ = std::fs::remove_dir_all(folder);
         }
     }
-    // SAFETY: the handler only removes a folder and touches no other state.
+    // SAFETY: the engine's threads still run then, and answer the last calls to core.
     unsafe {
         libc::atexit(remove);
     }

@@ -92,6 +92,8 @@ pub enum CoreNews {
     Told(String, Box<serde_json::Value>),
     /// A terminal that this process ended is gone.
     Gone(crate::terminal::TerminalId),
+    /// The control of a terminal was taken, renewed or left.
+    Lease,
     /// The program of this terminal was lost; the terminal waits.
     Lost(crate::terminal::TerminalId),
 }

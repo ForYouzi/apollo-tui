@@ -1,14 +1,9 @@
 //! Which panes this process follows. A pane that it doesn't follow is known only by what core says
 //! about its terminal.
 
-use std::time::Duration;
-
 use super::App;
 use crate::api::schema::Method;
 use crate::layout::PaneId;
-
-/// How long a command waits for the screen of a pane.
-const PATIENCE: Duration = Duration::from_secs(10);
 
 impl App {
     /// Follows the panes whose screen or modes this request of a command needs.
@@ -18,7 +13,7 @@ impl App {
                 self.state
                     .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id);
             if let Some(runtime) = runtime {
-                runtime.follow(PATIENCE)?;
+                runtime.follow()?;
             }
         }
         Ok(())

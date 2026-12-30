@@ -13,6 +13,10 @@ impl HeadlessServer {
                 self.app.asked(*message).is_some_and(|message| self.answer_public_request(message))
             }
             CoreNews::Told(topic, data) => self.do_as_told(&topic, &data),
+            CoreNews::Lease => {
+                self.keep_control(true);
+                false
+            }
             CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) => {
                 self.app.handle_core_news(news);
                 false
@@ -29,6 +33,16 @@ impl HeadlessServer {
                 self.reapply_controlled_shell_tab_geometry(false);
                 true
             }
+        }
+    }
+
+    /// Lets the one go who looked at a terminal alone, when another process took its control.
+    pub(super) fn keep_control(&mut self, told: bool) {
+        if let Some(terminal) = self.app.keep_held_terminal(told) {
+            self.shutdown_terminal_stream_clients(
+                terminal.as_str(),
+                "terminal attach taken over".to_owned(),
+            );
         }
     }
 
