@@ -154,16 +154,20 @@ pub fn update<T>(
     })
 }
 
+/// The list of plugins that v0.5.8 has.
+pub(crate) fn file_of_before() -> PathBuf {
+    crate::config::config_dir().join("plugins.json")
+}
+
 /// Adds the plugins of the file that Apollo had before, except those that are here already, and
-/// leaves that file as it is. Gives the ids of the added ones.
-#[allow(dead_code)] // `apollo import` calls it.
-pub(crate) fn add_from(path: &Path) -> std::io::Result<Vec<String>> {
+/// leaves that file as it is. Gives the ids of the added ones; with `only_look`, nothing is added.
+pub(crate) fn add_from(path: &Path, only_look: bool) -> std::io::Result<Vec<String>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
     let old: Vec<InstalledPluginInfo> = serde_json::from_str(&std::fs::read_to_string(path)?)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let (added, _) = update(|plugins| {
+    let add = |plugins: &mut Vec<InstalledPluginInfo>| {
         let new: Vec<_> = old
             .into_iter()
             .filter(|plugin| plugins.iter().all(|one| one.plugin_id != plugin.plugin_id))
@@ -171,8 +175,11 @@ pub(crate) fn add_from(path: &Path) -> std::io::Result<Vec<String>> {
         let added = new.iter().map(|plugin| plugin.plugin_id.clone()).collect();
         plugins.extend(new);
         added
-    })?;
-    Ok(added)
+    };
+    if only_look {
+        return read(|mut plugins| Ok(add(&mut plugins)));
+    }
+    Ok(update(add)?.0)
 }
 
 pub fn try_load() -> std::io::Result<Vec<InstalledPluginInfo>> {
@@ -387,13 +394,16 @@ mod tests {
         std::fs::write(&old, &text).unwrap();
         update(|plugins| plugins.push(here.clone())).unwrap();
 
-        let added = [add_from(&old), add_from(&old), add_from(&base.join("none"))];
+        let looked = add_from(&old, true).unwrap();
+        let before = try_load().unwrap().len();
+        let added = [&old, &old, &base.join("none")].map(|path| add_from(path, false));
         let plugins = try_load();
         match previous_config_home {
             Some(previous) => std::env::set_var("XDG_CONFIG_HOME", previous),
             None => std::env::remove_var("XDG_CONFIG_HOME"),
         }
 
+        assert_eq!((looked, before), (vec!["example.new".to_string()], 1));
         let added = added.map(Result::unwrap);
         assert_eq!(added, [vec!["example.new".to_string()], vec![], vec![]]);
         let plugins = plugins.unwrap();
