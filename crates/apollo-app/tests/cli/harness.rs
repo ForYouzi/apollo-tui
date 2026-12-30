@@ -169,7 +169,12 @@ impl SpawnedApollo {
 
 impl Drop for SpawnedApollo {
     fn drop(&mut self) {
-        let _ = self.0.core(&["stop"]).output();
+        // It says so to whoever still listens, who then doesn't start core again.
+        let _ = self
+            .0
+            .command(env!("CARGO_BIN_EXE_apollo"))
+            .args(["server", "stop", "--all"])
+            .output();
     }
 }
 
@@ -201,18 +206,16 @@ pub(super) fn spawn_apollo(
     )
 }
 
+/// With the setting of core that shows the old text of a pane above its new shell.
 pub(super) fn spawn_apollo_with_pane_history(
     config_home: &Path,
     runtime_dir: &Path,
     socket_path: &Path,
 ) -> SpawnedApollo {
-    spawn_apollo_with_config(
-        config_home,
-        runtime_dir,
-        socket_path,
-        None,
-        "onboarding = false\n[experimental]\npane_history = true\n",
-    )
+    let of_core = config_home.join("apollo-core");
+    fs::create_dir_all(&of_core).unwrap();
+    fs::write(of_core.join("config.toml"), "restore_screen = true\n").unwrap();
+    spawn_apollo(config_home, runtime_dir, socket_path)
 }
 
 pub(super) fn app_dir_name() -> &'static str {

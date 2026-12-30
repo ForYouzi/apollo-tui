@@ -264,10 +264,8 @@ fn sessions_share_nothing_and_are_deleted_only_when_stopped() {
 
     world.create_workspace();
     world.json(&["--session", "second", "workspace", "list"]);
-    let in_second = world.core_in("second", &["ls", "--all"]);
-    assert_eq!(
-        in_second["terminals"],
-        json!([]),
+    assert!(
+        world.programs("second").is_empty(),
         "two sessions share nothing"
     );
 
@@ -550,49 +548,85 @@ fn a_repository_that_does_not_answer_holds_up_nobody_else() {
     let Some(world) = World::new("stuck") else {
         return;
     };
-    let git = |folder: &Path| {
-        let folder = folder.to_str().unwrap();
-        let made = world
-            .command("git", &["init", "--quiet", "--initial-branch=main", folder])
-            .status();
-        assert!(made.unwrap().success());
-    };
-    let create = |folder: &Path| {
-        let made = world.result(&["workspace", "create", "--cwd", folder.to_str().unwrap()]);
-        made["workspace"]["workspace_id"]
+    let repository = |name: &str| {
+        let folder = world.root.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        for args in [
+            &["init", "--quiet", "--initial-branch=main"][..],
+            &["config", "user.email", "apollo@example.invalid"],
+            &["config", "user.name", "Apollo Test"],
+            &["commit", "--quiet", "--allow-empty", "-m", "initial"],
+        ] {
+            let mut git = world.command("git", args);
+            assert!(git.current_dir(&folder).status().unwrap().success());
+        }
+        let main = folder.to_str().unwrap().to_owned();
+        world.json(&[
+            "worktree",
+            "create",
+            "--cwd",
+            &main,
+            "--branch",
+            "side",
+            "--path",
+            &format!("{main}-side"),
+        ]);
+        let listed = world.result(&["workspace", "list"]);
+        let workspaces = listed["workspaces"].as_array().unwrap();
+        let found = workspaces.iter().find(|one| {
+            let tree = &one["worktree"];
+            tree["is_linked_worktree"] == false
+                && tree["checkout_path"].as_str().unwrap().ends_with(name)
+        });
+        found.unwrap_or_else(|| panic!("no {name} in {listed}"))["workspace_id"]
             .as_str()
             .unwrap()
             .to_owned()
     };
-    let (stuck, healthy) = (world.root.join("stuck"), world.root.join("healthy"));
-    git(&stuck);
-    git(&healthy);
-    let first = create(&stuck);
-    let second = create(&healthy);
+    let (stuck, healthy) = (repository("stuck"), repository("healthy"));
 
     // Whoever reads this waits, as for a disk of the network that is gone.
-    let config = stuck.join(".git/config");
+    let config = world.root.join("stuck/.git/config");
     std::fs::remove_file(&config).unwrap();
     let made = world
         .command("mkfifo", &[config.to_str().unwrap()])
         .status();
     assert!(made.unwrap().success());
-    let _held = std::fs::OpenOptions::new()
+    let held = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(&config)
         .unwrap();
 
-    let started = std::time::Instant::now();
-    let listed = world.result(&["workspace", "list"]);
-    assert_eq!(listed["workspaces"][0]["workspace_id"], *first);
-    assert_eq!(listed["workspaces"][1]["workspace_id"], *second);
-    world.json(&["api", "snapshot"]);
-    let trees = world.result(&["worktree", "list", "--workspace", &second, "--json"]);
-    assert_eq!(trees["worktrees"].as_array().unwrap().len(), 1, "{trees}");
+    let answers = |args: &[&str]| {
+        let mut command = world.apollo(args).stdout(Stdio::piped()).spawn().unwrap();
+        let mut text = String::new();
+        let mut output = command.stdout.take().unwrap();
+        let read = std::thread::spawn(move || {
+            output.read_to_string(&mut text).unwrap();
+            text
+        });
+        let deadline = std::time::Instant::now() + world::PATIENCE;
+        while command.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > deadline {
+                command.kill().unwrap();
+                command.wait().unwrap();
+                panic!("{args:?} waits for the repository");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        serde_json::from_str::<Value>(&read.join().unwrap()).unwrap()
+    };
+    let listed = answers(&["workspace", "list"]);
+    let workspaces = listed["result"]["workspaces"].as_array().unwrap();
+    assert!(workspaces.iter().any(|one| one["workspace_id"] == *stuck));
+    answers(&["api", "snapshot"]);
+    let trees = answers(&["worktree", "list", "--workspace", &healthy, "--json"]);
+    let trees = trees["result"]["worktrees"].as_array().unwrap();
+    assert_eq!(trees.len(), 2, "{trees:?}");
     let window = Window::open(&world, &[]);
     window.wait_for("$");
     assert!(world.run(&["server", "stop"]).status.success());
-    assert!(started.elapsed() < Duration::from_secs(20));
+    drop(held);
 }

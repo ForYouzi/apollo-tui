@@ -103,22 +103,16 @@ fn two_windows_and_a_command_share_the_layout() {
     assert_eq!(ids.len(), 23, "an id was used twice");
 
     // One window ends and takes no program with it.
-    let before = world.core(&["ls"])["terminals"].as_array().unwrap().len();
+    let before = world.programs(&world.session).len();
     assert_eq!(before, 23);
     first.types(&format!("{CONTROL}d"));
     assert!(first.end().success());
-    assert_eq!(
-        world.core(&["ls"])["terminals"].as_array().unwrap().len(),
-        before
-    );
+    assert_eq!(world.programs(&world.session).len(), before);
     second.types("echo two-$((40+2))\r");
     second.wait_for("two-42");
     second.child.kill().unwrap();
     second.end();
-    assert_eq!(
-        world.core(&["ls"])["terminals"].as_array().unwrap().len(),
-        before
-    );
+    assert_eq!(world.programs(&world.session).len(), before);
 }
 
 #[test]
@@ -259,10 +253,7 @@ fn a_window_whose_terminal_goes_leaves_nothing_behind() {
         new.iter().any(|folder| !folder.exists()),
         "{new:?} of {pid:?} is still there"
     );
-    assert_eq!(
-        world.core(&["ls"])["terminals"].as_array().unwrap().len(),
-        1
-    );
+    assert_eq!(world.programs(&world.session).len(), 1);
 }
 
 /// The bytes that a window sent to its terminal since `start`.
@@ -439,7 +430,9 @@ fn what_happens_without_a_window_is_there_for_the_next_one() {
     let Some(world) = World::new("between") else {
         return;
     };
-    world.configure("onboarding = false\n[server]\nheadless_cols = 132\nheadless_rows = 41\n");
+    world.configure(
+        "onboarding = false\n[server]\nheadless_cols = 132\nheadless_rows = 41\n[ui]\npane_scrollbars = false\n",
+    );
     let size = |terminal: &str| {
         let terminal = world.terminal(terminal);
         (terminal["cols"].clone(), terminal["rows"].clone())
@@ -514,12 +507,12 @@ fn a_machine_that_is_down_does_not_hold_up_the_local_one() {
         // The first one starts core, the second finds it.
         for _ in 0..2 {
             let window = Window::open(&world, &[]);
+            window.wait_for("$");
+            window.types(&format!("{CONTROL}b"));
             window.wait_for("Local");
-            wait_until("a person can type", || {
-                window.types("printf LOCAL_%s\\\\n READY\r");
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                window.screen().contains("LOCAL_READY")
-            });
+            window.types("\x1b");
+            window.types("echo here''with\r");
+            window.wait_for("herewith");
             assert!(!window.shows("Local: connecting"), "{}", window.screen());
             assert!(!window.shows("Local: reconnecting"), "{}", window.screen());
         }
