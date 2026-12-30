@@ -272,25 +272,27 @@ pub(crate) fn plan(session: &PersistedAgentSession, start: &[String]) -> Option<
 }
 
 /// Claude Code can't open a conversation that has no message of the person: it only starts again.
-/// `has_message` looks for one in the folder of Claude Code.
+/// Says whether that is so. `has_message` looks for one in the folder of Claude Code.
 pub(crate) fn leave_out_empty(
     plan: &mut AgentResumePlan,
     home: &Path,
     has_message: impl FnOnce(&Path, &str) -> Option<bool>,
-) {
+) -> bool {
     let [.., option, id] = plan.argv.as_slice() else {
-        return;
+        return false;
     };
     if plan.agent != "claude" || option != "--resume" || !is_id(id) {
-        return;
+        return false;
     }
     let moved = plan.argv[..2]
         .iter()
         .find_map(|word| word.strip_prefix("CLAUDE_CONFIG_DIR="));
     let folder = moved.map_or_else(|| home.join(".claude"), PathBuf::from);
-    if has_message(&folder, id) == Some(false) {
+    let empty = has_message(&folder, id) == Some(false);
+    if empty {
         plan.argv.truncate(plan.argv.len() - 2);
     }
+    empty
 }
 
 /// `None`: it can't be read.

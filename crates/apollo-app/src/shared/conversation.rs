@@ -31,6 +31,8 @@ pub(crate) struct Conversation {
     pub plan: AgentResumePlan,
     /// Where the agent keeps the conversation is known.
     pub folder: bool,
+    /// It has no message yet, so the plan begins another one.
+    pub empty: bool,
 }
 
 /// A terminal that has a document.
@@ -99,6 +101,7 @@ fn open(document: &Value, folder: &str) -> Option<Held> {
                 session,
                 plan,
                 folder: false,
+                empty: false,
             }),
             refused: false,
         });
@@ -121,6 +124,7 @@ fn open(document: &Value, folder: &str) -> Option<Held> {
         session: Some(session),
         plan,
         folder: document["options"]["folder"] == true,
+        empty: false,
     });
     Some(Held {
         key,

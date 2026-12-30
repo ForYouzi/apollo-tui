@@ -181,11 +181,18 @@ impl Desk {
         text.lines().map(str::to_owned).collect()
     }
 
-    /// What the hook of an agent writes.
+    /// What the hook of an agent writes. It says that the shell of the pane is one, which started
+    /// so much later.
     pub fn conversation(&self, pane: &str, session: &str, started_ms: u64) {
         let name = format!("tui.agent.{}", self.terminal(pane));
         let session = json!({"kind": "id", "value": session, "source": "apollo:claude"});
-        let owner = json!({"pid": 1, "started_ms": started_ms});
+        let terminal = self.terminal(pane);
+        let shell = self.record(&terminal)["pid"].clone();
+        let known = self.call("terminal.processes", json!({"terminal": terminal}));
+        let known = known["processes"].as_array().unwrap().iter();
+        let started = known.clone().find(|one| one["pid"] == shell).unwrap()["started_ms"].as_u64();
+        let started_ms = started.unwrap() + started_ms;
+        let owner = json!({"pid": shell, "started_ms": started_ms});
         let options =
             json!({"session": session["value"], "started_ms": started_ms, "argv": ["claude"]});
         self.put(
