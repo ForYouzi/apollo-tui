@@ -493,6 +493,7 @@ fn a_machine_that_is_down_does_not_hold_up_the_local_one() {
         std::fs::write(bin.join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
         std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o700)).unwrap();
         world.core = bin;
+        world.configure("onboarding = false\n[ui]\nsidebar_start_collapsed = false\n");
         let profile = "0123456789abcdef0123456789abcdef";
         for app in ["apollo", "apollo-dev"] {
             let folder = world.root.join("s").join(app).join("client");
@@ -508,9 +509,7 @@ fn a_machine_that_is_down_does_not_hold_up_the_local_one() {
         for _ in 0..2 {
             let window = Window::open(&world, &[]);
             window.wait_for("$");
-            window.types(&format!("{CONTROL}b"));
             window.wait_for("Local");
-            window.types("\x1b");
             window.types("echo here''with\r");
             window.wait_for("herewith");
             assert!(!window.shows("Local: connecting"), "{}", window.screen());
