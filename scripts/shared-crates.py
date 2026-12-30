@@ -17,8 +17,7 @@ def files(root: Path, crate: str) -> dict[str, str]:
     found = {
         path.relative_to(folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(folder.rglob("*"))
-        # The manifest belongs to its workspace, the README names the copied commit.
-        if path.is_file() and path.name not in ("Cargo.toml", "README.md")
+        if path.is_file()
     }
     if not found:
         sys.exit(f"error: {folder} has no files")
