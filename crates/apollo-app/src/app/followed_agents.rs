@@ -41,6 +41,8 @@ pub(super) struct Agents {
     names_version: u64,
     /// Changes that nobody was told about yet.
     updates: Vec<PaneStateUpdate>,
+    /// Those that this process found when its core came back.
+    found: Vec<PaneStateUpdate>,
     /// An agent came, went, or has another name.
     changed: bool,
 }
@@ -166,6 +168,29 @@ impl App {
         if let (Some((value, version)), Some(agents)) = (read, self.agents()) {
             agents.names = agents::read(given_names::DOCUMENT, value);
             agents.names_version = version;
+        }
+    }
+
+    /// Whether [`Self::hear_document`] reads this document.
+    pub(super) fn reads_document(&self, name: &str) -> bool {
+        name == given_names::DOCUMENT
+            || name == crate::persist::plugin_registry::DOCUMENT
+            || name == super::api::AGENT_VIEW
+            || name == super::dismissed::DISMISSED && self.state.product_announcement.is_some()
+            || name.starts_with(metadata::PREFIX)
+            || name.starts_with(agents::PREFIX)
+            || self.reads_lease(name)
+    }
+
+    /// Whether [`Self::hear_terminal`] looks at the terminal after this.
+    pub(super) fn reads_record(&self, terminal: &str, kind: &str, data: &Value) -> bool {
+        let agents = self.on_core.as_ref().map(|on| &on.agents);
+        match kind {
+            "status" => {
+                data["status"].is_null() && agents.is_some_and(|agents| agents.is_working(terminal))
+            }
+            "finished" => super::background_agents::has_failed_to_start(data),
+            _ => false,
         }
     }
 
@@ -479,11 +504,36 @@ impl App {
         }
     }
 
-    /// The changes since the last call, for the notifications of this window.
+    /// The changes since the last call, for the notifications of this window. What it finds when
+    /// it comes back to core waits until the other windows are back, and counts if it is still so.
     pub(crate) fn take_agent_updates(&mut self) -> Vec<PaneStateUpdate> {
-        self.agents()
-            .map(|agents| std::mem::take(&mut agents.updates))
-            .unwrap_or_default()
+        let waits = self.is_coming_back();
+        let Some(agents) = self.agents() else {
+            return Vec::new();
+        };
+        let mut updates = std::mem::take(&mut agents.updates);
+        if waits {
+            for update in updates {
+                if update.previous_state != update.state {
+                    agents.found.retain(|found| found.pane_id != update.pane_id);
+                    agents.found.push(update);
+                }
+            }
+            return Vec::new();
+        }
+        let found = std::mem::take(&mut agents.found);
+        let still = found.into_iter().filter_map(|update| self.is_still_so(update));
+        updates.splice(0..0, still.collect::<Vec<_>>());
+        updates
+    }
+
+    /// The change, unless the agent went on or a person looks at it.
+    fn is_still_so(&self, mut update: PaneStateUpdate) -> Option<PaneStateUpdate> {
+        update.ws_idx = self.find_pane(update.pane_id)?.0;
+        let workspace = &self.state.workspaces[update.ws_idx];
+        let id = workspace.terminal_id(update.pane_id)?;
+        let terminal = self.state.terminals.get(id)?;
+        (terminal.state == update.state && !self.is_looked_at(id)).then_some(update)
     }
 
     /// Takes over what a hook says about the agent in a terminal.

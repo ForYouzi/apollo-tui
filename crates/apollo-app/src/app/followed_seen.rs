@@ -129,8 +129,12 @@ impl App {
 
     fn write_seen(&mut self, id: &TerminalId, turn: i64) {
         let Some(core) = self.core() else { return };
-        let labels = json!({LABEL: turn.to_string()});
-        match core.call("terminal.label", json!({"terminal": id.as_str(), "labels": labels})) {
+        let label = json!({"terminal": id.as_str(), "labels": {LABEL: turn.to_string()}});
+        if crate::engine::has_window() && !core.is_away() {
+            // The label comes back as news of the terminal.
+            return core.post("terminal.label", label);
+        }
+        match core.call("terminal.label", label) {
             Ok(record) => {
                 self.take_record(&record);
                 if let Some(on) = &mut self.on_core {

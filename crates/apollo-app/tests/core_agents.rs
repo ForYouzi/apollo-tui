@@ -2,12 +2,15 @@
 
 #![cfg(unix)]
 
+#[path = "support/slow_line.rs"]
+mod slow_line;
 #[path = "support/world.rs"]
 mod world;
 
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use slow_line::{line_goes_down, line_is_back, slow_line};
 use world::{wait_until, Window, World};
 
 /// Says how it is by OSC 7501. `idle 0.3` is a prompt after which it works that long and is idle.
@@ -1142,6 +1145,86 @@ fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
     assert_eq!(one_more("asks again"), asks);
     types(&world, &hidden, "idle 1");
     assert_eq!(one_more("is done again"), done);
+}
+
+/// When a line drops, all windows lose core and come back one after the other. The first one is
+/// alone for a moment, and must not call the person for all.
+#[test]
+fn what_a_window_finds_when_it_is_back_waits_until_the_others_are_back() {
+    let Some(mut world) = world("again") else {
+        return;
+    };
+    slow_line(&mut world, Duration::ZERO);
+    world.configure("onboarding = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n");
+    let (hidden, _) = pane(&world);
+    pane(&world);
+    run(&world, &hidden, "claude");
+    let window = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    window.wait_for("$");
+    let client = window.child.process_id().unwrap();
+    let while_away = |line: &str, status: &str| {
+        line_goes_down(&world, client);
+        types(&world, &hidden, line);
+        wait_for_status(&world, &hidden, status);
+        line_is_back(&world, client);
+        (Instant::now(), told().len())
+    };
+    // A window of the app that has the focus, or that closed.
+    let other = |is_open: bool| {
+        let name = "apollo.window.another";
+        let version = world.call("doc.get", json!({"name": name}))["version"].take();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.unwrap().as_millis() as u64;
+        let value = json!({"shows": [], "focused": true, "used_ms": now, "rings": true,
+                           "expires_ms": now + 60_000});
+        let value = if is_open { value } else { Value::Null };
+        world.call(
+            "doc.set",
+            json!({"name": name, "version": version, "value": value, "ephemeral": true}),
+        );
+    };
+    let goes_on = |status: &str| {
+        let before = told().len();
+        types(&world, &hidden, &format!("{status} 1"));
+        let begun = Instant::now();
+        wait_until("told at once", || told().len() > before);
+        let took = begun.elapsed();
+        assert!(took < Duration::from_millis(2_500), "{took:?}");
+    };
+
+    // The other one is back a moment later, and calls the person itself.
+    let (_, before) = while_away("blocked 1", "blocked");
+    std::thread::sleep(Duration::from_millis(700));
+    other(true);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(told().len(), before, "{:#?}", told());
+    other(false);
+
+    // Over a line that stands nothing waits.
+    goes_on("idle");
+
+    // Alone it calls the person itself, and once.
+    let (back, before) = while_away("blocked 1", "blocked");
+    wait_until("told that it asks", || told().len() > before);
+    let took = back.elapsed();
+    assert!(took > Duration::from_millis(1_800), "{took:?}");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(told().len(), before + 1, "{:#?}", told());
+
+    // It went on meanwhile.
+    let (_, before) = while_away("idle 1", "done");
+    std::thread::sleep(Duration::from_millis(300));
+    types(&world, &hidden, "idle 5");
+    std::thread::sleep(Duration::from_millis(3_500));
+    assert_eq!(told().len(), before, "{:#?}", told());
+    wait_until("told that it is done", || told().len() > before);
+
+    // A person looks at it.
+    let (_, before) = while_away("blocked 1", "blocked");
+    works(&world, &["workspace", "focus", "w1"]);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(told().len(), before, "{:#?}", told());
 }
 
 /// The other window says that it does nothing for this agent, so it can't be the one that rings.
