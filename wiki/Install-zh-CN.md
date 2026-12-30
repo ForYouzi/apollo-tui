@@ -65,6 +65,8 @@ Apollo 0.2.0 不再与 herdr 共用目录。首次启动 `apollo` 时，会把 `
 
 0.1.x 安装的智能体钩子报告给 Apollo 不再读取的 herdr 名称。请对你使用的每个智能体运行 `apollo integration install <agent>`。它会在 herdr 钩子旁添加 Apollo 自己的钩子文件，绝不编辑或删除 herdr 的钩子。
 
+智能体钩子通过运行 `apollo` 命令向 Apollo 报告。每次升级后，`apollo integration status` 会列出已过期的钩子。请对其中每一个重新运行 `apollo integration install <agent>`。
+
 ## 下载
 
 从同一个 [GitHub 发行版本](https://github.com/ForYouzi/apollo-tui/releases)下载 `SHA256SUMS` 和一个对应平台的 zip：
