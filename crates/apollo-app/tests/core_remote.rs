@@ -495,6 +495,53 @@ fn the_list_of_machines_is_that_of_core() {
 }
 
 #[test]
+fn core_is_updated_here_and_on_the_other_machine() {
+    let Some(world) = World::new("fresh") else {
+        return;
+    };
+    // The update replaces this file, so it is a copy.
+    let there = world.path("there/bin/apollo-core");
+    std::fs::remove_file(&there).unwrap();
+    std::fs::copy(world.core.join("apollo-core"), &there).unwrap();
+    world.add_machine();
+    world.says(&["--machine", "office", "workspace", "create"]);
+    let pane = world.panes("there")[0]["pid"].clone();
+    let core = |world: &World| {
+        let output = world
+            .command("there", "apollo-core")
+            .args(["--json", "server", "status"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["pid"].clone()
+    };
+    let before = core(&world);
+    let id = world.json(&["machine", "list", "--json"])[0]["id"].clone();
+    world.says(&["machine", "update", id.as_str().unwrap()]);
+    assert_ne!(core(&world), before, "its core was started again");
+    assert_eq!(
+        world.panes("there")[0]["pid"],
+        pane,
+        "what runs there runs on"
+    );
+
+    // Here core gets the newest release by itself. This one only says what it was asked.
+    std::fs::remove_file(world.path("here/bin/apollo-core")).unwrap();
+    let asked = world.path("here/asked");
+    let core = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && echo apollo-core 1.0.0 && exit\necho \"$*\" >>'{}'\n",
+        asked.display()
+    );
+    world.program("here/bin/apollo-core", &core);
+    world.says(&["machine", "update", "local"]);
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "update\n");
+    let failing = core.replace("echo \"$*\"", "echo 'no release' >&2; exit 3; echo");
+    world.program("here/bin/apollo-core", &failing);
+    assert!(world
+        .fails(&["machine", "update", "local"])
+        .contains("no release"));
+}
+
+#[test]
 fn a_host_without_core_or_that_does_not_answer_is_not_saved() {
     let Some(world) = World::new("lack") else {
         return;
@@ -1471,7 +1518,8 @@ fn a_person_stays_on_the_other_machine_when_the_session_here_is_stopped() {
         return;
     };
     let mut window = on_the_other_machine(&world);
-    assert!(world.run(&["server", "stop"]).status.success());
+    let stopped = world.run(&["server", "stop"]);
+    assert!(stopped.status.success(), "{stopped:?}");
     window.sees("reconnecting");
     window.types_until("echo stopped-$kept", "stopped-alive", SOON);
     assert!(window.child.try_wait().unwrap().is_none());
@@ -1483,7 +1531,8 @@ fn a_session_that_was_stopped_here_comes_back_in_a_window_on_another_machine() {
         return;
     };
     let mut window = on_the_other_machine(&world);
-    assert!(world.run(&["server", "stop"]).status.success());
+    let stopped = world.run(&["server", "stop"]);
+    assert!(stopped.status.success(), "{stopped:?}");
     window.sees("reconnecting");
     world.workspace(&[], "returned");
     window.sees("returned");

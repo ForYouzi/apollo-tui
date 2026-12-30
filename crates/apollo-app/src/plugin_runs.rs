@@ -333,7 +333,7 @@ fn launch(run: Run) -> io::Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    crate::platform::detach_server_daemon_command(&mut command);
+    crate::platform::detach_command(&mut command);
     let mut child = command.spawn()?;
     if let Some(mut input) = child.stdin.take() {
         input.write_all(&serde_json::to_vec(&run)?)?;

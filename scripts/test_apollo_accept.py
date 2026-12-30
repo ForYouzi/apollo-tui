@@ -152,7 +152,7 @@ sleep() { exit 88; }
     def test_persistence_fixture_resets_the_prior_remote_selection(self) -> None:
         text = ACCEPT.read_text(encoding="utf-8")
         helper = re.search(r"(?ms)^check_sidebar_restart_persistence\(\) \{\n.*?^\}", text).group()
-        reset = 'apollo_env_run "$APOLLO" machine disable 0123456789abcdef0123456789abcdef'
+        reset = 'apollo_env_run "$APOLLO" machine disable "$demo_machine"'
         self.assertIn(reset, helper)
         self.assertLess(helper.index(reset), helper.index('window persist "$APOLLO"'))
         self.assertIn('if runs remote; then', helper)

@@ -123,12 +123,6 @@ struct ClassifiedText {
 }
 
 impl DetectionTextCache {
-    pub(super) fn clear(&mut self) {
-        self.text.clear();
-        self.revision = None;
-        self.classified = None;
-    }
-
     /// Returns whether the extracted text changed, not whether PTY bytes arrived.
     pub(super) fn refresh(
         &mut self,
@@ -464,8 +458,6 @@ mod tests {
         );
         sequence.store(4, Ordering::Release);
         assert!(cache.refresh(&sequence, || ("two".into(), true)));
-        cache.clear();
-        assert!(cache.refresh(&sequence, || ("two".into(), true)));
         sequence.store(6, Ordering::Release);
         assert!(cache.refresh(&sequence, || (String::new(), false)));
         assert!(cache.refresh(&sequence, || ("retry after empty read".into(), true)));
@@ -556,8 +548,6 @@ mod tests {
         assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
         sequence.store(2, Ordering::Release);
         cache.refresh(&sequence, || ("other output\n".into(), true));
-        assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
-        cache.clear();
         assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
         crate::detect::manifest::reload_manifests();
         assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);

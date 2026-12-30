@@ -7,10 +7,7 @@ pub fn run_client(workspace: Option<String>) -> io::Result<()> {
 
 /// The state that a terminal shown alone comes from is in this process.
 pub(super) fn start_engine() -> io::Result<()> {
-    if crate::core::in_use() {
-        crate::engine::start(crate::engine::Role::Command)?;
-    }
-    Ok(())
+    crate::engine::start(crate::engine::Role::Command)
 }
 
 #[cfg(unix)]

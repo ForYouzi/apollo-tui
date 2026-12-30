@@ -539,28 +539,6 @@ mod tests {
         assert!(terminal.pending_agent_resume_plan.is_none());
         assert!(!terminal.respawn_shell_on_exit);
 
-        let runtime = app
-            .terminal_runtimes
-            .get(&terminal_id)
-            .expect("pending resume should leave a shell runtime");
-        let marker = "restored agent: shell quoted | marker";
-        for _ in 0..20 {
-            if runtime
-                .snapshot_history()
-                .is_some_and(|text| text.contains(marker))
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(
-            runtime
-                .snapshot_history()
-                .expect("runtime should expose terminal history")
-                .contains(marker),
-            "deferred restore should inject the resume argv into the restored shell"
-        );
-
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
         }

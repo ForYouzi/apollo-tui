@@ -289,6 +289,7 @@ fn load_from_str(content: &str) -> LoadedConfig {
             ));
             if let Ok(table) = content.parse::<toml::Table>() {
                 suggest_toast_tables(&mut diagnostics, &table);
+                name_what_replaced_a_setting(&mut diagnostics);
             }
             diagnostics.extend(config.collect_diagnostics());
             LoadedConfig {
@@ -547,6 +548,7 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
     );
 
     suggest_toast_tables(&mut diagnostics, table);
+    name_what_replaced_a_setting(&mut diagnostics);
     diagnostics.extend(config.theme.diagnostics());
 
     Ok(LoadedConfig {
@@ -691,6 +693,16 @@ fn unknown_config_key_diagnostics(
             )
         })
         .collect()
+}
+
+/// What replaced a setting that v0.5.8 had.
+fn name_what_replaced_a_setting(diagnostics: &mut [String]) {
+    let gone = "unknown config key server.allow_unelevated_clients; ";
+    for diagnostic in diagnostics.iter_mut().filter(|text| text.starts_with(gone)) {
+        *diagnostic = format!(
+            "{gone}start core with `apollo server --allow-unelevated-clients` instead; ignoring key"
+        );
+    }
 }
 
 /// Names the tables of `[ui.toast]` where a config has another one in it.
@@ -1185,16 +1197,23 @@ mod tests {
         assert_eq!(none.config.theme.name, looks);
         assert!(none.invalid_sections.is_empty() && none.diagnostics.is_empty());
 
-        let own = "[terminal]\ndefault_shell = \"nu\"\n[session]\nresume_agents_on_restore = false\n";
+        let own =
+            "[terminal]\ndefault_shell = \"nu\"\n[session]\nresume_agents_on_restore = false\n";
         let own = super::for_machine(here(), "box", Ok(own));
         assert_eq!((shell(&own), resumes(&own)), ("nu".to_owned(), false));
 
         let unread = super::for_machine(here(), "box", Err("denied".into()));
         assert_eq!((shell(&unread), resumes(&unread)), (String::new(), false));
         assert_eq!(unread.config.theme.name, looks);
-        assert_eq!(unread.diagnostics, ["box: the settings there can't be read: denied"]);
+        assert_eq!(
+            unread.diagnostics,
+            ["box: the settings there can't be read: denied"]
+        );
         let shown = |all: &[String]| super::summary_of_a_machine(all, "box");
-        assert_eq!(shown(&unread.diagnostics), unread.diagnostics.first().cloned());
+        assert_eq!(
+            shown(&unread.diagnostics),
+            unread.diagnostics.first().cloned()
+        );
         let two = ["box: one\nmore of it".to_owned(), "box: two".to_owned()];
         assert_eq!(shown(&two).as_deref(), Some("box: one (and 1 more)"));
         assert_eq!(shown(&["one here".to_owned(), "box: two".to_owned()]), None);
@@ -1213,6 +1232,25 @@ mod tests {
             Some(PathBuf::from("profile").join("AppData").join("Roaming"))
         );
         assert_eq!(super::windows_roaming_root(None, || None), None);
+    }
+
+    #[test]
+    fn the_old_setting_for_programs_without_elevation_names_the_command() {
+        let content = "[server]\nallow_unelevated_clients = true\n";
+        let live = super::load_live_config_from_str(content).unwrap();
+        for diagnostics in [super::load_from_str(content).diagnostics, live.diagnostics] {
+            let [told] = &diagnostics[..] else {
+                panic!("{diagnostics:?}");
+            };
+            assert!(
+                told.starts_with("unknown config key server.allow_unelevated_clients; "),
+                "{told}"
+            );
+            assert!(
+                told.contains("`apollo server --allow-unelevated-clients`"),
+                "{told}"
+            );
+        }
     }
 
     #[test]

@@ -116,7 +116,11 @@ impl Facts<'_> {
                         .unwrap_or(agent)
                 });
                 let source = crate::agent_resume::source_of_hook(by);
-                (source.unwrap_or_else(|| by.to_owned()), agent, status?.state)
+                (
+                    source.unwrap_or_else(|| by.to_owned()),
+                    agent,
+                    status?.state,
+                )
             }
         };
         let session_ref = self
@@ -155,9 +159,6 @@ impl TerminalState {
     /// Takes over what was observed or reported about the agent. None when it doesn't count.
     pub(crate) fn hear(&mut self, event: AppEvent) -> Option<TerminalStateMutation> {
         match event {
-            AppEvent::AgentProcessDetected {
-                agent, observed_at, ..
-            } => Some(self.set_detected_agent_process_at(agent, observed_at, true)),
             AppEvent::StateChanged {
                 agent,
                 state,
@@ -243,7 +244,8 @@ impl TerminalState {
                 self.unclear_agent = None;
                 let released = self.release_agent_with_mutation(&source, &agent_label, seq)?;
                 // Whoever gave the command, it was for this agent.
-                self.reported_resume.take_if(|resume| resume.agent == agent_label);
+                self.reported_resume
+                    .take_if(|resume| resume.agent == agent_label);
                 Some(released)
             }
             AppEvent::HookMetadataReported {

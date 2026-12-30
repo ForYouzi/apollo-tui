@@ -8,13 +8,13 @@ Keybindings live in the `[keys]` table of `~/.config/apollo/config.toml`. The pr
 
 The table describes this source revision. Older releases may have different defaults; check your build with `apollo --version`.
 
-In apollo, press the prefix, then `F10`, to open the global menu even with the sidebar hidden. Use the arrow keys to select, `Enter` to open, or `Esc` to close. Choose `what's new` to read release notes when the server provides them (`update ready` when an update is available). If your config already binds `prefix+F10`, that binding wins. Without the prefix, `F10` keeps its normal behavior.
+In apollo, press the prefix, then `F10`, to open the global menu even with the sidebar hidden. Use the arrow keys to select, `Enter` to open, or `Esc` to close. Choose `what's new` to read release notes when there are any (`update ready` when an update is available). If your config already binds `prefix+F10`, that binding wins. Without the prefix, `F10` keeps its normal behavior.
 
 With the prefix, `F7` opens the focused workspace menu, `F8` the focused tab menu, and `F9` the focused pane menu. They are the same menus as right-click: use `Up` or `Down` to choose, `Enter` to activate, and `Esc` to cancel. A configured binding takes precedence over any of these shortcuts.
 
 To move the focused workspace one place earlier or later without switching focus, press the prefix, then `Shift+Up` or `Shift+Down`. A parent and its linked worktrees move together. A linked child cannot be moved on its own. At either end of the list the workspace stays put. Configured bindings take precedence.
 
-With the desktop sidebar expanded, press the prefix, then `Shift+Left` or `Shift+Right` to make it one column narrower or wider. `Ctrl+Left` and `Ctrl+Right` work too, but macOS uses them to switch Spaces by default, so they may not reach the terminal. `prefix+Ctrl+Home` restores the configured width. `prefix+F6` switches agent ordering between grouped and priority, unless the server supplies a custom agent view. These controls also work with mouse capture off. Configured bindings take precedence.
+With the desktop sidebar expanded, press the prefix, then `Shift+Left` or `Shift+Right` to make it one column narrower or wider. `Ctrl+Left` and `Ctrl+Right` work too, but macOS uses them to switch Spaces by default, so they may not reach the terminal. `prefix+Ctrl+Home` restores the configured width. `prefix+F6` switches agent ordering between grouped and priority, unless a script or plugin set an agent view of its own. These controls also work with mouse capture off. Configured bindings take precedence.
 
 To hide or show one machine’s workspaces without switching machines, open the navigator (default `prefix+g`) with the desktop sidebar expanded. Select the machine header with `Up` or `Down` and press `Space`. The navigator closes and focus stays in your original pane. In the search field, `Space` still types a space.
 
@@ -22,7 +22,7 @@ In the navigator, `Enter` opens the highlighted row after Apollo has drawn it. I
 
 Press `prefix+Up` for the previous agent or terminal and `prefix+Down` for the next agent or terminal in the order the sidebar draws them. Items in folded workspaces are skipped, and the step reveals the target row in the sidebar. These shortcuts change focus directly and wrap within the pinned workspace when `Focus workspace` is active. Set `keys.previous_agent` and `keys.next_agent` to remap or disable them. To skip terminals and step through agents only, use **Previous agent** and **Next agent** in the command palette, or bind `keys.previous_agent_only` and `keys.next_agent_only` (unbound by default).
 
-Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index without redirecting typing. Press `prefix+w` to select a tree row. `Up` and `Down` preview without changing server focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` and the selection highlight mark the preview while the active row uses its focus highlight. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` reloads the config, and `prefix+Shift+R` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
+Press `prefix+Alt+Down` or `prefix+Alt+Up` to preview another agent in the index without redirecting typing. Press `prefix+w` to select a tree row. `Up` and `Down` preview without moving the focus. `Left` folds a branch and `Right` expands it; `h` and `l` keep their pane-focus bindings. `>` and the selection highlight mark the preview while the active row uses its focus highlight. Press `Enter` after the preview is drawn to focus that workspace or agent. Inside the tree selector, bare `r` renames the selected workspace on the active machine without switching focus. Outside the selector, the default `prefix+r` reloads the config, and `prefix+Shift+R` opens pane resize mode. Workspace commands such as `W` (rename), `D` (close), and `Shift+N` (new workspace) use that displayed workspace, including through confirmation. On a verified Local connection, `r` on an agent renames that agent without focusing its pane. Switch machines before acting on a workspace on another machine. Pane commands require the focused context. If a selected row disappears, use `Up` or `Down` to choose a nearby row and wait for its highlight before pressing `Enter`. `Esc` or the prefix cancels. On a small screen or with a compact or hidden sidebar, selection is temporary and does not change your sidebar preference.
 
 ## Control mode
 
@@ -46,7 +46,27 @@ If the hostname is not on the tab bar, free space there shows `Control Mode`. Wh
 
 Press `prefix+p` to search by command, group, or shortcut. Words can be in any order; case does not matter. Select with `Up` / `Down` or `Ctrl+p` / `Ctrl+n`, then press `Enter` or click the displayed row. `Esc` clears the query first and closes the palette when the query is empty. Actions use the usual prompts and confirmations. Recent commands are kept for each machine, also after you close the window.
 
-Choose `Connect to remote` to [add another machine](Remote#add-a-machine), or to [go to, reconnect, edit, turn off or remove a saved one](Remote#manage-machines). Typing a machine name or an address such as `you@devbox` finds it too. Choose `Rename machine` to change only the name of another machine.
+Every action has a line here, with its keys beside it. A line that can't run now says why. These have no key:
+
+| Line | What it does |
+| --- | --- |
+| `Start agent · <kind>` | Starts an agent in the focused pane, which must wait at its shell |
+| `Interrupt agent` | Tells the agent in the focused pane to stop its work |
+| `Send agent to background` | Closes the focused pane and keeps its agent running |
+| `Bring back agent · <name>` / `Stop background agent · <name>` | Shows an [agent from the background](Usage#background-agents) in a tab again, or ends it |
+| `Close tab (keep agents)` | Closes the tab; its agents go to the background |
+| `Go to newest alert` | Goes to the agent that last asked for you or finished unseen |
+| `Move pane to tab · <tab>` / `Move pane to new tab` | Moves the focused pane within its workspace |
+| `Move pane to workspace · <workspace>` / `Move pane to new workspace` | Moves the focused pane to a new tab there |
+| `Swap pane with · <pane>` | Trades places with another pane of the tab |
+| `Clear pane name` | Shows the pane without the name you gave it |
+| `Send right-clicks to pane` / `Use Apollo right-click menu` | Says who gets a right-click in the pane |
+| `Collapse worktrees` / `Expand worktrees` | Folds the worktrees below a workspace |
+| `Focus workspace` / `All workspaces` | Shows one workspace in this window, or all |
+
+The search also finds a line by other common words, such as `empty terminal` for `clear pane` or `history editor` for `edit scrollback`.
+
+Choose `Connect to remote` to [add another machine](Remote#add-a-machine), or to [go to, reconnect, edit, turn off or remove a saved one](Remote#manage-machines). Typing a machine name or an address such as `you@devbox` finds it too. Choose `Rename machine` to change only the name of another machine. `Add machine`, `Disconnect machine`, `Remove machine` and `Update apollo-core` do [one thing at once](Remote#manage-machines).
 
 With the default tab bindings, Apollo uses `prefix+Left` for the previous tab and `prefix+Right` or `prefix+n` for the next. Explicit remaps, disabled tab bindings, and occupied arrow shortcuts take precedence. Set `command_palette_key` in `[apollo.ui]` to move or disable the palette.
 

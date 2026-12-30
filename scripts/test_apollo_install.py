@@ -29,18 +29,25 @@ class UnixInstaller(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        self.dest = self.home / 'installed pairs'
+        self.dest = self.home / 'installed here'
         system = {'Darwin': 'macos', 'Linux': 'linux'}[platform.system()]
         arch = {'arm64': 'aarch64', 'aarch64': 'aarch64', 'x86_64': 'x86_64', 'amd64': 'x86_64'}[platform.machine().lower()]
         self.archive = self.home / f'apollo-{VERSION}-{system}-{arch}.zip'
-        self.payload = {role: f'#!/bin/sh\n[ "$1" = --version ] || exit 2\necho "{role} {VERSION} (1234567)"\n'.encode() for role in ('apollo', 'apollo-server')}
+        self.payload = {'apollo': self.program('apollo', VERSION), 'LICENSE': b'license', 'NOTICE': b'notice'}
 
-    def pack(self, items=None, mode=stat.S_IFREG | 0o755):
+    def program(self, role, version):
+        return f'#!/bin/sh\n[ "$1" = --version ] || exit 2\necho "{role} {version} (1234567)"\n'.encode()
+
+    def old_payload(self, version):
+        """Releases before 1.0.0 had a server of their own."""
+        return {role: self.program(role, version) for role in ('apollo', 'apollo-server')}
+
+    def pack(self, items=None, kind=stat.S_IFREG):
         with zipfile.ZipFile(self.archive, 'w') as z:
             for name, data in (self.payload.items() if items is None else items):
                 info = zipfile.ZipInfo(name)
                 info.create_system = 3
-                info.external_attr = mode << 16
+                info.external_attr = (kind | (0o755 if name.startswith('apollo') else 0o644)) << 16
                 z.writestr(info, data)
         self.sums = self.home / 'SHA256SUMS'
         self.sums.write_text(hashlib.sha256(self.archive.read_bytes()).hexdigest() + '  ' + self.archive.name + '\n')
@@ -48,12 +55,12 @@ class UnixInstaller(unittest.TestCase):
     def install(self, *args):
         return subprocess.run(['sh', str(ROOT / 'install.sh'), '--version', VERSION, '--from-dir', str(self.home), '--install-root', str(self.dest), *args], cwd=self.home, env={**os.environ, 'HOME': str(self.home)}, capture_output=True, text=True)
 
-    def test_installs_matching_pair_and_repeats_without_overwrite(self):
+    def test_installs_and_repeats_without_overwrite(self):
         self.pack()
         first = self.install()
         self.assertEqual(first.returncode, 0, first.stderr)
         target = self.dest / f'apollo-{VERSION}-1234567'
-        self.assertEqual(sorted(p.name for p in target.iterdir()), ['apollo', 'apollo-server'])
+        self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, self.payload)
         metadata = (target / 'apollo').stat()
         self.assertTrue(os.access(target / 'apollo', os.X_OK))
         self.assertEqual(self.install().returncode, 0)
@@ -63,24 +70,44 @@ class UnixInstaller(unittest.TestCase):
         self.assertEqual((target / 'apollo').read_text(), 'user file')
         self.assertFalse((self.home / '.config').exists())
 
-    def test_links_pair_and_upgrades_its_own_links(self):
+    def test_links_the_program_and_upgrades_its_own_link(self):
         self.pack()
         first = self.install()
         self.assertEqual(first.returncode, 0, first.stderr)
         links = self.home / '.local/bin'
         old = self.dest / f'apollo-{VERSION}-1234567'
-        for role in self.payload:
-            self.assertTrue((links / role).is_symlink())
-            self.assertEqual((links / role).resolve(), old / role)
+        self.assertEqual([link.name for link in links.iterdir()], ['apollo'])
+        self.assertTrue((links / 'apollo').is_symlink())
+        self.assertEqual((links / 'apollo').resolve(), old / 'apollo')
         self.payload = {role: data.replace(b'1234567', b'7654321') for role, data in self.payload.items()}
         self.pack()
         updated = self.install()
         self.assertEqual(updated.returncode, 0, updated.stderr)
-        for role in self.payload:
-            self.assertEqual((links / role).resolve(), self.dest / f'apollo-{VERSION}-7654321' / role)
-            self.assertTrue((old / role).is_file())
+        self.assertEqual((links / 'apollo').resolve(), self.dest / f'apollo-{VERSION}-7654321/apollo')
+        self.assertTrue((old / 'apollo').is_file())
 
-    def test_does_not_touch_either_link_on_conflict(self):
+    def test_says_how_to_get_core_when_it_is_missing(self):
+        self.pack()
+        path = [d for d in os.environ['PATH'].split(os.pathsep) if not (Path(d) / 'apollo-core').exists()]
+        def said(*args):
+            result = subprocess.run(
+                ['sh', str(ROOT / 'install.sh'), '--from-dir', str(self.home), '--install-root', str(self.dest), *args],
+                cwd=self.home, env={**os.environ, 'HOME': str(self.home), 'PATH': os.pathsep.join(path)}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+        command = 'curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh'
+        self.assertTrue(said('--version', VERSION).endswith(f'Install it with:\n  {command}\n'))
+        core = self.home / '.local/bin/apollo-core'
+        core.write_bytes(self.program('apollo-core', '1.0.0'))
+        core.chmod(0o755)
+        self.assertNotIn('apollo-core', said('--version', VERSION))
+        core.unlink()
+        self.archive = self.archive.with_name(self.archive.name.replace(VERSION, '0.5.8'))
+        self.payload = self.old_payload('0.5.8')
+        self.pack()
+        self.assertNotIn('apollo-core', said('--version', '0.5.8'))
+
+    def test_leaves_what_is_there_under_its_name(self):
         self.pack()
         links = self.home / '.local/bin'
         links.mkdir(parents=True)
@@ -88,42 +115,48 @@ class UnixInstaller(unittest.TestCase):
         other.write_text('mine')
         for conflict in ('file', 'symlink', 'broken'):
             with self.subTest(conflict=conflict):
-                server = links / 'apollo-server'
+                there = links / 'apollo'
                 if conflict == 'file':
-                    server.write_text('mine')
+                    there.write_text('mine')
                 else:
-                    server.symlink_to(other if conflict == 'symlink' else self.home / 'absent')
+                    there.symlink_to(other if conflict == 'symlink' else self.home / 'absent')
                 result = self.install()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(str(server), result.stderr)
-                self.assertFalse(os.path.lexists(links / 'apollo'))
+                self.assertIn(str(there), result.stderr)
                 if conflict == 'file':
-                    self.assertFalse(server.is_symlink())
-                    self.assertEqual(server.read_text(), 'mine')
+                    self.assertFalse(there.is_symlink())
+                    self.assertEqual(there.read_text(), 'mine')
                 else:
-                    self.assertEqual(Path(os.readlink(server)), other if conflict == 'symlink' else self.home / 'absent')
-                server.unlink()
+                    self.assertEqual(Path(os.readlink(there)), other if conflict == 'symlink' else self.home / 'absent')
+                there.unlink()
 
     @runs_old_releases
-    def test_piped_script_installs_an_old_pair_and_updates_to_current_pair(self):
+    def test_piped_script_installs_an_old_release_updates_and_goes_back(self):
         old_version = '0.2.0'
         archive = self.archive
         current = self.payload
         self.archive = archive.with_name(archive.name.replace(VERSION, old_version))
-        self.payload = {role: data.replace(VERSION.encode(), old_version.encode()) for role, data in current.items()}
+        self.payload = self.old_payload(old_version)
         self.pack()
         cmd = ['sh', '-s', '--', '--version', old_version, '--from-dir', str(self.home), '--install-root', str(self.dest)]
-        with (ROOT / 'install.sh').open() as script:
-            result = subprocess.run(cmd, stdin=script, cwd=self.home, env={**os.environ, 'HOME': str(self.home)}, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.archive, self.payload = archive, current
+        def install_old():
+            with (ROOT / 'install.sh').open() as script:
+                result = subprocess.run(cmd, stdin=script, cwd=self.home, env={**os.environ, 'HOME': str(self.home)}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        def linked(role):
+            return subprocess.check_output([self.home / '.local/bin' / role, '--version'], text=True).strip()
+        install_old()
+        old_archive, self.archive, self.payload = self.archive, archive, current
+        self.assertEqual(linked('apollo-server'), f'apollo-server {old_version} (1234567)')
         self.pack()
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        for role in current:
-            command = self.home / '.local/bin' / role
-            self.assertEqual(subprocess.check_output([command, '--version'], text=True).strip(), f'{role} {VERSION} (1234567)')
-            self.assertTrue((self.dest / f'apollo-{old_version}-1234567' / role).is_file())
+        self.assertEqual(linked('apollo'), f'apollo {VERSION} (1234567)')
+        self.assertTrue((self.dest / f'apollo-{old_version}-1234567/apollo').is_file())
+        self.archive, self.payload = old_archive, self.old_payload(old_version)
+        self.pack()
+        install_old()
+        self.assertEqual(linked('apollo'), f'apollo {old_version} (1234567)')
 
     def test_no_link_keeps_bin_directory_absent(self):
         self.pack()
@@ -166,13 +199,14 @@ esac
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(request.exists(), tag)
 
-    def test_bad_checksum_bad_members_and_mismatched_companion(self):
-        for fault in ['checksum', 'missing entry', 'duplicate digest', 'extra', 'symlink', 'mismatch']:
+    def test_bad_checksum_bad_members_and_another_version(self):
+        for fault in ['checksum', 'missing entry', 'duplicate digest', 'extra', 'missing member', 'symlink', 'mismatch']:
             with self.subTest(fault=fault):
                 items = list(self.payload.items())
                 if fault == 'extra': items.append(('../escaped', b'bad'))
-                if fault == 'mismatch': items[1] = (items[1][0], items[1][1].replace(b'1234567', b'7654321'))
-                self.pack(items, (stat.S_IFLNK if fault == 'symlink' else stat.S_IFREG) | 0o755)
+                if fault == 'missing member': items.pop()
+                if fault == 'mismatch': items[0] = (items[0][0], items[0][1].replace(VERSION.encode(), b'99.0.0'))
+                self.pack(items, stat.S_IFLNK if fault == 'symlink' else stat.S_IFREG)
                 if fault == 'checksum': self.archive.write_bytes(self.archive.read_bytes() + b'changed')
                 if fault == 'missing entry': self.sums.write_text('')
                 if fault == 'duplicate digest': self.sums.write_text(self.sums.read_text() * 2)
@@ -244,7 +278,7 @@ exec(sys.stdin.read())" "$@"
 
     def test_the_last_version_for_intel_macs_still_installs_there(self):
         self.archive = self.home / 'apollo-0.5.8-macos-x86_64.zip'
-        self.payload = {role: data.replace(VERSION.encode(), b'0.5.8') for role, data in self.payload.items()}
+        self.payload = self.old_payload('0.5.8')
         self.pack()
         result = self.install_on_mac('x86_64', 'RELEASE_X86_64', '--version', '0.5.8', '--from-dir', str(self.home))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -264,31 +298,31 @@ exec(sys.stdin.read())" "$@"
         self.assertEqual(result.stderr.strip(), f'apollo {VERSION} does not start on this computer: apollo: missing library')
         self.assertFalse(list(self.dest.iterdir()))
 
-    @unittest.skipUnless(os.environ.get('APOLLO_TEST_BIN_DIR'), 'requires a built Apollo pair')
+    @unittest.skipUnless(os.environ.get('APOLLO_TEST_BIN_DIR'), 'requires a built Apollo')
     def test_real_release_layout(self):
         binaries = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
-        self.pack([(role, (binaries / role).read_bytes()) for role in self.payload])
+        self.payload['apollo'] = (binaries / 'apollo').read_bytes()
+        self.pack()
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         installed, = self.dest.iterdir()
-        for role in self.payload:
-            link = self.home / '.local/bin' / role
-            self.assertEqual(link.resolve(), installed / role)
-            self.assertEqual(subprocess.check_output([link, '--version']), subprocess.check_output([binaries / role, '--version']))
+        link = self.home / '.local/bin/apollo'
+        self.assertEqual(link.resolve(), installed / 'apollo')
+        self.assertEqual(subprocess.check_output([link, '--version']), subprocess.check_output([binaries / 'apollo', '--version']))
 
 
-@unittest.skipUnless(os.name == 'nt' and os.environ.get('APOLLO_TEST_BIN_DIR'), 'requires native Windows and a built pair')
+@unittest.skipUnless(os.name == 'nt' and os.environ.get('APOLLO_TEST_BIN_DIR'), 'requires native Windows and a built Apollo')
 class WindowsInstaller(unittest.TestCase):
-    def test_stage_locks_do_not_publish_partial_pairs_or_hide_mismatches(self):
+    def test_stage_locks_do_not_publish_partial_installs_or_hide_a_bad_program(self):
         source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
-        # Hold a real reader after both version probes. Release it on the first
+        # Hold a real reader after the version probe. Release it on the first
         # backoff, not on a timer that can race a slow Windows runner.
         probe = r'''
 $ErrorActionPreference = 'Stop'
 $global:reader = $null
-$bp = Set-PSBreakpoint -Script $env:INSTALLER -Variable versions -Mode Write -Action {
+$bp = Set-PSBreakpoint -Script $env:INSTALLER -Variable client -Mode Write -Action {
     $stage = Get-ChildItem -LiteralPath $env:DEST -Directory -Filter '.apollo-install-*'
-    $global:reader = [IO.File]::OpenRead((Join-Path $stage.FullName 'apollo-server.exe'))
+    $global:reader = [IO.File]::OpenRead((Join-Path $stage.FullName 'apollo.exe'))
 }
 function Start-Sleep {
     param([int]$Milliseconds)
@@ -296,7 +330,7 @@ function Start-Sleep {
     Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
 }
 try {
-    & $env:INSTALLER -InstallRoot $env:DEST -BinaryDir $env:SOURCE_PAIR
+    & $env:INSTALLER -InstallRoot $env:DEST -BinaryDir $env:SOURCE
 } finally {
     Remove-PSBreakpoint $bp
     if (!$global:reader) { throw 'stage lock not acquired' }
@@ -304,22 +338,22 @@ try {
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
+            # It answers, and is no Apollo.
             bad = Path(tmp) / 'mismatch'
             bad.mkdir()
-            for name in ('apollo.exe', 'apollo-server.exe'):
-                shutil.copyfile(source / 'apollo.exe', bad / name)
-            for pair, mode in ((source, 'transient'), (bad, 'transient'), (bad, 'persistent'), (source, 'persistent')):
-                with self.subTest(pair=pair.name, mode=mode), tempfile.TemporaryDirectory(dir=tmp) as dest:
-                    rerun = pair == source and mode == 'persistent'
+            shutil.copyfile(Path(os.environ['SystemRoot']) / 'System32/whoami.exe', bad / 'apollo.exe')
+            for given, mode in ((source, 'transient'), (bad, 'transient'), (bad, 'persistent'), (source, 'persistent')):
+                with self.subTest(given=given.name, mode=mode), tempfile.TemporaryDirectory(dir=tmp) as dest:
+                    rerun = given == source and mode == 'persistent'
                     if rerun:
                         subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
-                                        str(ROOT / 'install.ps1'), '-InstallRoot', dest, '-BinaryDir', str(pair)],
+                                        str(ROOT / 'install.ps1'), '-InstallRoot', dest, '-BinaryDir', str(given)],
                                        capture_output=True, check=True, timeout=30)
                         installed, = Path(dest).iterdir()
                     result = subprocess.run(
                         ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', probe],
                         env=dict(os.environ, INSTALLER=str(ROOT / 'install.ps1'), DEST=dest,
-                                 SOURCE_PAIR=str(pair), LOCK_MODE=mode),
+                                 SOURCE=str(given), LOCK_MODE=mode),
                         capture_output=True, text=True, timeout=30,
                     )
                     entries = list(Path(dest).iterdir())
@@ -329,14 +363,14 @@ try {
                         entries.remove(installed)
                         stage, = entries
                         self.assertIn(stage.name, ''.join((result.stdout + result.stderr).split()))
-                    elif pair == source:
+                    elif given == source:
                         self.assertEqual(result.returncode, 0, result.stderr)
                         installed, = entries
                         self.assertTrue(installed.name.startswith('apollo-'))
-                        self.assertEqual(sorted(p.name for p in installed.iterdir()), ['apollo-server.exe', 'apollo.exe'])
+                        self.assertEqual([p.name for p in installed.iterdir()], ['apollo.exe'])
                     else:
                         self.assertNotEqual(result.returncode, 0)
-                        self.assertIn('do not match', result.stderr)
+                        self.assertIn('Cannot verify', result.stderr)
                         if mode == 'transient':
                             self.assertEqual(entries, [])
                         else:
@@ -347,42 +381,41 @@ try {
     def test_install_rerun_and_refuse_conflict(self):
         source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
         with tempfile.TemporaryDirectory() as tmp:
-            dest = Path(tmp) / 'installed pairs'
+            dest = Path(tmp) / 'installed here'
             cmd = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(ROOT / 'install.ps1'), '-InstallRoot', str(dest), '-BinaryDir', str(source)]
             def run(): return subprocess.run(cmd, capture_output=True, text=True)
             first = run()
             self.assertEqual(first.returncode, 0, first.stderr)
             target, = dest.iterdir()
-            self.assertEqual(sorted(p.name for p in target.iterdir()), ['apollo-server.exe', 'apollo.exe'])
+            self.assertEqual([p.name for p in target.iterdir()], ['apollo.exe'])
             self.assertEqual(run().returncode, 0)
             (target / 'apollo.exe').write_bytes(b'preserve me')
             self.assertNotEqual(run().returncode, 0)
             self.assertEqual((target / 'apollo.exe').read_bytes(), b'preserve me')
             incomplete = Path(tmp) / 'incomplete'
             incomplete.mkdir()
-            shutil.copyfile(source / 'apollo.exe', incomplete / 'apollo.exe')
             cmd[-1] = str(incomplete)
             self.assertNotEqual(run().returncode, 0)
             self.assertEqual(list(dest.iterdir()), [target])
-            shutil.copyfile(source / 'apollo.exe', incomplete / 'apollo-server.exe')
-            mismatched = run()
-            self.assertNotEqual(mismatched.returncode, 0)
-            self.assertIn('do not match', mismatched.stderr)
+            shutil.copyfile(Path(os.environ['SystemRoot']) / 'System32/whoami.exe', incomplete / 'apollo.exe')
+            other = run()
+            self.assertNotEqual(other.returncode, 0)
+            self.assertIn('Cannot verify', other.stderr)
             self.assertEqual((target / 'apollo.exe').read_bytes(), b'preserve me')
 
     def test_release_zip_is_verified_before_install(self):
         source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
-        pair = {name: (source / name).read_bytes() for name in ('apollo.exe', 'apollo-server.exe')}
+        files = {'apollo.exe': (source / 'apollo.exe').read_bytes(), 'LICENSE': b'license', 'NOTICE': b'notice'}
         # The scriptblock form has no $PSScriptRoot, like `irm ... | iex`.
         piped = '& ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALLER))) -Version $env:VERSION -FromDir $env:FROM -InstallRoot $env:DEST'
         for fault in (None, 'checksum', 'missing entry', 'duplicate digest', 'extra', 'nested', 'version'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 version = '99.0.0' if fault == 'version' else VERSION
-                root, dest, temp = Path(tmp) / 'from', Path(tmp) / 'installed pairs', Path(tmp) / 'temp'
+                root, dest, temp = Path(tmp) / 'from', Path(tmp) / 'installed here', Path(tmp) / 'temp'
                 root.mkdir(), temp.mkdir()
                 archive = root / f'apollo-{version}-windows-x86_64.zip'
                 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
-                    for name, data in pair.items():
+                    for name, data in files.items():
                         z.writestr(('sub/' if fault == 'nested' else '') + name, data)
                     if fault == 'extra':
                         z.writestr('../escaped', b'bad')
@@ -404,8 +437,49 @@ try {
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
                         target, = dest.iterdir()
-                        self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, pair)
+                        self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, files)
                 self.assertFalse((Path(tmp) / 'escaped').exists())
+
+    def test_an_old_release_installs_with_its_server(self):
+        # Programs that only say who they are.
+        make = r'''
+$ErrorActionPreference = 'Stop'
+foreach ($role in 'apollo', 'apollo-server') {
+    $code = 'public class P { public static void Main() { System.Console.WriteLine("' + $role + ' 0.5.8 (1234567)"); } }'
+    Add-Type -TypeDefinition ($code.Replace('class P', "class P$($role.Length)")) -OutputType ConsoleApplication -OutputAssembly (Join-Path $env:FROM "$role.exe")
+}
+'''
+        piped = '& ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALLER))) -InstallRoot $env:DEST '
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'from'
+            root.mkdir()
+            env = dict(os.environ, INSTALLER=str(ROOT / 'install.ps1'), FROM=str(root))
+            def run(command, dest):
+                return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
+                                      env=dict(env, DEST=str(dest)), capture_output=True, text=True, timeout=120)
+            made = run(make, tmp)
+            self.assertEqual(made.returncode, 0, made.stderr)
+            pair = {name: (root / name).read_bytes() for name in ('apollo.exe', 'apollo-server.exe')}
+            archive = root / 'apollo-0.5.8-windows-x86_64.zip'
+            for complete in (True, False):
+                with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+                    for name in list(pair)[:2 if complete else 1]:
+                        z.writestr(name, pair[name])
+                (root / 'SHA256SUMS').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
+                if not complete:
+                    (root / 'apollo-server.exe').unlink()
+                for way in ('-Version 0.5.8 -FromDir $env:FROM', '-BinaryDir $env:FROM'):
+                    with self.subTest(way=way, complete=complete), tempfile.TemporaryDirectory(dir=tmp) as dest:
+                        result = run(piped + way, dest)
+                        if complete:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            target, = Path(dest).iterdir()
+                            self.assertEqual(target.name, 'apollo-0.5.8-1234567')
+                            self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, pair)
+                            self.assertNotIn('apollo-core', result.stdout)
+                        else:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertEqual(os.listdir(dest), [])
 
     def test_latest_release_is_checked_and_downloads_never_stay(self):
         source = Path(os.environ['APOLLO_TEST_BIN_DIR']).resolve()
@@ -431,8 +505,9 @@ function Invoke-WebRequest { param([switch]$UseBasicParsing, $TimeoutSec, $Uri, 
                     dest.write_text('a file, not a directory')
                 archive = root / f'apollo-{tag[1:]}-windows-x86_64.zip'
                 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
-                    for name in ('apollo.exe', 'apollo-server.exe'):
-                        z.write(source / name, name)
+                    z.write(source / 'apollo.exe', 'apollo.exe')
+                    for name in ('LICENSE', 'NOTICE'):
+                        z.write(ROOT / name, name)
                 (root / 'SHA256SUMS').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
                 result = subprocess.run(
                     ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', piped],
@@ -461,7 +536,7 @@ function Invoke-WebRequest { param([switch]$UseBasicParsing, $TimeoutSec, $Uri, 
         piped = run('Get-Content -Raw -LiteralPath $env:INSTALLER | iex', OS='other')
         self.assertNotEqual(piped.returncode, 0)
         self.assertIn('Use install.sh', piped.stderr)
-        for options in ('-Version 1.2', '-Version v0.5.0', '-FromDir .', '-BinaryDir . -Version 0.5.0'):
+        for options in ('-Version 1.2', '-Version v1.0.0', '-FromDir .', '-BinaryDir . -Version 1.0.0'):
             with self.subTest(options=options), tempfile.TemporaryDirectory() as dest:
                 self.assertNotEqual(run(f'& $env:INSTALLER {options} -InstallRoot $env:DEST', DEST=dest).returncode, 0)
                 self.assertEqual(os.listdir(dest), [])
@@ -474,5 +549,4 @@ function Invoke-WebRequest { param([switch]$UseBasicParsing, $TimeoutSec, $Uri, 
             self.assertEqual(result.returncode, 0, result.stderr)
             target, = dest.iterdir()
             client = subprocess.check_output([target / 'apollo.exe', '--version'], text=True).strip()
-            server = subprocess.check_output([target / 'apollo-server.exe', '--version'], text=True).strip()
-            self.assertEqual(server, client.replace('apollo ', 'apollo-server ', 1))
+            self.assertTrue(client.startswith(f'apollo {VERSION} ('), client)

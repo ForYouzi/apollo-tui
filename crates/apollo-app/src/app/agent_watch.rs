@@ -368,7 +368,10 @@ impl App {
         let (Some(core), Some(on)) = (self.core(), &self.on_core) else {
             return;
         };
-        let known = on.agents.owner(id.as_str()).zip(on.agents.record(id.as_str()));
+        let known = on
+            .agents
+            .owner(id.as_str())
+            .zip(on.agents.record(id.as_str()));
         if let Some((runs, record)) = known.filter(|_| on.watch.holds) {
             let (ways, returns) = (&on.watch.ways_back, on.watch.returns);
             ways.write(&core, id.as_str(), runs, &record.labels, returns);

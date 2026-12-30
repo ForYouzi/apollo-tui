@@ -59,120 +59,7 @@ fn monitor_host_power(
     None
 }
 
-pub(crate) struct HostShutdownMonitor {
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl HostShutdownMonitor {
-    pub(crate) fn start(
-        requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        intent: HostShutdownIntentCell,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
-        let task = monitor_host_shutdown(requested, intent, wake);
-        Self { task }
-    }
-}
-
-impl Drop for HostShutdownMonitor {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
-}
-
-/// A restart or shutdown the host announced but has not committed to yet.
-///
-/// Live handoff carries it so a replacement server still recognizes the
-/// commit point. The value is captured when the old server builds its handoff
-/// manifest; announcements or cancellations that arrive after that and before
-/// the replacement starts its monitor reach only the old server. Each handoff
-/// phase may take up to 30 seconds, so that window can last tens of seconds.
-/// Only macOS reports an intent; the timestamp is in its boot-wide monotonic
-/// clock, which is shared by the old and new server processes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct HostShutdownIntent {
-    announced_at_ns: u64,
-}
-
-/// The pending host shutdown intent shared by the server and its monitor.
-// Windows has no live handoff and no announcement to record, so nothing reads it there.
-#[cfg_attr(windows, allow(dead_code))]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct HostShutdownIntentCell(
-    std::sync::Arc<std::sync::Mutex<Option<HostShutdownIntent>>>,
-);
-
-// Windows has no live handoff and no announcement to record, so nothing reads it there.
-#[cfg_attr(windows, allow(dead_code))]
-impl HostShutdownIntentCell {
-    pub(crate) fn get(&self) -> Option<HostShutdownIntent> {
-        *self.lock()
-    }
-
-    pub(crate) fn set(&self, intent: Option<HostShutdownIntent>) {
-        *self.lock() = intent;
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<HostShutdownIntent>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn monitor_host_shutdown(
-    _requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    _intent: HostShutdownIntentCell,
-    _wake: impl Fn() + Send + Sync + 'static,
-) -> Option<tokio::task::JoinHandle<()>> {
-    None
-}
-
-#[cfg(not(windows))]
-pub(crate) fn host_shutdown_in_progress() -> bool {
-    false
-}
-
 pub use apollo_agents::{ForegroundJob, ForegroundProcess};
-
-/// A request from outside the process to stop the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ServerQuitSignal {
-    #[cfg(unix)]
-    Interrupt,
-    #[cfg(unix)]
-    Terminate,
-    #[cfg(not(unix))]
-    ConsoleControl,
-}
-
-impl std::fmt::Display for ServerQuitSignal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            #[cfg(unix)]
-            Self::Interrupt => "SIGINT",
-            #[cfg(unix)]
-            Self::Terminate => "SIGTERM",
-            #[cfg(not(unix))]
-            Self::ConsoleControl => "console control event",
-        })
-    }
-}
-
-#[cfg(not(unix))]
-pub(crate) fn spawn_server_signal_monitor(
-    on_quit: impl Fn(ServerQuitSignal) + Send + Sync + 'static,
-) {
-    if ctrlc::set_handler(move || on_quit(ServerQuitSignal::ConsoleControl)).is_err() {
-        tracing::error!("no handler for console control events");
-    }
-}
-
-#[cfg(not(unix))]
-pub(crate) fn ignore_server_hangup() {}
 
 /// Kernel peer credentials plus process creation time, never a PID from a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,62 +73,8 @@ pub(crate) fn live_local_peer(_stream: &crate::ipc::LocalStream) -> Option<Local
     None
 }
 
-#[cfg(not(unix))]
-pub(crate) fn local_stream_peer_description(_stream: &crate::ipc::LocalStream) -> Option<String> {
-    None
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Signal {
-    Hangup,
-    Terminate,
-    Kill,
-}
-
-/// Why a pane runtime ended, before application persistence policy is applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChildExitReason {
-    Exited,
-    Interrupted,
-    /// Imported runtimes have no child wait handle in the replacement server.
-    #[cfg(unix)]
-    Handoff,
-    WaitFailed,
-}
-
-impl ChildExitReason {
-    pub(crate) fn requires_session_checkpoint(self) -> bool {
-        match self {
-            Self::Interrupted => true,
-            #[cfg(unix)]
-            Self::Handoff => true,
-            _ => false,
-        }
-    }
-}
-
 #[cfg(unix)]
-pub(crate) use unix_common::{
-    classify_child_exit, poll_fd_readable, read_fd,
-};
-
-// Tests inject their own probe because the recorded hangup is process-global.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn server_hangup_is_recent() -> bool {
-    #[cfg(unix)]
-    {
-        unix_common::server_hangup_is_recent()
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn classify_child_exit(_status: &portable_pty::ExitStatus) -> ChildExitReason {
-    ChildExitReason::Exited
-}
+pub(crate) use unix_common::{poll_fd_readable, read_fd};
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn launch_executable() -> std::io::Result<std::path::PathBuf> {
@@ -306,14 +139,12 @@ fn configure_background_command_platform(_command: &mut std::process::Command) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlatformCapabilities {
-    pub(crate) live_handoff: bool,
     pub(crate) direct_terminal_attach: bool,
     pub(crate) preserve_legacy_doubled_escape_input: bool,
 }
 
 pub(crate) const fn capabilities() -> PlatformCapabilities {
     PlatformCapabilities {
-        live_handoff: cfg!(unix),
         direct_terminal_attach: cfg!(unix),
         preserve_legacy_doubled_escape_input: cfg!(target_os = "macos"),
     }
@@ -369,56 +200,9 @@ pub(crate) fn terminal_grid_size() -> std::io::Result<(u16, u16)> {
     Ok((cols, rows))
 }
 
-/// Ends processes this client started, such as a server that never became
-/// ready (SIGKILL). Windows stops its own spawn through `OwnedProcess`.
-#[cfg(not(windows))]
-pub(crate) fn force_stop_processes(pids: &[u32]) {
-    signal_processes(pids, Signal::Kill);
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
-    command.spawn().map(|child| child.id())
-}
-
-/// Starts the daemon through launchd, so quitting the terminal app that
-/// started it does not take the server down (apollo#4920). Over SSH, or when
-/// launchd cannot carry the command exactly, it spawns a detached child.
-/// Returns the child's pid, or 0 when launchd started it.
-#[cfg(target_os = "macos")]
-pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
-    match macos::spawn_launchd_job(command) {
-        Ok(_label) => Ok(0),
-        Err(err) => {
-            tracing::debug!("starting without launchd: {}", crate::logging::known(&err));
-            command.spawn().map(|child| child.id())
-        }
-    }
-}
-
-/// First step of a server process; see `launch_server_daemon_command`.
-/// Returns a warning to log once logging is initialized.
-#[cfg(target_os = "macos")]
-pub(crate) fn leave_launcher_job() -> Option<String> {
-    macos::leave_launchd_job()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn leave_launcher_job() -> Option<String> {
-    None
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn prepare_server_process(_handoff_import: bool) -> std::io::Result<bool> {
-    Ok(false)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn detach_server_daemon_command(command: &mut std::process::Command) {
+#[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
+pub fn detach_command(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
-
-    #[cfg(target_os = "macos")]
-    macos::configure_server_daemon_context(command);
 
     unsafe {
         command.pre_exec(|| {
@@ -428,11 +212,6 @@ pub fn detach_server_daemon_command(command: &mut std::process::Command) {
             Ok(())
         });
     }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn current_process_is_detached_server_daemon() -> bool {
-    unsafe { libc::getsid(0) == libc::getpid() }
 }
 
 /// Everything a [`spawn_separate_session`] child starts, to be ended as a whole.
@@ -589,29 +368,13 @@ pub(crate) fn read_limited_reader(
 
 #[cfg(unix)]
 mod unix_common;
-/// Other Unix platforms keep their existing input admission policy.
-/// Their _PC_MAX_CANON values need not describe the actual queue capacity.
-#[cfg(all(unix, not(target_os = "macos")))]
-#[derive(Clone, Default)]
-pub(crate) struct PtyInputGuard;
 
-#[cfg(all(unix, not(target_os = "macos")))]
-impl PtyInputGuard {
-    pub(crate) fn new(_master: &std::sync::Arc<std::fs::File>) -> Self {
-        Self
-    }
-
-    pub(crate) fn validate(&self, _bytes: &[u8]) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 #[cfg(unix)]
 pub(crate) mod unix_image_files;
 #[cfg(unix)]
 pub(crate) use unix_common::{
-    begin_cli_output, end_cli_output, exit_when_output_closes, forward_remote_bridge_stdio, ignore_server_hangup, is_descendant,
-    live_local_peer, local_stream_peer_description, spawn_server_signal_monitor, ChildPipe,
-    RemoteBridgeWake,
+    begin_cli_output, exit_when_output_closes, forward_remote_bridge_stdio, is_descendant,
+    live_local_peer, ChildPipe, RemoteBridgeWake,
 };
 
 mod client_state;
@@ -619,9 +382,6 @@ pub(crate) use client_state::{create_private_state_file, replace_file, sync_pare
 
 #[cfg(not(unix))]
 pub(crate) fn begin_cli_output() {}
-
-#[cfg(not(unix))]
-pub(crate) fn end_cli_output() {}
 
 /// Here a closed output shows only at the next line.
 #[cfg(not(unix))]
@@ -794,124 +554,9 @@ impl PrefixInputSource for RealPrefixInputSource {
     }
 }
 
-#[cfg(all(test, any(unix, windows)))]
-#[test]
-fn child_exit_classification_only_checkpoints_interruptions() {
-    for code in [0, 1, 130, 255, 0xC0000005] {
-        let reason = classify_child_exit(&portable_pty::ExitStatus::with_exit_code(code));
-        assert_eq!(reason, ChildExitReason::Exited, "exit code {code:#x}");
-        assert!(!reason.requires_session_checkpoint());
-    }
-    #[cfg(windows)]
-    let status = portable_pty::ExitStatus::with_exit_code(0xC000013A);
-    #[cfg(not(windows))]
-    let status = portable_pty::ExitStatus::with_signal("Terminated: 15");
-    assert_eq!(classify_child_exit(&status), ChildExitReason::Interrupted);
-    assert!(classify_child_exit(&status).requires_session_checkpoint());
-    #[cfg(unix)]
-    assert!(ChildExitReason::Handoff.requires_session_checkpoint());
-    assert!(!ChildExitReason::WaitFailed.requires_session_checkpoint());
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn live_pane_process_group_rejects_processes_outside_the_pane_session() {
-        use std::os::unix::process::CommandExt;
-
-        let mut detached = std::process::Command::new("sleep");
-        detached.arg("30");
-        // SAFETY: setsid is async-signal-safe and touches only the child.
-        unsafe {
-            detached.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-        let mut detached = detached.spawn().expect("spawn detached");
-        let token = process_start_token(detached.id()).expect("start token");
-        let mut gone = std::process::Command::new("true").spawn().expect("spawn");
-        let gone_pid = gone.id();
-        gone.wait().expect("reap");
-
-        assert_eq!(
-            live_pane_process_group(std::process::id(), detached.id(), token),
-            None,
-            "a live process in another terminal session"
-        );
-        assert_eq!(
-            live_pane_process_group(gone_pid, detached.id(), token),
-            None,
-            "a pane shell that is gone"
-        );
-        let _ = detached.kill();
-        let _ = detached.wait();
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn live_pane_process_group_follows_the_agent_process_not_its_job() {
-        use std::os::unix::process::CommandExt;
-
-        let shell_pid = std::process::id();
-        let mut wrapper = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .expect("spawn wrapper");
-        let job = wrapper.id();
-        let mut agent = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(job as i32)
-            .spawn()
-            .expect("spawn agent");
-        let agent_pid = agent.id();
-        let token = process_start_token(agent_pid).expect("agent start token");
-        let wrapper_token = process_start_token(job).expect("wrapper start token");
-
-        assert_eq!(
-            live_pane_process_group(shell_pid, agent_pid, token),
-            Some(job)
-        );
-        assert_eq!(
-            live_pane_process_group(shell_pid, agent_pid, token + 1),
-            None,
-            "a reused pid has a different start token"
-        );
-        unsafe {
-            libc::kill(agent_pid as libc::pid_t, libc::SIGSTOP);
-        }
-        assert_eq!(
-            live_pane_process_group(shell_pid, agent_pid, token),
-            Some(job)
-        );
-
-        unsafe {
-            libc::kill(agent_pid as libc::pid_t, libc::SIGKILL);
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while live_pane_process_group(shell_pid, agent_pid, token).is_some()
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(
-            live_pane_process_group(shell_pid, agent_pid, token),
-            None,
-            "an unreaped agent must not count as alive while its wrapper lives"
-        );
-        assert_eq!(
-            live_pane_process_group(shell_pid, job, wrapper_token),
-            Some(job)
-        );
-        agent.wait().expect("reap agent");
-        assert_eq!(live_pane_process_group(shell_pid, agent_pid, token), None);
-        let _ = wrapper.kill();
-        let _ = wrapper.wait();
-    }
 
     #[test]
     fn terminal_resize_signal_is_recorded_once_per_delivery() {

@@ -1003,11 +1003,7 @@ fn without_dropped_line(
             !open
         }
     });
-    *dropped = if !open {
-        None
-    } else {
-        Some(now)
-    };
+    *dropped = if !open { None } else { Some(now) };
     (!events.is_empty()).then_some(request)
 }
 
@@ -1025,10 +1021,14 @@ fn types(event: &crate::protocol::ClientPaneInputEvent) -> Typed {
     match event {
         Event::Mouse { .. } => Typed::Nothing,
         Event::Key { kind, .. } if *kind == ClientKeyKind::Release => Typed::Nothing,
-        Event::Key { code: Code::Enter, .. } => Typed::Line,
-        Event::Key { code: Code::Char('c'), modifiers, .. } if modifiers & CONTROL != 0 => {
-            Typed::Line
-        }
+        Event::Key {
+            code: Code::Enter, ..
+        } => Typed::Line,
+        Event::Key {
+            code: Code::Char('c'),
+            modifiers,
+            ..
+        } if modifiers & CONTROL != 0 => Typed::Line,
         Event::Key { .. } | Event::TextCommit(_) | Event::Paste(_) => Typed::Part,
     }
 }
@@ -1040,7 +1040,9 @@ mod tests {
     /// A machine goes away and comes back in the middle of a line.
     #[test]
     fn of_a_line_that_was_dropped_no_part_arrives_later() {
-        use crate::protocol::{ClientKeyCode as Code, ClientKeyKind, ClientPaneInputEvent as Event};
+        use crate::protocol::{
+            ClientKeyCode as Code, ClientKeyKind, ClientPaneInputEvent as Event,
+        };
         let key = |code: Code| Event::Key {
             code,
             modifiers: 0,

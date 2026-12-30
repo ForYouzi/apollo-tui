@@ -322,7 +322,10 @@ pub(super) fn brand_color(cli: crate::detect::Agent) -> Option<Color> {
 /// or suppress any known mark through the existing per-agent icon table.
 /// The color is the product's own; `None` is for logos in black or white, which
 /// follow the text color, and for products without a known color.
-fn cli_icon(cli: Option<crate::detect::Agent>, look: &tab_look::TabLook) -> (String, Option<Color>) {
+fn cli_icon(
+    cli: Option<crate::detect::Agent>,
+    look: &tab_look::TabLook,
+) -> (String, Option<Color>) {
     let name = cli.map_or("default", crate::detect::agent_label);
     let icon = match (look.icons.get(name), cli) {
         (Some(icon), _) => icon.trim().to_owned(),

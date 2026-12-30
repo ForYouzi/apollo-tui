@@ -219,23 +219,11 @@ impl CommandState {
     }
 }
 
-/// Pure deduplication for the bounded runtime event channel.
-pub(crate) fn changed_observation(
-    previous: &mut Option<CommandObservation>,
-    observation: CommandObservation,
-) -> Option<CommandObservation> {
-    if previous.as_ref() == Some(&observation) {
-        return None;
-    }
-    *previous = Some(observation.clone());
-    Some(observation)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{changed_observation, CommandObservation, CommandState};
+    use super::{CommandObservation, CommandState};
     use crate::api::schema::TerminalCommandStatus;
 
     #[test]
@@ -447,28 +435,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn command_telemetry_publishes_only_changed_observations() {
-        let mut previous = None;
-        let running = CommandObservation::from_process(99, "vim");
-        assert_eq!(
-            changed_observation(&mut previous, running.clone()),
-            Some(running.clone())
-        );
-        assert_eq!(changed_observation(&mut previous, running), None);
-        assert_eq!(
-            changed_observation(&mut previous, CommandObservation::Unavailable),
-            Some(CommandObservation::Unavailable)
-        );
-        assert_eq!(
-            changed_observation(&mut previous, CommandObservation::Unavailable),
-            None
-        );
-        assert_eq!(
-            changed_observation(&mut previous, CommandObservation::Shell),
-            Some(CommandObservation::Shell)
-        );
     }
 }

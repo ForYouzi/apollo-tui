@@ -1,41 +1,23 @@
-use super::projection::{self, ParseError};
-use crate::api::schema::server::ServerLiveHandoffProjection;
-use crate::api::schema::{EmptyParams, Method, Request, ServerLiveHandoffParams};
+use crate::api::schema::{EmptyParams, Method, Request};
 
-pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>> {
-    if crate::core::in_use() {
-        match args {
-            [] => return server_start(false).map(Some),
-            [flag] if cfg!(windows) && flag == "--allow-unelevated-clients" => {
-                return server_start(true).map(Some);
-            }
-            _ => {}
-        }
-    }
-    #[cfg(windows)]
-    if args == ["--allow-unelevated-clients"] {
-        crate::platform::allow_unelevated_clients();
-        return Ok(None);
-    }
+pub(super) fn run_server_command(args: &[String]) -> std::io::Result<i32> {
     let Some(subcommand) = args.first().map(|arg| arg.as_str()) else {
-        return Ok(None);
+        return server_start(false);
     };
-
     match subcommand {
-        "stop" => server_stop(&args[1..]).map(Some),
-        "live-handoff" => server_live_handoff(&args[1..]).map(Some),
-        "--handoff-import" => Ok(None),
-        "reload-config" => server_reload_config(&args[1..]).map(Some),
-        "agent-manifests" => server_agent_manifests(&args[1..]).map(Some),
-        "update-agent-manifests" => server_update_agent_manifests(&args[1..]).map(Some),
-        "reload-agent-manifests" => server_reload_agent_manifests(&args[1..]).map(Some),
+        "--allow-unelevated-clients" if cfg!(windows) && args.len() == 1 => server_start(true),
+        "stop" => server_stop(&args[1..]),
+        "reload-config" => server_reload_config(&args[1..]),
+        "agent-manifests" => server_agent_manifests(&args[1..]),
+        "update-agent-manifests" => server_update_agent_manifests(&args[1..]),
+        "reload-agent-manifests" => server_reload_agent_manifests(&args[1..]),
         "help" | "--help" | "-h" => {
             print_server_help();
-            Ok(Some(0))
+            Ok(0)
         }
         _ => {
             print_server_help();
-            Ok(Some(2))
+            Ok(2)
         }
     }
 }
@@ -44,7 +26,6 @@ pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>
 fn server_start(all_programs: bool) -> std::io::Result<i32> {
     crate::core::start(all_programs)?;
     let core = crate::core::connect()?;
-    // `apollo helper` starts here as soon as there is one.
     println!(
         "apollo-core {} is running (session {})",
         core.hello()["version"].as_str().unwrap_or("?"),
@@ -54,35 +35,24 @@ fn server_start(all_programs: bool) -> std::io::Result<i32> {
 }
 
 fn server_stop(args: &[String]) -> std::io::Result<i32> {
-    let on_core = crate::core::in_use() && !super::target::is_remote();
+    let there = super::target::is_remote();
     let all = match args {
         [] => false,
-        [flag] if on_core && flag == "--all" => true,
+        [flag] if !there && flag == "--all" => true,
         _ => {
             eprintln!(
                 "usage: apollo server stop{}",
-                if on_core { " [--all]" } else { "" }
+                if there { "" } else { " [--all]" }
             );
             return Ok(2);
         }
     };
-
-    if super::target::is_remote() {
+    if there {
         crate::core::sessions::stop_there()?;
         println!("Ended what Apollo ran there. apollo-core goes on.");
         return Ok(0);
     }
-    if on_core {
-        return stop_on_core(all);
-    }
-
-    match crate::session::stop_active_server() {
-        Ok(()) => Ok(0),
-        Err(err) => {
-            eprintln!("{err}");
-            Ok(1)
-        }
-    }
+    stop_on_core(all)
 }
 
 fn stop_on_core(all: bool) -> std::io::Result<i32> {
@@ -289,85 +259,19 @@ fn print_agent_manifest_status(response: &serde_json::Value) {
     }
 }
 
-pub(super) fn live_handoff_command() -> clap::Command {
-    projection::command("live-handoff", ServerLiveHandoffProjection::arguments())
-        .about("Hand off live panes to a new local server")
-        .hide(true)
-}
-
-fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
-    let params = match parse_live_handoff_params(args) {
-        Ok(params) => params,
-        Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
-        Err(ParseError::Usage(message)) => {
-            eprintln!("{message}");
-            return Ok(2);
-        }
-        Err(ParseError::Io(error)) => return Err(error),
-    };
-
-    // Live handoff is itself a protocol-mismatch recovery path, so it must
-    // reach the running server without the normal CLI compatibility guard.
-    let response = super::send_request_unchecked(&Request {
-        id: "cli:server:live-handoff".into(),
-        method: Method::ServerLiveHandoff(params),
-    })?;
-    if response.get("error").is_some() {
-        let rendered = serde_json::to_string(&response).unwrap_or_else(|err| {
-            format!(
-                "{{\"error\":{{\"code\":\"render_failed\",\"message\":\"failed to render error response: {err}\"}}}}"
-            )
-        });
-        eprintln!("{rendered}");
-        return Ok(1);
-    }
-
-    eprintln!(
-        "live handoff complete; server log: {}",
-        crate::logging::path().display()
-    );
-    Ok(0)
-}
-
-/// True when `server live-handoff <args>` would send a handoff request;
-/// help and usage errors only print and exit.
-pub(super) fn live_handoff_would_run(args: &[String]) -> bool {
-    parse_live_handoff_params(args).is_ok()
-}
-
-fn parse_live_handoff_params(args: &[String]) -> Result<ServerLiveHandoffParams, ParseError> {
-    projection::parse(
-        live_handoff_command().bin_name("apollo server live-handoff"),
-        args,
-        ServerLiveHandoffProjection::from_matches,
-    )
-}
-
 fn print_server_help() {
     eprintln!("apollo server commands:");
-    if crate::core::in_use() {
-        eprintln!(
-            "  apollo server                start apollo-core, for a computer without a window"
-        );
-        #[cfg(windows)]
-        eprintln!("  apollo server --allow-unelevated-clients  start an elevated apollo-core that ordinary programs of this account can use");
-        eprintln!("  apollo server stop           end what Apollo runs in apollo-core");
-        eprintln!("  apollo server stop --all     stop apollo-core with all that runs in it");
-        eprintln!("  apollo server reload-config  read config.toml again in every window");
-        eprintln!("  apollo server agent-manifests [--json]  show agent detection manifest status");
-        eprintln!("  apollo server update-agent-manifests [--json]  fetch and reload agent detection manifests");
-        eprintln!("  apollo server reload-agent-manifests  reload agent detection manifests in every window");
-        return;
-    }
-    eprintln!("  apollo server                run as headless server");
+    eprintln!("  apollo server                start apollo-core, for a computer without a window");
     #[cfg(windows)]
-    eprintln!("  apollo server --allow-unelevated-clients  allow ordinary same-account clients to control an elevated server");
-    eprintln!("  apollo server stop           stop the running server via the API socket");
-    eprintln!("  apollo server live-handoff   hand off live panes to a new local server");
-    eprintln!("  apollo server reload-config  reload config.toml in the running server");
+    eprintln!("  apollo server --allow-unelevated-clients  start an elevated apollo-core that ordinary programs of this account can use");
+    eprintln!("  apollo server stop           end what Apollo runs in apollo-core");
+    eprintln!("  apollo server stop --all     stop apollo-core with all that runs in it");
+    eprintln!("  apollo server reload-config  read config.toml again in every window");
     eprintln!("  apollo server agent-manifests [--json]  show agent detection manifest status");
     eprintln!("  apollo server update-agent-manifests [--json]  fetch and reload agent detection manifests");
-    eprintln!("  apollo server reload-agent-manifests  reload agent detection manifests in the running server");
+    eprintln!(
+        "  apollo server reload-agent-manifests  reload agent detection manifests in every window"
+    );
 }
 
 #[cfg(test)]
@@ -450,47 +354,5 @@ mod tests {
             methods,
             vec![Method::ServerReloadAgentManifests(EmptyParams::default())]
         );
-    }
-
-    #[test]
-    fn live_handoff_projection_preserves_defaults_and_stays_hidden() {
-        assert_eq!(
-            serde_json::to_value(parse_live_handoff_params(&[]).unwrap()).unwrap(),
-            serde_json::json!({})
-        );
-        assert!(live_handoff_command().is_hide_set());
-        let args = vec!["--help".into()];
-        assert!(
-            matches!(parse_live_handoff_params(&args), Err(ParseError::Clap(error)) if error.exit_code() == 0)
-        );
-        for values in [
-            vec!["--expected-protocol", "bad"],
-            vec!["--expected-protocol", "4294967296"],
-            vec!["--import-exe"],
-            vec!["--other", "value"],
-        ] {
-            let args = values.into_iter().map(String::from).collect::<Vec<_>>();
-            assert!(parse_live_handoff_params(&args).is_err());
-        }
-    }
-
-    #[test]
-    fn live_handoff_params_parse_remote_update_fields() {
-        let args = vec![
-            "--import-exe".to_string(),
-            "/home/me/.local/bin/apollo".to_string(),
-            "--expected-protocol=9".to_string(),
-            "--expected-version".to_string(),
-            "0.6.2".to_string(),
-        ];
-
-        let params = parse_live_handoff_params(&args).expect("params");
-
-        assert_eq!(
-            params.import_exe.as_deref(),
-            Some("/home/me/.local/bin/apollo")
-        );
-        assert_eq!(params.expected_protocol, Some(9));
-        assert_eq!(params.expected_version.as_deref(), Some("0.6.2"));
     }
 }
