@@ -52,13 +52,6 @@ To pass options, run this in PowerShell:
 
 From a trusted Git checkout, run `.\install.ps1` without options in PowerShell to build and install the pair. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.96.1), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. The script uses Cargo and installs to the same place as a download.
 
-If the build fails with `STL1000: Unexpected compiler version, expected Clang 22 or newer`, the MSVC headers require a newer Clang than Zig 0.16.0 provides. In a new PowerShell session, build without libghostty-vt SIMD support. The setting applies only to that session and its child processes:
-
-```powershell
-$env:LIBGHOSTTY_VT_SIMD = 'false'
-.\install.ps1
-```
-
 Agent hooks run the `apollo` command to report to Apollo. After any upgrade, `apollo integration status` lists the hooks that are out of date. Run `apollo integration install <agent>` again for each of them.
 
 ## Download

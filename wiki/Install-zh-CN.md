@@ -52,13 +52,6 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 
 在可信的 Git 仓库中，用 PowerShell 不带选项运行 `.\install.ps1`，即可编译并安装两个程序。请先安装 x64 MSVC Rust 工具链（仓库固定为 Rust 1.96.1）、带 Windows SDK 的 Visual Studio C++ 生成工具和 Zig 0.16.0。脚本使用 Cargo，安装位置与下载安装相同。
 
-如果编译时出现 `STL1000: Unexpected compiler version, expected Clang 22 or newer`，说明 MSVC 头文件要求的 Clang 版本比 Zig 0.16.0 自带的版本新。请在新的 PowerShell 会话中关闭 libghostty-vt 的 SIMD 支持后再编译。该设置只对当前会话及其子进程生效：
-
-```powershell
-$env:LIBGHOSTTY_VT_SIMD = 'false'
-.\install.ps1
-```
-
 智能体钩子通过运行 `apollo` 命令向 Apollo 报告。每次升级后，`apollo integration status` 会列出已过期的钩子。请对其中每一个重新运行 `apollo integration install <agent>`。
 
 ## 下载
