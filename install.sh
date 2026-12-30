@@ -71,6 +71,14 @@ def link_pair(root, dest, roles):
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}')
 
 
+def refuse_intel_mac(version):
+    """Later releases have no files for Intel Macs."""
+    last = '0.5.8'
+    if version is None or tuple(map(int, version.split('.'))) > tuple(map(int, last.split('.'))):
+        sys.exit(f"""Apollo {last} is the last version for Intel Macs; there is no newer build for them. Nothing was changed.
+To install {last}: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh -s -- --version {last}""")
+
+
 def require_glibc(version):
     """Releases before 0.5.7 were linked against the glibc of Ubuntu 24.04."""
     need = (2, 28) if tuple(map(int, version.split('.'))) >= (0, 5, 7) else (2, 39)
@@ -93,6 +101,17 @@ def install():
     arch = {'aarch64': 'aarch64', 'arm64': 'aarch64', 'amd64': 'x86_64', 'x86_64': 'x86_64'}.get(platform.machine().lower())
     if not system or not arch:
         sys.exit('Unsupported OS or architecture; on Windows run install.ps1 from the repository.')
+    if version is not None:
+        if not VERSION.fullmatch(version):
+            parser.error('--version must be a stable numeric triplet, e.g. 0.5.8')
+        if version.startswith('0.1.'):
+            parser.error('0.1.x is no longer supported; choose 0.2.0 or newer')
+    if system == 'macos' and arch == 'x86_64':
+        # A translated Python on Apple silicon says x86_64 too; the kernel does not.
+        if 'ARM64' in platform.version():
+            arch = 'aarch64'
+        else:
+            refuse_intel_mac(version)
     repo = 'ForYouzi/apollo-tui'
     root = args.install_root.expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -107,19 +126,13 @@ def install():
             if release['draft'] or release['prerelease'] or not match:
                 sys.exit('No supported stable Apollo release found.')
             version = match[1]
-        else:
-            if not VERSION.fullmatch(version):
-                parser.error('--version must be a stable numeric triplet, e.g. 0.5.8')
-            if version.startswith('0.1.'):
-                parser.error('0.1.x is no longer supported; choose 0.2.0 or newer')
-            tag = 'v' + version
         if system == 'linux':
             require_glibc(version)
         archive = f'apollo-{version}-{system}-{arch}.zip'
         source = args.from_dir or tmp
         if not args.from_dir:
             for name in ('SHA256SUMS', archive):
-                download(f'https://github.com/{repo}/releases/download/{tag}/{name}', tmp / name)
+                download(f'https://github.com/{repo}/releases/download/v{version}/{name}', tmp / name)
         sums = (source / 'SHA256SUMS').read_text(encoding='ascii').splitlines()
         entry = re.compile(r'([0-9A-Fa-f]{64}) [ *]' + re.escape(archive))
         expected = [match[1].lower() for match in map(entry.fullmatch, sums) if match]

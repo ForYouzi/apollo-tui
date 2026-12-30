@@ -18,6 +18,7 @@ use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC, WINDOW};
 use super::App;
 use crate::api::schema::Method;
 use crate::app::state::AppState;
+use crate::core::leftovers::Session;
 use crate::core::sessions::STOP_TOPIC;
 use crate::core::{Core, Viewer};
 use crate::engine::Role;
@@ -763,7 +764,8 @@ impl App {
     }
 
     /// Core is about to end: don't dial it again, which would start it.
-    pub(crate) fn leave_core(&self) {
+    pub(crate) fn leave_core(&mut self) {
+        self.stop_tab_bar_commands();
         if let Some(on) = &self.on_core {
             on.core.leave();
         }
@@ -771,6 +773,10 @@ impl App {
 
     /// Shows the panes that have nothing to show, after news were missed.
     fn show_missing_terminals(&mut self) {
+        // The helper looks only at the panes that it has to read.
+        if crate::engine::role() == Some(Role::Helper) {
+            return;
+        }
         let missing: Vec<_> = self
             .state
             .terminals
@@ -829,7 +835,8 @@ impl App {
             return;
         };
         let events = self.event_tx.clone();
-        crate::core::kill(&on.core, terminal.as_str(), move |_| {
+        let session = crate::core::session_in(&on.core, terminal.as_str());
+        crate::core::kill(&on.core, terminal.as_str(), session, move |_| {
             let _ = events.blocking_send(AppEvent::PaneDied {
                 pane_id,
                 exit_reason: crate::platform::ChildExitReason::Exited,
@@ -849,6 +856,7 @@ impl App {
         let pane_id = crate::shared::apply::pane_of_terminal(&self.state, terminal)?;
         let on = self.on_core.as_mut()?;
         on.ended = Some((pane_id, terminal.clone()));
+        on.shared.saw_end(terminal);
         Some(pane_id)
     }
 
@@ -889,9 +897,8 @@ impl App {
     }
 
     fn show_terminals(&mut self, added: &[(TerminalId, PaneId)]) {
-        let new = |(terminal, _): &&(TerminalId, PaneId)| {
-            self.terminal_runtimes.get(terminal).is_none()
-        };
+        let new =
+            |(terminal, _): &&(TerminalId, PaneId)| self.terminal_runtimes.get(terminal).is_none();
         let added: Vec<_> = added.iter().filter(new).collect();
         let Some(core) = self.core().filter(|_| !added.is_empty()) else {
             return;
@@ -1061,7 +1068,11 @@ impl Host for App {
         }
     }
 
-    fn kill(&mut self, terminal: &TerminalId) {
+    fn session_in(&mut self, terminal: &TerminalId) -> Option<Session> {
+        crate::core::session_in(&self.on_core.as_ref()?.core, terminal.as_str())
+    }
+
+    fn kill(&mut self, terminal: &TerminalId, session: Option<Session>) {
         let Some(on) = &mut self.on_core else {
             return;
         };
@@ -1069,13 +1080,13 @@ impl Host for App {
         if crate::engine::role() == Some(Role::Command) {
             let (done, ended) = std::sync::mpsc::channel();
             on.ending.push((id, ended));
-            crate::core::kill(&on.core, terminal.as_str(), move |gone| {
+            crate::core::kill(&on.core, terminal.as_str(), session, move |gone| {
                 let _ = done.send(gone);
             });
             return;
         }
         let events = self.event_tx.clone();
-        crate::core::kill(&on.core, terminal.as_str(), move |gone| {
+        crate::core::kill(&on.core, terminal.as_str(), session, move |gone| {
             if gone {
                 let _ = events.blocking_send(AppEvent::Core(CoreNews::Gone(id)));
             }

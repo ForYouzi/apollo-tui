@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::layout::{split_pane_id, Detached, Extra, Layout, Pane, Space, Tab, Tree};
+use super::layout::{split_pane_id, Detached, Ended, Extra, Layout, Pane, Space, Tab, Tree};
 use crate::terminal::TerminalId;
 use crate::workspace::encode_public_number;
 
@@ -20,6 +20,9 @@ pub(crate) const POPUP_LABEL: &str = "tui.popup";
 /// That window, by `engine::mark`.
 pub(crate) const WINDOW_LABEL: &str = "tui.window";
 pub(crate) const HELPER_LABEL: &str = "tui.helper";
+
+/// How long the place of a pane is kept after its program ended.
+pub(crate) const ENDED_MS: u64 = 10_000;
 
 /// An operation that is younger may still be going on in another process.
 pub(crate) const LIMIT_MS: u64 = 60_000;
@@ -113,6 +116,15 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         .filter_map(|terminal| Some((terminal.label(OP_LABEL)?, terminal)))
         .collect();
 
+    // The last that ended comes back first, so each finds its tab as it was.
+    for entry in std::mem::take(&mut layout.ended).into_iter().rev() {
+        if !alive.contains_key(entry.terminal.as_str()) {
+            layout.ended.insert(0, entry);
+        } else if !is_named(&layout, &entry.terminal) {
+            layout.put_back(entry);
+        }
+    }
+
     for (op, entry) in layout.pending.clone() {
         if !is_old(entry.since_ms, now_ms) {
             continue;
@@ -138,22 +150,29 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         .values()
         .map(|entry| entry.pane.clone())
         .collect();
-    let gone: HashSet<String> = layout
+    let gone: Vec<(String, String)> = layout
         .panes()
         .filter(|(_, _, id, pane)| {
             !alive.contains_key(pane.terminal.as_str()) && !starting.contains(*id)
         })
-        .map(|(_, _, id, _)| id.to_owned())
+        .map(|(_, _, id, pane)| (id.to_owned(), pane.terminal.clone()))
         .collect();
-    for pane in &gone {
+    for (pane, terminal) in &gone {
+        let before = layout.clone();
         layout.remove_pane(pane);
+        layout.note_ended(&before, terminal, now_ms);
     }
+    let before = layout.clone();
     let (kept, ended): (Vec<_>, Vec<_>) = std::mem::take(&mut layout.detached)
         .into_iter()
         .partition(|entry| alive.contains_key(entry.terminal.as_str()));
     layout.detached = kept;
+    for entry in &ended {
+        layout.note_ended(&before, &entry.terminal, now_ms);
+    }
     let gone = gone
         .into_iter()
+        .map(|(pane, _)| pane)
         .chain(ended.into_iter().filter_map(|entry| entry.pane))
         .collect();
     layout.drop_moved_to(&gone);
@@ -170,6 +189,7 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         })
         .map(|terminal| TerminalId::from(terminal.id.as_str()))
         .collect();
+    let sessions = &layout.sessions;
     layout.closing.retain(|terminal, since_ms| {
         if !is_old(*since_ms, now_ms) {
             return true;
@@ -182,11 +202,25 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         let ours = alive
             .get(terminal.as_str())
             .is_some_and(|terminal| terminal.labels.keys().any(|label| label.starts_with(OURS)));
-        if ours {
+        // Its program is gone, but what was in the background can still run.
+        let left = sessions.contains_key(terminal);
+        if ours || left {
             kill.push(TerminalId::from(terminal.as_str()));
         }
-        ours
+        ours || left
     });
+    let closing = &layout.closing;
+    layout
+        .sessions
+        .retain(|terminal, _| closing.contains_key(terminal));
+
+    // Core was asked: these don't come back, so it can forget them.
+    let over = |entry: &Ended| now_ms.abs_diff(entry.since_ms) >= ENDED_MS;
+    for entry in layout.ended.iter().filter(|entry| over(entry)) {
+        kill.push(TerminalId::from(entry.terminal.as_str()));
+        layout.closing.insert(entry.terminal.clone(), now_ms);
+    }
+    layout.ended.retain(|entry| !over(entry));
 
     let mut lost: Vec<&LiveTerminal> = live
         .iter()

@@ -6,6 +6,7 @@
 
 mod connection;
 mod find;
+pub(crate) mod leftovers;
 pub(crate) mod sessions;
 mod terminal;
 
@@ -13,7 +14,9 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) use connection::{Core, CoreError, Stream, Viewer, GENERATION};
 pub(crate) use find::{find, install_command, start, SESSION_VARIABLE, SOCKET_VARIABLE};
-pub(crate) use terminal::{kill, put, run, type_steps, Attach, CoreTerminal, Launch, Part};
+pub(crate) use terminal::{
+    end_own, kill, put, run, run_own, session_in, type_steps, Attach, CoreTerminal, Launch, Part,
+};
 
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 
@@ -24,6 +27,11 @@ pub(crate) fn connect() -> Result<Arc<Core>, CoreError> {
     }
     let core = Core::connect(find::command(None)?)?;
     Ok(CORE.get_or_init(|| core).clone())
+}
+
+/// Another connection to the same core, for commands that end when it closes.
+pub(crate) fn connect_apart() -> Result<Arc<Core>, CoreError> {
+    Core::connect(find::command(None)?)
 }
 
 /// Whether this process runs on core. The server of before stays behind a variable until nothing

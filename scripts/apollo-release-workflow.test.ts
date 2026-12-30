@@ -10,6 +10,7 @@ const text = readFileSync(workflowPath("apollo-release"), "utf8");
 const workflow = load("apollo-release");
 const jobs = workflow.jobs;
 const glibc = workflow.env.LINUX_GLIBC;
+const macos = workflow.env.MACOS_MINIMUM;
 const repoRoot = new URL("..", import.meta.url).pathname;
 
 const step = (job: string, id: string): any => {
@@ -18,7 +19,7 @@ const step = (job: string, id: string): any => {
   return found;
 };
 
-const platforms = ["macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64", "windows-x86_64"];
+const platforms = ["macos-aarch64", "linux-x86_64", "linux-aarch64", "windows-x86_64"];
 const roles = ["apollo", "apollo-server"];
 const sha = "0123456789abcdef0123456789abcdef01234567";
 const member = (role: string, platform: string) => platform.startsWith("windows-") ? `${role}.exe` : role;
@@ -281,7 +282,7 @@ esac
   test("CI budgets include Windows smoke and cache uploads without weakening checks", () => {
     const check = load("ci").jobs.check;
     expect(check["timeout-minutes"]).toBe(45);
-    expect(check.strategy.matrix.include.map((row: any) => row.os)).toEqual(["ubuntu-latest", "macos-15", "windows-2022"]);
+    expect(check.strategy.matrix.include.map((row: any) => row.os)).toEqual(["ubuntu-latest", "macos-latest", "windows-latest"]);
     for (const [name, job] of Object.entries<any>(load("ci").jobs)) {
       expect(job["continue-on-error"], name).toBeUndefined();
       for (const s of job.steps) expect(s["continue-on-error"], `${name}: ${s.name}`).toBeUndefined();
@@ -312,11 +313,15 @@ esac
     }
   });
 
-  test("each workflow asks for one macOS runner, on Apple silicon", () => {
-    for (const name of ["ci", "apollo-release"]) {
+  test("every job runs on the newest image, and each workflow asks for one macOS runner", () => {
+    for (const file of readdirSync(new URL("../.github/workflows/", import.meta.url)).filter((f) => f.endsWith(".yml"))) {
+      const name = file.slice(0, -4);
       const runners = Object.values<any>(load(name).jobs).flatMap((job) =>
         String(job["runs-on"]).includes("matrix.os") ? job.strategy.matrix.include.map((row: any) => row.os) : [job["runs-on"]]);
-      expect(runners.filter((os: string) => os.startsWith("macos")), name).toEqual(["macos-15"]);
+      // GitHub has no "latest" for Linux on arm64.
+      const newest = ["ubuntu-latest", "macos-latest", "windows-latest", "ubuntu-26.04-arm"];
+      expect(runners.filter((os: string) => !newest.includes(os)), name).toEqual([]);
+      if (name !== "publish-wiki") expect(runners.filter((os: string) => os === "macos-latest").length, name).toBe(1);
     }
   });
 
@@ -324,7 +329,7 @@ esac
     const ci = load("ci").jobs;
     expect(Object.keys(ci).sort()).toEqual(["check", "contracts", "conventional-commits", "macos-lint", "windows-installer"]);
     expect(ci.check.strategy.matrix.include).toEqual([
-      { os: "ubuntu-latest", kind: "unix" }, { os: "macos-15", kind: "unix" }, { os: "windows-2022", kind: "windows" },
+      { os: "ubuntu-latest", kind: "unix" }, { os: "macos-latest", kind: "unix" }, { os: "windows-latest", kind: "windows" },
     ]);
     expect(ci.check.strategy["fail-fast"]).toBe(false);
     for (const name of ["check", "windows-installer"]) expect(ci[name].env.APOLLO_BUILD_COMMIT_OVERRIDE, name).toBe("${{ github.sha }}");
@@ -341,8 +346,8 @@ esac
     expect(named("Check scalar libghostty with runtime safety").if).toBe("runner.os == 'Linux'");
     const lint = ci["macos-lint"];
     expect([lint["runs-on"], lint.if]).toEqual(["ubuntu-latest", undefined]);
-    expect(lint.steps.at(-1).run).toBe("cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin --target x86_64-apple-darwin -- -D warnings");
-    expect(lint.steps.find((s: any) => s.name === "Install Rust").with.targets).toBe("aarch64-apple-darwin,x86_64-apple-darwin");
+    expect(lint.steps.at(-1).run).toBe("cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin -- -D warnings");
+    expect(lint.steps.find((s: any) => s.name === "Install Rust").with.targets).toBe("aarch64-apple-darwin");
 
     // One job must not hide a later result behind an earlier failure.
     const pair = named("Check both program versions");
@@ -360,7 +365,7 @@ esac
     expect(smoke.run).toContain("windows_smoke_conpty_path.ps1");
     // The real installer needs a built pair and, on Windows, its own runner.
     for (const s of [installer, ci["windows-installer"].steps.at(-1)]) expect(s.env.APOLLO_TEST_BIN_DIR).toBe("${{ github.workspace }}/target/debug");
-    expect(ci["windows-installer"]["runs-on"]).toBe("windows-2022");
+    expect(ci["windows-installer"]["runs-on"]).toBe("windows-latest");
     expect(ci["windows-installer"].steps.at(-1).shell).toBe("pwsh");
     expect(ci["windows-installer"].steps.at(-1).run).toBe("python -m unittest scripts.test_apollo_install");
   });
@@ -392,19 +397,23 @@ esac
     expect(at("Save incremental compiler state")).toBeGreaterThan(at("Check scalar libghostty with runtime safety"));
   });
 
+  test("a new image of a runner starts with an empty Cargo cache", () => {
+    for (const [name, job] of Object.entries<any>(load("ci").jobs))
+      for (const s of job.steps.filter((s: any) => s.uses?.startsWith("Swatinem/rust-cache@"))) expect(s.with["env-vars"], name).toBe("ImageOS");
+  });
+
   test("run scripts never interpolate expressions", () => {
     for (const [name, job] of Object.entries<any>(jobs)) {
       for (const s of job.steps.filter((s: any) => s.run)) expect(s.run, `${name}: ${s.name}`).not.toContain("${{");
     }
   });
 
-  test("build covers exactly four Unix targets and Windows x64", () => {
+  test("build covers macOS on Apple silicon, both Linux targets and Windows x64", () => {
     expect(jobs.build.strategy.matrix.include.map((row: any) => [row.os, row.name, row.target])).toEqual([
-      // One scarce macOS runner builds both; names and targets pair up by position.
-      ["macos-15", "macos-aarch64 macos-x86_64", "aarch64-apple-darwin x86_64-apple-darwin"],
+      ["macos-latest", "macos-aarch64", "aarch64-apple-darwin"],
       ["ubuntu-latest", "linux-x86_64", "x86_64-unknown-linux-gnu"],
-      ["ubuntu-24.04-arm", "linux-aarch64", "aarch64-unknown-linux-gnu"],
-      ["windows-2022", "windows-x86_64", "x86_64-pc-windows-msvc"],
+      ["ubuntu-26.04-arm", "linux-aarch64", "aarch64-unknown-linux-gnu"],
+      ["windows-latest", "windows-x86_64", "x86_64-pc-windows-msvc"],
     ]);
     // Only Windows adds an extension; an unset one is empty.
     expect(jobs.build.strategy.matrix.include.map((row: any) => row.ext)).toEqual([undefined, undefined, undefined, ".exe"]);
@@ -415,18 +424,20 @@ esac
       TARGET: "${{ matrix.target }}",
       EXT: "${{ matrix.ext }}",
     });
-    expect(jobs.build.strategy.matrix.include.flatMap((row: any) => row.name.split(" ")).sort()).toEqual([...platforms].sort());
+    expect(jobs.build.strategy.matrix.include.map((row: any) => row.name).sort()).toEqual([...platforms].sort());
   });
 
   test("the Linux linker is pinned and installed only where it is used", () => {
     expect(glibc).toBe("2.28");
+    // v0.5.8 has the same.
+    expect(macos).toBe("11.0");
     const tool = jobs.build.steps.find((s: any) => s.name === "Install cargo-zigbuild");
     expect(tool.if).toBe("runner.os == 'Linux'");
     expect(tool.run).toMatch(/^cargo install cargo-zigbuild --locked --version \d+\.\d+\.\d+$/);
     expect(jobs.build.steps.indexOf(tool)).toBeLessThan(jobs.build.steps.indexOf(step("build", "build")));
   });
 
-  test.skipIf(process.platform === "win32")("one build command covers every target of the job", () => {
+  test.skipIf(process.platform === "win32")("the build command names the target, and the glibc of Linux", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "cargo"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
       const built = (target: string) => {
@@ -438,7 +449,7 @@ esac
       // Linux links against an old glibc, so the files also run on older systems.
       for (const target of ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"])
         expect(built(target)).toEqual(["zigbuild", ...base.slice(1), "--target", `${target}.${glibc}`]);
-      expect(built("aarch64-apple-darwin x86_64-apple-darwin")).toEqual([...base, "--target", "aarch64-apple-darwin", "--target", "x86_64-apple-darwin"]);
+      expect(built("aarch64-apple-darwin")).toEqual([...base, "--target", "aarch64-apple-darwin"]);
     });
   });
 
@@ -447,10 +458,9 @@ esac
       // Build runners already receive the canonical version from the checks job.
       // Do not require another TOML parser or depend on the runner's default Python.
       writeFileSync(join(dir, "python3"), "#!/bin/sh\nexit 86\n", { mode: 0o755 });
-      writeFileSync(join(dir, "uname"), "#!/bin/sh\necho arm64\n", { mode: 0o755 });
-      const attempt = (role: string, stdout: string, status = 0, commit = sha, version = "0.2.0", target = "aarch64-apple-darwin", built = target) => {
-        mkdirSync(join(dir, "target", built, "release"), { recursive: true });
-        for (const name of roles) writeFileSync(join(dir, "target", built, "release", name),
+      const attempt = (role: string, stdout: string, status = 0, commit = sha, version = "0.2.0", target = "aarch64-apple-darwin") => {
+        mkdirSync(join(dir, "target", target, "release"), { recursive: true });
+        for (const name of roles) writeFileSync(join(dir, "target", target, "release", name),
           `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s' '${name === role ? stdout : packageLine(name) + "\n"}'\nexit ${name === role ? status : 0}\n`, { mode: 0o755 });
         return run(step("build", "smoke").run, dir, { TARGET: target, EXT: "", GITHUB_SHA: commit, VERSION: version }, dir).status;
       };
@@ -459,11 +469,6 @@ esac
         expect(attempt(role, good)).toBe(0);
         expect(attempt(role, good, 0, sha, "0.2.0-dryrun")).toBe(0);
         expect(attempt(role, good, 0, sha, "0.2.1")).not.toBe(0);
-        // The macOS job runs the Apple silicon pair and skips only the Intel one.
-        const both = "aarch64-apple-darwin x86_64-apple-darwin";
-        expect(attempt(role, good, 0, sha, "0.2.0", both, "aarch64-apple-darwin")).toBe(0);
-        expect(attempt(role, "wrong\n", 0, sha, "0.2.0", both, "aarch64-apple-darwin")).not.toBe(0);
-        expect(attempt(role, good, 0, sha, "0.2.0", "x86_64-apple-darwin")).not.toBe(0);
         for (const bad of [packageLine(roles.find(r => r !== role)!) + "\n", good.replace("0.2.0", "0.1.3"), `${role} 0.1.3 (apollo 0.9.5 ${sha.slice(0, 12)})\n`, good.replace(sha.slice(0, 12), "deadbeefdead"), good + "\n", "apollo 0.9.5\n"])
           expect(attempt(role, bad), role + ": " + bad).not.toBe(0);
         expect(attempt(role, good, 1)).not.toBe(0);
@@ -484,7 +489,7 @@ esac
     withDir((dir) => {
       const targets: Record<string, string> = {
         "linux-x86_64": "x86_64-unknown-linux-gnu", "macos-aarch64": "aarch64-apple-darwin",
-        "macos-x86_64": "x86_64-apple-darwin", "windows-x86_64": "x86_64-pc-windows-msvc",
+        "windows-x86_64": "x86_64-pc-windows-msvc",
       };
       for (const target of Object.values(targets)) {
         const out = join(dir, "target", target, "release");
@@ -492,17 +497,13 @@ esac
         for (const bin of [...roles, "extra"]) writeFileSync(join(out, bin), `${target}\n`, { mode: 0o755 });
       }
       const pack = (PLATFORM: string, TARGET: string, EXT = "") => run(step("build", "package").run, dir, { VERSION: "0.1.2", PLATFORM, TARGET, EXT }, dir);
-      for (const names of [["linux-x86_64"], ["macos-aarch64", "macos-x86_64"]]) {
-        const result = pack(names.join(" "), names.map((name) => targets[name]).join(" "));
+      for (const name of ["linux-x86_64", "macos-aarch64"]) {
+        const result = pack(name, targets[name]);
         expect(result.status, result.stderr).toBe(0);
-        for (const name of names) {
-          const zip = join(dir, `apollo-0.1.2-${name}.zip`);
-          expect(spawnSync("unzip", ["-Z1", zip], { encoding: "utf8" }).stdout.trim().split("\n").sort()).toEqual(roles);
-          // Each archive holds the build for its own target.
-          expect(spawnSync("unzip", ["-p", zip, "apollo"], { encoding: "utf8" }).stdout).toBe(`${targets[name]}\n`);
-        }
+        const zip = join(dir, `apollo-0.1.2-${name}.zip`);
+        expect(spawnSync("unzip", ["-Z1", zip], { encoding: "utf8" }).stdout.trim().split("\n").sort()).toEqual(roles);
+        expect(spawnSync("unzip", ["-p", zip, "apollo"], { encoding: "utf8" }).stdout).toBe(`${targets[name]}\n`);
       }
-      expect(pack("macos-aarch64 macos-x86_64", "aarch64-apple-darwin").status).not.toBe(0);
       expect(pack("", "").status).not.toBe(0);
       // The Windows runner packs with 7z; record what it is asked to add.
       writeFileSync(join(dir, "7z"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n`, { mode: 0o755 });
@@ -530,7 +531,10 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
             h += struct.pack('<IIQQQQQQ', 1, 5, 0, 0x400000, 0x400000, 192, 192, 0x1000)
             h += b'' if 'static' in arch else b'\\0GLIBC_2.2.5\\0GLIBC_2.28\\0'
         elif arch.startswith('macos'):
-            h = struct.pack('<8I', 0xfeedfacf, 0x1000007 if arch.endswith('x86_64') else 0x100000c, 3 if arch.endswith('x86_64') else 0, 2, 0, 0, 0, 0)
+            intel = arch == 'macos-x86_64'
+            oldest = {'macos-11.1': 0xb0100, 'macos-26': 0x1a0000}.get(arch, 0xb0000)
+            commands = struct.pack('<4I', 0x1b, 16, 0, 0) + (b'' if arch == 'macos-unnamed' else struct.pack('<6I', 0x32, 24, 1, oldest, 0x1a0500, 0))
+            h = struct.pack('<8I', 0xfeedfacf, 0x1000007 if intel else 0x100000c, 3 if intel else 0, 2, len(commands) // 16, len(commands), 0, 0) + commands
         elif arch.startswith('windows'):
             machine, flags, magic, subsystem = {'windows-arm64': (0xaa64, 0x22, 0x20b, 3), 'windows-dll': (0x8664, 0x2022, 0x20b, 3), 'windows-x86': (0x8664, 0x22, 0x10b, 3), 'windows-gui': (0x8664, 0x22, 0x20b, 2)}.get(arch, (0x8664, 0x22, 0x20b, 3))
             h = b'MZ' + bytes(58) + struct.pack('<I', 64) + b'PE\\0\\0' + struct.pack('<H16xH', machine, flags) + struct.pack('<H66xH', magic, subsystem)
@@ -554,7 +558,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       const dist = join(dir, "dist");
       mkdirSync(dist);
       const version = "0.2.0-dryrun";
-      const env = { VERSION: version, GITHUB_SHA: sha, BUNDLE_DIR: dist, LINUX_GLIBC: glibc };
+      const env = { VERSION: version, GITHUB_SHA: sha, BUNDLE_DIR: dist, LINUX_GLIBC: glibc, MACOS_MINIMUM: macos };
       const contents = step("publish", "contents").run;
       expect(contents).toBe(step("dry-run-bundle", "contents").run);
       for (const platform of platforms) writeZip(dist, version, platform, pair(platform));
@@ -564,8 +568,8 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       const unknown = "linux-riscv64";
       writeZip(dist, version, unknown, pair("linux-x86_64"));
       expect(run(contents, dir, { ...env, PLATFORM: unknown }).status).not.toBe(0);
-      expect(run(contents, dir, { ...env, PLATFORM: "macos-aarch64 macos-x86_64" }).status).toBe(0);
-      expect(run(contents, dir, { ...env, PLATFORM: `macos-aarch64 ${unknown}` }).status).not.toBe(0);
+      expect(run(contents, dir, { ...env, PLATFORM: "macos-aarch64" }).status).toBe(0);
+      expect(run(contents, dir, { ...env, PLATFORM: "macos-x86_64" }).status).not.toBe(0);
       expect(run(contents, dir, { ...env, PLATFORM: "" }).status).not.toBe(0);
       for (const bad of [sha.slice(0, 12), sha + "x", "g".repeat(40)])
         expect(check({ ...env, GITHUB_SHA: bad }).status).not.toBe(0);
@@ -598,6 +602,9 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
             for (const newer of ["2.29", "2.39", "3.0", "2.28.1"]) changed({3: `${record(role)}GLIBC_${newer}\0`}, `glibc ${newer}`);
             changed({2: `${platform}-static`}, "no glibc version");
           }
+          if (platform.startsWith("macos-")) {
+            for (const arch of ["macos-x86_64", "macos-11.1", "macos-26", "macos-unnamed"]) changed({2: arch}, arch);
+          }
           changed({1: 0o100644}, "not executable");
           changed({1: 0o120777}, "symlink");
           for (const arch of [...platforms.filter(p => p !== platform), "universal", "text"])
@@ -611,7 +618,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     });
   }, 90_000);
 
-  test.skipIf(process.platform === "win32")("publish checks five zips and writes a verified SHA256SUMS", () => {
+  test.skipIf(process.platform === "win32")("publish checks four zips and writes a verified SHA256SUMS", () => {
     const download = jobs.publish.steps.find((s: any) => s.uses?.startsWith("actions/download-artifact@"));
     expect(download.with).toEqual({ pattern: "apollo-*", "merge-multiple": true, path: "dist" });
     for (const id of ["names", "checksums"]) expect(step("publish", id)["working-directory"], id).toBe("dist");

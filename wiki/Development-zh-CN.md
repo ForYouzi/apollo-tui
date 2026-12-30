@@ -30,12 +30,14 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 | 任务 | 运行器 | 内容 |
 |---|---|---|
 | `check` | Linux、Apple 芯片的 macOS、Windows | 完整测试套件一次、脚本测试，以及两个程序的版本检查。Linux 和 Windows 还会运行代码检查。 |
-| `macos lint` | Linux | 针对 Apple 芯片和 Intel 检查 macOS 代码。 |
+| `macos lint` | Linux | 针对 Apple 芯片检查 macOS 代码。 |
 | `windows installer` | Windows | 测试安装脚本，包含一次完整的发布构建。 |
 
-macOS 运行器数量有限，因此 CI 只使用一个。没有任何作业需要 Intel Mac。发布工作流在一个 Apple 芯片运行器上构建两个 macOS 目标，并在其上运行 Apple 芯片版本的两个程序。Intel 版本只构建并检查其标识。
+每个作业都在 GitHub 提供的最新系统上运行：`ubuntu-latest`、`macos-latest`（Apple 芯片）和 `windows-latest`。arm64 Linux 没有这样的名称，因此发布使用 `ubuntu-26.04-arm`。macOS 运行器数量有限，因此 CI 和发布各只使用一个。没有任何作业需要 Intel Mac；v0.5.8 是支持 Intel Mac 的最后一个发行版。
 
-`check` 任务在 macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 20 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。测试套件之后，即使前面的步骤失败，版本、安装脚本、验收和冒烟步骤仍会报告结果。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在构建或测试前通过 Bash 验证它。
+发布的文件仍可在较旧的系统上运行。如果 Mac 程序需要高于 macOS 11.0 的系统，或 Linux 程序需要高于 2.28 的 glibc，发布就会停止。
+
+`check` 任务限时 45 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。测试套件之后，即使前面的步骤失败，版本、安装脚本、验收和冒烟步骤仍会报告结果。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在构建或测试前通过 Bash 验证它。
 
 macOS 上的 `check` 任务将官方 tmux 3.8a 二进制文件下载到私有的运行器临时目录，不再构建 Homebrew 依赖。安装步骤限时五分钟。它先核对固定 SHA-256，只接受预期的普通二进制文件，再通过私有 tmux socket 检查版本和终端输出，之后才加入任务路径。安装失败会使任务失败，不会通过后备路径跳过验收。始终运行的清理步骤会删除临时二进制文件。之后该任务运行独立的本地和远程验收。
 
