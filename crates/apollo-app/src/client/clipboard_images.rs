@@ -104,19 +104,14 @@ pub(super) fn should_bridge_clipboard_image_events(
 }
 
 /// A drop on a window that shows another machine: text that may name files of this computer. A
-/// terminal gives a drop as pasted text, so what a person pastes counts as one too.
+/// terminal gives a drop as pasted text, so what a person pastes counts as one too. Without the
+/// marks of a paste it is typing: `/` alone is a full path too.
 #[cfg(unix)]
 pub(super) fn dropped_text(data: &[u8], is_remote_client: bool) -> Option<String> {
     if !is_remote_client {
         return None;
     }
-    let text = match bracketed_paste_payload(data) {
-        Some(pasted) => std::str::from_utf8(pasted).ok()?,
-        // With a line end these are keys.
-        None => std::str::from_utf8(data)
-            .ok()
-            .filter(|keys| !keys.contains(['\r', '\n']))?,
-    };
+    let text = std::str::from_utf8(bracketed_paste_payload(data)?).ok()?;
     (!named_paths(text).is_empty()).then(|| text.to_owned())
 }
 

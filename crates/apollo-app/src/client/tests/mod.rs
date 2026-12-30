@@ -370,10 +370,12 @@ fn only_a_paste_that_is_nothing_but_full_paths_can_be_a_drop() {
         let pasted = format!("\x1b[200~{typed}\x1b[201~");
         let drop = (!readings.is_empty()).then(|| typed.to_owned());
         assert_eq!(dropped_text(pasted.as_bytes(), true), drop, "{typed:?}");
-        assert_eq!(dropped_text(typed.as_bytes(), true), drop, "{typed:?}");
+        assert_eq!(dropped_text(typed.as_bytes(), true), None, "{typed:?}");
         assert_eq!(dropped_text(pasted.as_bytes(), false), None, "{typed:?}");
     }
-    assert_eq!(dropped_text(b"/w/notes.txt\r", true), None, "these are keys");
+    for keys in ["/", "/compact", "/w/notes.txt\r"] {
+        assert_eq!(dropped_text(keys.as_bytes(), true), None, "{keys:?}");
+    }
 }
 
 #[test]
