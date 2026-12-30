@@ -570,7 +570,7 @@ fn of_two_windows_one_watches_and_one_rings() {
     types(&world, &pane, "blocked");
     wait_until("it says that", || {
         let record = world.terminal(&terminal);
-        record["status"]["state"] == "blocked" && record["status_by"] == "tui.screen"
+        record["status"]["state"] == "blocked" && record["status_by"] == "apollo.screen"
     });
 }
 
