@@ -1,73 +1,122 @@
+use std::sync::mpsc::Sender;
+
 use crate::api::schema::{
     IntegrationInfo, IntegrationInstallResult, IntegrationState, IntegrationUninstallResult,
-    ResponseResult,
+    Method, Request, ResponseResult,
 };
 use crate::app::App;
+use crate::events::AppEvent;
+use crate::integration::{self, IntegrationRecommendation, IntegrationStatusKind};
 
 use super::responses::{encode_error, encode_success};
 
 impl App {
-    pub(super) fn handle_integration_list(&self, id: String) -> String {
-        let integrations = crate::integration::integration_recommendations()
-            .into_iter()
-            .map(|recommendation| IntegrationInfo {
-                target: recommendation.target,
-                label: recommendation.label.to_owned(),
-                command: recommendation.command.to_owned(),
-                available: recommendation.available,
-                state: match recommendation.state {
-                    crate::integration::IntegrationStatusKind::NotInstalled => {
-                        IntegrationState::NotInstalled
-                    }
-                    crate::integration::IntegrationStatusKind::Current => IntegrationState::Current,
-                    crate::integration::IntegrationStatusKind::Outdated => {
-                        IntegrationState::Outdated
-                    }
+    pub(super) fn handle_integration(&mut self, id: String, method: &Method) -> String {
+        let (answer, now) = answer(id, method);
+        if let Some(now) = now {
+            self.state.integration_recommendations = now;
+        }
+        answer
+    }
+
+    /// The same for the hooks of another machine, away from the thread that draws.
+    pub(crate) fn integrate_there(&mut self, request: Request, respond_to: Sender<String>) {
+        let event_tx = self.event_tx.clone();
+        let spawned = crate::thread_spawn::spawn_named_with(
+            "apollo-hooks",
+            (request, respond_to),
+            move |(request, respond_to)| {
+                let (answer, now) = answer(request.id, &request.method);
+                if let Some(now) = now {
+                    let _ = event_tx.blocking_send(AppEvent::HooksSeen(now));
+                }
+                let _ = respond_to.send(answer);
+            },
+        );
+        if let Err(((request, respond_to), error)) = spawned {
+            let answer = encode_error(request.id, "integration_failed", error.to_string());
+            let _ = respond_to.send(answer);
+        }
+    }
+
+    /// Looks once at the hooks of another machine.
+    pub(crate) fn look_at_hooks_there(&self) {
+        let event_tx = self.event_tx.clone();
+        let spawned = crate::thread_spawn::spawn_named("apollo-hooks", move || {
+            match integration::integration_recommendations() {
+                Ok(now) => drop(event_tx.blocking_send(AppEvent::HooksSeen(now))),
+                Err(error) => tracing::debug!(
+                    "cannot look at the hooks of the other machine: {}",
+                    crate::logging::known(&error)
+                ),
+            }
+        });
+        if let Err(error) = spawned {
+            tracing::debug!(
+                "cannot look at the hooks of the other machine: {}",
+                crate::logging::known(&error)
+            );
+        }
+    }
+}
+
+/// The answer to a request about hooks, and how it is with all of them when something changed.
+fn answer(id: String, method: &Method) -> (String, Option<Vec<IntegrationRecommendation>>) {
+    let result = match method {
+        Method::IntegrationInstall(params) => {
+            let target = params.target;
+            match integration::install_target(target) {
+                Ok(messages) => ResponseResult::IntegrationInstall {
+                    target,
+                    details: IntegrationInstallResult { messages },
                 },
-            })
-            .collect();
-        encode_success(id, ResponseResult::IntegrationList { integrations })
-    }
+                Err(error) => {
+                    let error = encode_error(id, "integration_install_failed", error.to_string());
+                    return (error, None);
+                }
+            }
+        }
+        Method::IntegrationUninstall(params) => {
+            let target = params.target;
+            match integration::uninstall_target(target) {
+                Ok(messages) => ResponseResult::IntegrationUninstall {
+                    target,
+                    details: IntegrationUninstallResult { messages },
+                },
+                Err(error) => {
+                    let error = encode_error(id, "integration_uninstall_failed", error.to_string());
+                    return (error, None);
+                }
+            }
+        }
+        _ => {
+            return match integration::integration_recommendations() {
+                Ok(all) => {
+                    let integrations = all.into_iter().map(info).collect();
+                    let list = ResponseResult::IntegrationList { integrations };
+                    (encode_success(id, list), None)
+                }
+                Err(error) => {
+                    let error = encode_error(id, "integration_list_failed", error.to_string());
+                    (error, None)
+                }
+            }
+        }
+    };
+    let now = integration::integration_recommendations().ok();
+    (encode_success(id, result), now)
+}
 
-    pub(super) fn handle_integration_install(
-        &mut self,
-        id: String,
-        params: crate::api::schema::IntegrationInstallParams,
-    ) -> String {
-        let target = params.target;
-        let messages = match crate::integration::install_target(target) {
-            Ok(messages) => messages,
-            Err(err) => return encode_error(id, "integration_install_failed", err.to_string()),
-        };
-        self.state.integration_recommendations = crate::integration::integration_recommendations();
-
-        encode_success(
-            id,
-            ResponseResult::IntegrationInstall {
-                target,
-                details: IntegrationInstallResult { messages },
-            },
-        )
-    }
-
-    pub(super) fn handle_integration_uninstall(
-        &mut self,
-        id: String,
-        params: crate::api::schema::IntegrationUninstallParams,
-    ) -> String {
-        let target = params.target;
-        let messages = match crate::integration::uninstall_target(target) {
-            Ok(messages) => messages,
-            Err(err) => return encode_error(id, "integration_uninstall_failed", err.to_string()),
-        };
-        self.state.integration_recommendations = crate::integration::integration_recommendations();
-
-        encode_success(
-            id,
-            ResponseResult::IntegrationUninstall {
-                target,
-                details: IntegrationUninstallResult { messages },
-            },
-        )
+fn info(recommendation: IntegrationRecommendation) -> IntegrationInfo {
+    IntegrationInfo {
+        target: recommendation.target,
+        label: recommendation.label.to_owned(),
+        command: recommendation.command.to_owned(),
+        available: recommendation.available,
+        state: match recommendation.state {
+            IntegrationStatusKind::NotInstalled => IntegrationState::NotInstalled,
+            IntegrationStatusKind::Current => IntegrationState::Current,
+            IntegrationStatusKind::Outdated => IntegrationState::Outdated,
+        },
     }
 }

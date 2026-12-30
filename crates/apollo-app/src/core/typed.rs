@@ -3,7 +3,7 @@
 //! Core confirms what it passed on to the program. Each byte is kept until then. When the
 //! connection is back, core says how many bytes of this viewer the program got in all. If the same
 //! program still runs, the rest goes in, once and in order. When that is not possible any more
-//! nothing of it goes in: a part of a line could be a command of its own.
+//! nothing of it goes in, nor the rest of the line: a part of it could be a command of its own.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -15,7 +15,9 @@ use crate::shared::sync::{Clock as _, SystemClock};
 
 /// How much is typed while the connection is away, and how long that may take.
 const MOST: usize = 64 * 1024;
-const LONGEST: Duration = Duration::from_secs(10);
+pub(super) const LONGEST: Duration = Duration::from_secs(10);
+/// Who types without such a pause is still in the same line.
+pub(crate) const PAUSE: Duration = Duration::from_secs(1);
 
 /// What one viewer types into one terminal, over all its streams.
 pub(super) struct Typing {
@@ -55,6 +57,10 @@ impl Typing {
     /// Types these bytes, or keeps them. `write` gives them to core if there is a connection.
     pub(super) fn add(&self, bytes: &[u8], write: impl FnOnce(&[u8]) -> bool) {
         let mut typed = self.lock();
+        let bytes = typed.after_dropped(bytes, Instant::now());
+        if bytes.is_empty() {
+            return;
+        }
         let away = self.away.load(Ordering::Acquire) || typed.since.is_some();
         if away || !write(bytes) {
             typed.keep(bytes, Instant::now());
@@ -122,6 +128,11 @@ impl Program {
     }
 }
 
+/// Enter, or Ctrl+C, which gives a line up.
+fn ends_line(byte: u8) -> bool {
+    matches!(byte, b'\r' | b'\n' | 3)
+}
+
 type Ask = Box<dyn FnOnce() -> Option<Program> + Send>;
 
 #[derive(Default)]
@@ -135,7 +146,11 @@ struct Typed {
     /// When the first byte was typed that core did not take, and how many there are.
     since: Option<Instant>,
     away: usize,
+    /// The last of those.
+    last: Option<u8>,
     program: Option<Ask>,
+    /// When something of a line was dropped whose end did not come yet.
+    dropped: Option<Instant>,
     /// There was a stream already.
     begun: bool,
 }
@@ -157,6 +172,7 @@ impl Typed {
     fn keep(&mut self, bytes: &[u8], now: Instant) {
         self.since.get_or_insert(now);
         self.away += bytes.len();
+        self.last = bytes.last().copied();
         if self.away <= MOST {
             self.waits.extend_from_slice(bytes);
         }
@@ -166,9 +182,27 @@ impl Typed {
     fn settle(&mut self, is_same: bool, at: Instant) {
         let in_time = self.since.take().is_none_or(|since| at - since <= LONGEST);
         let whole = std::mem::take(&mut self.away) <= MOST && in_time;
+        let last = self.last.take();
         if !whole || !is_same {
             tracing::debug!("what was typed while core was away is dropped");
+            let last = last.or(self.waits.last().copied());
+            let open = last.is_some_and(|last| !ends_line(last));
+            self.dropped = open.then_some(at);
             self.waits.clear();
+        }
+    }
+
+    /// What is left of these bytes when the rest of a dropped line goes too.
+    fn after_dropped<'a>(&mut self, bytes: &'a [u8], now: Instant) -> &'a [u8] {
+        if self.dropped.take().is_none_or(|last| now - last > PAUSE) {
+            return bytes;
+        }
+        match bytes.iter().position(|byte| ends_line(*byte)) {
+            Some(end) => &bytes[end + 1..],
+            None => {
+                self.dropped = Some(now);
+                &[]
+            }
         }
     }
 }
@@ -213,6 +247,39 @@ mod tests {
             });
             assert!(got.ends_with(b"x"));
         }
+    }
+
+    /// Another program is there when the connection is back in the middle of a line.
+    #[test]
+    fn the_rest_of_a_dropped_line_goes_too() {
+        let typing = typing(true);
+        let got = std::cell::RefCell::new(Vec::new());
+        let write = |bytes: &[u8]| {
+            got.borrow_mut().extend_from_slice(bytes);
+            true
+        };
+        let back = |pid| {
+            let received = got.borrow().len() as u64;
+            typing.attached(Some(received), || program(pid), write);
+            typing.is_for(move || program(pid));
+        };
+        typing.lost();
+        typing.add(b"rm -r", |_| false);
+        back(8);
+        typing.add(b"f x", write);
+        typing.add(b"\rls\r", write);
+        assert_eq!(*got.borrow(), b"ls\r");
+        typing.lost();
+        typing.add(b"exit\r", |_| false);
+        back(9);
+        typing.add(b"pwd\r", write);
+        assert_eq!(*got.borrow(), b"ls\rpwd\r", "that line had ended");
+        typing.lost();
+        typing.add(b"a", |_| false);
+        back(10);
+        typing.lock().dropped = Instant::now().checked_sub(PAUSE + Duration::from_millis(1));
+        typing.add(b"id\r", write);
+        assert_eq!(*got.borrow(), b"ls\rpwd\rid\r", "a person began again");
     }
 
     /// The connection ends at every byte of a line, and is back at every later one. Of what was
@@ -269,9 +336,9 @@ mod tests {
                 typing.add(piece, |_| panic!("typed"));
             }
             typing.attached(Some(4), || now, |_| panic!("typed a part"));
-            // What comes now is new.
+            // The rest of that line goes too, and what comes after it is new.
             let mut got = Vec::new();
-            typing.add(b"new", |bytes| {
+            typing.add(b"xx\rnew", |bytes| {
                 got.extend_from_slice(bytes);
                 true
             });

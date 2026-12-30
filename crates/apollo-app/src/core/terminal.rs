@@ -1,6 +1,8 @@
 //! A terminal of core as a pane uses it: started or found, attached, and ended.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -162,6 +164,22 @@ pub(crate) fn set_pane_shell(argv: Vec<String>) {
     *pane_shell() = argv;
 }
 
+thread_local! {
+    /// The folder of the next program, if its home folder does as well.
+    static HOME_WILL_DO: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// A folder in place of which a program started at home, until somebody told that.
+static LEFT_FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(crate) fn home_will_do(folder: &Path) {
+    HOME_WILL_DO.replace(Some(folder.to_owned()));
+}
+
+pub(crate) fn take_left_folder() -> Option<PathBuf> {
+    lock(&LEFT_FOLDER).take()
+}
+
 /// Starts a program in a new terminal and gives its record.
 pub(crate) fn run(
     core: &Arc<Core>,
@@ -213,7 +231,17 @@ pub(crate) fn run(
     } else {
         params["keep"] = json!(true);
     }
-    let started = core.call("terminal.run", params).inspect_err(|error| {
+    let folder = HOME_WILL_DO.take();
+    let folder = folder.filter(|folder| launch.command.get_cwd().is_some_and(|cwd| cwd == folder.as_os_str()));
+    let mut started = core.call("terminal.run", params.clone());
+    if let (Some(folder), Err(error)) = (folder, &started) {
+        if error.data["cause"] == "no_folder" {
+            params["cwd"] = json!(crate::place::place().start_folder());
+            started = core.call("terminal.run", params);
+            *lock(&LEFT_FOLDER) = started.is_ok().then_some(folder);
+        }
+    }
+    let started = started.inspect_err(|error| {
         // A kept terminal stays although its program never ran.
         if let (Some(id), true) = (
             error.data["terminal"].as_str(),

@@ -4,8 +4,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
-    # The parts of v1.0.0 are checked before they come together. This line goes with them.
-    branches: [master, windows, "feat/v1-*"]
+    # Every other branch is checked by its pull request.
+    branches: [master]
 
 permissions:
   contents: read
@@ -23,7 +23,7 @@ env:
   # PR caches are visible only to their own PR, and every save pushes the
   # repository toward GitHub's cache limit, evicting the master caches PRs
   # restore from. Only branch pushes save.
-  SAVE_CACHES: ${{ github.event_name == 'push' && !startsWith(github.ref_name, 'feat/') }}
+  SAVE_CACHES: ${{ github.event_name == 'push' }}
 
 # A new push makes the runs before it useless. A tag has no run after it.
 concurrency:
@@ -113,9 +113,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        # A part of v1.0.0 does without the scarce macOS runner.
-        exclude:
-          - os: ${{ startsWith(github.ref_name, 'feat/v1-') && 'macos-latest' || 'none' }}
         include:
           - kind: unix
           - os: windows-latest

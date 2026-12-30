@@ -159,7 +159,7 @@ fn a_saved_session_is_made_again_once() {
     assert_eq!(tab["panes"]["w2:p1"]["label"], "left");
     assert_eq!(layout["detached"][0]["pane"], "w2:p3");
     let builder = world.terminal("w2:p6");
-    let names = world.call("doc.get", json!({"name": "tui.names"}))["value"].clone();
+    let names = world.call("doc.get", json!({"name": "apollo.names"}))["value"].clone();
     assert_eq!(
         names["dormant"][&builder],
         json!({"name": "builder", "kind": "claude"})

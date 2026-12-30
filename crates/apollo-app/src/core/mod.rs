@@ -6,6 +6,7 @@
 
 mod connection;
 mod find;
+mod kept;
 pub(crate) mod machines;
 pub(crate) mod sessions;
 mod terminal;
@@ -18,8 +19,10 @@ pub(crate) use find::{
     find, program_in_use, start, PROGRAM_VARIABLE, SESSION_VARIABLE,
     SOCKET_VARIABLE,
 };
+pub(crate) use typed::PAUSE;
 pub(crate) use terminal::{
-    end_own, kill, put, run, run_own, set_pane_shell, type_steps, Attach, CoreTerminal, Launch, Part,
+    end_own, home_will_do, kill, put, run, run_own, set_pane_shell, take_left_folder, type_steps,
+    Attach, CoreTerminal, Launch, Part,
 };
 
 /// The program of core, for a command that has no call.

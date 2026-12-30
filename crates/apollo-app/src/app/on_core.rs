@@ -335,6 +335,8 @@ fn about_documents() -> Value {
         format!("{}*", metadata::PREFIX),
         lease::document(super::agent_watch::LEASE),
         format!("{}*", super::held_terminal::LEASE),
+        crate::shared::hooks::DOCUMENT.to_owned(),
+        TITLE.to_owned(),
     ];
     if crate::engine::has_window() {
         docs.push(format!("{WINDOW}*"));
@@ -371,6 +373,7 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
         list(super::held_terminal::LEASE),
         get(TITLE),
         get(&lease::document(super::agent_watch::LEASE)),
+        get(crate::shared::hooks::DOCUMENT),
     ]);
     core.open_ahead("events.subscribe", about_documents());
     core.open_ahead("events.subscribe", about_terminals());
@@ -405,7 +408,7 @@ impl App {
             recovery: Recovery::new(resumes_agents),
             ending: Vec::new(),
             agents: Agents::default(),
-            watch: AgentWatch::new(&me),
+            watch: AgentWatch::new(&me, resumes_agents),
             seen: Seen::default(),
             hooks: PluginHooks::new(&me),
             background: Default::default(),
@@ -414,6 +417,10 @@ impl App {
             repair_at: Instant::now() + REPAIR_EVERY,
         });
         let window = crate::engine::role() == Some(Role::Window);
+        let events = self.event_tx.clone();
+        crate::core::machines::when_away(move || {
+            let _ = events.blocking_send(AppEvent::Core(CoreNews::Away));
+        });
         // Listen first: what changes after the first read is told.
         let news = News {
             events: self.event_tx.clone(),
@@ -665,12 +672,26 @@ impl App {
         }
     }
 
+    /// A person asked for a new pane beside one whose folder is gone.
+    fn tell_left_folder(&mut self) {
+        if let Some(folder) = crate::core::take_left_folder() {
+            self.state.toast = Some(crate::app::state::ToastNotification {
+                kind: crate::app::state::ToastKind::NeedsAttention,
+                title: "started in the home folder".to_owned(),
+                context: format!("{} is gone", folder.display()),
+                position: None,
+                target: None,
+            });
+        }
+    }
+
     /// Tells core what this turn of the main loop did.
     pub(crate) fn sync_core(&mut self) {
         if self.on_core.is_none() {
             return;
         }
         self.send_events();
+        self.tell_left_folder();
         let changed = self.on_core.as_ref().is_some_and(|on| on.changed);
         self.write_changed_layout();
         self.tell_window(changed);
@@ -946,7 +967,7 @@ impl App {
                 Ok(())
             }
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) => return,
+            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) | CoreNews::Away => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;

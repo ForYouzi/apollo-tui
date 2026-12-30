@@ -1,16 +1,21 @@
 //! The other machines. The core of this computer knows them, dials them and keeps the list, which
 //! the Apollo app shows too. A process that works on one talks to the core there.
 
+use std::io::IsTerminal as _;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::find::{command as connect_here, program};
-use super::{Core, CoreError};
+use super::{Core, CoreError, Viewer};
+use crate::config::LoadedConfig;
 use crate::place::{Facts, Place};
+use crate::session::DEFAULT_SESSION_NAME;
 
 /// How long core may dial a machine before it answers.
 const DIAL: Duration = Duration::from_secs(70);
@@ -44,6 +49,9 @@ pub(crate) struct Machine {
     pub(crate) state: String,
     #[serde(default)]
     pub(crate) why: Option<String>,
+    /// What kind of machine it is.
+    #[serde(default)]
+    pub(crate) facts: Value,
 }
 
 impl Machine {
@@ -70,6 +78,12 @@ impl Machine {
         Some(CoreError::new(state, message))
     }
 
+    /// Whether it is this session there. No name means the default one.
+    pub(crate) fn uses(&self, session: Option<&str>) -> bool {
+        let named = |name: Option<&str>| name.unwrap_or(DEFAULT_SESSION_NAME).to_owned();
+        named(self.session.as_deref()) == named(session)
+    }
+
     fn is_too_old(&self) -> String {
         format!(
             "apollo-core on {} is too old; update it with: apollo-core machine update {0}",
@@ -78,7 +92,7 @@ impl Machine {
     }
 
     /// From now on, files, git and shells of this process are those of this machine.
-    pub(super) fn works_here(&self, core: &std::sync::Arc<Core>) -> Result<(), CoreError> {
+    pub(super) fn works_here(&self, core: &Arc<Core>) -> Result<(), CoreError> {
         let facts = Facts::deserialize(&core.hello()["facts"])
             .map_err(|_| CoreError::new("needs_update", self.is_too_old()))?;
         crate::place::work_at(Place::There {
@@ -88,12 +102,13 @@ impl Machine {
         .map_err(|error| CoreError::new("busy", error.to_string()))?;
         let core = core.clone();
         crate::thread_spawn::spawn_named("apollo-line", move || {
-            while !matches!(core.call_for("server.status", json!({}), SILENCE),
-                            Err(error) if error.kind == "timeout")
-            {
+            loop {
+                let answer = core.call_for("server.status", json!({}), SILENCE);
+                if answer.is_err_and(|error| error.kind == "timeout") {
+                    core.hang_up();
+                }
                 std::thread::sleep(LOOK_EVERY);
             }
-            end_lost();
         })
         .map(drop)
         .map_err(|error| CoreError::new("unavailable", error.to_string()))
@@ -114,38 +129,150 @@ pub(crate) fn list(core: &Core) -> Result<Vec<Machine>, CoreError> {
     Ok(machines)
 }
 
+/// A machine to add.
+#[derive(Clone, Copy)]
+pub(crate) struct New<'a> {
+    pub(crate) target: &'a str,
+    pub(crate) name: Option<&'a str>,
+    pub(crate) session: Option<&'a str>,
+    /// Stays out of the lists.
+    pub(crate) temporary: bool,
+}
+
+impl New<'_> {
+    /// Always named, as the login there can name another one.
+    fn session(&self) -> &str {
+        self.session.unwrap_or(DEFAULT_SESSION_NAME)
+    }
+}
+
+type Same = fn(&str, &str) -> bool;
+
+fn known(core: &Core, new: New<'_>, is_same: Same) -> Result<Option<Machine>, CoreError> {
+    Ok(all(core)?.into_iter().find(|machine| {
+        !machine.via && machine.uses(new.session) && is_same(&machine.target, new.target)
+    }))
+}
+
 /// The machine at this address. Core adds it if it is new, and asks in this terminal what `ssh`
-/// asks. It stays out of the lists, as nobody saved it.
+/// asks. It stays out of the lists then, as nobody saved it.
 pub(crate) fn reach(
     core: &Core,
     target: &str,
     session: Option<&str>,
-    is_same: impl Fn(&str, &str) -> bool,
+    is_same: Same,
 ) -> std::io::Result<Machine> {
-    let known = |machines: Vec<Machine>| {
-        machines.into_iter().find(|machine| {
-            !machine.via
-                && machine.session.as_deref() == session
-                && is_same(&machine.target, target)
-        })
+    let new = New {
+        target,
+        name: None,
+        session,
+        temporary: true,
     };
-    if let Some(machine) = known(all(core)?) {
-        if machine.paused {
-            turn(core, &machine.name, true)?;
+    let machine = match known(core, new, is_same)? {
+        Some(machine) => machine,
+        None => match add_here(core, new, is_same) {
+            Ok(machine) => machine,
+            Err(error) => match listed(&error) {
+                Some(id) => find(core, id)?,
+                None => return Err(error),
+            },
+        },
+    };
+    if machine.paused {
+        turn(core, &machine.name, true)?;
+    }
+    match reached(core, &machine.id) {
+        Err(error) if error.kind == "needs_login" && crate::remote::machine_in_this_terminal(&["login", &machine.name])? => {
+            Ok(reached(core, &machine.id)?)
         }
-        return Ok(reached(core, &machine.id)?);
+        reached => Ok(reached?),
     }
-    let mut arguments = vec!["add", "--hidden"];
-    if let Some(session) = session {
-        arguments.extend(["--session", session]);
+}
+
+/// Adds a machine, and asks in this terminal if `ssh` needs a person or core is missing there.
+pub(crate) fn add_here(core: &Core, new: New<'_>, is_same: Same) -> std::io::Result<Machine> {
+    let params = json!({"target": new.target, "name": new.name, "session": new.session(),
+                        "temporary": new.temporary});
+    let add = || core.call_for("machine.add", params.clone(), DIAL);
+    let explain = |error| explain(core, new.target, error);
+    let mut added = add().map_err(explain);
+    if added.as_ref().is_err_and(|error| made_room(core, new, error)) {
+        added = add().map_err(explain);
     }
-    arguments.extend(["--", target]);
-    if !in_this_terminal(&arguments)? {
-        return Err(std::io::Error::other(format!("cannot use {target}")));
+    let error = match added {
+        Ok(machine) => return Machine::read(&machine),
+        Err(error) => error,
+    };
+    let is_final = ["already_added", "name_taken", "invalid_params", "denied"];
+    if is_final.contains(&error.kind.as_str()) || !std::io::stdin().is_terminal() {
+        return Err(error.into());
     }
-    let added = known(all(core)?)
-        .ok_or_else(|| std::io::Error::other(format!("{target} was not added")))?;
-    Ok(reached(core, &added.id)?)
+    let mut arguments = vec!["add"];
+    if new.temporary {
+        arguments.push("--hidden");
+    }
+    for (option, value) in [("--name", new.name), ("--session", Some(new.session()))] {
+        if let Some(value) = value {
+            arguments.extend([option, value]);
+        }
+    }
+    arguments.extend(["--", new.target]);
+    if !crate::remote::machine_in_this_terminal(&arguments)? {
+        return Err(std::io::Error::other(format!("{} was not added", new.target)));
+    }
+    known(core, new, is_same)?
+        .ok_or_else(|| std::io::Error::other(format!("{} was not added", new.target)))
+}
+
+/// Says which machine it is when core has the one at this address already. Its own words are about
+/// copies of disks.
+pub(crate) fn explain(core: &Core, target: &str, error: CoreError) -> CoreError {
+    if error.kind != "already_added" {
+        return error;
+    }
+    let is_named = |machine: &Machine| {
+        let after = error.message.rsplit(" as ").next().unwrap_or_default();
+        after == machine.name || after.starts_with(&format!("{}'s core", machine.name))
+    };
+    let machine = all(core).unwrap_or_default().into_iter().find(is_named);
+    let Some(machine) = machine else {
+        return CoreError::new("already_added", format!("{target} is in the list already"));
+    };
+    let message = format!("{target} is the machine '{}', which is here already", machine.name);
+    CoreError {
+        data: json!({"machine": machine.id}),
+        ..CoreError::new("already_added", message)
+    }
+}
+
+/// The machine that [`explain`] found.
+pub(crate) fn listed(error: &std::io::Error) -> Option<&str> {
+    CoreError::inside(error)?.data["machine"].as_str()
+}
+
+/// The sessions of core there that have terminals. None when core there can't tell.
+pub(crate) fn sessions(core: &Core, machine: &Machine) -> Vec<String> {
+    // Core there needs not be in the PATH that it gives its programs.
+    let ask = r#"for core in apollo-core "$HOME/.local/bin/apollo-core" apc; do
+        command -v "$core" >/dev/null && exec "$core" --json server ls
+    done"#;
+    let mut params = match machine.facts["os"] == "windows" {
+        true => json!({"line": "apollo-core --json server ls"}),
+        false => json!({"argv": ["/bin/sh", "-c", ask]}),
+    };
+    params["on"] = json!(machine.name);
+    let answer = core.call("machine.exec", params).unwrap_or_default();
+    let said = base64::engine::general_purpose::STANDARD
+        .decode(answer["stdout"].as_str().unwrap_or_default())
+        .unwrap_or_default();
+    let list: Value = serde_json::from_slice(&said).unwrap_or_default();
+    let used = |session: &&Value| {
+        session["running"] == true && session["terminals"].as_u64().unwrap_or(0) > 0
+    };
+    let sessions = list["sessions"].as_array().into_iter().flatten().filter(used);
+    sessions
+        .filter_map(|session| session["session"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// The machine once its line is up, which takes a moment after it was added or after core started.
@@ -159,31 +286,12 @@ pub(crate) fn reached(core: &Core, id: &str) -> Result<Machine, CoreError> {
 }
 
 /// Core has a machine only once, and one that `--remote` opened is in no list. Forgets that one,
-/// so that a person can add it. Its open window says then how to open it again.
-pub(crate) fn make_room(
-    core: &Core,
-    target: &str,
-    session: Option<&str>,
-    is_same: impl Fn(&str, &str) -> bool,
-) -> Result<(), CoreError> {
-    let hidden = all(core)?.into_iter().find(|machine| {
-        machine.temporary
-            && !machine.via
-            && machine.session.as_deref() == session
-            && is_same(&machine.target, target)
-    });
-    hidden.map_or(Ok(()), |machine| remove(core, &machine.name))
-}
-
-/// Runs `apollo-core machine <arguments>`, which asks in this terminal and says there what is
-/// wrong.
-pub(crate) fn in_this_terminal(arguments: &[&str]) -> std::io::Result<bool> {
-    let status = program(None)?
-        .arg("machine")
-        .args(arguments)
-        .stdout(std::process::Stdio::null())
-        .status()?;
-    Ok(status.success())
+/// if it is in the way of one that a person adds. Its open window says how to open it again.
+pub(crate) fn made_room(core: &Core, new: New<'_>, error: &CoreError) -> bool {
+    let id = error.data["machine"].as_str().filter(|_| !new.temporary);
+    id.and_then(|id| find(core, id).ok())
+        .filter(|machine| machine.temporary)
+        .is_some_and(|machine| remove(core, &machine.name).is_ok())
 }
 
 /// Also the temporary ones.
@@ -256,7 +364,7 @@ pub(crate) fn move_to(
             new
         }
         // The new address leads to the same core, which can be in the list only once.
-        Err(error) if CoreError::inside(&error).is_some_and(|e| e.kind == "already_added") => {
+        Err(error) if listed(&error) == Some(&old.id) => {
             remove(core, &old.name)?;
             add(name, session).inspect_err(|_| {
                 let how = if old.via { "via" } else { "target" };
@@ -283,7 +391,68 @@ fn read_all(machines: &Value) -> Vec<Machine> {
         .collect()
 }
 
+/// Calls `look` now, and each time after something about a machine changed.
+pub(crate) fn watch(
+    core: &Arc<Core>,
+    look: impl FnMut(&Core) + Send + 'static,
+) -> Result<(), CoreError> {
+    let mut watch = Watch {
+        core: Arc::downgrade(core),
+        lines: Vec::new(),
+        look,
+    };
+    // No document has this name, so only news about machines come.
+    let about = json!({"machines": true, "docs": ["apollo.none"]});
+    core.open("events.subscribe", about, move |_, _| {
+        watch.look();
+        Box::new(watch)
+    })
+    .map(drop)
+}
+
+struct Watch<L> {
+    core: Weak<Core>,
+    lines: Vec<u8>,
+    look: L,
+}
+
+impl<L: FnMut(&Core)> Watch<L> {
+    fn look(&mut self) {
+        if let Some(core) = self.core.upgrade() {
+            (self.look)(&core);
+        }
+    }
+}
+
+impl<L: FnMut(&Core) + Send> Viewer for Watch<L> {
+    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
+        self.lines.extend_from_slice(bytes);
+        let Some(end) = self.lines.iter().rposition(|byte| *byte == b'\n') else {
+            return Vec::new();
+        };
+        let lines: Vec<u8> = self.lines.drain(..=end).collect();
+        let changed = lines.split(|byte| *byte == b'\n').any(|line| {
+            serde_json::from_slice::<Value>(line).is_ok_and(|message| {
+                message["method"] == "missed" || message["params"]["type"] == "machine"
+            })
+        });
+        if changed {
+            self.look();
+        }
+        Vec::new()
+    }
+
+    fn reopened(&mut self, _answer: &Value) {
+        self.lines.clear();
+        self.look();
+    }
+}
+
 static THERE: OnceLock<Machine> = OnceLock::new();
+/// This process works for a window that shows nothing but its machine.
+static IS_ALONE: AtomicBool = AtomicBool::new(false);
+type Tell = Box<dyn Fn() + Send + Sync>;
+static AWAY: OnceLock<Tell> = OnceLock::new();
 
 /// Lets this process work on another machine, which the core of this computer knows. Call it
 /// before the first [`super::connect`].
@@ -299,12 +468,70 @@ pub(crate) fn elsewhere() -> Option<&'static Machine> {
     THERE.get()
 }
 
-/// Ends this process when the line to its machine is lost. Its window shows that, and starts the
-/// next one.
-pub(super) fn end_lost() {
-    if let Some(machine) = elsewhere() {
-        eprintln!("the connection to {} is lost", machine.name);
-        std::process::exit(1);
+/// The window of this process has no other machine to show, so both stay while this one is away.
+pub(crate) fn stay_without_line() {
+    IS_ALONE.store(true, Ordering::Release);
+}
+
+/// `tell` is called when this process stays although its machine is away for long.
+pub(crate) fn when_away(tell: impl Fn() + Send + Sync + 'static) {
+    let _ = AWAY.set(Box::new(tell));
+}
+
+/// The line to the machine of this process is lost. It is dialed again meanwhile, and what is
+/// typed waits. After that a window with other machines shows this one as away and starts the next
+/// process for it.
+pub(super) fn lost(core: &Weak<Core>) {
+    let (Some(machine), Some(main)) = (elsewhere(), core.upgrade().filter(|core| core.is_main()))
+    else {
+        return;
+    };
+    let (core, line) = (core.clone(), main.connection());
+    let waits = crate::thread_spawn::spawn_named("apollo-line-lost", move || {
+        std::thread::sleep(super::typed::LONGEST);
+        let still = core.upgrade().filter(|core| core.is_away() && core.connection() == line);
+        if still.is_none() {
+            return;
+        }
+        if !IS_ALONE.load(Ordering::Acquire) || !may_dial() {
+            crate::remote::end_lost(&machine.name);
+        }
+        if let Some(tell) = AWAY.get() {
+            tell();
+        }
+    });
+    if waits.is_err() {
+        crate::remote::end_lost(&machine.name);
+    }
+}
+
+/// Dialing a machine starts the core of this computer. It must not do that after somebody stopped
+/// the session. A core that crashed leaves its socket.
+pub(super) fn may_dial() -> bool {
+    if elsewhere().is_none() {
+        return true;
+    }
+    super::sessions::look_up(None).is_ok_and(|session| {
+        session.is_some_and(|session| {
+            session.state == super::sessions::State::Running
+                || session.socket.is_some_and(|socket| std::path::Path::new(&socket).exists())
+        })
+    })
+}
+
+/// Ends this process when its machine needs a person, and says so to its window.
+pub(super) fn end_if_stuck() {
+    let Some(machine) = elsewhere() else {
+        return;
+    };
+    let why = match home().and_then(|home| find(&home, &machine.id)) {
+        Ok(machine) => machine.trouble(),
+        Err(error) if error.kind == "machine_unknown" => Some(error),
+        Err(_) => None,
+    };
+    let passes = |error: &CoreError| matches!(error.kind.as_str(), "connecting" | "unreachable");
+    if let Some(why) = why.filter(|why| !passes(why)) {
+        crate::remote::end_because(&why.message);
     }
 }
 
@@ -320,11 +547,30 @@ pub(crate) fn ask_settings_ahead(core: &Core) {
     core.send_ahead(elsewhere().and_then(|_| settings_file(core)));
 }
 
-/// The settings of Apollo there, if it has some.
-pub(crate) fn settings(core: &Core) -> Option<String> {
-    let (method, params) = settings_file(core)?;
-    let answer = core.call(method, params).ok()?;
-    answer["text"].as_str().map(str::to_owned)
+/// The settings for this process, which on another machine has some of those there.
+pub(crate) fn with_settings(here: LoadedConfig) -> LoadedConfig {
+    let (Some(machine), Some(core)) = (elsewhere(), super::active()) else {
+        return here;
+    };
+    let read = settings_file(core).map(|(method, params)| core.call(method, params));
+    let there = match read {
+        None => Ok(String::new()),
+        Some(Ok(answer)) => Ok(answer["text"].as_str().unwrap_or_default().to_owned()),
+        Some(Err(error)) if error.kind == "not_found" => Ok(String::new()),
+        Some(Err(error)) => {
+            crate::logging::failing!(
+                "settings there",
+                "cannot read the settings of a machine, so no agent starts by itself there: {}",
+                crate::logging::known(&error)
+            );
+            Err(error.message)
+        }
+    };
+    if there.is_ok() {
+        crate::logging::works("settings there");
+    }
+    let there = there.as_deref().map_err(Clone::clone);
+    crate::config::for_machine(here, &machine.name, there)
 }
 
 /// The connection to the core that this process works with.
@@ -336,7 +582,7 @@ pub(super) fn command() -> Result<Command, CoreError> {
 }
 
 /// The core of this computer, wherever this process works.
-pub(crate) fn home() -> Result<std::sync::Arc<Core>, CoreError> {
+pub(crate) fn home() -> Result<Arc<Core>, CoreError> {
     match super::active().filter(|_| elsewhere().is_none()) {
         Some(core) => Ok(core.clone()),
         None => Core::connect(connect_here(None)?),

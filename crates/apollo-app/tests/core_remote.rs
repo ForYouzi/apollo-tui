@@ -21,7 +21,8 @@ mod terminal_screen;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Runs the command on the computer `there` and notes it. Only the address `box` exists.
+/// Runs the command on the computer `there` and notes it. Only the addresses `box` and `crate`
+/// exist. With a file `locked` it wants a person, whose login takes that file away.
 const SSH: &str = r#"#!/bin/sh
 host=
 while [ $# -gt 0 ]; do
@@ -33,7 +34,10 @@ while [ $# -gt 0 ]; do
         *) [ -z "$host" ] || break; host=$1; shift ;;
     esac
 done
-[ "$host" = box ] || { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
+[ "$host" = box ] || [ "$host" = crate ] || { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
+# How core lets a person sign in.
+[ "$*" != 'exit 0' ] || rm -f 'ROOT/locked'
+[ ! -e 'ROOT/locked' ] || { echo "you@$host: Permission denied (publickey,password)." >&2; exit 255; }
 printf '%s\n' "$*" >>'ROOT/ssh.log'
 cd 'ROOT/there/h' || exit 255
 # No exec: when a connection breaks, its program there only sees the end of its input.
@@ -225,9 +229,16 @@ impl World {
         // The helper runs beside them, and `here` also lists those of `there`.
         terminals.retain(|terminal| {
             let address = terminal["address"].as_str().unwrap();
-            terminal["name"] != "tui-helper" && !address.contains('/')
+            let name = terminal["name"].as_str().unwrap_or_default();
+            !name.starts_with("tui-helper") && !address.contains('/')
         });
         terminals
+    }
+
+    /// A window of `box` alone, in the session that the test looks at.
+    fn remote_window(&self, args: &[&str]) -> Window {
+        let session = ["--remote", "box", "--session", &self.session];
+        self.window(&[&session[..], args].concat())
     }
 
     fn window(&self, args: &[&str]) -> Window {
@@ -593,12 +604,264 @@ fn a_window_can_use_the_keys_of_the_other_machine() {
         let config = world.path("there/c").join(folder).join("config.toml");
         std::fs::write(config, "onboarding = false\n[keys]\nprefix = \"ctrl+g\"\n").unwrap();
     }
-    let mut window = world.window(&["--remote", "box", "--remote-keybindings", "server"]);
+    let mut window = world.remote_window(&["--remote-keybindings", "server"]);
     window.see("$");
     window.press("\x07c");
-    wait("the new tab", || {
-        (world.panes("there").len() == 2).then_some(())
+    let tabs = |count: usize| {
+        wait("the new tab", || {
+            (world.panes("there").len() == count).then_some(())
+        });
+    };
+    tabs(2);
+
+    // Everybody reads the settings again, and the keys of there stay.
+    world.add_machine();
+    let mut window = world.remote_window(&["--remote-keybindings", "server"]);
+    window.see("#2");
+    world.says(&["--machine", "office", "server", "reload-config"]);
+    std::thread::sleep(Duration::from_millis(500));
+    window.press("\x07c");
+    tabs(3);
+}
+
+impl World {
+    fn configure(&self, computer: &str, text: &str) {
+        for folder in ["apollo", "apollo-dev"] {
+            let folder = self.path(computer).join("c").join(folder);
+            let text = format!("onboarding = false\n{text}");
+            std::fs::write(folder.join("config.toml"), text).unwrap();
+        }
+    }
+
+    /// Runs a line in a pane there, and gives what is in the file `made` after it.
+    fn makes(&self, pane: &str, line: &str) -> String {
+        let made = self.path("there/h/made");
+        let _ = std::fs::remove_file(&made);
+        let line = format!("{{ {line}; }} >~/part; mv ~/part ~/made");
+        self.says(&["--machine", "office", "pane", "run", pane, &line]);
+        wait("what the line made", || made.exists().then_some(()));
+        std::fs::read_to_string(made).unwrap().trim().to_owned()
+    }
+}
+
+fn pane_of(made: &Value) -> &str {
+    made["result"]["root_pane"]["pane_id"].as_str().unwrap()
+}
+
+#[test]
+fn shells_and_folders_there_come_from_the_settings_there() {
+    let Some(world) = World::new("set") else {
+        return;
+    };
+    let folder = world.path("there/h/work");
+    std::fs::create_dir(&folder).unwrap();
+    world.configure("here", "[terminal]\ndefault_shell = \"/nowhere/fish\"\n");
+    world.add_machine();
+    let office = ["--machine", "office"];
+    let create = ["workspace", "create"];
+    let made = world.json(&[&office[..], &create[..]].concat());
+    assert_ne!(
+        world.makes(pane_of(&made), "echo $0"),
+        "",
+        "its login shell"
+    );
+
+    let settings = format!(
+        "[terminal]\ndefault_shell = \"/bin/bash\"\nnew_cwd = \"{}\"\n",
+        folder.display()
+    );
+    world.configure("there", &settings);
+    let made = world.json(&[&office[..], &create[..]].concat());
+    let shell = world.makes(pane_of(&made), "echo $BASH; pwd");
+    assert!(shell.starts_with("/bin/bash\n"), "{shell}");
+    assert!(shell.ends_with("/work"), "{shell}");
+}
+
+#[test]
+fn settings_there_that_nobody_can_read_are_told_once() {
+    let Some(world) = World::new("deny") else {
+        return;
+    };
+    for folder in ["apollo", "apollo-dev"] {
+        let config = world.path("there/c").join(folder).join("config.toml");
+        std::fs::set_permissions(config, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let window = world.remote_window(&[]);
+    window.sees("the settings there can't be read");
+    let told = || -> Vec<String> {
+        let logs = ["apollo", "apollo-dev"].map(|app| {
+            let log = world.path("here/s").join(app).join("apollo.log");
+            std::fs::read_to_string(log).unwrap_or_default()
+        });
+        let all = logs.concat();
+        let lines = all.lines().filter(|line| {
+            line.contains("error tui") && line.contains("cannot read the settings of a machine")
+        });
+        lines.map(str::to_owned).collect()
+    };
+    assert_eq!(told().len(), 1, "{:?}", told());
+}
+
+#[test]
+fn a_new_tab_beside_a_folder_that_is_gone_starts_at_home() {
+    let Some(world) = World::new("gone") else {
+        return;
+    };
+    world.add_machine();
+    let folder = world.path("there/h/old");
+    std::fs::create_dir(&folder).unwrap();
+    let office = ["--machine", "office"];
+    let at = folder.to_str().unwrap();
+    let made = world.json(&[&office[..], &["workspace", "create", "--cwd", at]].concat());
+    // Its shell stays in the folder that is no more.
+    assert!(world.makes(pane_of(&made), "pwd").ends_with("/old"));
+    std::fs::remove_dir(&folder).unwrap();
+    let made = world.json(&[&office[..], &["tab", "create"]].concat());
+    assert!(world.makes(pane_of(&made), "pwd").ends_with("/h"));
+
+    let asked = [&office[..], &["tab", "create", "--cwd", at]].concat();
+    assert!(!world.run(&asked).status.success(), "somebody asked for it");
+}
+
+#[test]
+fn a_machine_is_known_by_all_its_addresses_and_its_default_session() {
+    let Some(world) = World::new("addr") else {
+        return;
+    };
+    world.says(&["machine", "add", "box", "--label", "office"]);
+    world.configure("here", "[ui]\nsidebar_start_collapsed = false\n");
+    let id = world.machine_id();
+    let create = [
+        "--machine",
+        "office",
+        "workspace",
+        "create",
+        "--label",
+        "faraway",
+    ];
+    world.says(&create);
+    for remote in [
+        &["--remote", "box"][..],
+        &["--remote", "box", "--session", "default"],
+        // The same machine by another address, which nobody saved.
+        &["--remote", "crate"],
+    ] {
+        let window = world.window(remote);
+        window.sees("faraway");
+    }
+    let again = world.fails(&["machine", "add", "crate", "--label", "second"]);
+    assert!(again.contains("'office'"), "{again}");
+    assert!(!again.contains("core.json"), "{again}");
+
+    world.says(&["machine", "edit", "office", "--target", "crate"]);
+    let list = world.json(&["machine", "list", "--json"]);
+    assert_eq!(list[0]["target"], "crate", "{list}");
+    assert_eq!(list[0]["id"], id.as_str());
+    assert_eq!(list.as_array().unwrap().len(), 1);
+}
+
+/// The session of the saved machine.
+fn session_of(world: &World) -> String {
+    let list = world.json(&["machine", "list", "--json"]);
+    list[0]["session"].as_str().unwrap_or("default").to_owned()
+}
+
+#[test]
+fn a_person_chooses_a_session_when_more_than_one_runs_there() {
+    let Some(world) = World::new("many") else {
+        return;
+    };
+    let runs = |session: &str| {
+        let made = world
+            .command("there", "apollo-core")
+            .args(["run", "--bg", "sleep", "300"])
+            .env("APC_SESSION", session)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    };
+    let added = |keys: Option<&str>| {
+        let mut window = world.window(&["machine", "add", "box"]);
+        if let Some(keys) = keys {
+            window.see("Enter confirm");
+            window.press(keys);
+        }
+        window.see("It is ready");
+        let session = session_of(&world);
+        world.says(&["machine", "remove", &world.machine_id()]);
+        session
+    };
+    assert_eq!(added(None), "default");
+    runs("work");
+    assert_eq!(added(None), "work", "the only one with a program");
+    runs("home");
+    let first = added(Some("\r"));
+    let second = added(Some("\x1b[B\r"));
+    let mut both = [first, second];
+    both.sort();
+    assert_eq!(both, ["home", "work"]);
+
+    let mut window = world.window(&["machine", "add", "box"]);
+    window.see("Enter confirm");
+    window.press("\x1b");
+    window.see("no session was chosen");
+    assert_eq!(world.json(&["machine", "list", "--json"]), json!([]));
+}
+
+#[test]
+fn a_window_signs_in_again_when_the_login_is_over() {
+    let Some(world) = World::new("sign") else {
+        return;
+    };
+    drop({
+        let window = world.remote_window(&[]);
+        window.see("$");
+        window
     });
+    std::fs::write(world.path("locked"), "").unwrap();
+    signal(&world.bridges(), libc::SIGKILL);
+    let window = world.remote_window(&[]);
+    window.see("$");
+    assert!(!world.path("locked").exists(), "a person was asked");
+}
+
+#[test]
+fn a_worktree_that_git_forgot_there_is_removed_there() {
+    let Some(world) = World::new("tree") else {
+        return;
+    };
+    world.add_machine();
+    let repository = world.path("there/h/repo");
+    let git = |arguments: &[&str]| {
+        let done = Command::new("git")
+            .env_clear()
+            .envs(world.environment("there"))
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.invalid"])
+            .args(["-C", repository.to_str().unwrap()])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{arguments:?}: {done:?}");
+    };
+    std::fs::create_dir(&repository).unwrap();
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let office = ["--machine", "office"];
+    let at = repository.to_str().unwrap();
+    world.says(&[&office[..], &["workspace", "create", "--cwd", at]].concat());
+    let checkout = world.path("there/h/side");
+    let create = [
+        "worktree", "create", "--cwd", at, "--branch", "side", "--path",
+    ];
+    let made = world.json(&[&office[..], &create, &[checkout.to_str().unwrap()]].concat());
+    let workspace = made["result"]["workspace"]["workspace_id"]
+        .as_str()
+        .unwrap();
+    std::fs::remove_dir_all(repository.join(".git/worktrees/side")).unwrap();
+    assert!(checkout.join(".git").exists());
+    let remove = ["worktree", "remove", "--workspace", workspace, "--force"];
+    world.says(&[&office[..], &remove].concat());
+    assert!(!checkout.exists());
 }
 
 #[test]
@@ -628,6 +891,56 @@ fn a_window_shows_a_machine_and_comes_back_after_a_lost_connection() {
     window.see("afterwards");
 }
 
+/// Whether the helper for the machine runs here.
+fn has_helper(world: &World) -> bool {
+    let output = world
+        .command("here", "apollo-core")
+        .args(["--json", "ls"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).contains(r#""name":"tui-helper-"#)
+}
+
+#[test]
+fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo_there() {
+    let Some(world) = World::new("help") else {
+        return;
+    };
+    world.add_machine();
+    let office = ["--machine", "office"];
+    let made = world.json(&[&office[..], &["workspace", "create", "--label", "far"]].concat());
+    let pane = made["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    let helps = |yes: bool| wait("the helper", || (has_helper(&world) == yes).then_some(()));
+    let with_a_window = || {
+        let window = world.remote_window(&[]);
+        window.see("#1");
+        helps(true);
+    };
+    with_a_window();
+    // Nobody looks, and still the pane of a program that ends is closed.
+    world.says(
+        &[
+            &office[..],
+            &["pane", "split", pane, "--direction", "right"],
+        ]
+        .concat(),
+    );
+    world.says(&[&office[..], &["pane", "run", pane, "exit"]].concat());
+    wait("one pane there", || {
+        let left = world.panes("there").len() == 1;
+        left.then_some(())
+    });
+
+    let id = world.machine_id();
+    world.says(&["machine", "disable", &id]);
+    helps(false);
+    world.says(&["machine", "enable", &id]);
+    with_a_window();
+    world.says(&[&office[..], &["server", "stop"]].concat());
+    helps(false);
+    assert!(world.runs("there"));
+}
+
 #[test]
 fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
     let Some(world) = World::new("img") else {
@@ -638,7 +951,7 @@ fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
     let dropped = world.path("here/h/picture.png");
     std::fs::write(&dropped, &picture).unwrap();
 
-    let mut window = world.window(&["--remote", "box"]);
+    let mut window = world.remote_window(&[]);
     window.see("$");
     window.press("cp ");
     window.press(&format!("\x1b[200~{}\x1b[201~", dropped.display()));
@@ -704,7 +1017,7 @@ fn programs_there_use_the_ssh_agent_from_here_also_after_a_reconnect() {
     let (first, socket) = SshAgent::start(&keys, "first-key");
     symlink(&socket, &agent_link).unwrap();
 
-    let mut window = world.window(&["--remote", "box"]);
+    let mut window = world.remote_window(&[]);
     window.see("$");
     // The same program looks again and again.
     window.press("while :; do ssh-add -l >k 2>&1; mv k keys; sleep 0.1; done\r");
@@ -722,7 +1035,7 @@ fn programs_there_use_the_ssh_agent_from_here_also_after_a_reconnect() {
     std::fs::remove_file(&agent_link).unwrap();
     let (_second, socket) = SshAgent::start(&keys, "second-key");
     symlink(&socket, &agent_link).unwrap();
-    let window = world.window(&["--remote", "box"]);
+    let window = world.remote_window(&[]);
     has("second-key");
     window.see("ssh-add");
     assert_eq!(world.panes("there").len(), 1, "the program ran on");
@@ -832,6 +1145,175 @@ fn a_person_types_on_in_the_same_shell_after_the_connection_came_back() {
     assert!(world.panes("here").len() <= 1, "nothing was typed here");
 }
 
+/// A person types on without a pause while the connection of `window` breaks and comes back.
+fn every_line_typed_arrives_once(world: &World, mut window: Window, breaks: fn(&World)) {
+    window.types_until("echo rea''dy", "ready", PATIENCE);
+    let file = world.path("there/h/typed");
+    window.press(&format!("cat >'{}'\r", file.display()));
+    wait("cat there", || file.exists().then_some(()));
+    let panes = world.panes("there").len();
+
+    let line = |number: usize| format!("line {number} of forty");
+    std::thread::scope(|scope| {
+        for number in 1..=40 {
+            window.press(&format!("{}\r", line(number)));
+            if number == 15 {
+                scope.spawn(|| breaks(world));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+
+    let expected: Vec<_> = (1..=40).map(line).collect();
+    let typed = || std::fs::read_to_string(&file).unwrap();
+    let end = Instant::now() + PATIENCE;
+    while !typed().ends_with("line 40 of forty\n") {
+        let gone = window.child.try_wait().unwrap();
+        let what = format!("{gone:?} {:?}\n{}", typed(), window.shown());
+        assert!(gone.is_none() && Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let typed = typed();
+    assert_eq!(typed.lines().collect::<Vec<_>>(), expected);
+    assert!(
+        window.child.try_wait().unwrap().is_none(),
+        "the window stays"
+    );
+    assert_eq!(world.panes("there").len(), panes, "{}", window.shown());
+}
+
+fn core_there_restarts(world: &World) {
+    let before = world.core_pid("there");
+    let output = world
+        .command("there", "apollo-core")
+        .args(["--json", "server", "restart"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(world.core_pid("there"), before);
+}
+
+fn the_line_is_cut(world: &World) {
+    world.signal_bridges(libc::SIGKILL);
+}
+
+/// A window with a saved machine in front.
+fn on_a_saved_machine(world: &World) -> Window {
+    world.add_machine();
+    world.workspace(&["--machine", "office"], "faraway");
+    world.select_machine();
+    let mut window = world.window(&[]);
+    window.sees("faraway");
+    window.goes_to("faraway", PATIENCE);
+    window
+}
+
+#[test]
+fn typing_goes_on_while_core_on_a_saved_machine_restarts() {
+    if let Some(world) = World::new("trs") {
+        let window = on_a_saved_machine(&world);
+        every_line_typed_arrives_once(&world, window, core_there_restarts);
+    }
+}
+
+#[test]
+fn typing_goes_on_while_the_line_to_a_saved_machine_is_cut() {
+    if let Some(world) = World::new("tcs") {
+        let window = on_a_saved_machine(&world);
+        every_line_typed_arrives_once(&world, window, the_line_is_cut);
+    }
+}
+
+#[test]
+fn typing_goes_on_in_a_remote_window_while_core_there_restarts() {
+    if let Some(world) = World::new("trr") {
+        let window = world.remote_window(&[]);
+        every_line_typed_arrives_once(&world, window, core_there_restarts);
+    }
+}
+
+#[test]
+fn typing_goes_on_in_a_remote_window_while_the_line_is_cut() {
+    if let Some(world) = World::new("tcr") {
+        let window = world.remote_window(&[]);
+        every_line_typed_arrives_once(&world, window, the_line_is_cut);
+    }
+}
+
+#[test]
+fn a_remote_window_waits_for_a_machine_that_is_away_for_long() {
+    let Some(world) = World::new("awy") else {
+        return;
+    };
+    let mut window = world.remote_window(&[]);
+    window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
+
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    let away = "ssh: connect to host box port 22: Connection refused";
+    world.program(
+        "here/bin/ssh",
+        &format!("#!/bin/sh\necho '{away}' >&2\nexit 255\n"),
+    );
+    world.signal_bridges(libc::SIGKILL);
+    let back = Instant::now() + Duration::from_secs(15);
+    window.sees_within("reconnecting", Duration::from_secs(14));
+    while Instant::now() < back {
+        let ended = window.child.try_wait().unwrap();
+        assert!(ended.is_none(), "{ended:?}:\n{}", window.shown());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        window.shown().contains("reconnecting"),
+        "{}",
+        window.shown()
+    );
+
+    world.program("here/bin/ssh", &ssh);
+    window.types_until("echo back-$kept", "back-alive", PATIENCE);
+    wait("the end of the message", || {
+        (!window.shown().contains("reconnecting")).then_some(())
+    });
+}
+
+/// Stops the session here, as a person does in another terminal. Nobody may start it again.
+fn core_here_stays_stopped(world: &World) {
+    let output = world.run(&["server", "stop"]);
+    assert!(output.status.success(), "{output:?}");
+    wait("the end of core here", || {
+        (!world.runs("here")).then_some(())
+    });
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        assert!(!world.runs("here"), "somebody started core here again");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_remote_window_outlives_the_session_here_and_does_not_start_it_again() {
+    let Some(world) = World::new("srr") else {
+        return;
+    };
+    let mut window = world.remote_window(&[]);
+    window.types_until("echo rea''dy", "ready", PATIENCE);
+    // Its line needs no core here until it is lost.
+    core_here_stays_stopped(&world);
+    window.types_until("echo go''es-on", "goes-on", PATIENCE);
+    signal(&world.bridges(), libc::SIGKILL);
+    wait("the end of the window", || window.child.try_wait().unwrap());
+    assert!(!world.runs("here"), "somebody started core here again");
+    assert_eq!(world.panes("there").len(), 1, "the program there goes on");
+}
+
+#[test]
+fn a_window_on_a_saved_machine_does_not_start_a_stopped_core_here_again() {
+    let Some(world) = World::new("srs") else {
+        return;
+    };
+    let _window = on_the_other_machine(&world);
+    core_here_stays_stopped(&world);
+}
+
 impl Window {
     /// Clicks on a workspace of [`World::workspace`] until it is in front.
     fn goes_to(&mut self, label: &str, patience: Duration) {
@@ -932,14 +1414,21 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         client.wait().unwrap();
         serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
     };
-    wait("core there knows how both start again", || {
-        let documents = there("doc.list", json!({"prefix": "tui.agent."}));
-        let documents = documents["docs"].as_array().unwrap().iter();
-        let noted = documents.filter(|doc| {
-            there("doc.get", json!({"name": doc["name"]}))["value"]["options"].is_object()
-        });
-        (noted.count() == 2).then_some(())
+    // Its terminal says it, for the hooks there.
+    let terminals = || there("terminal.list", json!({}))["terminals"].take();
+    let argv = ["claude", "--model", "opus", "--resume", "{conversation}"];
+    wait("the terminals there say how both start again", || {
+        let terminals = terminals();
+        let labels = terminals.as_array().unwrap().iter();
+        let labels = labels.filter_map(|terminal| terminal["labels"]["apollo.resume"].as_str());
+        let labels: Vec<Value> = labels
+            .map(|label| serde_json::from_str(label).unwrap())
+            .collect();
+        let is_there = labels.iter().any(|label| label["argv"] == json!(argv));
+        (labels.len() == 2 && is_there).then_some(())
     });
+    // The window tells core there right after that.
+    std::thread::sleep(Duration::from_secs(2));
 
     let status = there("server.status", json!({}));
     let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
@@ -1018,13 +1507,28 @@ fn a_machine_that_hangs_does_not_hold_up_this_one() {
     };
     let mut window = on_the_other_machine(&world);
 
+    // Only the connection hangs: another one works, and the machine was never away.
     let stopped = GoOn(world.signal_bridges(libc::SIGSTOP));
     window.goes_to("nearby", SOON);
     window.types_until("echo he''llo", "hello", SOON);
+    window.goes_to("faraway", SOON);
+    window.types_until("echo again-$kept", "again-alive", PATIENCE);
+    drop(stopped);
+
+    // Nothing gets through any more, and nothing says so.
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    world.program("here/bin/ssh", "#!/bin/sh\nwhile :; do sleep 1; done\n");
+    let line = world.path("here/bin/ssh").display().to_string();
+    let mut all = pids(&line);
+    signal(&all, libc::SIGSTOP);
+    all.extend(world.signal_bridges(libc::SIGSTOP));
+    let stopped = GoOn(all);
+    window.goes_to("nearby", SOON);
     window.sees_within("reconnecting", Duration::from_secs(40));
     window.types_until("echo still-he''llo", "still-hello", SOON);
 
     // It answers again: the shell there is the same.
+    world.program("here/bin/ssh", &ssh);
     drop(stopped);
     let end = Instant::now() + PATIENCE;
     while window.shown().contains("reconnecting") {
@@ -1051,4 +1555,165 @@ fn a_machine_that_never_answers_does_not_hold_up_a_new_window() {
     window.sees_within("nearby", Duration::from_secs(10));
     window.goes_to("nearby", SOON);
     window.types_until("echo he''llo", "hello", SOON);
+}
+
+/// One agent on the other machine, whose conversation and options core there knows.
+struct Faraway {
+    world: World,
+    pane: String,
+}
+
+impl Faraway {
+    const ID: &str = "98eb3f24-ff28-46d9-b8ef-923a94959ad1";
+
+    fn new(name: &str) -> Option<Self> {
+        let world = World::new(name)?;
+        symlink("/bin/bash", world.path("there/bin/node")).unwrap();
+        world.program("there/bin/claude", AGENT);
+        world.add_machine();
+        world.workspace(&["--machine", "office"], "faraway");
+        world.select_machine();
+        let far = Self {
+            world,
+            pane: "w1:p1".to_owned(),
+        };
+        let bin = far.world.path("there/bin").display().to_string();
+        let line = format!("PATH='{bin}':$PATH claude --verbose");
+        assert!(far
+            .office(&["pane", "run", &far.pane, &line])
+            .status
+            .success());
+        far.hook_tells();
+        wait("core there knows how it starts again", || {
+            far.labels()["apollo.resume"].is_string().then_some(())
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        Some(far)
+    }
+
+    fn office(&self, args: &[&str]) -> Output {
+        self.world.run(&[&["--machine", "office"], args].concat())
+    }
+
+    fn hook_tells(&self) {
+        wait("the agent is known there", || {
+            let known = self.office(&["agent", "get", &self.pane]).status.success();
+            known.then_some(())
+        });
+        let session = [
+            &["pane", "report-agent-session", &self.pane][..],
+            &["--source", "apollo:claude", "--agent", "claude"],
+            &["--agent-session-id", Self::ID],
+        ];
+        let output = self.office(&session.concat());
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// Asks core there as a plain client of it.
+    fn there(&self, method: &str, params: Value) -> Value {
+        let mut client = self
+            .world
+            .command("there", "apollo-core")
+            .arg("connect")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
+        let mut answer = String::new();
+        let mut lines = BufReader::new(client.stdout.take().unwrap());
+        lines.read_line(&mut answer).unwrap();
+        drop(client.stdin.take());
+        client.wait().unwrap();
+        serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
+    }
+
+    fn labels(&self) -> Value {
+        let known = self.there("terminal.list", json!({}))["terminals"].take();
+        let mut known = known.as_array().unwrap().iter();
+        let pane = known.find(|one| one["labels"]["apollo.pane"].is_string());
+        pane.unwrap()["labels"].clone()
+    }
+
+    fn starts(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.world.path("there/h/starts")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// The power goes there.
+    fn crash(&self) {
+        let status = self.there("server.status", json!({}));
+        let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
+        let holders = status["holders"].as_array().unwrap().iter().map(pid);
+        let all: Vec<_> = std::iter::once(pid(&status)).chain(holders).collect();
+        signal(&all, libc::SIGKILL);
+    }
+}
+
+impl Faraway {
+    /// Loses the agent once for each of `hooks`, which says whether its hook tells the
+    /// conversation again after that. It has to go on every time, and once.
+    fn goes_on_after_losses(&self, hooks: &[bool]) {
+        let windows = [(); 2].map(|()| self.world.window(&[]));
+        windows.iter().for_each(|window| window.sees("faraway"));
+        let mut expected = vec!["--verbose".to_owned()];
+        for hook_tells in hooks {
+            self.crash();
+            expected.push(format!("--verbose --resume {}", Self::ID));
+            let end = Instant::now() + Duration::from_secs(20);
+            while self.starts().len() < expected.len() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if *hook_tells {
+                self.hook_tells();
+            }
+            // Core forgets a command that is lost again sooner than after ten seconds.
+            std::thread::sleep(Duration::from_secs(12));
+            assert_eq!(self.starts(), expected, "{:#}", self.labels());
+        }
+    }
+}
+
+#[test]
+fn an_agent_there_comes_back_once_however_many_look_from_here() {
+    let Some(far) = Faraway::new("onc") else {
+        return;
+    };
+    far.goes_on_after_losses(&[true, true, true]);
+}
+
+#[test]
+fn an_agent_there_goes_on_after_a_second_loss_before_its_hook_told_anything() {
+    let Some(far) = Faraway::new("sil") else {
+        return;
+    };
+    far.goes_on_after_losses(&[false, false]);
+}
+
+#[test]
+fn an_agent_that_ended_there_while_the_line_was_down_stays_away() {
+    let Some(far) = Faraway::new("dwn") else {
+        return;
+    };
+    let id = far.world.machine_id();
+    far.world.says(&["machine", "disable", &id]);
+    wait("nobody here is connected", || {
+        far.world.bridges().is_empty().then_some(())
+    });
+    let labels = far.labels();
+    let agent = labels["apollo.conversation-pid"].as_str().unwrap();
+    signal(&[agent.parse().unwrap()], libc::SIGKILL);
+    // Core there sees it, and forgets how to start it again.
+    std::thread::sleep(Duration::from_secs(5));
+    far.crash();
+    far.world.says(&["machine", "enable", &id]);
+    let window = far.world.window(&[]);
+    window.sees("faraway");
+    wait("the pane runs there", || {
+        let known = far.there("terminal.list", json!({}));
+        known["terminals"][0]["pid"].is_u64().then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(far.starts(), ["--verbose"], "{:#}", far.labels());
 }

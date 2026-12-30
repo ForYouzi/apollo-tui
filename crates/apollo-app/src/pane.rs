@@ -1240,18 +1240,6 @@ fn probe_foreground_process_from_jobs(
     }
 }
 
-/// The agent in a job and its process, which need not lead the job.
-pub(crate) fn agent_in_job(job: &crate::platform::ForegroundJob) -> Option<(Agent, u32)> {
-    let result = probe_foreground_process_from_jobs(
-        job.process_group_id,
-        None,
-        None,
-        || Some(job.clone()),
-        crate::platform::process_agent_hint,
-    );
-    result.agent.zip(result.agent_pid)
-}
-
 fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessProbeResult {
     probe_foreground_process_from_jobs(
         pid,

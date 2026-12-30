@@ -153,9 +153,55 @@ impl Config {
     }
 }
 
-/// The keybindings in the settings of another machine, for a window that asked for them.
-pub(crate) fn keys_in(content: &str) -> super::KeysConfig {
-    load_from_str(content).config.keys
+/// What the settings of the machine decide on which a window works. The looks are those of the
+/// computer of the window.
+const OF_THE_MACHINE: [&str; 5] = ["keys", "terminal", "session", "worktrees", "advanced"];
+
+/// The settings of this computer for a window on another machine, whose own settings are `there`.
+/// Without any (`Ok("")`) it has the defaults, such as its login shell. When nobody could read them
+/// a window keeps those it has, and starts no agent that they may forbid.
+pub(crate) fn for_machine(
+    here: LoadedConfig,
+    machine: &str,
+    there: Result<&str, String>,
+) -> LoadedConfig {
+    let there = match there {
+        Ok(there) => load_from_str(there),
+        Err(why) => {
+            let mut unread = load_from_str("");
+            unread.config.session.resume_agents_on_restore = false;
+            unread.diagnostics = vec![format!("the settings there can't be read: {why}")];
+            unread.invalid_sections = OF_THE_MACHINE.map(str::to_owned).to_vec();
+            unread
+        }
+    };
+    let ours = |section: &String| !OF_THE_MACHINE.contains(&section.as_str());
+    let told = there.diagnostics.into_iter();
+    LoadedConfig {
+        config: Config {
+            keys: there.config.keys,
+            terminal: super::model::TerminalConfig {
+                // The terminal around the window is here.
+                kitty_graphics: here.config.terminal.kitty_graphics,
+                ..there.config.terminal
+            },
+            session: there.config.session,
+            worktrees: there.config.worktrees,
+            advanced: there.config.advanced,
+            ..here.config
+        },
+        diagnostics: here
+            .diagnostics
+            .into_iter()
+            .chain(told.map(|diagnostic| format!("{machine}: {diagnostic}")))
+            .collect(),
+        invalid_sections: here
+            .invalid_sections
+            .into_iter()
+            .filter(ours)
+            .chain(there.invalid_sections.into_iter().filter(|section| !ours(section)))
+            .collect(),
+    }
 }
 
 /// The startup load plus the exact text it parsed (`None` when no file was
@@ -283,6 +329,11 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
     if diagnostics.is_empty() {
         return None;
     }
+    if let Some(there) = crate::core::machines::elsewhere()
+        .and_then(|machine| summary_of_a_machine(diagnostics, &machine.name))
+    {
+        return Some(there);
+    }
 
     let target = config_path()
         .file_name()
@@ -320,6 +371,20 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
     };
 
     Some(format!("{target}{impact}; apollo config check"))
+}
+
+/// The first mistake in the settings of another machine, when those here have none: a check of the
+/// file here would not find it.
+fn summary_of_a_machine(diagnostics: &[String], machine: &str) -> Option<String> {
+    let there = format!("{machine}: ");
+    if !diagnostics.iter().all(|one| one.starts_with(&there)) {
+        return None;
+    }
+    let first = diagnostics.first()?.lines().next()?;
+    Some(match diagnostics.len() - 1 {
+        0 => first.to_owned(),
+        more => format!("{first} (and {more} more)"),
+    })
 }
 
 pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
@@ -1103,6 +1168,39 @@ fn expect_array_of_tables(item: &toml_edit::Item, path: &str) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_has_its_own_settings_and_none_that_nobody_read() {
+        let here = || {
+            super::load_from_str(
+                "[terminal]\ndefault_shell = \"fish\"\n[keys]\nnew_tab = \"prefix+m\"\n[theme]\nname = \"nord\"\n",
+            )
+        };
+        let looks = here().config.theme.name;
+        let shell = |loaded: &super::LoadedConfig| loaded.config.terminal.default_shell.clone();
+        let resumes = |loaded: &super::LoadedConfig| loaded.config.session.resume_agents_on_restore;
+
+        let none = super::for_machine(here(), "box", Ok(""));
+        assert_eq!((shell(&none), resumes(&none)), (String::new(), true));
+        assert_eq!(none.config.theme.name, looks);
+        assert!(none.invalid_sections.is_empty() && none.diagnostics.is_empty());
+
+        let own = "[terminal]\ndefault_shell = \"nu\"\n[session]\nresume_agents_on_restore = false\n";
+        let own = super::for_machine(here(), "box", Ok(own));
+        assert_eq!((shell(&own), resumes(&own)), ("nu".to_owned(), false));
+
+        let unread = super::for_machine(here(), "box", Err("denied".into()));
+        assert_eq!((shell(&unread), resumes(&unread)), (String::new(), false));
+        assert_eq!(unread.config.theme.name, looks);
+        assert_eq!(unread.diagnostics, ["box: the settings there can't be read: denied"]);
+        let shown = |all: &[String]| super::summary_of_a_machine(all, "box");
+        assert_eq!(shown(&unread.diagnostics), unread.diagnostics.first().cloned());
+        let two = ["box: one\nmore of it".to_owned(), "box: two".to_owned()];
+        assert_eq!(shown(&two).as_deref(), Some("box: one (and 1 more)"));
+        assert_eq!(shown(&["one here".to_owned(), "box: two".to_owned()]), None);
+        // A window that reads them again keeps what it has.
+        assert!(unread.invalid_sections.contains(&"terminal".to_owned()));
+    }
 
     #[test]
     fn the_windows_config_directory_is_the_roaming_one() {

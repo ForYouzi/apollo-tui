@@ -140,23 +140,51 @@ fn open(world: &World) -> Window {
     window
 }
 
-/// Saves a machine whose `ssh` always says a secret and fails.
+/// Adds a machine, which is a second session of core here, and then cuts it off: from then on its
+/// `ssh` says a secret and fails.
 fn save_machine_out_of_reach(world: &World, label: &str) {
     // First in the PATH of every test.
     let bin = world.root.join("h/bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let ssh = bin.join("ssh");
+    let (ssh, lines) = (bin.join("ssh"), world.root.join("lines"));
+    let script = format!(
+        r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -G) exit 0 ;;
+        -O) exit 255 ;;
+        -[BbcDEeFIiJLlmoPpQRSWw]) shift 2 ;;
+        -*) shift ;;
+        {SECRET}) shift; break ;;
+    esac
+done
+echo $$ >>'{}'
+exec /bin/sh -c "$*"
+"#,
+        lines.display()
+    );
+    let allow = std::fs::Permissions::from_mode(0o700);
+    std::fs::write(&ssh, script).unwrap();
+    std::fs::set_permissions(&ssh, allow.clone()).unwrap();
+    world.core(&["server", "start"]);
+    let add = [
+        "machine",
+        "add",
+        SECRET,
+        "--label",
+        label,
+        "--remote-session",
+        "acc-far",
+    ];
+    let added = world.run(&add);
+    assert!(added.status.success(), "{added:?}");
+
     let script = format!("#!/bin/sh\necho 'ssh: {SECRET}: Connection refused' >&2\nexit 255\n");
     std::fs::write(&ssh, script).unwrap();
-    std::fs::set_permissions(ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let saved = json!({"version": 1, "ssh": [{
-        "id": "0123456789abcdef0123456789abcdef", "label": label, "target": SECRET,
-        "session": "default", "enabled": true,
-    }]});
-    for name in ["apollo", "apollo-dev"] {
-        let folder = world.root.join("s").join(name).join("client");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("endpoints.json"), saved.to_string()).unwrap();
+    std::fs::set_permissions(ssh, allow).unwrap();
+    for pid in std::fs::read_to_string(lines).unwrap().lines() {
+        // SAFETY: a connection of this test.
+        unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
     }
 }
 
@@ -309,7 +337,7 @@ fn an_everyday_session_is_a_few_lines() {
     let Some(world) = World::new("lday") else {
         return;
     };
-    save_machine_out_of_reach(&world, "Büro");
+    save_machine_out_of_reach(&world, "buero");
     let mut window = open(&world);
     let folder = world.root.to_str().unwrap();
     let made = world.json(&["workspace", "create", "--cwd", folder, "--label", "店面"]);
@@ -324,7 +352,7 @@ fn an_everyday_session_is_a_few_lines() {
     ] {
         assert!(world.run(quiet).status.success(), "{quiet:?}");
     }
-    let away = |entry: &Entry| entry.text.starts_with("machine \"Büro\" is out of reach");
+    let away = |entry: &Entry| entry.text.starts_with("machine \"buero\" is out of reach");
     wait_until("the machine is away", || entries(&world).iter().any(away));
     // The keys that detach.
     window.types("\x11d");
@@ -340,6 +368,8 @@ fn an_everyday_session_is_a_few_lines() {
     let last = &window[window.len() - 1].text;
     assert_eq!(last, "ended: a person left", "{entries:#?}");
     assert!(entries.iter().all(|entry| entry.level != "debug"));
+    let told = entries.iter().filter(|entry| away(entry)).count();
+    assert_eq!(told, 1, "{entries:#?}");
 }
 
 #[test]
