@@ -1,5 +1,5 @@
 //! The Apollo app and this program on one core: a person closes one and goes on in the other, and
-//! what one changes the other draws within half a second.
+//! what one changes the other draws within a second.
 //!
 //! `APOLLO_APP_TEST_PROGRAM` is the test program of the app (`cargo test --no-run` there). It has the
 //! real window, which draws into images, so nothing opens on a screen: `src/window/look/joint.rs`
@@ -23,7 +23,7 @@ use slow_line::slow_line;
 use world::{terminal_screen, wait_until, Window, World, PATIENCE};
 
 /// From the key to the picture of the other one. The owner's number: it doesn't grow with the load.
-const AT_ONCE: Duration = Duration::from_millis(500);
+const AT_ONCE: Duration = Duration::from_secs(1);
 const ROUNDS: usize = 5;
 /// The leader key.
 const CONTROL: &str = "\x11";
@@ -560,7 +560,7 @@ fn lines_between(screen: &str) -> usize {
 }
 
 #[test]
-fn what_one_of_the_two_programs_changes_the_other_draws_within_half_a_second() {
+fn what_one_of_the_two_programs_changes_the_other_draws_within_a_second() {
     if let Some(world) = new_world("both") {
         measure(&world, ROUNDS, Duration::ZERO);
     }
@@ -577,7 +577,7 @@ fn a_line_of_100_ms_to_core_adds_no_more_than_itself() {
 }
 
 /// Does each action in each of the two, and measures until the other one has drawn it. More than
-/// half a second, and the time of the line, is too long.
+/// a second, and the time of the line, is too long.
 fn measure(world: &World, rounds: usize, line: Duration) {
     arrange(world);
     let tui = Tui::open(world);

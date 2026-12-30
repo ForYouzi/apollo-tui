@@ -177,10 +177,12 @@ fn needs_window(method: &Method) -> bool {
     )
 }
 
-/// The pane that a request is about.
-fn pane_of(method: &Method) -> Option<String> {
+/// The pane or the agent that a request is about.
+fn subject_of(method: &Method) -> Option<String> {
     let request = serde_json::to_value(method).ok()?;
-    request["params"]["pane_id"].as_str().map(str::to_owned)
+    let params = &request["params"];
+    let subject = params["pane_id"].as_str().or(params["target"].as_str());
+    subject.map(str::to_owned)
 }
 
 fn view_file() -> std::path::PathBuf {
@@ -192,10 +194,17 @@ fn view_file() -> std::path::PathBuf {
 struct Saved {
     #[serde(flatten)]
     view: View,
-    /// Where it was before focused panes went because their programs ended. When the computer
-    /// shuts down shells can end before core, and those panes come back.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    before: Option<View>,
+    /// Where it was each time before panes went because their programs ended, oldest first. When the
+    /// computer shuts down shells can end before core, and those panes come back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    before: Vec<Before>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Before {
+    place: View,
+    /// The panes that went. One beside the focused pane takes the zoom with it.
+    gone: Vec<String>,
 }
 
 impl Saved {
@@ -208,18 +217,25 @@ impl Saved {
 
     /// The view changed from `last`. `ended` are the panes whose programs ended just now.
     fn follow(&mut self, last: View, new: View, ended: &[String]) {
-        if ended.is_empty() {
-            self.before = None;
-        } else if self.before.is_none() && last.panes.iter().any(|pane| ended.contains(pane)) {
-            self.before = Some(last);
+        self.before
+            .retain(|before| before.gone.iter().any(|pane| ended.contains(pane)));
+        let is_known = |pane: &&String| self.before.iter().any(|one| one.gone.contains(pane));
+        let gone: Vec<_> = ended.iter().filter(|pane| !is_known(pane)).cloned().collect();
+        if !gone.is_empty() {
+            self.before.push(Before { place: last, gone });
         }
         self.view = new;
     }
 
-    /// The place to go back to.
-    fn place(self, state: &crate::app::state::AppState) -> View {
-        let all_back = |before: &View| before.panes.iter().all(|pane| has_pane(state, pane));
-        self.before.filter(all_back).unwrap_or(self.view)
+    /// The place to go back to: that before the first of the panes ended that are back. The one that
+    /// a person ended before stays away.
+    fn place(self, is_there: impl Fn(&str) -> bool) -> View {
+        let is_back = |before: &Before| {
+            before.gone.iter().any(|pane| is_there(pane))
+                && before.place.panes.iter().all(|pane| is_there(pane))
+        };
+        let before = self.before.into_iter().rev().take_while(is_back).last();
+        before.map_or(self.view, |before| before.place)
     }
 }
 
@@ -238,7 +254,7 @@ fn just_ended() -> Vec<String> {
 pub(crate) fn save_view(view: &View) {
     save(&Saved {
         view: view.clone(),
-        before: None,
+        ..Saved::default()
     });
 }
 
@@ -282,7 +298,7 @@ impl App {
                 }
                 (Some(name), window.view)
             }
-            None => (None, Saved::read().place(&self.state)),
+            None => (None, Saved::read().place(|pane| has_pane(&self.state, pane))),
         };
         restore_view(&mut self.state, &place);
         let place = self.go_somewhere(place);
@@ -318,7 +334,7 @@ impl App {
         if self.state.workspaces.is_empty() || place.workspace.as_ref().is_some_and(is_there) {
             return place;
         }
-        let terminal = std::env::var(crate::plugin_runs::TERMINAL_VARIABLE).unwrap_or_default();
+        let terminal = std::env::var(crate::plugin_hooks::TERMINAL_VARIABLE).unwrap_or_default();
         let terminal = crate::terminal::TerminalId::of_core(&terminal);
         let pane = crate::shared::apply::pane_of_terminal(&self.state, &terminal);
         let own = pane.and_then(|pane| Some((self.find_pane(pane)?.0, pane)));
@@ -795,8 +811,14 @@ impl App {
         &mut self,
         message: crate::api::ApiRequestMessage,
     ) -> Option<crate::api::ApiRequestMessage> {
-        let about = self.windows_seen().is_some_and(|windows| {
-            pane_of(&message.request.method).is_some_and(|pane| windows.asks_about.contains(&pane))
+        let has_own = |windows: &Windows| !windows.asks_about.is_empty();
+        let subject = subject_of(&message.request.method)
+            .filter(|_| self.windows_seen().is_some_and(has_own));
+        let about = subject.is_some_and(|subject| {
+            let of_window = |windows: &Windows| windows.asks_about.contains(&subject);
+            // An agent also has a name and a terminal, which only the window can tell.
+            let is_agent = message.request.method.operation().name.starts_with("agent.");
+            self.windows_seen().is_some_and(of_window) || is_agent && !self.knows_agent(&subject)
         });
         let asks = if about || needs_window(&message.request.method) {
             self.windows().and_then(|windows| windows.asks.clone())
@@ -811,6 +833,12 @@ impl App {
         };
         self.ask(&window, message);
         None
+    }
+
+    fn knows_agent(&self, target: &str) -> bool {
+        self.resolve_agent_target(target).is_ok()
+            || self.resolve_detached_agent_index(target).is_ok()
+            || self.child_target(target).is_some()
     }
 
     fn window_that_shows(&self, pane: &str) -> Option<String> {
@@ -995,21 +1023,59 @@ mod tests {
         }
     }
 
+    fn all(panes: &[&str]) -> Vec<String> {
+        panes.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    fn zoomed(pane: &str) -> View {
+        View {
+            zoomed: vec!["w1:t1".into()],
+            ..at(pane)
+        }
+    }
+
     #[test]
     fn the_place_before_the_shells_ended_is_kept() {
-        let ended = |panes: &[&str]| panes.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
         let mut saved = Saved::default();
         saved.follow(at("w1:p1"), at("w1:p2"), &[]);
-        assert_eq!(saved.before, None, "a person went there");
+        assert_eq!(saved.before, [], "a person went there");
         // The focused one ended, then the one that got the focus.
-        saved.follow(at("w1:p2"), at("w1:p3"), &ended(&["w1:p2"]));
-        saved.follow(at("w1:p3"), at("w1:p4"), &ended(&["w1:p2", "w1:p3"]));
-        assert_eq!((saved.view.clone(), saved.before.clone()), (at("w1:p4"), Some(at("w1:p2"))));
+        saved.follow(at("w1:p2"), at("w1:p3"), &all(&["w1:p2"]));
+        saved.follow(at("w1:p3"), at("w1:p4"), &all(&["w1:p2", "w1:p3"]));
         let text = serde_json::to_string(&saved).unwrap();
-        assert_eq!(serde_json::from_str::<Saved>(&text).unwrap(), saved);
-        // Another pane ended, and a person goes on.
+        let read = || serde_json::from_str::<Saved>(&text).unwrap();
+        assert_eq!(read(), saved);
+        assert_eq!(read().place(|_| true), at("w1:p2"));
+        let gone = ["w1:p2", "w1:p3"];
+        assert_eq!(read().place(|pane| !gone.contains(&pane)), at("w1:p4"), "they stay away");
+        // Nobody waits for them any more, and a person goes on.
         saved.follow(at("w1:p4"), at("w1:p5"), &[]);
-        saved.follow(at("w1:p5"), at("w1:p6"), &ended(&["w1:p9"]));
-        assert_eq!(saved.before, None);
+        assert_eq!(saved.before, []);
+        saved.follow(at("w1:p5"), at("w1:p6"), &all(&["w1:p9"]));
+        assert_eq!(saved.place(|pane| pane != "w1:p9"), at("w1:p6"));
+    }
+
+    /// The zoomed pane is the last one of its tab to end.
+    #[test]
+    fn the_zoom_is_kept_when_the_panes_behind_it_end_first() {
+        let mut saved = Saved::default();
+        saved.follow(zoomed("w1:p2"), at("w1:p2"), &all(&["w1:p1"]));
+        saved.follow(at("w1:p2"), at("w1:p3"), &all(&["w1:p1", "w1:p2"]));
+        assert_eq!(saved.place(|_| true), zoomed("w1:p2"));
+    }
+
+    /// The last thing that a person does is to end programs. The place after that counts.
+    #[test]
+    fn what_a_person_ended_just_before_a_shutdown_stays_away() {
+        let mut saved = Saved::default();
+        // One in front, and then one that nobody sees go.
+        saved.follow(zoomed("w1:p3"), at("w1:p2"), &all(&["w1:p3"]));
+        saved.follow(at("w1:p2"), zoomed("w1:p2"), &all(&["w1:p3"]));
+        let ended = all(&["w1:p3", "w1:p8", "w1:p1"]);
+        saved.follow(zoomed("w1:p2"), at("w1:p2"), &ended);
+        let ended = all(&["w1:p3", "w1:p8", "w1:p1", "w1:p2"]);
+        saved.follow(at("w1:p2"), at("w1:p4"), &ended);
+        let away = ["w1:p3", "w1:p8"];
+        assert_eq!(saved.place(|pane| !away.contains(&pane)), zoomed("w1:p2"));
     }
 }

@@ -54,7 +54,7 @@ fn client(first: &str, link_detect: LinkDetectConfig, capture: bool) -> ClientSt
     client.shell = Some(shell);
     client.shell_mouse_capture_preference = capture;
     client.mouse_capture_active = capture;
-    crate::client::config_reload::apply_apollo_ui_for(
+    crate::client::config_reload::apply_apollo_ui(
         &mut client,
         &ApolloUiConfig {
             link_detect,
@@ -62,7 +62,6 @@ fn client(first: &str, link_detect: LinkDetectConfig, capture: bool) -> ClientSt
             host_cwd: crate::config::HostCwdConfig::Off,
             ..Default::default()
         },
-        true,
     );
     client
 }
@@ -264,10 +263,9 @@ fn text_under_an_overlay_is_not_linked() {
     assert!(hidden > 0 && linked > 0, "hidden={hidden} linked={linked}");
 }
 
-/// Runs in both bins under `--features apollo`: the stock `apollo` bin must
-/// ignore `[apollo.ui]` entirely, so it sends no host OSC 8 under capture.
+/// `[apollo.ui]` reaches the frame writer: links stay links while the mouse is captured.
 #[test]
-fn only_the_apollo_bin_applies_apollo_ui() {
+fn the_ui_settings_reach_the_host_links() {
     let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     shell.set_snapshot(Box::new(snapshot()));
     let mut surface = wide_surface(&format!("{URL} plain"));
@@ -290,12 +288,7 @@ fn only_the_apollo_bin_applies_apollo_ui() {
         },
     );
     let output = String::from_utf8(present(&mut client)).unwrap();
-    assert_eq!(
-        output.contains("\x1b]8;;https://"),
-        crate::brand::IS_APOLLO,
-        "IS_APOLLO={} must decide whether [apollo.ui] reaches the host",
-        crate::brand::IS_APOLLO
-    );
+    assert!(output.contains("\x1b]8;;https://"));
 }
 
 /// Applies a patch made of `runs` (column, text) on pane row 0 and presents
@@ -504,7 +497,7 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
     let mut snap = snapshot();
     set(&mut snap, dir);
     show(&mut on, &snap);
-    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    crate::client::config_reload::apply_apollo_ui(&mut on, &on_ui());
     assert_eq!(
         osc7(&present(&mut on)),
         0,
@@ -521,7 +514,7 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
         "an unchanged folder is not re-sent"
     );
 
-    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    crate::client::config_reload::apply_apollo_ui(&mut on, &on_ui());
     assert_eq!(osc7(&round(&mut on)), 1, "a reload re-reports");
 
     set(&mut snap, other);
@@ -532,7 +525,7 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
     // folder, but the server lists ssh in the pane, so nothing goes out,
     // not after a reload and not for a new folder.
     running_ssh.store(true, std::sync::atomic::Ordering::SeqCst);
-    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    crate::client::config_reload::apply_apollo_ui(&mut on, &on_ui());
     assert_eq!(
         osc7(&round(&mut on)),
         0,
@@ -547,7 +540,7 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
         // The folder a program claims by its own OSC 7 is never sent.
         snap.panes[0].foreground_cwd = None;
         show(&mut on, &snap);
-        crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+        crate::client::config_reload::apply_apollo_ui(&mut on, &on_ui());
         assert_eq!(
             osc7(&round(&mut on)),
             0,
@@ -561,7 +554,7 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
     with_server(&mut ssh_login);
     ssh_login.host_is_remote = true;
     show(&mut ssh_login, &snap);
-    crate::client::config_reload::apply_apollo_ui_for(&mut ssh_login, &on_ui(), true);
+    crate::client::config_reload::apply_apollo_ui(&mut ssh_login, &on_ui());
     assert_eq!(
         osc7(&round(&mut ssh_login)),
         0,
@@ -587,7 +580,7 @@ fn host_cwd_osc7_reports_the_focused_local_folder_once() {
         focused: true,
     }];
     show(&mut on, &snap);
-    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui(), true);
+    crate::client::config_reload::apply_apollo_ui(&mut on, &on_ui());
     assert_eq!(
         osc7(&round(&mut on)),
         0,
@@ -626,12 +619,12 @@ fn host_cwd_a_stale_answer_never_clears_a_newer_question() {
     snap.panes[0].foreground_cwd = Some(dir.into());
     snap.panes[0].cwd = Some(dir.into());
     on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
-    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut on, &on_ui);
 
     assert_eq!(osc7(&present(&mut on)), 0);
     let before = held.recv().unwrap().ask;
     // ssh starts; a reload asks again for the same pane and folder.
-    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut on, &on_ui);
     assert_eq!(osc7(&present(&mut on)), 0);
     let after = held.recv().unwrap().ask;
     assert_eq!((&before.pane_id, &before.cwd), (&after.pane_id, &after.cwd));
@@ -692,7 +685,7 @@ fn host_cwd_an_answer_does_not_outlive_a_focus_change() {
                 .unwrap()
                 .set_snapshot(Box::new(snap.clone()));
         };
-    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut on, &on_ui);
 
     // B is asked, cleared and reported.
     focus(&mut on, &mut snap, "pane_1");
@@ -748,13 +741,12 @@ fn host_cwd_sends_nothing_on_windows() {
     snap.panes[0].foreground_cwd = None;
     snap.panes[0].cwd = Some(r"C:\work".into());
     on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
-    crate::client::config_reload::apply_apollo_ui_for(
+    crate::client::config_reload::apply_apollo_ui(
         &mut on,
         &ApolloUiConfig {
             host_cwd: crate::config::HostCwdConfig::Osc7,
             ..Default::default()
         },
-        true,
     );
     let bytes = present(&mut on);
     assert!(!String::from_utf8_lossy(&bytes).contains("\u{1b}]7;"));
@@ -780,13 +772,12 @@ fn host_cwd_a_clearance_is_spent_by_its_report() {
     let mut snap = snapshot();
     snap.panes[0].foreground_cwd = Some("/work".into());
     on.shell.as_mut().unwrap().set_snapshot(Box::new(snap));
-    crate::client::config_reload::apply_apollo_ui_for(
+    crate::client::config_reload::apply_apollo_ui(
         &mut on,
         &ApolloUiConfig {
             host_cwd: crate::config::HostCwdConfig::Osc7,
             ..Default::default()
         },
-        true,
     );
     present(&mut on);
     let ask = held.recv().unwrap().ask;
@@ -845,7 +836,7 @@ fn host_cwd_the_last_focused_folder_is_asked_after_the_worker_was_busy() {
             .set_snapshot(Box::new(snap.clone()));
         out.extend(present(on));
     };
-    crate::client::config_reload::apply_apollo_ui_for(&mut on, &on_ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut on, &on_ui);
     focus(&mut on, "pane_1", &mut out);
     assert_eq!(
         taken.recv_timeout(wait).unwrap(),

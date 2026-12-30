@@ -39,7 +39,8 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         crate::core::machines::reach(&core, &remote.target, session.as_deref(), same_target)?;
     drop(core);
     let session_name = session.unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned());
-    let local_socket = local_forward_socket_path(&remote.target, &session_name);
+    let endpoint = BridgeEndpoint::new()?;
+    let local_socket = endpoint.path.clone();
     let program = std::env::args()
         .next()
         .unwrap_or_else(|| "apollo".to_string());
@@ -47,7 +48,7 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         reattach_command(&program, &remote.target, &session_name, remote.keybindings);
     let _bridge = super::engine_bridge(
         vec!["--only".into(), machine.id],
-        local_socket.clone(),
+        endpoint,
         Arc::new(AtomicBool::new(false)),
     )?;
 
@@ -100,8 +101,29 @@ fn reattach_command(
     command
 }
 
+/// The socket of a bridge. On Unix it has a folder of its own, which goes with it.
+pub(super) struct BridgeEndpoint {
+    pub(super) path: PathBuf,
+}
+
+impl BridgeEndpoint {
+    pub(super) fn new() -> io::Result<Self> {
+        crate::platform::remote_bridge_endpoint_path().map(|path| Self { path })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for BridgeEndpoint {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        if let Some(folder) = self.path.parent() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
 pub(super) struct SshStdioBridge {
-    local_socket: PathBuf,
+    endpoint: BridgeEndpoint,
     socket_identity: crate::ipc::SocketFileIdentity,
     should_stop: Arc<AtomicBool>,
     failure_rx: mpsc::Receiver<io::Error>,
@@ -112,10 +134,10 @@ impl SshStdioBridge {
     /// Runs a program for each connection. Its input and output carry the messages.
     pub(super) fn start_program(
         command: impl Fn() -> io::Result<Command> + Send + 'static,
-        local_socket: PathBuf,
+        endpoint: BridgeEndpoint,
         should_stop: Arc<AtomicBool>,
     ) -> io::Result<Self> {
-        Self::listen(local_socket, should_stop, move |stream, stop| {
+        Self::listen(endpoint, should_stop, move |stream, stop| {
             let mut command = command()?;
             command
                 .stdin(Stdio::piped())
@@ -126,23 +148,24 @@ impl SshStdioBridge {
     }
 
     fn listen(
-        local_socket: PathBuf,
+        endpoint: BridgeEndpoint,
         should_stop: Arc<AtomicBool>,
         serve: impl Fn(crate::ipc::LocalStream, &Arc<AtomicBool>) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
-        crate::ipc::prepare_socket_path(&local_socket, |path| {
+        let local_socket = &endpoint.path;
+        crate::ipc::prepare_socket_path(local_socket, |path| {
             format!("remote bridge is already listening at {}", path.display())
         })?;
-        let listener = crate::ipc::bind_private_local_listener(&local_socket)?;
-        let socket_identity = crate::ipc::socket_file_identity(&local_socket)?;
+        let listener = crate::ipc::bind_private_local_listener(local_socket)?;
+        let socket_identity = crate::ipc::socket_file_identity(local_socket)?;
         if let Err(err) =
-            crate::ipc::restrict_socket_permissions(&local_socket, BRIDGE_SOCKET_PERMISSION_MODE)
+            crate::ipc::restrict_socket_permissions(local_socket, BRIDGE_SOCKET_PERMISSION_MODE)
         {
-            let _ = crate::ipc::remove_socket_file_if_owned(&local_socket, &socket_identity);
+            let _ = crate::ipc::remove_socket_file_if_owned(local_socket, &socket_identity);
             return Err(err);
         }
         if let Err(err) = listener.set_nonblocking(ListenerNonblockingMode::Accept) {
-            let _ = crate::ipc::remove_socket_file_if_owned(&local_socket, &socket_identity);
+            let _ = crate::ipc::remove_socket_file_if_owned(local_socket, &socket_identity);
             return Err(err);
         }
 
@@ -151,6 +174,9 @@ impl SshStdioBridge {
         let thread = thread::spawn(move || {
             while !thread_stop.load(Ordering::Acquire) {
                 match listener.accept() {
+                    Ok(stream) if !crate::ipc::peer_is_this_user(&stream) => {
+                        tracing::debug!("refused a connection of another user");
+                    }
                     Ok(stream) => {
                         if let Err(err) = serve(stream, &thread_stop) {
                             let _ =
@@ -176,7 +202,7 @@ impl SshStdioBridge {
         });
 
         Ok(Self {
-            local_socket,
+            endpoint,
             socket_identity,
             should_stop,
             failure_rx,
@@ -195,12 +221,12 @@ impl Drop for SshStdioBridge {
     fn drop(&mut self) {
         self.should_stop.store(true, Ordering::Release);
         #[cfg(unix)]
-        let _ = crate::ipc::remove_socket_file_if_owned(&self.local_socket, &self.socket_identity);
+        let _ = crate::ipc::remove_socket_file_if_owned(&self.endpoint.path, &self.socket_identity);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
         #[cfg(windows)]
-        let _ = crate::ipc::remove_socket_file_if_owned(&self.local_socket, &self.socket_identity);
+        let _ = crate::ipc::remove_socket_file_if_owned(&self.endpoint.path, &self.socket_identity);
     }
 }
 
@@ -610,49 +636,6 @@ fn configure_remote_client_environment(
     Ok(())
 }
 
-fn local_forward_socket_path(target: &str, session_name: &str) -> PathBuf {
-    let pid = std::process::id();
-    let target_clean = sanitize_path_component(target);
-    let session_clean = sanitize_path_component(session_name);
-    let readable_name = format!("apollo-remote-{pid}-{target_clean}-{session_clean}.sock");
-    let target_prefix: String = target_clean.chars().take(8).collect();
-    let hash = short_socket_hash(target, session_name);
-    let short_name = format!("apollo-r-{pid}-{target_prefix}-{hash}.sock");
-    crate::platform::remote_bridge_endpoint_path(&readable_name, &short_name)
-}
-
-#[cfg(all(test, unix))]
-fn fits_unix_socket_path(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-
-    path.as_os_str().as_bytes().len() <= 103
-}
-
-fn short_socket_hash(target: &str, session: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    target.hash(&mut hasher);
-    0u8.hash(&mut hasher);
-    session.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
-}
-
-fn sanitize_path_component(input: &str) -> String {
-    let sanitized: String = input
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
-
-    sanitized.trim_matches('-').chars().take(32).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,14 +761,13 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn upload_test_streams(name: &str) -> (crate::ipc::LocalStream, crate::ipc::LocalStream) {
-        let socket = local_forward_socket_path(name, "upload-test");
-        let listener = crate::ipc::bind_private_local_listener(&socket).unwrap();
-        let client = crate::ipc::connect_local_stream(&socket).unwrap();
+    fn upload_test_streams() -> (crate::ipc::LocalStream, crate::ipc::LocalStream) {
+        let endpoint = BridgeEndpoint::new().unwrap();
+        let socket = &endpoint.path;
+        let listener = crate::ipc::bind_private_local_listener(socket).unwrap();
+        let client = crate::ipc::connect_local_stream(socket).unwrap();
         let server = listener.accept().unwrap();
         server.set_nonblocking(true).unwrap();
-        drop(listener);
-        std::fs::remove_file(socket).unwrap();
         (client, server)
     }
 
@@ -795,7 +777,7 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
         use std::sync::mpsc;
 
-        let (mut client, stream) = upload_test_streams("idle");
+        let (mut client, stream) = upload_test_streams();
         let attempts = Arc::new(AtomicUsize::new(0));
         let worker_attempts = Arc::clone(&attempts);
         let stop = Arc::new(BridgeUploadStop::new().unwrap());
@@ -852,7 +834,7 @@ mod tests {
     fn bridge_upload_cancel_before_wait_preserves_download() {
         use std::io::Read as _;
 
-        let (mut client, stream) = upload_test_streams("cancel-before-wait");
+        let (mut client, stream) = upload_test_streams();
         let mut download = stream.try_clone().unwrap();
         let stop = BridgeUploadStop::new().unwrap();
         stop.cancel();
@@ -877,7 +859,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bridge_upload_cancel_between_stop_check_and_wait_is_retained() {
-        let (_client, stream) = upload_test_streams("cancel-before-poll");
+        let (_client, stream) = upload_test_streams();
         let stop = BridgeUploadStop::new().unwrap();
         assert!(!stop.is_stopped());
         stop.cancel();
@@ -895,7 +877,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bridge_upload_drains_input_before_peer_eof() {
-        let (mut client, stream) = upload_test_streams("drain");
+        let (mut client, stream) = upload_test_streams();
         let payload = vec![b'x'; 1024 * 1024];
         let expected = payload.clone();
         let worker = thread::spawn(move || {
@@ -924,22 +906,24 @@ mod tests {
     fn bridge_socket_is_user_only() {
         use std::os::unix::fs::PermissionsExt;
 
-        let socket = std::env::temp_dir().join(format!(
-            "apollo-bridge-permissions-test-{}.sock",
-            std::process::id()
-        ));
+        let endpoint = BridgeEndpoint::new().unwrap();
+        let socket = endpoint.path.clone();
+        let folder = socket.parent().unwrap().to_owned();
+        let other = BridgeEndpoint::new().unwrap();
+        assert_ne!(other.path.parent(), Some(&*folder));
         let bridge = SshStdioBridge::start_program(
             || Ok(Command::new("nobody-connects")),
-            socket.clone(),
+            endpoint,
             Arc::new(AtomicBool::new(false)),
         )
         .expect("start bridge listener");
 
-        let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, BRIDGE_SOCKET_PERMISSION_MODE);
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&socket), BRIDGE_SOCKET_PERMISSION_MODE);
+        assert_eq!(mode(&folder), 0o700);
 
         drop(bridge);
-        let _ = std::fs::remove_file(socket);
+        assert!(!folder.exists());
     }
 
     #[cfg(windows)]
@@ -1022,10 +1006,11 @@ mod tests {
 
     #[test]
     fn bridge_drop_while_waiting_for_client_is_bounded() {
-        let socket = local_forward_socket_path("drop-test", "default");
+        let endpoint = BridgeEndpoint::new().unwrap();
+        let socket = endpoint.path.clone();
         let bridge = SshStdioBridge::start_program(
             || Ok(Command::new("nobody-connects")),
-            socket.clone(),
+            endpoint,
             Arc::new(AtomicBool::new(false)),
         )
         .expect("start bridge listener");
@@ -1198,11 +1183,6 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_path_component_removes_shell_sensitive_chars() {
-        assert_eq!(sanitize_path_component("user@host:22"), "user-host-22");
-    }
-
-    #[test]
     fn remote_output_framing_discards_any_banner_and_preserves_binary() {
         let payload = [0, 1, 2, 0xff, b'\n'];
         let mut input = vec![b'x'; 4 * 1024 * 1024];
@@ -1268,101 +1248,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_local_forward_endpoint_uses_private_state_dir() {
-        let path = local_forward_socket_path("user@example.com", "work");
+    fn windows_bridge_endpoint_uses_private_state_dir() {
+        let path = BridgeEndpoint::new().unwrap().path;
         assert!(path.starts_with(crate::platform::remote_private_temp_base()));
-        assert!(path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("apollo-r-")));
     }
-
-    #[cfg(unix)]
-    fn remote_env_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-    }
-
-    #[cfg(unix)]
-    fn socket_path_byte_len(path: &Path) -> usize {
-        use std::os::unix::ffi::OsStrExt;
-        path.as_os_str().as_bytes().len()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_forward_socket_path_uses_readable_name_when_it_fits() {
-        let _guard = remote_env_lock().lock().unwrap();
-        // Short target + session leave plenty of room — keep the human-
-        // readable form so the socket path stays grep-friendly.
-        let path = local_forward_socket_path("dev", "default");
-        let filename = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        assert!(
-            filename.starts_with("apollo-remote-"),
-            "expected readable name, got {filename}"
-        );
-        assert!(filename.contains("-dev-default."), "got {filename}");
-        assert!(
-            fits_unix_socket_path(&path),
-            "socket path too long: {} ({} bytes)",
-            path.display(),
-            socket_path_byte_len(&path)
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_forward_socket_path_fits_in_sun_path() {
-        let _guard = remote_env_lock().lock().unwrap();
-        // Worst case for the readable form: macOS-style 49-char TMPDIR +
-        // max-length sanitized components. Should fall back to the hashed
-        // short name, which fits under TMPDIR.
-        let target = "longish-host.example.com";
-        let session = "a-fairly-long-session-name-here";
-        let path = local_forward_socket_path(target, session);
-        assert!(
-            fits_unix_socket_path(&path),
-            "socket path too long for sun_path: {} ({} bytes)",
-            path.display(),
-            socket_path_byte_len(&path)
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_forward_socket_path_falls_back_to_tmp_when_dir_is_long() {
-        let _guard = remote_env_lock().lock().unwrap();
-        // Force a TMPDIR long enough that even the hashed short name cannot
-        // fit inside it. The fallback should drop to /tmp.
-        let prior = std::env::var_os("TMPDIR");
-        let long_dir = std::env::temp_dir().join("a".repeat(80));
-        let _ = fs::create_dir_all(&long_dir);
-        std::env::set_var("TMPDIR", &long_dir);
-
-        let path = local_forward_socket_path("longish-host.example.com", "default");
-        let fits = fits_unix_socket_path(&path);
-        let parent = path.parent().map(Path::to_path_buf);
-        let filename = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-
-        match prior {
-            Some(v) => std::env::set_var("TMPDIR", v),
-            None => std::env::remove_var("TMPDIR"),
-        }
-        let _ = fs::remove_dir_all(&long_dir);
-
-        assert!(fits, "fallback path still overflows: {}", path.display());
-        assert_eq!(parent.as_deref(), Some(Path::new("/tmp")));
-        assert!(
-            filename.starts_with("apollo-r-"),
-            "expected hashed fallback, got {filename}"
-        );
-    }
-
 }

@@ -232,7 +232,7 @@ fn stay_with(id: &str) -> std::io::Result<()> {
         }
     }
     drop(runs);
-    if let Ok(terminal) = std::env::var(crate::plugin_runs::TERMINAL_VARIABLE) {
+    if let Ok(terminal) = std::env::var(crate::plugin_hooks::TERMINAL_VARIABLE) {
         // Else core starts it again.
         core.call("terminal.kill", json!({"terminal": terminal}))?;
     }

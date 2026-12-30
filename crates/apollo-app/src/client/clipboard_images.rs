@@ -104,19 +104,14 @@ pub(super) fn should_bridge_clipboard_image_events(
 }
 
 /// A drop on a window that shows another machine: text that may name files of this computer. A
-/// terminal gives a drop as pasted text, so what a person pastes counts as one too.
+/// terminal gives a drop as pasted text, so what a person pastes counts as one too. Without the
+/// marks of a paste it is typing: `/` alone is a full path too.
 #[cfg(unix)]
 pub(super) fn dropped_text(data: &[u8], is_remote_client: bool) -> Option<String> {
     if !is_remote_client {
         return None;
     }
-    let text = match bracketed_paste_payload(data) {
-        Some(pasted) => std::str::from_utf8(pasted).ok()?,
-        // With a line end these are keys.
-        None => std::str::from_utf8(data)
-            .ok()
-            .filter(|keys| !keys.contains(['\r', '\n']))?,
-    };
+    let text = std::str::from_utf8(bracketed_paste_payload(data)?).ok()?;
     (!named_paths(text).is_empty()).then(|| text.to_owned())
 }
 
@@ -133,6 +128,37 @@ pub(super) fn dropped_text_in_events(
         }
         _ => None,
     }
+}
+
+/// What a key or a paste brings from this computer to the one of the pane.
+#[derive(Debug, PartialEq)]
+pub(super) enum Brings {
+    /// The picture in the clipboard, if one is there.
+    Picture,
+    Files(String),
+}
+
+/// The same for one key or paste that waited for its pane until now.
+pub(super) fn brings(
+    shell: &super::shell::ClientShellState,
+    event: &crate::raw_input::RawInputEvent,
+    key: Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
+) -> Option<(ClientClipboardImageTarget, Brings)> {
+    use crate::raw_input::RawInputEvent;
+    let what = match event {
+        RawInputEvent::Paste(text) if text.is_empty() => Brings::Picture,
+        RawInputEvent::Paste(text) if !named_paths(text).is_empty() => Brings::Files(text.clone()),
+        RawInputEvent::Key(pressed)
+            if pressed.kind == crossterm::event::KeyEventKind::Press
+                && key.is_some_and(|key| {
+                    crate::config::terminal_key_matches_combo(pressed, key)
+                }) =>
+        {
+            Brings::Picture
+        }
+        _ => return None,
+    };
+    Some((shell.clipboard_image_target()?, what))
 }
 
 #[cfg(unix)]

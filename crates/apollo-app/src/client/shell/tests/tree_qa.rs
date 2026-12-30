@@ -270,7 +270,6 @@ fn tree_qa_unfocused_prompt_changed_focus_boot_or_machine_has_zero_writes() {
         for change in ["focus", "boot", "endpoint"] {
             let mut s = populated_tree_shell();
             s.config.confirm_close = true;
-            s.config.prompt_new_workspace_name = true;
             s.config.prompt_new_tab_name = true;
             let profile = remote_profile();
             let remote = ClientEndpointId::Ssh(profile.id.clone());
@@ -483,9 +482,8 @@ fn tree_qa_worktree_removed_after_snapshot_acknowledges_only_its_matching_submis
     ] {
         let local = ClientEndpointId::Local;
         let mut s = populated_tree_shell();
-        let cfg =
-            legacy_shell_config_with("[keys]\nremove_worktree='prefix+shift+x'");
-        s.config = ClientShellConfig::from_config_for(&cfg, true);
+        let cfg = legacy_shell_config_with("[keys]\nremove_worktree='prefix+shift+x'");
+        s.config = ClientShellConfig::from_config(&cfg);
         let mut snap = s.snapshot.clone().unwrap();
         snap.workspaces[1].worktree = Some(ClientShellWorktree {
             key: "repo".into(),

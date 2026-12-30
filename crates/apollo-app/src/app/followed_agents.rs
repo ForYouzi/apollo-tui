@@ -412,7 +412,9 @@ impl App {
     /// Brings what is known about an agent into the state.
     pub(super) fn follow_agent(&mut self, id: &TerminalId) {
         if self.child(id).is_some() {
-            return self.follow_child(id);
+            let before = background_agents::look(&self.state, id);
+            self.follow_child(id);
+            return self.note_child(id, before);
         }
         let Some(pane_id) = crate::shared::apply::pane_of_terminal(&self.state, id) else {
             return;

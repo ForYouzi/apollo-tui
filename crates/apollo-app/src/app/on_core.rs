@@ -319,7 +319,6 @@ fn changes_layout(method: &Method) -> bool {
             | "tab.detach_close"
             | "layout.apply"
             | "layout.set_split_ratio"
-            | "agent.start"
             | "agent.detach"
             | "agent.reattach"
             | "agent.stop"
@@ -346,7 +345,7 @@ fn about_documents() -> Value {
         format!("{}*", metadata::PREFIX),
         lease::document(super::agent_watch::LEASE),
         format!("{}*", super::held_terminal::LEASE),
-        crate::shared::hooks::DOCUMENT.to_owned(),
+        apollo_hooks::DOCUMENT.to_owned(),
         TITLE.to_owned(),
     ];
     if crate::engine::has_window() {
@@ -384,7 +383,7 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
         list(super::held_terminal::LEASE),
         get(TITLE),
         get(&lease::document(super::agent_watch::LEASE)),
-        get(crate::shared::hooks::DOCUMENT),
+        get(apollo_hooks::DOCUMENT),
     ]);
     core.open_ahead("events.subscribe", about_documents());
     core.open_ahead("events.subscribe", about_terminals());
@@ -425,7 +424,7 @@ impl App {
             agents: Agents::default(),
             watch: AgentWatch::new(&me, resumes_agents),
             seen: Seen::default(),
-            hooks: PluginHooks::new(&me),
+            hooks: PluginHooks::new(),
             background: Default::default(),
             settings: None,
             store,
@@ -824,7 +823,6 @@ impl App {
         if crate::engine::role() != Some(Role::Helper) {
             return;
         }
-        self.take_hooks();
         let now = Instant::now();
         match &mut self.on_core {
             Some(on) if now >= on.repair_at => on.repair_at = now + REPAIR_EVERY,

@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::process::Command;
 
 use super::{ClipboardImage, ForegroundJob};
 
@@ -87,8 +86,8 @@ pub(crate) fn remote_private_temp_base() -> PathBuf {
     std::env::temp_dir()
 }
 
-pub(crate) fn remote_bridge_endpoint_path(readable_name: &str, _short_name: &str) -> PathBuf {
-    std::env::temp_dir().join(readable_name)
+pub(crate) fn remote_bridge_endpoint_path() -> std::io::Result<PathBuf> {
+    Ok(crate::engine::private_folder()?.join("bridge.sock"))
 }
 
 pub(crate) fn remote_reattach_program(program: &str) -> String {
@@ -144,10 +143,6 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     command.args(&argv[1..]);
     command
 }
-
-/// Unsupported platform stub.
-#[cfg(not(test))]
-pub fn detach_command(_command: &mut Command) {}
 
 pub(crate) fn available_pane_shell(_child_pid: u32) -> Option<String> {
     None

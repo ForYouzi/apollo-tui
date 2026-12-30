@@ -134,6 +134,9 @@ pub(crate) struct SessionFacts {
     /// too, with its terminal in place of a pane.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
     pub(crate) children: std::collections::BTreeMap<String, Starter>,
+    /// Those of them that live on when their starter ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) going_on: Vec<String>,
     /// The agents with a pane that can go back under the one that started them, by their panes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
     pub(crate) kept: std::collections::BTreeMap<String, KeptAgent>,

@@ -94,7 +94,7 @@ impl ClientShellState {
         pane_id: &str,
         body_height: u16,
     ) {
-        if self.config.apollo_ui && !self.sidebar_collapsed && self.hits.workspace_body.height > 0 {
+        if !self.sidebar_collapsed && self.hits.workspace_body.height > 0 {
             self.project_tree();
             let matches_id = |id: &tree::TreeId| matches!(&id.target, ClientNavigatorTarget::Pane {endpoint_id:id, pane_id:p} if id==endpoint_id && p==pane_id);
             let index = self.hits.focus_index;

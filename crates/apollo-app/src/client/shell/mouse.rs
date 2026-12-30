@@ -677,7 +677,7 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
-        if mouse.kind == MouseEventKind::Moved && self.config.apollo_ui {
+        if mouse.kind == MouseEventKind::Moved {
             let next = self
                 .hits
                 .tree_rows
@@ -1706,7 +1706,7 @@ impl ClientShellState {
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Navigator(_))) {
-            if self.config.apollo_ui && !self.navigator_frame.presented() {
+            if !self.navigator_frame.presented() {
                 outcome.repaint = true;
                 return;
             }
@@ -1768,7 +1768,7 @@ impl ClientShellState {
                             navigator.selected = Some(target);
                         }
                         if let Some(target) = self.selected_navigator_target() {
-                            if !self.config.apollo_ui || self.navigator_target_available(&target) {
+                            if self.navigator_target_available(&target) {
                                 self.accept_navigator_target(target, outcome);
                             }
                         }

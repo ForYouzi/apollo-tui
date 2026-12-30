@@ -16,7 +16,7 @@ pub(crate) fn write_window_title<W: Write>(writer: &mut W, title: Option<&str>) 
     let title = title.unwrap_or("apollo");
     let safe_title = title
         .chars()
-        .filter(|ch| !matches!(*ch, '\u{1b}' | '\u{7}' | '\u{9c}'))
+        .filter(|ch| !ch.is_control())
         .collect::<String>();
     write!(writer, "\x1b]0;{safe_title}\x07")?;
     writer.flush()
@@ -36,9 +36,10 @@ mod tests {
     }
 
     #[test]
-    fn window_title_strips_terminators_and_defaults_to_apollo() {
+    fn window_title_has_no_control_characters_and_defaults_to_apollo() {
         let mut output = Vec::new();
-        write_window_title(&mut output, Some("apollo\x1b api\u{7}\u{9c}")).unwrap();
+        let title = "apollo\x1b\u{18}\u{1a} \0\n\u{7f}\u{90}\u{9b}api\u{9d}\u{7}\u{9c}";
+        write_window_title(&mut output, Some(title)).unwrap();
         assert_eq!(output, b"\x1b]0;apollo api\x07");
 
         output.clear();

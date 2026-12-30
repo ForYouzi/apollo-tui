@@ -231,20 +231,6 @@ pub(crate) fn terminal_grid_size() -> std::io::Result<(u16, u16)> {
     Ok((cols, rows))
 }
 
-#[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
-pub fn detach_command(command: &mut std::process::Command) {
-    use std::os::unix::process::CommandExt;
-
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 /// Everything a [`spawn_separate_session`] child starts, to be ended as a whole.
 pub(crate) struct SeparateSession {
     /// Closing the job ends every process in it.
@@ -483,7 +469,16 @@ pub(crate) fn quote_powershell_arg(value: &str) -> String {
     {
         return value.to_string();
     }
-    format!("'{}'", value.replace('\'', "''"))
+    // PowerShell has five signs for a quote.
+    let mut quoted = String::from("'");
+    for letter in value.chars() {
+        if matches!(letter, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(letter);
+        }
+        quoted.push(letter);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 pub(crate) use apollo_agents::is_shell as is_pane_shell_process_name;

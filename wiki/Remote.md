@@ -72,7 +72,7 @@ Drop files on a pane of another machine, or paste their full paths and nothing e
 - A file can have at most 16 MiB. A notice names each one that was not copied.
 - The copies are for the program in that pane. They are in `~/.local/state/apollo-core/<session>/files/<terminal>/` there. apollo-core deletes them when you close the pane, or a day after its program has ended by itself, so nothing stays for good. Copy a file elsewhere to keep it.
 - These paths stay text and copy nothing: a path that the other machine has too, a folder, a path with a hidden part such as `.ssh` or `.env`, and a path of the system such as `/etc/hosts`.
-- What you type during a copy waits behind the paths. After 10 seconds Apollo gives the paste up, says so, and types what waited.
+- What you type during a copy waits behind the paths. After 10 seconds Apollo gives the paste up, says so, and types what waited, unless [the connection is away](#what-runs-there) too.
 
 ## Keybindings
 
@@ -98,7 +98,7 @@ Workspaces, tabs and names of a machine are kept in its own core. Every window o
 
 When the connection is lost, or core there restarts, the window stays and connects again by itself. The programs there run on meanwhile.
 
-- What you type reaches them if the connection is back within 10 seconds. What you type later is dropped, up to the end of its line.
+- What you type reaches them if the connection is back within 10 seconds after you typed it. A wait behind a [copy](#files-and-pictures) counts too. Otherwise it is dropped, up to the end of its line.
 - After those 10 seconds, a machine is shown as `reconnecting`.
 - A window started with `--remote` stays open as long as it takes. It ends only when the connection is lost and the machine asks for a login, or when someone stopped the session on your computer meanwhile.
 
@@ -123,7 +123,7 @@ The window and the commands for a machine use the same session: the one you name
 - An agent that started while neither a window nor a helper was connected comes back as a shell. One that changed its conversation meanwhile comes back with the conversation before. If its hook told core the new conversation, it comes back with that one.
 - Plugins there use `apc`: `APOLLO_BIN_PATH` leads to a program that only says that Apollo is not there. See [Plugins on another machine](Usage#plugins-on-another-machine).
 - `apollo --machine <name> plugin install`, `update` and `uninstall` work, as nobody can run Apollo there for it.
-- While nobody is connected, `pane.exited` hooks run when a program ends, and those for the closed pane, tab and workspace when the next window or helper comes.
+- While nobody is connected, hooks run for the start of a session, for agents and for `pane.exited`. Those for the closed pane, tab and workspace run when the next window or helper comes.
 - `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
 - `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.
 

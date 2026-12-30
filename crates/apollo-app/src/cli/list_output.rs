@@ -8,14 +8,12 @@ use unicode_width::UnicodeWidthStr;
 use crate::api::schema::Method;
 
 pub(super) fn arguments(mut args: Vec<Arg>) -> Vec<Arg> {
-    if crate::brand::IS_APOLLO {
-        args.push(
-            Arg::new("json")
-                .long("json")
-                .action(ArgAction::SetTrue)
-                .help("Print the full JSON response (the default when stdout is piped)"),
-        );
-    }
+    args.push(
+        Arg::new("json")
+            .long("json")
+            .action(ArgAction::SetTrue)
+            .help("Print the full JSON response (the default when stdout is piped)"),
+    );
     args
 }
 
@@ -204,7 +202,7 @@ impl Table {
     }
 }
 
-fn sanitize_cell(raw: &str) -> String {
+pub(super) fn sanitize_cell(raw: &str) -> String {
     raw.chars()
         .map(|ch| {
             if ch.is_control()
@@ -232,7 +230,7 @@ fn write_table_lines(lines: &[[String; 4]], out: &mut impl io::Write) -> io::Res
 }
 
 pub(super) fn print(method: &Method, json: bool, response: &Value) -> io::Result<i32> {
-    if crate::brand::IS_APOLLO && !json && response.get("error").is_none() {
+    if !json && response.get("error").is_none() {
         if let Some(table) = Table::for_method(method).filter(|_| io::stdout().is_terminal()) {
             crate::platform::begin_cli_output();
             table.write(&response["result"], &mut io::stdout().lock())?;
@@ -313,13 +311,9 @@ mod tests {
             let matches = group
                 .clone()
                 .try_get_matches_from(["apollo", "list", "--json"]);
-            if crate::brand::IS_APOLLO {
-                assert!(json_requested(
-                    matches.unwrap().subcommand_matches("list").unwrap()
-                ));
-            } else {
-                assert!(matches.is_err());
-            }
+            assert!(json_requested(
+                matches.unwrap().subcommand_matches("list").unwrap()
+            ));
             if ["pane", "tab"].contains(&group.get_name()) {
                 let m = group
                     .clone()

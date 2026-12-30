@@ -69,13 +69,17 @@ const NEW: [New; 1] = [New {
 
 /// Screens that got something new on purpose. They are stored once more in `v1.0.0`, and compared
 /// with that.
-const GROWN: [(&str, &str); 4] = [
+const GROWN: [(&str, &str); 5] = [
     ("menus/02-tab.txt", "the menu of a tab starts agents"),
     ("menus/03-tab-second.txt", "the menu of a tab starts agents"),
     ("menus/04-pane.txt", "a working agent can be interrupted"),
     (
         "menus/05-pane-second.txt",
         "a working agent can be interrupted",
+    ),
+    (
+        "palette/04-help.txt",
+        "there is no server whose release notes could be shown",
     ),
 ];
 

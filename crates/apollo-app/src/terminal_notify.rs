@@ -84,11 +84,11 @@ fn build_osc99_notification(title: &str, body: Option<&str>) -> Vec<u8> {
 fn sanitize_text(text: impl AsRef<str>) -> String {
     text.as_ref()
         .chars()
-        .filter(|ch| *ch != '\u{1b}' && *ch != '\u{7}' && *ch != '\u{9c}')
         .map(|ch| match ch {
             '\n' | '\r' | '\t' => ' ',
             _ => ch,
         })
+        .filter(|ch| !ch.is_control())
         .collect()
 }
 
@@ -125,6 +125,10 @@ mod tests {
     #[test]
     fn sanitize_text_strips_control_bytes() {
         assert_eq!(sanitize_text("a\n\tb\u{1b}c\u{7}"), "a  bc");
+        assert_eq!(
+            sanitize_text("a\u{18}\u{1a}\u{7f}\u{90}\u{9b}\u{9d}\u{9c}é"),
+            "aé"
+        );
     }
 
     #[test]

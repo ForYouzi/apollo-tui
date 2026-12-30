@@ -330,6 +330,7 @@ impl ClientShellState {
         if switching_endpoint {
             // The aggregate agent list belongs to the client, not one endpoint.
             self.agent_scroll = agent_scroll;
+            self.begin_early_line();
         }
         if let Some((_, pane_id)) = pending_agent_reveal {
             self.reveal_endpoint_agent(endpoint_id, &pane_id, agent_body_height);
@@ -731,25 +732,24 @@ impl ClientShellState {
         let last = self.endpoints[index].facts.as_ref().and_then(|facts| facts.notice.as_ref());
         let notice = facts.as_ref().and_then(|facts| facts.notice.clone());
         let notice = notice.filter(|notice| last != Some(notice));
-        self.tree.dirty |= self.config.apollo_ui
-            && (boot_changed
-                || facts_changed
-                || self.endpoints[index].snapshot_generation != generation
-                || previous.is_none_or(|p| {
-                    p.focused_pane_id != snapshot.focused_pane_id
-                        || p.focused_tab_id != snapshot.focused_tab_id
-                        || p.focused_workspace_id != snapshot.focused_workspace_id
-                        || p.panes != snapshot.panes
-                        || p.workspaces != snapshot.workspaces
-                        || p.tabs != snapshot.tabs
-                        || p.agents != snapshot.agents
-                        || p.agent_order != snapshot.agent_order
-                        || p.agent_view_label != snapshot.agent_view_label
-                })
-                || self.endpoints[index].agent_view_projection.is_some()
-                || self.endpoints[index]
-                    .pending_agent_view_projection
-                    .is_some());
+        self.tree.dirty |= boot_changed
+            || facts_changed
+            || self.endpoints[index].snapshot_generation != generation
+            || previous.is_none_or(|p| {
+                p.focused_pane_id != snapshot.focused_pane_id
+                    || p.focused_tab_id != snapshot.focused_tab_id
+                    || p.focused_workspace_id != snapshot.focused_workspace_id
+                    || p.panes != snapshot.panes
+                    || p.workspaces != snapshot.workspaces
+                    || p.tabs != snapshot.tabs
+                    || p.agents != snapshot.agents
+                    || p.agent_order != snapshot.agent_order
+                    || p.agent_view_label != snapshot.agent_view_label
+            })
+            || self.endpoints[index].agent_view_projection.is_some()
+            || self.endpoints[index]
+                .pending_agent_view_projection
+                .is_some();
         let mut next_recency = self
             .endpoints
             .iter()
@@ -824,9 +824,6 @@ impl ClientShellState {
     }
 
     fn sync_sidebar_memory_for_endpoint(&mut self, index: usize) {
-        if !self.config.apollo_ui {
-            return;
-        }
         let Some(endpoint) = self.endpoints.get(index) else {
             return;
         };
@@ -868,17 +865,15 @@ impl ClientShellState {
                 .acknowledge_surface(snapshot, surface, self.outer_focused)
         };
         if changed {
-            if self.config.apollo_ui {
-                let e = &self.endpoints[index];
-                if let Some(s) = e.snapshot.as_ref() {
-                    self.tree
-                        .times
-                        .entry(e.endpoint_id.clone())
-                        .or_default()
-                        .observe(e.snapshot_generation, s, std::time::Instant::now());
-                }
-                self.tree.dirty = true;
+            let e = &self.endpoints[index];
+            if let Some(s) = e.snapshot.as_ref() {
+                self.tree
+                    .times
+                    .entry(e.endpoint_id.clone())
+                    .or_default()
+                    .observe(e.snapshot_generation, s, std::time::Instant::now());
             }
+            self.tree.dirty = true;
             self.snapshot = self.endpoints[index].snapshot.clone();
         }
         changed

@@ -10,7 +10,7 @@ struct Window {
 
 impl Window {
     fn new() -> Self {
-        let config = ClientShellConfig::from_config_for(&legacy_shell_config(), true);
+        let config = ClientShellConfig::from_config(&legacy_shell_config());
         let mut window = Self {
             shell: ClientShellState::new(config),
             size: (106, 30),

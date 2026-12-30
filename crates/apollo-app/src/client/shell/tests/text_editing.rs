@@ -322,7 +322,7 @@ fn all_naming_targets_preserve_submission_and_empty_semantics() {
                 press(&mut state, KeyCode::Char('X'), KeyModifiers::NONE);
             }
             let result = press(&mut state, KeyCode::Enter, KeyModifiers::NONE);
-            if field == 0 && empty && state.config.apollo_ui {
+            if field == 0 && empty {
                 assert!(state.overlay.is_some() && result.actions.is_empty());
                 continue;
             }

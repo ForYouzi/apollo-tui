@@ -20,6 +20,8 @@ pub(crate) struct Front {
     pub pid: u32,
     pub name: String,
     pub cwd: String,
+    /// It is a shell that takes commands, and runs no script and no command of its own.
+    pub prompts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,10 +69,14 @@ fn number(value: &Value) -> Option<u32> {
 }
 
 fn front(value: &Value) -> Option<Front> {
+    let name = value["name"].as_str().unwrap_or_default();
+    let mut words = value["argv"].as_array().into_iter().flatten().skip(1);
     Some(Front {
         pid: number(&value["pid"])?,
-        name: value["name"].as_str().unwrap_or_default().to_owned(),
+        name: name.to_owned(),
         cwd: value["cwd"].as_str().unwrap_or_default().to_owned(),
+        prompts: crate::platform::is_pane_shell_process_name(name)
+            && words.all(|word| word.as_str().is_some_and(|word| word.starts_with('-'))),
     })
 }
 
@@ -155,6 +161,12 @@ impl Record {
         self.front.as_ref().map(|front| front.pid) == self.pid
     }
 
+    /// Whether a shell waits there. The terminal's own program can be an agent too, or a script
+    /// that starts one.
+    pub(crate) fn shell_waits(&self) -> bool {
+        self.shell_in_front() && self.front.as_ref().is_some_and(|front| front.prompts)
+    }
+
     pub(crate) fn label(&self, name: &str) -> Option<&str> {
         self.labels
             .get(name)
@@ -229,6 +241,21 @@ pub(crate) fn address(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_shell_without_a_script_waits_for_commands() {
+        let waits = |pid: u32, name: &str, argv: &[&str]| {
+            let front = serde_json::json!({"pid": pid, "name": name, "argv": argv, "cwd": "/"});
+            Record::read(&serde_json::json!({"pid": 7, "foreground": front})).shell_waits()
+        };
+        assert!(waits(7, "zsh", &["-zsh"]));
+        assert!(waits(7, "bash", &["/bin/bash", "-l", "-i"]));
+        assert!(waits(7, "sh", &[]), "its words can't be read");
+        assert!(!waits(8, "zsh", &["zsh"]), "another program is in front");
+        assert!(!waits(7, "claude", &["claude"]));
+        assert!(!waits(7, "sh", &["/bin/sh", "/usr/local/bin/codex"]));
+        assert!(!waits(7, "sh", &["sh", "-c", "sleep 1; exec codex"]));
+    }
 
     #[test]
     fn a_program_that_ends_with_the_computer_is_said_once_for_all() {

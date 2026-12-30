@@ -381,25 +381,27 @@ impl ClientShellState {
             };
             rows.push(row);
         }
-        if self.config.apollo_ui {
-            rows.push(self.catalog_row(
-                "about", "Help", "About Apollo".into(), String::new(), PaletteAction::About,
-            ));
-            for (only, id, label) in [
-                (true, "agents_this_workspace", "Focus workspace"),
-                (false, "agents_all_workspaces", "All workspaces"),
-            ] {
-                let mut row = self.catalog_row(
-                    id,
-                    "Agents",
-                    label.into(),
-                    String::new(),
-                    PaletteAction::WorkspaceScope(only),
-                );
-                row.disabled = ((self.tree.pin.is_some() || self.tree.workspace_only) == only)
-                    .then_some("already selected");
-                rows.push(row);
-            }
+        rows.push(self.catalog_row(
+            "about",
+            "Help",
+            "About Apollo".into(),
+            String::new(),
+            PaletteAction::About,
+        ));
+        for (only, id, label) in [
+            (true, "agents_this_workspace", "Focus workspace"),
+            (false, "agents_all_workspaces", "All workspaces"),
+        ] {
+            let mut row = self.catalog_row(
+                id,
+                "Agents",
+                label.into(),
+                String::new(),
+                PaletteAction::WorkspaceScope(only),
+            );
+            row.disabled = ((self.tree.pin.is_some() || self.tree.workspace_only) == only)
+                .then_some("already selected");
+            rows.push(row);
         }
         {
             let mut row = self.catalog_row(

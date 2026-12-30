@@ -990,7 +990,12 @@ fn write_cell(
     }
 
     write_hyperlink_if_changed(writer, active_hyperlink, cell_hyperlink_uri(frame, cell));
-    let _ = writer.write_all(cell.symbol.as_bytes());
+    let plain = matches!(cell.symbol.as_bytes(), [b' '..=b'~']);
+    if plain || !cell.symbol.contains(char::is_control) {
+        let _ = writer.write_all(cell.symbol.as_bytes());
+    } else {
+        let _ = write!(writer, "{:1$}", "", cell_width(cell));
+    }
 }
 
 /// Writes only the cells that changed between the previous and current frame.
@@ -1105,6 +1110,33 @@ mod tests {
             hyperlinks: Vec::new(),
             graphics: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_cell_with_a_control_character_is_blank() {
+        let cells =
+            ["a", "\u{9b}", "\u{1a}", "\u{7f}", "b"].map(|symbol| make_cell(symbol, 0, 0, 0));
+        let mut frame = make_frame(5, 1, cells.to_vec());
+        for prev in [
+            None,
+            Some(make_frame(5, 1, vec![make_cell("x", 0, 0, 0); 5])),
+        ] {
+            let mut output = Vec::new();
+            match &prev {
+                Some(prev) => write_changed_cells(&mut output, &frame, prev),
+                None => write_all_cells(&mut output, &frame),
+            }
+            let output = String::from_utf8(output).unwrap();
+            assert!(
+                !output.contains(['\u{9b}', '\u{1a}', '\u{7f}']),
+                "{output:?}"
+            );
+            assert!(output.contains('a') && output.contains('b'), "{output:?}");
+        }
+        frame.cells[1] = make_cell("é", 0, 0, 0);
+        let mut output = Vec::new();
+        write_all_cells(&mut output, &frame);
+        assert!(String::from_utf8(output).unwrap().contains('é'));
     }
 
     fn linked_cell(symbol: &str, index: u32) -> CellData {

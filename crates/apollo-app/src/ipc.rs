@@ -178,6 +178,22 @@ pub(crate) fn set_local_stream_polling(stream: &mut LocalStream, enabled: bool) 
     }
 }
 
+/// Whether the other end is a process of this user. A named pipe takes nobody else.
+#[cfg(unix)]
+pub(crate) fn peer_is_this_user(stream: &LocalStream) -> bool {
+    use interprocess::local_socket::traits::StreamCommon as _;
+
+    // SAFETY: only reads the user of this process.
+    let me = unsafe { libc::geteuid() };
+    let peer = stream.peer_creds().ok().and_then(|peer| peer.euid());
+    peer == Some(me)
+}
+
+#[cfg(windows)]
+pub(crate) fn peer_is_this_user(_stream: &LocalStream) -> bool {
+    true
+}
+
 /// Binds a listener for private terminal traffic. Unix callers restrict the
 /// socket file after binding; Windows must set the named-pipe DACL at creation.
 pub(crate) fn bind_private_local_listener(path: &Path) -> io::Result<PrivateLocalListener> {

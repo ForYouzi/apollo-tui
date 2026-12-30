@@ -14,7 +14,11 @@ use super::{find, Core, CoreError};
 pub(crate) const STOP_TOPIC: &str = "tui.stop";
 const OURS: &str = "tui.";
 /// The terminals of the layout, whichever client started them.
-const IN_LAYOUT: &str = crate::shared::repair::PANE_LABEL;
+/// A terminal in the layout has one of these. An agent in the background can be without a pane.
+const IN_LAYOUT: [&str; 2] = [
+    crate::shared::repair::PANE_LABEL,
+    crate::shared::repair::DETACHED_LABEL,
+];
 const HELPER_LABEL: &str = "tui.helper";
 /// Time for windows to leave, so that none takes the end of its programs for a closed pane.
 const LEAVE_TIME: Duration = Duration::from_millis(300);
@@ -155,8 +159,21 @@ fn text<'a>(terminal: &'a Value, field: &str) -> &'a str {
     terminal[field].as_str().unwrap_or_default()
 }
 
+/// The terminal of the script that runs hooks for all clients, and whether others than this one have
+/// some.
+fn hooks_of_others(terminal: &Value) -> Option<bool> {
+    let labels = terminal["labels"].as_object()?;
+    labels.get(apollo_hooks::VERSION_LABEL)?;
+    let clients = labels.iter().filter_map(|(label, sum)| {
+        let client = label.strip_prefix(apollo_hooks::VERSION_LABEL)?.strip_prefix('.')?;
+        (sum != "").then_some(client)
+    });
+    Some(clients.into_iter().any(|client| client != crate::plugin_hooks::CLIENT))
+}
+
 /// Ours are the terminals in the layout or with a `tui.` label, and what a program in one of them
-/// started.
+/// started. The script that runs hooks is ours when no other client has some. Else it is nobody's:
+/// it stays as long as core.
 fn split(all: Vec<Value>) -> Terminals {
     let by_address: HashMap<_, _> = all
         .iter()
@@ -168,7 +185,9 @@ fn split(all: Vec<Value>) -> Terminals {
         (0..all.len()).any(|_| {
             let Some(terminal) = next else { return false };
             next = by_address.get(text(terminal, "parent")).copied();
-            has_label(terminal, OURS) || terminal["labels"][IN_LAYOUT].is_string()
+            has_label(terminal, OURS)
+                || hooks_of_others(terminal) == Some(false)
+                || IN_LAYOUT.iter().any(|label| terminal["labels"][label].is_string())
         })
     };
     let ours: Vec<bool> = all.iter().map(is_ours).collect();
@@ -176,6 +195,7 @@ fn split(all: Vec<Value>) -> Terminals {
     for (terminal, ours) in all.into_iter().zip(ours) {
         match (text(&terminal, "state") == "live", ours) {
             (true, true) => found.ours.push(terminal),
+            (true, false) if hooks_of_others(&terminal).is_some() => {}
             (true, false) => found.others.push(terminal),
             (false, _) => {}
         }
@@ -218,9 +238,10 @@ fn in_words(terminal: &Value) -> String {
 
 /// Ends terminals. Those that core keeps wait to come back.
 fn end(core: &Core, terminals: &[Value]) -> Result<(), CoreError> {
-    // The helper doesn't come back by itself: the next window that needs it starts one.
+    // The helper and the script for hooks don't come back by themselves: whoever needs one starts it.
     let (parked, killed): (Vec<_>, Vec<_>) = terminals.iter().partition(|terminal| {
-        terminal["keep"] == true && !has_label(terminal, HELPER_LABEL)
+        let starts_anew = has_label(terminal, HELPER_LABEL) || hooks_of_others(terminal).is_some();
+        terminal["keep"] == true && !starts_anew
     });
     for terminal in killed {
         let terminal = json!({"terminal": terminal["address"]});
@@ -399,6 +420,18 @@ mod tests {
         ]);
         assert_eq!(addresses(&found.ours), ["t1", "t3", "t7"]);
         assert_eq!(addresses(&found.others), ["t4", "t5", "t6", "t8", "t9"]);
+    }
+
+    #[test]
+    fn the_script_for_hooks_is_ours_unless_others_need_it() {
+        let script = |app: &str| {
+            let labels = json!({"apollo.hooks": "1", "apollo.hooks.tui": "a", "apollo.hooks.app": app});
+            let run_by_a_hook = terminal("t2", Some("t1"), json!({}));
+            split(vec![terminal("t1", None, labels), run_by_a_hook])
+        };
+        assert_eq!(addresses(&script("").ours), ["t1", "t2"]);
+        let found = script("b");
+        assert_eq!((addresses(&found.ours), addresses(&found.others)), (vec![], vec!["t2"]));
     }
 
     #[test]

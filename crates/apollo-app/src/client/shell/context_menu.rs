@@ -238,11 +238,7 @@ impl ClientShellState {
         let close_group = super::sidebar::workspace_close_is_group(snapshot, workspace);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
-                pin_target: self
-                    .config
-                    .apollo_ui
-                    .then(|| self.navigation_target(&self.active_endpoint_id, &workspace_id))
-                    .flatten(),
+                pin_target: self.navigation_target(&self.active_endpoint_id, &workspace_id),
                 is_pinned: self.tree.pin.is_some(),
                 workspace_id,
                 is_git: worktree.is_some() || workspace.branch.is_some(),
@@ -769,6 +765,25 @@ impl ClientShellState {
         terminal_id: String,
         outcome: &mut ClientShellInput,
     ) {
+        if let Some(ends_too) = self.ends_with(vec![terminal_id.clone()]) {
+            let name = self.name_of_detached(&terminal_id).unwrap_or(&terminal_id);
+            let detail = name.to_owned();
+            self.overlay = Some(ClientShellOverlay::ConfirmClose(
+                ClientConfirmCloseOverlay {
+                    origin: None,
+                    workspace_id: String::new(),
+                    close_group: false,
+                    tab_target: None,
+                    detach_close_params: None,
+                    title: "End agent?".into(),
+                    detail,
+                    end_agent: Some(terminal_id),
+                    ends_too: Some(ends_too),
+                },
+            ));
+            outcome.repaint = true;
+            return;
+        }
         self.push_endpoint_method(
             crate::api::schema::Method::AgentStop(crate::api::schema::AgentTarget {
                 target: terminal_id,

@@ -253,6 +253,24 @@ fn a_person_writes_to_a_child_without_leaving_the_tab() {
     window.wait_for("for later");
 }
 
+/// Its own program is in front all the time, and is no agent at first. A report without a name is
+/// about the agent that was seen there.
+#[test]
+fn a_child_that_becomes_an_agent_late_is_known_by_its_kind() {
+    let Some((world, window, _, terminal)) = desk("child-late") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["sh", "-c", "sleep 3; exec codex"]);
+    window.wait_for("↳");
+    look_at(&world, &window, &child);
+    window.wait_for("codex · idle");
+    world.call(
+        "terminal.report",
+        json!({"terminal": child, "state": "blocked"}),
+    );
+    window.wait_for("codex · blocked");
+}
+
 #[test]
 fn a_child_can_be_kept_as_a_tab_and_sent_back() {
     let Some((world, window, _, terminal)) = desk("child-keep") else {
@@ -268,6 +286,9 @@ fn a_child_can_be_kept_as_a_tab_and_sent_back() {
     wait_until("it has a pane", || agents_listed(&world).len() == 2);
     assert_eq!(record()["die_with_parent"], false);
     assert_eq!(record()["labels"]["apollo.untied"], "1");
+    // Control mode goes on after every command.
+    window.types("\x1b");
+    window.wait_without("Control Mode");
     window.types("in its tab\r");
     window.wait_for("got: in its tab");
 
@@ -289,6 +310,162 @@ fn a_child_can_be_kept_as_a_tab_and_sent_back() {
         Value::Null,
         "nobody gives it a pane again"
     );
+}
+
+#[test]
+fn a_child_with_a_tab_comes_back_after_a_stop() {
+    let Some((world, window, _, terminal)) = desk("child-stop") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["codex"]);
+    window.wait_for("↳");
+    let keep = || world.terminal(&child)["keep"].take();
+    assert_eq!(keep(), false);
+    let kept = world.result(&["agent", "reattach", &child]);
+    assert_eq!(keep(), true);
+    // Under its starter it ends as before.
+    let pane = kept["agent"]["pane_id"].as_str().unwrap();
+    assert!(world.run(&["agent", "detach", pane]).status.success());
+    wait_until("it is not kept any more", || keep() == false);
+    assert!(world.run(&["agent", "reattach", &child]).status.success());
+
+    assert!(world.run(&["server", "stop"]).status.success());
+    let panes = world.result(&["pane", "list"]);
+    let mut panes = panes["panes"].as_array().unwrap().iter();
+    assert!(panes.any(|pane| pane["terminal_id"] == child.as_str()));
+}
+
+#[test]
+fn an_agent_that_lost_its_starter_comes_back_after_a_stop() {
+    let Some((world, window, pane, terminal)) = desk("orphan-stop") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["--outlive-parent", "codex"]);
+    window.wait_for("↳");
+    assert!(world.run(&["pane", "close", &pane]).status.success());
+    window.wait_for("BACKGROUND");
+    // Long before the next repair.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(world.terminal(&child)["keep"], true);
+
+    assert!(world.run(&["server", "stop"]).status.success());
+    assert_eq!(world.state(&world.session), "stopped");
+    let listed = world.result(&["agent", "list"]);
+    assert!(
+        world
+            .try_call("terminal.get", json!({"terminal": child}))
+            .is_ok(),
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_stop_takes_an_agent_without_a_pane_for_ours() {
+    let Some((world, window, pane, terminal)) = desk("orphan-ours") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["--keep", "--outlive-parent", "codex"]);
+    window.wait_for("↳");
+    assert!(world.run(&["pane", "close", &pane]).status.success());
+    window.wait_for("BACKGROUND");
+    wait_until("its starter is forgotten", || {
+        world
+            .try_call("terminal.get", json!({"terminal": terminal}))
+            .is_err()
+    });
+    let labels = world.terminal(&child)["labels"].take();
+    assert!(labels["apollo.pane"].is_null(), "{labels}");
+    let stopped = world.run(&["server", "stop"]);
+    assert!(
+        stopped.status.success() && stopped.stderr.is_empty(),
+        "{stopped:?}"
+    );
+    assert_eq!(world.state(&world.session), "stopped");
+}
+
+/// What the desktop was asked to show.
+fn told() -> Vec<String> {
+    let mut asked = world::own_folders::asked_of_the_desktop();
+    asked.retain(|line| line.starts_with("terminal-notifier") || line.starts_with("notify-send"));
+    asked
+}
+
+#[test]
+fn a_child_that_asks_calls_the_person_once() {
+    let Some((world, first, pane, terminal)) = desk("child-asks") else {
+        return;
+    };
+    let file = world.root.join("c/apollo/config.toml");
+    let more = "\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n";
+    let config = std::fs::read_to_string(&file)
+        .or_else(|_| std::fs::read_to_string(world.root.join("c/apollo-dev/config.toml")));
+    world.configure(&format!("{}{more}", config.unwrap()));
+    assert!(world.run(&["server", "reload-config"]).status.success());
+    let workspace = pane.split_once(':').unwrap().0;
+    for args in [
+        ["workspace", "rename", workspace, "shop"],
+        ["tab", "rename", &format!("{workspace}:t1"), "login"],
+    ] {
+        assert!(world.run(&args).status.success());
+    }
+    let made = world.run(&["tab", "create", "--workspace", workspace, "--no-focus"]);
+    assert!(made.status.success());
+    let child = started(&world, &terminal, &["--name", "tests", "codex"]);
+    first.wait_for("tests");
+    let second = Window::open_known(&world);
+    second.wait_for("tests");
+    second.types("\x1b[O");
+    first.types("\x1b[I");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    let tell = |state: &str| {
+        world.call(
+            "terminal.report",
+            json!({"terminal": child, "state": state}),
+        );
+    };
+    tell("working");
+    tell("blocked");
+    wait_until("the person is called", || !told().is_empty());
+    // Time for a second one, and for its end, which is no news.
+    tell("working");
+    tell("done");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let told = told();
+    assert_eq!(told.len(), 1, "{told:#?}");
+    for part in ["tests needs you", "shop", "login"] {
+        assert!(told[0].contains(part), "{told:#?}");
+    }
+}
+
+#[test]
+fn only_a_person_is_asked_before_children_end() {
+    let Some((world, window, pane, terminal)) = desk("child-ask-close") else {
+        return;
+    };
+    let made = world.run(&["tab", "create", "--no-focus"]);
+    assert!(made.status.success());
+    let child = started(&world, &terminal, &["codex"]);
+    window.wait_for("↳");
+    world.call(
+        "terminal.report",
+        json!({"terminal": child, "state": "working"}),
+    );
+    wait_until("it works", || {
+        list(&window)
+            .iter()
+            .any(|row| row.contains("↳") && row.contains("working"))
+    });
+    window.types(&format!("{PREFIX}x"));
+    window.wait_for("1 agent started here is not done and ends too.");
+    window.types("\x1b");
+    window.wait_without("ends too");
+    assert!(!has_ended(&world, &terminal));
+
+    assert!(world.run(&["pane", "close", &pane]).status.success());
+    wait_until("both ended", || {
+        has_ended(&world, &terminal) && has_ended(&world, &child)
+    });
 }
 
 #[test]
@@ -352,6 +529,26 @@ fn an_agent_without_a_pane_gets_its_name_in_the_window() {
     rename("claude", "boss");
     named("boss");
     assert!(!has_ended(&world, &child));
+
+    // The same with the keys of the list.
+    window.types(&format!("{PREFIX}w"));
+    let is_selected = || {
+        let rows = list(&window);
+        rows.iter()
+            .any(|row| row.contains('>') && row.contains("boss"))
+    };
+    for _ in 0..12 {
+        if is_selected() {
+            break;
+        }
+        window.types("\x1b[B");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(is_selected(), "{}", window.screen());
+    window.types("r");
+    window.wait_for("rename agent");
+    window.types(&format!("{}chief\r", "\x7f".repeat(12)));
+    named("chief");
 }
 
 #[test]

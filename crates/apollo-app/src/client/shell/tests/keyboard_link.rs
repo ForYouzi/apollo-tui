@@ -1,10 +1,7 @@
 use super::*;
 
-fn copying(apollo: bool) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        apollo,
-    ));
+fn copying() -> ClientShellState {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     let mut pane = surface();
     pane.panes[0].content_revision = 8;
@@ -61,7 +58,7 @@ fn keyboard_link_opens_only_an_explicit_unclaimed_web_target() {
         (Some("https://example.test/one\ntwo"), false, false),
         (None, false, false),
     ] {
-        let mut state = copying(true);
+        let mut state = copying();
         let id = press_open(&mut state);
         assert!(
             state.handle_input_bytes(b"o").actions.is_empty(),
@@ -97,7 +94,7 @@ fn keyboard_link_refuses_stale_replies_and_hidden_or_unsettled_cells() {
         "old-session",
         "future-surface",
     ] {
-        let mut state = copying(true);
+        let mut state = copying();
         let id = press_open(&mut state);
         match change {
             "cursor" => state.copy_mode.as_mut().unwrap().cursor.col = 0,
@@ -121,32 +118,27 @@ fn keyboard_link_refuses_stale_replies_and_hidden_or_unsettled_cells() {
             "{change}"
         );
     }
-    let mut covered = copying(true);
+    let mut covered = copying();
     covered
         .hits
         .link_covered
         .push(covered.hits.panes[0].inner_rect);
     assert!(covered.handle_input_bytes(b"o").actions.is_empty());
-    let mut outside = copying(true);
+    let mut outside = copying();
     outside.copy_mode.as_mut().unwrap().cursor.row = 0;
     assert!(outside.handle_input_bytes(b"o").actions.is_empty());
 }
 
 #[test]
 fn keyboard_link_does_not_take_stock_or_search_input_or_key_repeats() {
-    let mut stock = copying(false);
-    assert!(stock.handle_input_bytes(b"o").actions.is_empty());
-    assert!(!frame_rows(&stock.compose(160, 30).unwrap())
-        .iter()
-        .any(|r| r.contains("o open link")));
-    let mut limited = copying(true);
+    let mut limited = copying();
     assert!(frame_rows(&limited.compose(160, 30).unwrap())
         .iter()
         .any(|r| r.contains("o open link")));
     limited.set_endpoint_methods(Some(vec![]));
     assert!(limited.handle_input_bytes(b"o").actions.is_empty());
     assert!(limited.visible_endpoint_notice.is_some());
-    let mut state = copying(true);
+    let mut state = copying();
     let repeat = crate::input::TerminalKey::new(KeyCode::Char('o'), KeyModifiers::empty())
         .with_kind(crossterm::event::KeyEventKind::Repeat);
     let mut outcome = ClientShellInput::default();
@@ -173,7 +165,7 @@ fn keyboard_link_does_not_take_stock_or_search_input_or_key_repeats() {
 fn keyboard_link_plain_vt_repeat_after_reply_activates_only_once_until_rearmed() {
     // Legacy VT has no release event: an autorepeat is another ordinary `o` byte.
     for plugin_handled in [false, true] {
-        let mut state = copying(true);
+        let mut state = copying();
         let id = press_open(&mut state);
         let actions = reply(
             &mut state,
@@ -214,7 +206,7 @@ fn keyboard_link_plain_vt_repeat_after_reply_activates_only_once_until_rearmed()
 
 #[test]
 fn keyboard_link_retries_after_scroll_settles_without_moving_cursor() {
-    let mut state = copying(true);
+    let mut state = copying();
     state.pane_scroll_in_flight.insert("pane_1".into(), 1);
     assert!(state.handle_input_bytes(b"o").actions.is_empty());
     state.complete_pane_scroll(
@@ -229,7 +221,7 @@ fn keyboard_link_retries_after_scroll_settles_without_moving_cursor() {
 #[test]
 fn keyboard_link_retries_after_stale_or_no_link_reply_without_moving_cursor() {
     for result in ["stale-frame", "no-link", "endpoint-error"] {
-        let mut state = copying(true);
+        let mut state = copying();
         let id = press_open(&mut state);
         match result {
             "stale-frame" => {
@@ -264,7 +256,7 @@ fn keyboard_link_retries_after_stale_or_no_link_reply_without_moving_cursor() {
 #[test]
 fn palette_copy_link_uses_original_copy_cell_and_real_link_result() {
     for change in ["unchanged", "cursor"] {
-        let mut state = copying(true);
+        let mut state = copying();
         let pane = state.pane_surface.as_ref().unwrap().clone();
         state.set_endpoint_snapshot_for_generation(
             &ClientEndpointId::Local,

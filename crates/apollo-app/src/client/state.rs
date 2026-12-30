@@ -812,7 +812,7 @@ impl ClientState {
     /// With `host_cwd = "osc7"`, writes the focused local pane's folder to
     /// the host as OSC 7 when it differs from the last one reported.
     fn report_host_cwd(&mut self, writer: &mut impl io::Write) {
-        // Windows: the stock server lists only the shell for a pane running
+        // Windows: the engine lists only the shell for a pane running
         // a plain `ssh.exe`, so locality cannot be told; nothing is sent.
         if self.host_cwd != crate::config::HostCwdConfig::Osc7
             || self.host_is_remote

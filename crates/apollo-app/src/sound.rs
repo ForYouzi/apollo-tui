@@ -4,13 +4,13 @@
 //! Uses afplay (macOS), Windows MediaPlayer, or decoder-capable Linux audio
 //! players — no Rust audio dependencies.
 
+use crate::shared::sync::{Clock as _, SystemClock};
 use crate::start_program::StartProgram as _;
 use std::io::Write;
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::io::{Read, Result as IoResult};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,6 @@ const AUDIO_PLAYER_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(not(any(windows, target_os = "macos")))]
 const AUDIO_PLAYER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-static SOUND_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static SOUND_DONE: &[u8] = include_bytes!("../../../assets/sounds/done.mp3");
 static SOUND_REQUEST: &[u8] = include_bytes!("../../../assets/sounds/request.mp3");
 
@@ -86,9 +85,7 @@ fn play_file(path: &Path) -> Result<(), String> {
 fn play_bytes(data: &[u8]) -> Result<(), String> {
     // Write to a temp file because the supported audio players need a file path.
     let tmp = temp_sound_path();
-    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    file.write_all(data).map_err(|e| e.to_string())?;
-    drop(file);
+    write_new_file(&tmp, data).map_err(|e| e.to_string())?;
 
     let result = run_player(&tmp);
 
@@ -112,8 +109,17 @@ fn playback_error(output: &Output) -> String {
 }
 
 fn temp_sound_path() -> PathBuf {
-    let id = SOUND_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("apollo-sound-{}-{id}.mp3", std::process::id()))
+    let id = SystemClock.random();
+    std::env::temp_dir().join(format!("apollo-sound-{id:016x}.mp3"))
+}
+
+/// Writes a file for this user only, which must not be there yet.
+fn write_new_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(data)
 }
 
 #[cfg(windows)]
@@ -382,6 +388,24 @@ mod tests {
     #[test]
     fn temp_sound_paths_are_unique() {
         assert_ne!(temp_sound_path(), temp_sound_path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sound_file_is_new_and_for_this_user_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (path, link) = (temp_sound_path(), temp_sound_path());
+        write_new_file(&path, b"sound").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        for there in [&path, &link] {
+            assert!(write_new_file(there, b"other").is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"sound");
+        std::fs::remove_file(link).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]

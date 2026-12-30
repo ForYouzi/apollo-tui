@@ -276,7 +276,7 @@ impl App {
                     || on
                         .agents
                         .record(id.as_str())
-                        .is_some_and(|record| !record.shell_in_front())
+                        .is_some_and(|record| !record.shell_waits())
             })
             .cloned()
             .collect();
@@ -312,12 +312,16 @@ impl App {
                     ..Look::new(front, now)
                 };
             }
-            if look.asking || look.next.is_none_or(|next| now < next) {
+            if record.shell_waits() && on.agents.owner(id.as_str()).is_none() {
+                // Nothing was there before.
+                look.next = None;
                 continue;
             }
-            if record.shell_in_front() && on.agents.owner(id.as_str()).is_none() {
-                // The shell waits, and nothing was there before.
-                look.next = None;
+            if look.next.is_none() {
+                // The shell became another program, as with `exec`.
+                (look.since, look.next) = (now, Some(now));
+            }
+            if look.asking || look.next.is_none_or(|next| now < next) {
                 continue;
             }
             look.asking = true;

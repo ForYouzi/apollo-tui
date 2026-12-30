@@ -2,6 +2,8 @@
 
 #![cfg(unix)]
 
+#[path = "support/rogue.rs"]
+mod rogue;
 #[path = "support/slow_line.rs"]
 mod slow_line;
 #[path = "support/world.rs"]
@@ -9,6 +11,7 @@ mod world;
 
 use std::time::{Duration, Instant};
 
+use rogue::Rogue;
 use serde_json::{json, Value};
 use slow_line::{line_goes_down, line_is_back, slow_line};
 use world::{wait_until, Window, World};
@@ -515,7 +518,8 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
 
     // A shell that marks its prompt shows what a person has typed there.
     let (third, _) = pane(&world);
-    let marked = r"PS1='\033]133;A\007ready> \033]133;B\007'";
+    // Not every `sh` knows \033 in a prompt.
+    let marked = r#"PS1="$(printf '\033]133;A\007ready> \033]133;B\007')""#;
     types(&world, &third, marked);
     let screen = || world.says(&["pane", "read", &third]);
     // What comes before the prompt stands before it on the screen.
@@ -528,6 +532,20 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
     });
     assert_eq!(refused(start("typed", &third, &[])), "agent_pane_busy");
     assert!(!screen().contains("build claude"));
+}
+
+/// The change of the layout runs again then, but a shell must not get the command again.
+#[test]
+fn an_agent_starts_once_when_the_layout_changes_meanwhile() {
+    let Some(world) = world("again") else { return };
+    let panes: Vec<_> = (0..5).map(|_| pane(&world).0).collect();
+    let mut rogue = Rogue::start(&world);
+    for (at, pane) in panes.iter().enumerate() {
+        let name = format!("agent-{at}");
+        let started = world.result(&["agent", "start", &name, "--kind", "claude", "--pane", pane]);
+        assert_eq!(started["agent"]["name"], name.as_str(), "{started}");
+    }
+    assert!(rogue.stop() > 0);
 }
 
 /// A program that gets whole lines from the system would lose the end of a longer one.

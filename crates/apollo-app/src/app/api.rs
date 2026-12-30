@@ -699,7 +699,7 @@ impl App {
             || update.previous_presentation != update.presentation
         {
             let presentation = update.presentation.clone();
-            self.emit_event(crate::api::schema::EventEnvelope {
+            let event = crate::api::schema::EventEnvelope {
                 event: crate::api::schema::EventKind::PaneAgentStatusChanged,
                 data: crate::api::schema::EventData::PaneAgentStatusChanged {
                     pane_id,
@@ -710,7 +710,13 @@ impl App {
                     display_agent: presentation.display_agent,
                     state_labels: presentation.state_labels,
                 },
-            });
+            };
+            if update.previous_presentation != update.presentation {
+                // The script hears the state from core, and only this from here.
+                let only_this = previous_agent_status == agent_status;
+                self.show_hooks(update.ws_idx, update.pane_id, only_this.then(|| event.clone()), &event);
+            }
+            self.emit_event(event);
         }
     }
 
@@ -771,9 +777,9 @@ impl App {
 
     pub(super) fn emit_event(&mut self, event: crate::api::schema::EventEnvelope) {
         if let Some(event) = self.hold_event(event) {
-            // Every process finds out these events by itself; one runs the hooks for all.
-            if self.runs_own_hooks(&event) {
-                self.run_agent_hooks(&event);
+            #[cfg(test)]
+            if self.on_core.is_none() {
+                self.run_plugin_event_hooks(&event);
             }
             self.event_hub.push(event);
         }
@@ -801,6 +807,10 @@ impl App {
         if crate::engine::role().is_some_and(|role| role != crate::engine::Role::Window) {
             // Nobody looks at this process.
             self.accept_current_focus_without_events();
+            return;
+        }
+        if crate::engine::has_window() && !self.has_viewer && self.last_focus.is_none() {
+            // The first pane hears it when somebody looks.
             return;
         }
         self.sync_focus_events_with_outer_event(None);

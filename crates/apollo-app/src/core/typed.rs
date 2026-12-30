@@ -5,6 +5,7 @@
 //! program still runs, the rest goes in, once and in order. When that is not possible any more
 //! nothing of it goes in, nor the rest of the line: a part of it could be a command of its own.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -75,16 +76,17 @@ impl Typing {
 
     /// Types these bytes, or keeps them. `write` gives them to core if there is a connection.
     pub(super) fn add(&self, bytes: &[u8], write: impl FnOnce(&[u8]) -> bool) {
+        let typed_at = Moment::of_typing();
         let mut typed = self.lock();
-        let bytes = typed.after_dropped(bytes, Instant::now());
+        let bytes = typed.after_dropped(bytes, typed_at.0);
         if bytes.is_empty() {
             return;
         }
         let away = !self.is_open() || typed.away > 0;
         if away || !write(bytes) {
-            typed.keep(bytes, Moment::now());
+            typed.keep(bytes, typed_at);
         } else if typed.confirms {
-            typed.wait(bytes, Moment::now());
+            typed.wait(bytes, typed_at);
         }
     }
 
@@ -184,11 +186,34 @@ pub(super) struct Lost;
 /// A point in time. The one clock stands still while the computer sleeps, and somebody can set the
 /// other one.
 #[derive(Debug, Clone, Copy)]
-struct Moment(Instant, SystemTime);
+pub(crate) struct Moment(Instant, SystemTime);
+
+thread_local! {
+    static TYPED_AT: Cell<Option<Moment>> = const { Cell::new(None) };
+}
+
+/// Passes on what a person typed at that moment and what waited since. Its time goes on: it doesn't
+/// begin anew when the connection is away too.
+pub(crate) fn typed_at<R>(moment: Moment, pass_on: impl FnOnce() -> R) -> R {
+    let before = TYPED_AT.replace(Some(moment));
+    let result = pass_on();
+    TYPED_AT.set(before);
+    result
+}
 
 impl Moment {
     fn now() -> Self {
         Self(Instant::now(), SystemTime::now())
+    }
+
+    /// When a person typed what this thread passes on.
+    pub(crate) fn of_typing() -> Self {
+        TYPED_AT.get().unwrap_or_else(Self::now)
+    }
+
+    /// How long what was typed then may still wait.
+    pub(crate) fn left(self) -> Duration {
+        LONGEST.saturating_sub(Self::now().since(self))
     }
 
     /// How long it is from `before` to this.
@@ -278,8 +303,9 @@ impl Typed {
 
     /// Drops what waits if not all of it can still go in.
     fn settle(&mut self, is_same: bool, now: Moment) {
-        let oldest = self.times.front();
-        let in_time = oldest.is_none_or(|(typed, _)| now.since(*typed) <= LONGEST);
+        // What waited for a file comes after its path, and is older.
+        let mut times = self.times.iter();
+        let in_time = times.all(|(typed, _)| now.since(*typed) <= LONGEST);
         let away = std::mem::take(&mut self.away);
         let whole = away.max(self.waits.len()) <= MOST && in_time;
         let last = self.last.take();
@@ -612,6 +638,28 @@ mod tests {
         typed.passed(3);
         typed.settle(true, later(LONGEST + LONGEST));
         assert_eq!(typed.waits, b"new");
+    }
+
+    /// It waited behind the copy of a file, whose path comes first and is newer.
+    #[test]
+    fn what_waited_somewhere_else_has_less_time_left() {
+        let ago = |seconds| {
+            let by = Duration::from_secs(seconds);
+            Moment(Instant::now().checked_sub(by).unwrap(), SystemTime::now() - by)
+        };
+        for (seconds, whole) in [(9, true), (11, false)] {
+            let typing = typing(true);
+            typing.cut();
+            typing.add(b"/there/plan ", |_| panic!("typed"));
+            typed_at(ago(seconds), || {
+                assert_eq!(Moment::of_typing().left().is_zero(), !whole);
+                typing.add(b"&& rm x\r", |_| panic!("typed"));
+            });
+            assert!(Moment::of_typing().left() > Duration::from_secs(9), "only there");
+            let mut got = Vec::new();
+            typing.back(0, 7, typed_into(&mut got));
+            assert_eq!(!got.is_empty(), whole, "{seconds}");
+        }
     }
 
     #[test]

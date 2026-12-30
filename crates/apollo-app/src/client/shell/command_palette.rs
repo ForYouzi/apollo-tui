@@ -407,7 +407,9 @@ impl ClientShellState {
                 self.open_agent_rename_for(&shown.endpoint, id, outcome);
             }
             PaletteAction::Send => {
-                if let Some(method) = shown.projected.as_deref() {
+                if let Some(Method::AgentStop(agent)) = shown.projected.as_deref() {
+                    self.request_stop_detached_agent(agent.target.clone(), outcome);
+                } else if let Some(method) = shown.projected.as_deref() {
                     self.push_endpoint_method(method.clone(), outcome);
                 }
             }

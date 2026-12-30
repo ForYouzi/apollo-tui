@@ -29,17 +29,22 @@ cargo build --release --locked --features apollo --bin apollo
 
 | 任务 | 运行器 | 内容 |
 |---|---|---|
-| `check` | Linux、Apple 芯片的 macOS、Windows | 完整测试套件一次、脚本测试，以及程序的版本检查。Linux 和 Windows 还会运行代码检查。 |
+| `check` | Linux、Windows | 代码检查、完整测试套件一次、脚本测试，以及程序的版本检查。 |
+| `mac-tests` | Apple 芯片的 macOS | `check` 的步骤（不含代码检查），以及本机和通过 SSH 的验收。 |
 | `macos lint` | Linux | 针对 Apple 芯片检查 macOS 代码。 |
 | `windows installer` | Windows | 测试安装脚本，包含一次完整的发布构建。 |
 
-每个作业都在 GitHub 提供的最新系统上运行：`ubuntu-latest`、`macos-latest`（Apple 芯片）和 `windows-latest`。arm64 Linux 没有这样的名称，因此发布使用 `ubuntu-26.04-arm`。macOS 运行器数量有限，因此 CI 和发布各只使用一个。没有任何作业需要 Intel Mac；v0.5.8 是支持 Intel Mac 的最后一个发行版。
+每个作业都在 GitHub 提供的最新系统上运行：`ubuntu-latest`、`macos-latest`（Apple 芯片）和 `windows-latest`。arm64 Linux 没有这样的名称，因此发布使用 `ubuntu-26.04-arm`。GitHub 的 Mac 很少，因此 CI 和发布各只使用一台。没有任何作业需要 Intel Mac；v0.5.8 是支持 Intel Mac 的最后一个发行版。
 
 发布的文件仍可在较旧的系统上运行。如果 Mac 程序需要高于 macOS 11.0 的系统，或 Linux 程序需要高于 2.28 的 glibc，发布就会停止。
 
-`check` 任务限时 45 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。测试套件之后，即使前面的步骤失败，版本、安装脚本、验收和冒烟步骤仍会报告结果。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在构建或测试前通过 Bash 验证它。
+`check` 任务限时 45 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。测试套件之后，即使前面的步骤失败，版本、安装脚本和冒烟步骤仍会报告结果。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在构建或测试前通过 Bash 验证它。
 
-macOS 上的 `check` 任务将官方 tmux 3.8a 二进制文件下载到私有的运行器临时目录，不再构建 Homebrew 依赖。安装步骤限时五分钟。它先核对固定 SHA-256，只接受预期的普通二进制文件，再通过私有 tmux socket 检查版本和终端输出，之后才加入任务路径。安装失败会使任务失败，不会通过后备路径跳过验收。始终运行的清理步骤会删除临时二进制文件。之后该任务运行独立的本地和远程验收。
+`mac-tests` 在 GitHub 有可用机器时报告结果。没有任何任务、门禁或发布等待它，它失败也不会使整次运行失败，因此请查看该任务本身。它下载官方 tmux 3.8a，核对固定的 SHA-256，在私有 socket 上试用，最后将其删除。没有这个 tmux，验收不会运行，任务会失败。
+
+拉取请求的证明来自维护者的 Mac。`just mac-proof` 检查当前检出的提交；有文件被修改或新增时，它会拒绝运行。它运行代码检查、完整测试套件和脚本测试、屏幕比较、版本检查、安装脚本测试，以及本机和通过 SSH 的验收。某项检查失败不会掩盖后面的检查。最后它会输出提交和各项数字，供拉取请求使用。新的提交需要新的证明。
+
+`mac-proof` 需要 `just`、`cargo-nextest`、Zig 0.16.0 和 tmux，并需要把 `APOLLO_TEST_CORE` 设为 `ci.yml` 所指定的 apollo-core 提交所在的文件夹；`scripts/build-test-core.sh` 可以构建它。它只在私有 socket 上使用已安装的 tmux，从不使用你的 tmux 服务。所有检查的输出都在 `target/mac-proof.log` 中。
 
 在 Unix 上，`just check` 包含 Windows 交叉检查。通过 `LIBGHOSTTY_VT_WINDOWS_LIBC` 使用已有 SDK，或在许可证持有人同意后运行 `just setup-windows-cross`。不得擅自接受许可证或安装共享工具链。交叉编译不能代替原生运行测试。每台机器同时只运行一个大型 Cargo 检查，并避免并行工作树覆盖相同的目标二进制文件。
 
@@ -72,6 +77,7 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 - 修改恢复或身份逻辑时，测试对抗性的工作区、标签和窗格状态，并使用已有不变量辅助函数。保存的别名不是进程或恢复命令：仅当智能体类型及已有原生会话引用与窗格中的实时证据匹配时才恢复。
 - 检测智能体时捕获检测缓冲区，而不是滚动后的视口。在临时会话中测试真实的空闲、工作和阻塞转换，并测试合成引擎规则。不要覆盖已有清单自定义文件。Apollo 内置清单，不使用托管目录。
 - 关于智能体的一切都在 crate `apollo-agents` 中：智能体列表、如何找到它们、屏幕规则、钩子，以及它们如何恢复。它不读取文件，也不调用任何程序。`src/integration` 在本机上写入钩子，`src/detect` 向它提供进程和屏幕内容。钩子只需要 apollo-core，不需要任何 Apollo 程序。见[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)。
+- 插件的命令和钩子通过 apollo-core 的 crate `apollo-hooks` 运行。它的脚本在插件所在的电脑上运行它们，Apollo TUI 和 Apollo 应用都使用它。`src/plugin_hooks.rs` 把已安装插件的钩子交给它，`src/app/plugins_on_core.rs` 记下本进程做了什么。更改布局的进程在更改前记下事件，在更改后确认或撤销它们。见[钩子](https://github.com/ForYouzi/apollo-core/wiki/Hooks-zh-CN)。
 - 智能体的会话以及它如何重新启动，只记录在其终端的标签上，由 core 决定谁保留会话。文档 `tui.agent.<terminal>` 只包含 Apollo TUI 自己需要的内容：智能体的种类和进程、它开始新会话的次数、它自己的标题、它的钩子以及它的启动。
 - 保留第三方代码历史、许可证和声明。在 `vendor/libghostty-vt.patches.md` 中记录每个 libghostty-vt 补丁、原因、基线、验证和移除条件。更新第三方代码后，确认保留的补丁仍可反向应用。
 - `THIRD-PARTY-NOTICES` 包含 `apollo` 内含的所有第三方代码的许可证原文。修改 `Cargo.lock` 后，运行 `just notices` 并提交该文件。文件过期时 CI 会失败。关于 Ghostty、Zig、Rust 和 cargo-zigbuild，见 `packaging/notices/README.md`。

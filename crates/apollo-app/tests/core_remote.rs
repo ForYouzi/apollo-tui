@@ -492,15 +492,181 @@ fn a_machine_that_did_not_get_its_new_address_stays_as_it_was() {
     assert!(refused.contains("already called 'second'"), "{refused}");
     assert_eq!(list(&world), before);
 
-    // A person who changes their mind when it is ready keeps the old one too.
+    // A person who changes their mind on the way keeps the old one too.
+    let quick = world.slow_ssh();
     let mut cancelled = Guided::start(&world, &edit);
-    cancelled.step("ready");
+    cancelled.step("signing_in");
     drop(cancelled.child.stdin.take());
     cancelled.child.wait().unwrap();
     assert_eq!(list(&world), before);
+    world.program("here/bin/ssh-third", &quick);
 
     world.says(&[&edit[..], &["--label", "third"]].concat());
     assert_eq!(list(&world), ["second box", "third crate"]);
+}
+
+impl World {
+    /// From now on `ssh` reaches only these addresses.
+    fn reaches(&self, hosts: &[&str]) {
+        let ssh = std::fs::read_to_string(self.path("here/bin/ssh")).unwrap();
+        let (before, rest) = ssh.split_once("[ \"$host\"").unwrap();
+        let (_, after) = rest.split_once('\n').unwrap();
+        let hosts: String = hosts
+            .iter()
+            .map(|host| format!("[ \"$host\" = {host} ] || "))
+            .collect();
+        let refused =
+            "{ echo \"ssh: connect to host $host port 22: Connection refused\" >&2; exit 255; }";
+        self.program(
+            "here/bin/ssh",
+            &format!("{before}[ \"$host\" = none ] || {hosts}{refused}\n{after}"),
+        );
+    }
+
+    /// The only saved machine: how a person sees it, and whether it is the same one.
+    fn office(&self) -> Value {
+        let list = self.json(&["machine", "list", "--json"]);
+        assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+        list[0].clone()
+    }
+}
+
+#[test]
+fn a_machine_whose_new_address_does_not_work_stays_as_it_was() {
+    let Some(world) = World::new("same") else {
+        return;
+    };
+    world.add_machine();
+    world.says(&["machine", "disable", "office"]);
+    let before = world.office();
+    assert_eq!(before["enabled"], false);
+    // The old address does not answer any more, and the new one is the same machine.
+    world.reaches(&["crate"]);
+    let edit = ["machine", "edit", "office", "--target", "crate"];
+
+    let mut refused = Guided::start(
+        &world,
+        &["machine", "edit", "office", "--target", "nowhere"],
+    );
+    refused.step("failed");
+    refused.child.wait().unwrap();
+    assert_eq!(world.office(), before, "no login");
+    let said = world.fails(&["machine", "edit", "office", "--target", "nowhere"]);
+    assert!(said.contains("was not changed"), "{said}");
+    assert_eq!(world.office(), before, "no login in a terminal");
+
+    let quick = world.slow_ssh();
+    for end in ["cancelled", "killed", "core gone"] {
+        let mut setup = Guided::start(&world, &edit);
+        setup.step("signing_in");
+        match end {
+            "cancelled" => drop(setup.child.stdin.take()),
+            "killed" => setup.end(&world),
+            _ => world.kill_core_here(),
+        }
+        setup.child.wait().unwrap();
+        assert_eq!(world.office(), before, "{end}");
+    }
+
+    world.program("here/bin/ssh", &quick);
+    let mut saved = Guided::start(&world, &edit);
+    saved.step("saved");
+    let after = world.office();
+    assert_eq!(
+        (&after["id"], &after["label"]),
+        (&before["id"], &before["label"])
+    );
+    assert_eq!(after["target"], "crate");
+}
+
+impl Guided {
+    /// Ends it and what it started, as a person who ends all of Apollo.
+    fn end(&mut self, world: &World) {
+        let core = world.path("here/bin/apollo-core").display().to_string();
+        let mut all = vec![self.child.id() as i32];
+        all.extend(pids(&format!("{core} --json machine add")));
+        for pid in all {
+            // SAFETY: programs of this test: the folder of its world is in their command line.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+impl World {
+    fn kill_core_here(&self) {
+        // SAFETY: the core that this test started.
+        unsafe { libc::kill(self.core_pid("here"), libc::SIGKILL) };
+    }
+
+    /// Every login takes a while from now on. Gives what `ssh` was before.
+    fn slow_ssh(&self) -> String {
+        let third = self.path("here/bin/ssh-third");
+        let program = if third.exists() {
+            "here/bin/ssh-third"
+        } else {
+            "here/bin/ssh"
+        };
+        let quick = std::fs::read_to_string(self.path(program)).unwrap();
+        let slow = quick.replacen("printf ", "sleep 0.3\nprintf ", 1);
+        assert_ne!(quick, slow);
+        self.program(program, &slow);
+        quick
+    }
+}
+
+#[test]
+fn a_machine_is_always_there_while_its_address_changes() {
+    let Some(world) = World::new("gap") else {
+        return;
+    };
+    world.add_machine();
+    let before = world.office();
+    world.slow_ssh();
+    // Something ends at any moment of the change: it is the old one or the new one.
+    let mut seen = std::collections::BTreeSet::new();
+    for round in 0..16 {
+        let old = world.office()["target"].as_str().unwrap().to_owned();
+        let new = if old == "box" { "crate" } else { "box" };
+        let mut setup = Guided::start(&world, &["machine", "edit", "office", "--target", new]);
+        setup.step("signing_in");
+        std::thread::sleep(Duration::from_millis(200 * (round / 2)));
+        if round % 2 == 0 {
+            setup.end(&world);
+        } else {
+            world.kill_core_here();
+        }
+        setup.child.wait().unwrap();
+        let now = world.office();
+        for same in ["id", "label", "session"] {
+            assert_eq!(now[same], before[same], "round {round}: {now}");
+        }
+        let target = now["target"].as_str().unwrap();
+        assert!(
+            [old.as_str(), new].contains(&target),
+            "round {round}: {now}"
+        );
+        seen.insert(target == new);
+    }
+    assert_eq!(seen.len(), 2, "it ended before the change and after it");
+}
+
+#[test]
+fn a_machine_needs_a_name() {
+    let Some(world) = World::new("noname") else {
+        return;
+    };
+    world.add_machine();
+    let before = world.office();
+    for target in [&["--target", "crate"][..], &[]] {
+        for label in ["", "  "] {
+            let edit = [&["machine", "edit", "office", "--label", label], target].concat();
+            let output = world.run(&edit);
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{said}");
+            assert!(said.contains("cannot be empty"), "{said}");
+        }
+    }
+    assert_eq!(world.office(), before);
 }
 
 #[test]
@@ -1151,6 +1317,32 @@ fn a_command_that_core_never_confirmed_does_not_run_much_later() {
     assert!(!made.exists(), "{}", window.shown());
 }
 
+/// It waits for a dropped file first, and then for the line.
+#[test]
+fn a_command_behind_a_file_does_not_run_much_later_either() {
+    let Some(world) = World::new("both") else {
+        return;
+    };
+    let file = world.path("here/h/plan.txt");
+    std::fs::write(&file, "a plan").unwrap();
+    let mut window = world.remote_window(&[]);
+    window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
+    let made = world.path("there/h/made");
+    world.signal_bridges(libc::SIGSTOP);
+    window.press(&format!("\x1b[200~{}\x1b[201~", file.display()));
+    window.press(&format!("\rtouch '{}'\r", made.display()));
+    std::thread::sleep(Duration::from_secs(7));
+
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    world.program("here/bin/ssh", "#!/bin/sh\nexit 255\n");
+    world.signal_bridges(libc::SIGKILL);
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(!made.exists(), "it never went there");
+    world.program("here/bin/ssh", &ssh);
+    window.types_until("echo back-$kept", "back-alive", PATIENCE);
+    assert!(!made.exists(), "{}", window.shown());
+}
+
 #[test]
 fn a_remote_window_waits_for_a_machine_that_is_away_for_long() {
     let Some(world) = World::new("awy") else {
@@ -1764,6 +1956,48 @@ fn an_agent_there_that_asked_while_the_line_was_down_is_told_once_by_one_window(
         is("working");
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// The window connects to the other machine and starts with this one in front.
+#[test]
+fn an_agent_that_is_done_on_another_machine_stays_so_when_a_window_opens() {
+    let Some(far) = Faraway::new("unr") else {
+        return;
+    };
+    let world = &far.world;
+    world.workspace(&[], "nearby");
+    let agent = || {
+        let terminals = far.there("terminal.list", json!({}))["terminals"].take();
+        let mut terminals = terminals.as_array().unwrap().iter();
+        let agent = terminals.find(|one| one["labels"]["apollo.pane"] == "w1:p1");
+        agent.unwrap().clone()
+    };
+    let mut before = world.window(&[]);
+    before.sees("claude --verbose");
+    std::thread::sleep(Duration::from_secs(1));
+    before.goes_to("nearby", PATIENCE);
+    std::thread::sleep(Duration::from_secs(2));
+    for state in ["working", "idle"] {
+        let terminal = agent()["address"].take();
+        let report = json!({"terminal": terminal, "state": state, "source": "test"});
+        assert!(!far.there("terminal.report", report).is_null());
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    before.sees("done");
+    drop(before);
+    let is_done = || {
+        let output = far.office(&["agent", "get", "w1:p1"]);
+        let agent: Value = serde_json::from_slice(&output.stdout).unwrap();
+        agent["result"]["agent"]["agent_status"] == "done"
+    };
+    assert!(is_done(), "{}", agent()["labels"]);
+
+    let window = world.window(&[]);
+    window.sees("nearby> ");
+    window.sees("claude");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(is_done(), "{}\\n{}", agent()["labels"], window.shown());
+    assert!(window.shown().contains("done"), "{}", window.shown());
 }
 
 /// The window has the other machine open too, but shows this one. Nobody looks at the tab there.

@@ -542,7 +542,7 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
             .as_str()
             .unwrap(),
     );
-    // As a command of the plugin does: files that nothing uses can go once it is unlinked.
+    // As a window does that has the plugin: files that nothing uses can go once it is unlinked.
     let in_use = fs::File::open(managed_path.with_file_name(".in-use")).unwrap();
     in_use.lock_shared().unwrap();
 

@@ -111,6 +111,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
             title: "close".into(),
             detail: "confirm".into(),
             end_agent: None,
+            ends_too: None,
         }),
         ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
             origin: None,
@@ -310,10 +311,7 @@ fn last_tab_close_preserves_parent_group_and_linked_workspace_scope() {
 
 #[test]
 fn tab_context_menu_offers_keep_agents_and_sidebar_reattaches_detached_agents() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        true,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let mut projected = snapshot();
     projected.agents.push(ClientShellAgent {
         pane_id: "pane_1".into(),

@@ -168,26 +168,6 @@ impl ClientShellState {
         &self,
         include_terminals: bool,
     ) -> Vec<(ClientEndpointId, String)> {
-        if !self.config.apollo_ui {
-            let mut targets = super::aggregate_navigation::online_agent_targets(
-                &self.endpoints,
-                &self.active_endpoint_id,
-                self.config.agent_panel_sort,
-            );
-            if self.tree.pin.is_some() {
-                targets.retain(|target| {
-                    self.pin_allows_target(
-                        &target.endpoint_id,
-                        &ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
-                    )
-                });
-            }
-            return targets
-                .into_iter()
-                .map(|t| (t.endpoint_id, t.pane_id))
-                .collect();
-        }
-
         let pin = self.tree.pin.as_ref();
         let scoped_endpoint = pin.map_or(&self.active_endpoint_id, |p| &p.endpoint_id);
         let workspace_only = self.tree.workspace_only || pin.is_some();
@@ -309,6 +289,9 @@ impl ClientShellState {
             &self.active_endpoint_id,
             crate::config::AgentPanelSortConfig::Spaces,
         );
+        let agent_rows = agent_rows
+            .into_iter()
+            .filter(|row| !families::is_in_background(row.endpoint.facts, row.agent));
 
         let mut out = Vec::new();
         if self.tree_selecting() {
@@ -483,17 +466,27 @@ impl ClientShellState {
                 }
             }
         }
+        // The background is last, and an agent there is only shown once it is back.
+        for e in &self.endpoints {
+            let online = e.status == ClientEndpointStatus::Online;
+            let (Some(s), Some(facts)) = (e.snapshot.as_deref(), e.facts.as_deref()) else {
+                continue;
+            };
+            let detached = facts.detached_agents.iter().filter(|agent| {
+                let home = agent.origin_workspace_id.as_deref().unwrap_or_default();
+                online && in_scope(&e.endpoint_id, home)
+            });
+            for agent in detached {
+                let started = families::started_by(s, Some(facts), &agent.terminal_id);
+                out.extend(started.into_iter().map(|(_, agent, _)| {
+                    (e.endpoint_id.clone(), agent.pane_id.clone())
+                }));
+            }
+        }
         out
     }
 
-    pub(super) fn single_endpoint_cycle_pane_ids(
-        &self,
-        snapshot: &ClientShellSnapshot,
-        include_terminals: bool,
-    ) -> Vec<String> {
-        if !self.config.apollo_ui {
-            return self.scoped_agent_pane_ids(snapshot);
-        }
+    pub(super) fn single_endpoint_cycle_pane_ids(&self, include_terminals: bool) -> Vec<String> {
         self.sidebar_cycle_targets(include_terminals)
             .into_iter()
             .filter(|(endpoint, _)| endpoint == &self.active_endpoint_id)

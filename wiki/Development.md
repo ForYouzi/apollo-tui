@@ -29,17 +29,22 @@ Each hosted CI run has these build jobs:
 
 | Job | Runner | What it does |
 |---|---|---|
-| `check` | Linux, macOS on Apple silicon, Windows | The full test suite once, the script suites, and the version of the program. Linux and Windows also lint. |
+| `check` | Linux, Windows | Lint, the full test suite once, the script suites, and the version of the program. |
+| `mac-tests` | macOS on Apple silicon | The steps of `check` without lint, and the acceptance here and over SSH. |
 | `macos lint` | Linux | Lints the macOS code for Apple silicon. |
 | `windows installer` | Windows | Tests the installer, with a full release build. |
 
-Every job runs on the newest system that GitHub has: `ubuntu-latest`, `macos-latest` (Apple silicon) and `windows-latest`. Linux on arm64 has no such name, so the release uses `ubuntu-26.04-arm`. macOS runners are scarce, so CI and the release use only one each. No job needs an Intel Mac; v0.5.8 was the last release for Intel Macs.
+Every job runs on the newest system that GitHub has: `ubuntu-latest`, `macos-latest` (Apple silicon) and `windows-latest`. Linux on arm64 has no such name, so the release uses `ubuntu-26.04-arm`. GitHub has few Macs, so CI and the release use only one each. No job needs an Intel Mac; v0.5.8 was the last release for Intel Macs.
 
 The files of a release still run on older systems. The release stops if a Mac program needs more than macOS 11.0, or a Linux program more than glibc 2.28.
 
-The `check` job has 45 minutes. The budget includes smoke tests and cache uploads. All test and failure gates still apply. After the test suite, the version, installer, acceptance and smoke steps still report when an earlier step failed. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before they build or test.
+The `check` job has 45 minutes. The budget includes smoke tests and cache uploads. All test and failure gates still apply. After the test suite, the version, installer and smoke steps still report when an earlier step failed. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before they build or test.
 
-The macOS `check` job downloads the official tmux 3.8a binary into a private runner-temporary directory instead of building Homebrew dependencies. Setup has a five-minute limit. It verifies a pinned SHA-256, accepts only the expected regular binary, and checks its version and terminal output on a private tmux socket before adding it to the job path. Setup failure stops the job; no fallback skips acceptance. An always-run step removes the temporary binary. The job then runs the isolated local and remote acceptance checks.
+`mac-tests` reports when GitHub has a machine. No job, gate or release waits for it, and its failure does not fail the run, so look at the job itself. It downloads the official tmux 3.8a, checks its pinned SHA-256, tries it on a private socket, and removes it at the end. Without that tmux the acceptance does not run and the job fails.
+
+The proof for a pull request comes from a Mac of the maintainer. `just mac-proof` checks the commit that is checked out, and refuses when a file is changed or new. It runs the lint, the full test suite with the script suites, the frames, the version check, the installer test, and the acceptance here and over SSH. A check that fails hides no later one. At the end it prints the commit and the numbers for the pull request. A new commit needs a new proof.
+
+`mac-proof` needs `just`, `cargo-nextest`, Zig 0.16.0 and tmux, and `APOLLO_TEST_CORE` with the folder of the apollo-core commit that `ci.yml` names; `scripts/build-test-core.sh` builds it. It uses the installed tmux only on a private socket, never your tmux server. The output of all checks is in `target/mac-proof.log`.
 
 On Unix, `just check` includes the Windows cross-check. Use an existing SDK through `LIBGHOSTTY_VT_WINDOWS_LIBC`, or run `just setup-windows-cross` with the license holder’s approval. Do not silently accept licenses or install shared toolchains. A cross-build is not a native runtime test. Run only one heavy Cargo gate per machine, and do not let simultaneous worktrees overwrite the same target binaries.
 
@@ -72,6 +77,7 @@ Wait for successful required checks on the exact reviewed head. Missing, pending
 - For restore or identity changes, exercise adversarial workspace/tab/pane state and existing invariant helpers. A saved alias is not a process or resume command: restore only when the agent kind and any saved native session reference match live evidence in that pane.
 - For agent detection, capture the detection buffer, not the scrolled viewport. Test real idle, working and blocked transitions in a disposable session and synthetic engine rules. Do not overwrite manifest overrides. Apollo ships bundled manifests, not a hosted catalog.
 - What is known about agents is in the crate `apollo-agents`: the list, how to find them, the rules for their screens, their hooks, and how they come back. It reads no file and calls nobody. `src/integration` writes the hooks on this computer, `src/detect` gives it processes and screens. Hooks need only apollo-core, no program of Apollo. See [Agents](https://github.com/ForYouzi/apollo-core/wiki/Agents).
+- Commands and hooks of plugins run through the crate `apollo-hooks` of apollo-core. Its script runs them on the computer that the plugins are on, for Apollo TUI and the Apollo app. `src/plugin_hooks.rs` gives it the hooks of the installed plugins, and `src/app/plugins_on_core.rs` notes what this process did. A process that changes the layout notes its events before the change and settles them after it. See [Hooks](https://github.com/ForYouzi/apollo-core/wiki/Hooks).
 - The conversation of an agent and how it starts again are only on the labels of its terminal, and core decides who keeps a conversation. The document `tui.agent.<terminal>` has only what Apollo TUI alone needs: the kind and process of the agent, how often it began another conversation, its own title, its hook and its launch.
 - Preserve vendor history, licenses and notices. Record each libghostty-vt patch, reason, base, verification and removal condition in `vendor/libghostty-vt.patches.md`. Verify retained patches still reverse-apply after a vendor update.
 - `THIRD-PARTY-NOTICES` has the license text of everything built into `apollo`. After a change of `Cargo.lock`, run `just notices` and commit the file. CI fails when it is not current. For Ghostty, Zig, Rust and cargo-zigbuild, see `packaging/notices/README.md`.

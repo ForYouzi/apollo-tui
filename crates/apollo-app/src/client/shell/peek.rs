@@ -9,7 +9,7 @@ use super::render::{display_width, put_cells};
 use super::tree_render::notebook;
 use super::*;
 use crate::api::schema::{
-    AgentMessageParams, AgentReattachParams, AgentStatus, AgentTarget, Method,
+    AgentMessageParams, AgentStatus, AgentTarget, Method,
 };
 use crate::protocol::{ClientPaneInputEvent, ClientShellPeek, CursorState, PeekState};
 
@@ -27,8 +27,8 @@ pub(super) struct Peek {
     pub(super) direct: bool,
     /// The width of the field on the last picture.
     width: u16,
-    /// The last text that came back into its field.
-    given_back: HashMap<ClientEndpointId, u64>,
+    /// The last text of each agent that came back into its field, by the start of whoever counts.
+    given_back: HashMap<(ClientEndpointId, String), (String, u64)>,
     /// When a box was in front the last time.
     left: Option<Instant>,
 }
@@ -421,6 +421,14 @@ impl ClientShellState {
         None
     }
 
+    /// Whether the field takes what is typed now.
+    pub(super) fn types_into_peek(&self) -> bool {
+        self.overlay.is_none()
+            && self.mode == ClientShellMode::Terminal
+            && self.peeked().is_some()
+            && !self.peek_is_direct()
+    }
+
     /// Text that was typed or pasted while the box is open.
     pub(super) fn take_peek_text(
         &mut self,
@@ -503,9 +511,10 @@ impl ClientShellState {
         else {
             return;
         };
-        let last = self.peek.given_back.entry(to.0.clone()).or_default();
-        if *last < message.number {
-            *last = message.number;
+        let boot = self.pane_surface.as_ref().map(|surface| surface.boot_id.clone());
+        let this = (boot.unwrap_or_default(), message.number);
+        if self.peek.given_back.get(&to) != Some(&this) {
+            self.peek.given_back.insert(to.clone(), this);
             self.give_message_back(to, message.text);
         }
     }
@@ -569,14 +578,7 @@ impl ClientShellState {
     }
 
     pub(super) fn keep_child(&mut self, target: String, out: &mut ClientShellInput) {
-        let method = Method::AgentReattach(AgentReattachParams {
-            target,
-            workspace_id: None,
-            tab_id: None,
-            tab_label: None,
-            split: None,
-            focus: true,
-        });
+        let method = self.reattach_method(target);
         self.push_endpoint_method(method, out);
     }
 
@@ -600,6 +602,7 @@ impl ClientShellState {
                 detach_close_params: None,
                 title: format!("End {}?", tree::agent_label(agent)),
                 detail: "Its program ends now.".into(),
+                ends_too: self.ends_with(vec![target.clone()]),
                 end_agent: Some(target),
             },
         ));

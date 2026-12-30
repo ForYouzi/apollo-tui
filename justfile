@@ -12,7 +12,7 @@ test:
 # Run repository maintenance contract tests
 maintenance-test:
     sh scripts/check-no-herdr.sh
-    {{python}} -m unittest scripts.test_ci_tmux scripts.test_apollo_accept scripts.test_apollo_ansi_to_svg scripts.test_apollo_graphics_host scripts.test_apollo_install scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_check_wiki scripts.test_conventional_commits scripts.test_third_party_notices scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
+    {{python}} -m unittest scripts.test_ci_tmux scripts.test_apollo_accept scripts.test_apollo_ansi_to_svg scripts.test_apollo_graphics_host scripts.test_apollo_install scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_check_wiki scripts.test_conventional_commits scripts.test_mac_proof scripts.test_third_party_notices scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
 
 # Write THIRD-PARTY-NOTICES, the license texts of what is built in; `just notices --check` compares
 notices *args:
@@ -57,6 +57,11 @@ ci-tests filter='all()':
     cargo nextest run --locked --features apollo --no-fail-fast -E "{{filter}}" --status-level fail --final-status-level slow --failure-output immediate-final --success-output never
     just maintenance-test
     just ui-hot-path-architecture-test
+
+# Prove the checked out commit on this Mac, for its pull request. APOLLO_TEST_CORE is core's folder.
+[macos]
+mac-proof:
+    bash scripts/mac-proof.sh
 
 # Download the Windows SDK once (requires xwin; prompts for Microsoft's SDK license)
 [unix]

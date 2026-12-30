@@ -14,11 +14,18 @@ pub(super) fn ensure_plugin_user_dirs(plugin: &InstalledPluginInfo) -> std::io::
 
 /// How a plugin finds Apollo. The script on another machine sets its own.
 pub(super) fn program_env() -> Option<(String, String)> {
-    if crate::plugin_there::there().is_some() {
-        return None;
-    }
-    let program = crate::platform::launch_executable().ok()?;
-    Some(("APOLLO_BIN_PATH".to_string(), program.display().to_string()))
+    let program = crate::plugin_hooks::program()?;
+    Some(("APOLLO_BIN_PATH".to_string(), program))
+}
+
+/// What the script gives a command of a plugin.
+#[cfg(test)]
+pub(super) fn plugin_env(plugin: &InstalledPluginInfo) -> Vec<(String, String)> {
+    let mut env = plugin_path_env(plugin);
+    env.push(("APOLLO_ENV".to_string(), "1".to_string()));
+    env.push(("APOLLO_PLUGIN_ID".to_string(), plugin.plugin_id.clone()));
+    env.extend(program_env());
+    env
 }
 
 pub(super) fn plugin_path_env(plugin: &InstalledPluginInfo) -> Vec<(String, String)> {
