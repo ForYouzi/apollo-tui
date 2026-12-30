@@ -542,7 +542,7 @@ fn cancelled_prompts_and_unavailable_targets_never_create_a_recent() {
         assert!(out.actions.is_empty());
         assert!(shell
             .palette_recents
-            .position("local", "boot-1", id, Some("ws_1"))
+            .position("local", id, Some("ws_1"))
             .is_none());
         assert!(shell.pending_requests.is_empty());
     }
@@ -588,7 +588,7 @@ fn custom_recents_contain_only_manifest_identity_and_appear_after_server_success
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(
         persisted,
-        serde_json::json!({"local":{"boot":"boot-1","entries":[["custom","cmd_opaque_731"]]}})
+        serde_json::json!({"local":{"entries":[["custom","cmd_opaque_731"]]}})
     );
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -633,7 +633,7 @@ fn wrong_boot_or_generation_never_grants_a_late_confirmation_or_takes_pane_input
         send_pane(&mut shell, b"y");
         assert!(shell
             .palette_recents
-            .position("local", "boot-1", "close_tab", Some("tab_1"))
+            .position("local", "close_tab", Some("tab_1"))
             .is_none());
     }
 }
@@ -665,7 +665,7 @@ fn apollo_fallback_resolution_rejects_duplicate_opaque_id_even_if_only_one_short
         assert_eq!(out.actions.len(), usize::from(!apollo));
         assert!(shell
             .palette_recents
-            .position("local", "boot-1", "custom", Some("cmd_same"))
+            .position("local", "custom", Some("cmd_same"))
             .is_none());
     }
 }

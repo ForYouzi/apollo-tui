@@ -43,6 +43,7 @@ mod noninteractive_process;
 mod pane;
 use ghostty_vt::pane_graphics_files;
 mod persist;
+mod place;
 mod platform;
 mod plugin_command;
 mod plugin_installations;

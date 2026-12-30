@@ -42,7 +42,7 @@ class WiringTest(unittest.TestCase):
         self.assertLess(check.index("- name: Install pinned tmux"), check.index("- name: Standalone apollo acceptance"))
         acceptance = check.split("- name: Standalone apollo acceptance\n", 1)[1].split("\n      - name:", 1)[0]
         self.assertIn("steps.tmux.outcome == 'success'", acceptance)
-        self.assertIn('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"', acceptance)
+        self.assertIn('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$APOLLO_TEST_CORE"', acceptance)
         cleanup = check.split("- name: Standalone apollo acceptance\n", 1)[1].split("- name: Clean up pinned tmux\n", 1)[1]
         self.assertTrue(cleanup.lstrip().startswith("if: ${{ always() && runner.os == 'macOS' }}"))
 
