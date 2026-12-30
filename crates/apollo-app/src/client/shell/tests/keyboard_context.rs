@@ -55,6 +55,7 @@ fn keyboard_context_uses_focused_ids_even_without_rendered_anchors() {
             ClientContextMenuTarget::Tab { tab_id, .. } => tab_id,
             ClientContextMenuTarget::Pane { pane_id, .. } => pane_id,
             ClientContextMenuTarget::DetachedAgent { terminal_id, .. } => terminal_id,
+            ClientContextMenuTarget::Child { terminal_id, .. } => terminal_id,
             ClientContextMenuTarget::Machine(id) => panic!("menu of {id:?}"),
         };
         assert_eq!(id, expected);

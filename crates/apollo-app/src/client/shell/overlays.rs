@@ -57,6 +57,16 @@ pub(crate) fn render_machine_overlay(
     machine_overlay::render_machine_box(b, view, shown, p)
 }
 
+pub(crate) fn render_start_agent_overlay(
+    b: &mut Buffer,
+    view: &super::super::start_agent::StartAgent,
+    programs: super::super::start_agent::Programs,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    dim_behind(b);
+    machine_overlay::render_start_agent(b, view, programs, p)
+}
+
 pub(crate) fn render_client_overlay(
     b: &mut Buffer,
     o: &ClientShellOverlay,
@@ -114,7 +124,8 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::CommandPalette(_)
         | ClientShellOverlay::ContextMenu(_)
         | ClientShellOverlay::GlobalMenu(_)
-        | ClientShellOverlay::Machine(_) => None,
+        | ClientShellOverlay::Machine(_)
+        | ClientShellOverlay::StartAgent(_) => None,
     }
 }
 
@@ -248,7 +259,7 @@ pub(crate) fn render_context_menu(
     let screen = buffer.area;
     let max_item_width = items
         .iter()
-        .map(|item| display_width(item.label))
+        .map(|item| display_width(&item.label))
         .max()
         .unwrap_or(0);
     let width = max_item_width
@@ -285,7 +296,7 @@ pub(crate) fn render_context_menu(
             Style::default().fg(palette.text).bg(palette.panel_bg)
         };
         buffer.set_style(row, style);
-        put_text(buffer, row.x, row.y, row.width, item.label, style);
+        put_text(buffer, row.x, row.y, row.width, &item.label, style);
         rows.push((row, index));
     }
     Some(OverlayRender {
@@ -966,7 +977,11 @@ fn render_navigator_overlay(
         let current = if r.current { "◆ " } else { "" };
         let status = r.status.map(status_dot).unwrap_or_default();
         let status_separator = if status.is_empty() { "" } else { " " };
-        let label = format!("{indent}{current}{status}{status_separator}{}", r.label);
+        let sign = match usize::from(r.below) {
+            0 => String::new(),
+            below => format!("{:>width$} ", super::families::SIGN, width = below * 2 - 1),
+        };
+        let label = format!("{indent}{current}{sign}{status}{status_separator}{}", r.label);
         let st = if r.status.is_none() {
             st.add_modifier(Modifier::BOLD)
         } else {
@@ -1007,7 +1022,11 @@ fn render_navigator_overlay(
             );
         }
         if let Some(status) = r.status {
-            let prefix = format!("{indent}{current}");
+            let prefix = format!("{indent}{current}{sign}");
+            if !sign.is_empty() && !r.stale && ix != selected {
+                let x = rect.x + display_width(&indent) + display_width(current);
+                put_text(b, x, rect.y, display_width(&sign), &sign, st.fg(p.overlay0));
+            }
             let status_style = if r.stale || ix == selected {
                 st
             } else {

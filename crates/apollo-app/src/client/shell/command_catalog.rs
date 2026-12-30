@@ -217,15 +217,18 @@ impl ClientShellState {
                     .filter(|a| !a.endpoint.stale())
                     .enumerate()
                     {
+                        let name = a
+                            .agent
+                            .name
+                            .as_deref()
+                            .or(a.agent.display_agent.as_deref())
+                            .unwrap_or(&a.agent.pane_id);
+                        let below = (a.depth > 0).then(|| format!("{} {name}", families::SIGN));
                         add(
                             index,
                             a.endpoint.endpoint_id,
                             ClientEndpointFocusTarget::Pane(a.agent.pane_id.clone()),
-                            a.agent
-                                .name
-                                .as_deref()
-                                .or(a.agent.display_agent.as_deref())
-                                .unwrap_or(&a.agent.pane_id),
+                            below.as_deref().unwrap_or(name),
                         );
                     }
                 }
@@ -306,8 +309,13 @@ impl ClientShellState {
                         Some("no visible active machine header")
                     }
                 }
+                StartAgent => None,
+                InterruptAgent if self.working_agent().is_none() => Some("no working agent"),
+                InterruptAgent => None,
+                KeepAgent | EndAgent if self.peeked().is_none() => Some(spec.context),
+                KeepAgent | EndAgent => None,
                 RenameAgent => match self
-                    .agent_rename_target(&row.endpoint, row.pane.as_deref().unwrap_or_default())
+                    .agent_rename_target(&row.endpoint, &self.looked_at_id().unwrap_or_default())
                 {
                     Ok(target) => {
                         row.rename_target = Some(Box::new(target));

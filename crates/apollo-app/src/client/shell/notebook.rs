@@ -13,6 +13,25 @@ pub(super) struct Note<'a> {
     pub(super) age: Option<tree_age::Age>,
     pub(super) terminal: Option<&'a tree::TerminalDetail>,
 }
+/// Draws the sign of an agent that another one started, and gives the column of its text.
+pub(super) fn draw_below(
+    buffer: &mut Buffer,
+    (x, y, right): (u16, u16, u16),
+    below: u8,
+    colors: TreeHighlight,
+) -> u16 {
+    if below == 0 {
+        return x;
+    }
+    let at = x + 2 * (u16::from(below) - 1);
+    let ink = match colors.solid {
+        Some(ink) => colors.row.fg(ink),
+        None => colors.row.add_modifier(Modifier::DIM),
+    };
+    put_cells(buffer, at, y, right, families::SIGN, ink);
+    (at + 2).min(right)
+}
+
 impl Note<'_> {
     pub(super) fn draw(
         &self,
@@ -263,6 +282,7 @@ impl TreeView<'_> {
             colors.row.fg(colors.identity),
         );
         let x = (rect.x + 4).min(right);
+        let x = draw_below(buffer, (x, rect.y, right), pane.below, colors);
         match row {
             RosterEntry::Agent(_, cli, status, task, age) => Note {
                 cli: *cli,
@@ -322,7 +342,7 @@ pub(super) fn brand_color(cli: crate::detect::Agent) -> Option<Color> {
 /// or suppress any known mark through the existing per-agent icon table.
 /// The color is the product's own; `None` is for logos in black or white, which
 /// follow the text color, and for products without a known color.
-fn cli_icon(
+pub(in crate::client::shell) fn cli_icon(
     cli: Option<crate::detect::Agent>,
     look: &tab_look::TabLook,
 ) -> (String, Option<Color>) {

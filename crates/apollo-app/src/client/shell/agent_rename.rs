@@ -48,11 +48,54 @@ impl Editor {
     }
 }
 
+/// What the editor of a name shows about its agent.
+#[derive(Debug, PartialEq)]
+struct Shown<'a> {
+    /// Empty without a pane.
+    tab: &'a str,
+    kind: Option<&'a str>,
+    display: Option<&'a str>,
+    name: Option<&'a str>,
+}
+
+impl<'a> From<&'a crate::protocol::ClientShellAgent> for Shown<'a> {
+    fn from(agent: &'a crate::protocol::ClientShellAgent) -> Self {
+        Self {
+            tab: &agent.tab_id,
+            kind: agent.agent.as_deref(),
+            display: agent.display_agent.as_deref(),
+            name: agent.name.as_deref(),
+        }
+    }
+}
+
+/// Without a name of its own an agent has the one that its starter gave it.
+fn has_name(shown: Option<&str>, submitted: &str) -> bool {
+    submitted.is_empty() || shown == Some(submitted)
+}
+
 fn displayed<'a>(
     s: &'a ClientShellSnapshot,
+    facts: Option<&'a crate::protocol::endpoint::SessionFacts>,
     id: &str,
-) -> Option<&'a crate::protocol::ClientShellAgent> {
+) -> Option<Shown<'a>> {
+    let mut detached = facts.iter().flat_map(|facts| &facts.detached_agents);
+    if let Some(agent) = detached.find(|agent| agent.terminal_id == id) {
+        return Some(Shown {
+            tab: "",
+            kind: agent.agent.as_deref(),
+            display: agent.display_agent.as_deref(),
+            name: agent.name.as_deref(),
+        });
+    }
     // Stock accepts names as well as IDs. Never let an alias enter that resolver.
+    let kind = |a: &crate::protocol::ClientShellAgent| {
+        a.display_agent.as_deref().or(a.agent.as_deref()).is_some_and(|kind| !kind.is_empty())
+    };
+    let mut without_pane = s.agents.iter().filter(|a| a.pane_id == id && !a.has_pane());
+    if let Some(agent) = without_pane.next() {
+        return (without_pane.next().is_none() && kind(agent)).then(|| agent.into());
+    }
     let ws = crate::workspace::public_pane_workspace(id)?;
     let mut panes = s.panes.iter().filter(|p| p.pane_id == id);
     let p = panes.next()?;
@@ -63,11 +106,8 @@ fn displayed<'a>(
         && ws == p.workspace_id
         && ws == a.workspace_id
         && p.tab_id == a.tab_id
-        && a.display_agent
-            .as_deref()
-            .or(a.agent.as_deref())
-            .is_some_and(|kind| !kind.is_empty()))
-    .then_some(a)
+        && kind(a))
+    .then(|| a.into())
 }
 
 impl ClientShellState {
@@ -91,23 +131,25 @@ impl ClientShellState {
         {
             return Err(lane::STALE);
         }
-        let a = displayed(s, pane).ok_or("No current agent in this pane")?;
+        let own = self.endpoints.iter().find(|own| own.endpoint_id == *endpoint);
+        let facts = own.and_then(|own| own.facts.as_deref());
+        let a = displayed(s, facts, pane).ok_or("No current agent in this pane")?;
         Ok(Target {
             generation: stamp.generation,
             epoch,
             boot: stamp.boot_id,
             pane: pane.into(),
-            tab: a.tab_id.clone(),
-            kind: a.agent.clone(),
-            display: a.display_agent.clone(),
-            original: a.name.clone(),
+            tab: a.tab.to_owned(),
+            kind: a.kind.map(str::to_owned),
+            display: a.display.map(str::to_owned),
+            original: a.name.map(str::to_owned),
         })
     }
 
     pub(super) fn open_focused_agent_rename(&mut self, out: &mut ClientShellInput) {
         self.open_agent_rename_for(
             &self.active_endpoint_id.clone(),
-            &self.focused_pane_id().unwrap_or_default(),
+            &self.looked_at_id().unwrap_or_default(),
             out,
         );
     }
@@ -156,7 +198,7 @@ impl ClientShellState {
         self.agent_rename_target(&ClientEndpointId::Local, &e.target.pane)
             .is_ok_and(|mut current| {
                 if let Some(name) = submitted {
-                    if current.original.as_deref().unwrap_or_default() == name {
+                    if has_name(current.original.as_deref(), name) {
                         current.original.clone_from(&e.target.original);
                     }
                 }
@@ -167,6 +209,7 @@ impl ClientShellState {
     pub(super) fn check_rename_snapshot(
         &mut self,
         snapshot: &ClientShellSnapshot,
+        facts: Option<&crate::protocol::endpoint::SessionFacts>,
         generation: Option<u64>,
     ) {
         let Some(ClientShellOverlay::Rename(p)) = &self.overlay else {
@@ -178,13 +221,12 @@ impl ClientShellState {
         let t = &e.target;
         if generation != Some(t.generation)
             || snapshot.boot_id != t.boot
-            || !displayed(snapshot, &t.pane).is_some_and(|a| {
-                a.tab_id == t.tab
-                    && a.agent == t.kind
-                    && a.display_agent == t.display
-                    && (a.name == t.original
-                        || (e.saving()
-                            && a.name.as_deref().unwrap_or_default() == p.input.as_str()))
+            || !displayed(snapshot, facts, &t.pane).is_some_and(|a| {
+                a.tab == t.tab
+                    && a.kind == t.kind.as_deref()
+                    && a.display == t.display.as_deref()
+                    && (a.name == t.original.as_deref()
+                        || (e.saving() && has_name(a.name, p.input.as_str())))
             })
         {
             self.retire_agent_rename();

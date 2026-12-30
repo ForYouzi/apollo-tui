@@ -1,7 +1,7 @@
 //! Palette rows for what otherwise only a menu, a click or a command does. None has a key.
 use super::*;
 use crate::api::schema::{
-    AgentReattachParams, AgentStartParams, AgentStatus, AgentTarget, PaneInputSetParams,
+    AgentReattachParams, AgentStatus, AgentTarget, PaneInputSetParams,
     PaneMoveDestination, PaneMoveParams, PaneRenameParams, PaneRightClickTarget, PaneSwapParams,
     SplitDirection,
 };
@@ -38,7 +38,6 @@ pub(super) fn other_words(id: &str) -> &'static str {
 /// What tells two rows with the same id apart.
 pub(super) fn target_of(method: &Method) -> Option<&str> {
     match method {
-        Method::AgentStart(params) => Some(&params.kind),
         Method::AgentReattach(params) => Some(&params.target),
         Method::AgentStop(target) => Some(&target.target),
         Method::PaneSwap(params) => params.target_pane_id.as_deref(),
@@ -51,15 +50,9 @@ pub(super) fn target_of(method: &Method) -> Option<&str> {
     }
 }
 
-/// `claude`, or `claude-2` when somebody has that name already.
-fn free_name(kind: &str, taken: &HashSet<&str>) -> String {
-    let mut name = kind.to_owned();
-    let mut number = 2;
-    while taken.contains(name.as_str()) {
-        name = format!("{kind}-{number}");
-        number += 1;
-    }
-    name
+fn name_of_detached(agent: &crate::api::schema::DetachedAgentInfo) -> &str {
+    let name = agent.name.as_deref().or(agent.display_agent.as_deref());
+    name.or(agent.agent.as_deref()).unwrap_or(&agent.terminal_id)
 }
 
 impl ClientShellState {
@@ -129,28 +122,28 @@ impl ClientShellState {
                 target: agent.pane_id.clone(),
             })
         };
+        let facts = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .and_then(|endpoint| endpoint.facts.as_deref());
+        // One that another agent started goes back under that one.
+        let kept = facts.zip(pane).and_then(|(facts, pane)| facts.kept.get(pane));
+        let away = kept.map_or_else(
+            || "Send agent to background".to_owned(),
+            |kept| format!("Send back to {}", kept.starter.name),
+        );
         let mut rows = vec![
             self.newest_alert_line(pane),
             self.line(
-                "interrupt_agent",
-                GROUP,
-                "Interrupt agent",
-                focused().map(Method::AgentInterrupt),
-            ),
-            self.line(
                 "agent_to_background",
                 GROUP,
-                "Send agent to background",
+                away,
                 focused().map(Method::AgentDetach),
             ),
         ];
 
-        let detached = self
-            .endpoints
-            .iter()
-            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
-            .and_then(|endpoint| endpoint.facts.as_deref())
-            .map_or(&[][..], |facts| &facts.detached_agents);
+        let detached = facts.map_or(&[][..], |facts| &facts.detached_agents);
         for (id, label) in [
             ("agent_from_background", "Bring back agent"),
             ("stop_background_agent", "Stop background agent"),
@@ -159,12 +152,7 @@ impl ClientShellState {
                 rows.push(self.line(id, GROUP, label, Err("no agent in background")));
             }
             for agent in detached {
-                let name = agent
-                    .name
-                    .as_deref()
-                    .or(agent.display_agent.as_deref())
-                    .or(agent.agent.as_deref())
-                    .unwrap_or(&agent.terminal_id);
+                let name = name_of_detached(agent);
                 let target = agent.terminal_id.clone();
                 let method = if id == "stop_background_agent" {
                     Method::AgentStop(AgentTarget { target })
@@ -178,30 +166,25 @@ impl ClientShellState {
             }
         }
 
-        let taken: HashSet<&str> = s
-            .agents
-            .iter()
-            .filter_map(|agent| agent.name.as_deref())
-            .chain(detached.iter().filter_map(|agent| agent.name.as_deref()))
-            .collect();
-        for kind in crate::detect::Agent::ALL.map(crate::detect::agent_label) {
-            let method = match (pane, agent) {
-                (None, _) => Err("no focused pane"),
-                (_, Some(_)) => Err("focused pane has an agent"),
-                (Some(pane), None) => Ok(Method::AgentStart(AgentStartParams {
-                    name: free_name(kind, &taken),
-                    kind: kind.to_owned(),
-                    pane_id: pane.to_owned(),
-                    args: Vec::new(),
-                    timeout_ms: None,
-                })),
-            };
-            rows.push(self.line(
-                "start_agent",
+        // The line for the focused agent does not reach those without a pane.
+        let started = s.agents.iter().filter(|agent| !agent.has_pane());
+        let started = started.map(|agent| {
+            let name = agent.name.as_deref().or(agent.display_agent.as_deref());
+            (&agent.pane_id, name.unwrap_or(&agent.pane_id))
+        });
+        let detached = detached.iter();
+        let detached = detached.map(|agent| (&agent.terminal_id, name_of_detached(agent)));
+        for (id, name) in started.chain(detached) {
+            let mut row = self.catalog_row(
+                "rename_agent_without_pane",
                 GROUP,
-                format!("Start agent · {kind}"),
-                method,
-            ));
+                format!("Rename agent · {name}"),
+                String::new(),
+                PaletteAction::RenameAgent(id.clone()),
+            );
+            (row.tab, row.pane) = (None, None);
+            row.disabled = self.agent_rename_target(&row.endpoint, id).err();
+            rows.push(row);
         }
         rows
     }

@@ -13,7 +13,6 @@ use super::text::truncate_end;
 use crate::app::state::Palette;
 use crate::app::AppState;
 use crate::layout::{PaneId, PaneInfo};
-use crate::popup_size::resolve_popup_geometry;
 use crate::terminal::{TerminalRuntime, TerminalRuntimeRegistry};
 
 pub(crate) fn pane_is_scrolled_back(rt: &TerminalRuntime) -> bool {
@@ -522,7 +521,7 @@ pub(super) fn render_panes(
 
 pub(crate) fn popup_pane_rects(app: &AppState, area: Rect) -> Option<(Rect, Rect)> {
     let popup = app.popup_pane.as_ref()?;
-    resolve_popup_geometry(popup.width, popup.height, area)
+    popup.geometry(area)
         .map(|geometry| (geometry.outer, geometry.inner))
 }
 
@@ -538,7 +537,7 @@ pub(super) fn resize_popup_pane(
     let Some((_outer, inner)) = popup_pane_rects(app, area) else {
         return;
     };
-    if app.direct_attach_resize_locks.contains(&popup.terminal_id) {
+    if popup.is_over(app) || app.direct_attach_resize_locks.contains(&popup.terminal_id) {
         return;
     }
     if let Some(rt) = terminal_runtimes.get(&popup.terminal_id) {

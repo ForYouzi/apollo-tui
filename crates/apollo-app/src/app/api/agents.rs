@@ -41,6 +41,7 @@ impl App {
             ResponseResult::AgentList {
                 agents: self.collect_agent_infos(),
                 detached_agents: self.collect_detached_agent_infos(),
+                children: self.started_agents(),
             },
         )
     }
@@ -65,6 +66,8 @@ impl App {
                 .filter(|agent| agent.workspace_id == workspace_id).collect(),
             detached_agents: self.collect_detached_agent_infos().into_iter()
                 .filter(|agent| agent.origin_workspace_id.as_deref() == Some(workspace_id.as_str())).collect(),
+            children: self.started_agents().into_iter()
+                .filter(|child| child.agent.workspace_id == workspace_id).collect(),
         })
     }
 
@@ -140,10 +143,24 @@ impl App {
     pub(super) fn handle_agent_focus(&mut self, id: String, target: AgentTarget) -> String {
         let agent = match self.focus_agent_target(&target.target) {
             Ok(agent) => agent,
+            Err(_) if self.child_target(&target.target).is_some() => {
+                return self.answer_peek(id, &target.target);
+            }
             Err(err) => return encode_error_body(id, self.agent_target_error_body(err)),
         };
 
         encode_success(id, ResponseResult::AgentInfo { agent })
+    }
+
+    /// An agent without a pane is shown over the tab.
+    pub(super) fn answer_peek(&mut self, id: String, target: &str) -> String {
+        let Some(child) = self.child_target(target) else {
+            return agent_not_found(id, target);
+        };
+        match self.open_peek(&child) {
+            Ok(agent) => encode_success(id, ResponseResult::AgentInfo { agent }),
+            Err(why) => encode_error(id, "agent_not_shown", why),
+        }
     }
 
     pub(super) fn handle_agent_rename(&mut self, id: String, params: AgentRenameParams) -> String {
@@ -171,8 +188,21 @@ impl App {
         request: crate::api::schema::Request,
         respond_to: std::sync::mpsc::Sender<String>,
     ) -> bool {
-        let crate::api::schema::Method::AgentPrompt(params) = request.method else {
-            return false;
+        let params = match request.method {
+            crate::api::schema::Method::AgentPrompt(params) => params,
+            crate::api::schema::Method::AgentMessage(params) => {
+                self.send_message(request.id, params, respond_to);
+                return true;
+            }
+            crate::api::schema::Method::AgentInterrupt(target) => {
+                self.interrupt_agent(request.id, &target.target, respond_to);
+                return true;
+            }
+            crate::api::schema::Method::AgentLaunch(params) => {
+                self.launch_agent(request.id, params, respond_to);
+                return true;
+            }
+            _ => return false,
         };
         let validated = match self.validate_agent_prompt(request.id, &params) {
             Ok(validated) => validated,
@@ -544,28 +574,6 @@ impl App {
         encode_success(id, ResponseResult::Ok {})
     }
 
-    /// Tells an agent to stop its work. Core knows the key for it, and types it only when nothing
-    /// else is being typed.
-    pub(super) fn handle_agent_interrupt(&mut self, id: String, target: AgentTarget) -> String {
-        let terminal = match self.resolve_agent_target(&target.target) {
-            Ok(resolved) => resolved.terminal_id,
-            Err(err) => return encode_error_body(id, self.agent_target_error_body(err)),
-        };
-        let Some(core) = self.core() else {
-            return encode_error(
-                id,
-                "agent_interrupt_failed",
-                "the agent does not run on core",
-            );
-        };
-        // Whether it stopped shows in its status.
-        let params = serde_json::json!({"terminal": terminal.as_str(), "timeout": 0});
-        match core.call("terminal.interrupt", params) {
-            Ok(_) => encode_success(id, ResponseResult::Ok {}),
-            Err(error) => encode_error(id, "agent_interrupt_failed", error.to_string()),
-        }
-    }
-
     pub(super) fn handle_agent_detach(&mut self, id: String, target: AgentTarget) -> String {
         let resolved = match self.resolve_agent_target(&target.target) {
             Ok(resolved) => resolved,
@@ -632,7 +640,9 @@ impl App {
             detached_at_unix_ms: crate::app::agents::current_unix_ms(),
             was,
         };
-        self.state.detached_terminals.push(detached.clone());
+        if !self.release_child(&detached.terminal_id) {
+            self.state.detached_terminals.push(detached.clone());
+        }
         let Some(agent) = self.detached_agent_info(&detached) else {
             self.state
                 .detached_terminals
@@ -708,6 +718,22 @@ impl App {
         id: String,
         params: AgentReattachParams,
     ) -> String {
+        let Some(child) = self.child_target(&params.target) else {
+            return self.reattach_agent(id, params);
+        };
+        self.adopt_child(&child);
+        let answer = self.reattach_agent(id, params);
+        // Refused: it goes back under its starter.
+        let still = |entry: &crate::app::state::DetachedTerminalState| entry.terminal_id == child;
+        match self.state.detached_terminals.iter().position(still) {
+            Some(at) => drop(self.state.detached_terminals.remove(at)),
+            None if self.peeked() == Some(&child) => drop(self.close_peek()),
+            None => {}
+        }
+        answer
+    }
+
+    fn reattach_agent(&mut self, id: String, params: AgentReattachParams) -> String {
         let detached_idx = match self.resolve_detached_agent_index(&params.target) {
             Ok(idx) => idx,
             Err(err) => return encode_error_body(id, err),
@@ -956,6 +982,13 @@ impl App {
     }
 
     pub(super) fn handle_agent_stop(&mut self, id: String, target: AgentTarget) -> String {
+        if let Some(child) = self.child_target(&target.target) {
+            if self.peeked() == Some(&child) {
+                self.close_peek();
+            }
+            crate::shared::sync::Host::kill(self, &child);
+            return encode_success(id, ResponseResult::Ok {});
+        }
         let detached_idx = match self.resolve_detached_agent_index(&target.target) {
             Ok(idx) => idx,
             Err(err) => return encode_error_body(id, err),
@@ -1277,7 +1310,7 @@ mod tests {
                     "id": "scoped", "method": "agent.list_scoped", "params": params,
                 })).unwrap();
                 let response: SuccessResponse = serde_json::from_str(&app.handle_api_request(request)).unwrap();
-                let ResponseResult::AgentList { agents, detached_agents } = response.result else {
+                let ResponseResult::AgentList { agents, detached_agents, .. } = response.result else {
                     panic!("expected scoped agent list");
                 };
                 assert!(agents.is_empty());
@@ -1288,7 +1321,7 @@ mod tests {
             }
         }
         let response: SuccessResponse = serde_json::from_str(&app.handle_agent_list("global".into())).unwrap();
-        let ResponseResult::AgentList { agents, detached_agents } = response.result else {
+        let ResponseResult::AgentList { agents, detached_agents, .. } = response.result else {
             panic!("expected global agent list");
         };
         assert!(agents.is_empty());
@@ -1851,6 +1884,7 @@ mod tests {
         let ResponseResult::AgentList {
             agents,
             detached_agents,
+            ..
         } = list_ok.result
         else {
             panic!("expected AgentList");

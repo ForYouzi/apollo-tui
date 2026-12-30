@@ -21,7 +21,8 @@ use crate::workspace::{
 /// `pending`, `closing` and unknown fields. A terminal that `last` names and
 /// the state no longer has goes into `closing`. The panes in `hidden` belong
 /// to this window alone and stay out. Panes that only the app can show stay
-/// where they were, unless their tab or workspace was closed as a whole.
+/// where they were, unless their tab or workspace was closed as a whole. A program
+/// that was released goes on without a place.
 pub(crate) fn capture(
     state: &AppState,
     last: &Layout,
@@ -81,7 +82,7 @@ pub(crate) fn capture(
         let mut gone: Vec<_> = last
             .terminals()
             .into_iter()
-            .filter(|terminal| !left.contains(terminal))
+            .filter(|terminal| !left.contains(terminal) && !state.released.contains(*terminal))
             .map(str::to_owned)
             .collect();
         gone.sort();

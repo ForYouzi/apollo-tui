@@ -194,7 +194,9 @@ fn execute(job: &Submission) -> Result<(), String> {
         return Err("Mismatched rename response ID".into());
     }
     match crate::api::client::parse_response_value(value) {
-        Ok(reply) if matches!(reply.result, ResponseResult::AgentInfo { ref agent } if agent.pane_id == job.target.target && agent.name == job.target.name) => {
+        Ok(reply) if matches!(reply.result, ResponseResult::AgentInfo { ref agent } if agent.pane_id == job.target.target
+            // Without its own name an agent has the one that its starter gave it.
+            && (job.target.name.is_none() || agent.name == job.target.name)) => {
             Ok(())
         }
         Err(crate::api::client::ApiClientError::ErrorResponse(reply)) => {

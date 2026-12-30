@@ -88,7 +88,7 @@ operations::define_operations! {
     AgentViewSet(AgentViewSetParams) => "agent.view.set", true, false;
     AgentViewClear(AgentViewClearParams) => "agent.view.clear", true, false;
     AgentFocus(AgentTarget) => "agent.focus", true, false;
-    AgentStart(AgentStartParams) => "agent.start", true, true;
+    AgentStart(AgentStartParams) => "agent.start", true, false;
     AgentPrompt(AgentPromptParams) => "agent.prompt", true, false;
     AgentWait(AgentWaitParams) => "agent.wait", false, false;
     AgentInterrupt(AgentTarget) => "agent.interrupt", false, true;
@@ -132,7 +132,7 @@ operations::define_operations! {
     PaneClearAgentAuthority(PaneClearAgentAuthorityParams) => "pane.clear_agent_authority", true, false;
     PaneReleaseAgent(PaneReleaseAgentParams) => "pane.release_agent", true, false;
     PaneClose(PaneTarget) => "pane.close", true, true;
-    PopupClose(EmptyParams) => "popup.close", true, false;
+    PopupClose(EmptyParams) => "popup.close", true, true;
     EventsSubscribe(EventsSubscribeParams) => "events.subscribe", false, false;
     EventsWait(EventsWaitParams) => "events.wait", false, false;
     PaneWaitForOutput(PaneWaitForOutputParams) => "pane.wait_for_output", false, false;
@@ -163,6 +163,9 @@ operations::define_operations! {
     TeamSend(TeamSend) => "team.send", false, false;
     TeamPoll(TeamPoll) => "team.poll", false, false;
     TeamAck(TeamAck) => "team.ack", false, false;
+    AgentMessage(AgentMessageParams) => "agent.message", false, true;
+    AgentFindInstalled(EmptyParams) => "agent.find_installed", false, true;
+    AgentLaunch(AgentLaunchParams) => "agent.launch", false, true;
 }
 
 #[cfg(test)]

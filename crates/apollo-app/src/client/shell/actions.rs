@@ -132,6 +132,11 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::ClosePane {
+                    if self.peeked().is_some() {
+                        // The box is in front, and its agent goes on.
+                        self.run_peek_command(peek::PeekCommand::Close, outcome);
+                        return;
+                    }
                     if let Some(pane_id) = self
                         .snapshot
                         .as_deref()
@@ -402,8 +407,14 @@ impl ClientShellState {
         let changes_focus = match &method {
             crate::api::schema::Method::WorkspaceFocus(_)
             | crate::api::schema::Method::TabFocus(_)
-            | crate::api::schema::Method::PaneFocus(_)
             | crate::api::schema::Method::PaneFocusDirection(_) => true,
+            // An agent without a pane is only looked at.
+            crate::api::schema::Method::PaneFocus(target) => {
+                let endpoints = &mut self.endpoints.iter();
+                let endpoint = endpoints.find(|e| e.endpoint_id == self.active_endpoint_id);
+                let facts = endpoint.and_then(|endpoint| endpoint.facts.as_deref());
+                !facts.is_some_and(|facts| facts.children.contains_key(&target.pane_id))
+            }
             crate::api::schema::Method::WorkspaceCreate(params) => params.focus,
             crate::api::schema::Method::TabCreate(params) => params.focus,
             crate::api::schema::Method::PaneSplit(params) => params.focus,
@@ -726,6 +737,15 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
+            PendingEndpointKind::PlaceForAgent { kind } => {
+                return (false, self.launch_in(kind, result.ok()));
+            }
+            PendingEndpointKind::AgentMessage { to, text } => {
+                if result.is_err() {
+                    self.give_message_back(to, text);
+                    return (true, Vec::new());
+                }
+            }
             PendingEndpointKind::PinWorkspace => {
                 if result.is_err()
                     && self
@@ -1199,6 +1219,7 @@ impl ClientShellState {
             | KeybindAction::NextAgent
             | KeybindAction::PreviousAgentOnly
             | KeybindAction::NextAgentOnly => {
+                let here = self.looked_at_id();
                 let include_terminals = matches!(
                     action,
                     KeybindAction::PreviousAgent | KeybindAction::NextAgent
@@ -1207,9 +1228,7 @@ impl ClientShellState {
                 if targets.is_empty() {
                     return None;
                 }
-                let current = targets.iter().position(|pane_id| {
-                    Some(pane_id.as_str()) == snapshot.focused_pane_id.as_deref()
-                });
+                let current = targets.iter().position(|pane_id| Some(pane_id) == here.as_ref());
                 let previous = matches!(
                     action,
                     KeybindAction::PreviousAgent | KeybindAction::PreviousAgentOnly

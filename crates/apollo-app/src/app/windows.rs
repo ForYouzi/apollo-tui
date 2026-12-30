@@ -538,6 +538,7 @@ impl App {
             .into_iter()
             .flat_map(|tab| tab.panes.values())
             .map(|pane| pane.attached_terminal_id.clone())
+            .chain(self.peeked().cloned())
             .collect()
     }
 
@@ -647,6 +648,9 @@ impl App {
     /// Whether this window does what a program asks of the terminal around it. A popup is only in
     /// its own window.
     pub(crate) fn shows_effects_of(&self, id: &TerminalId) -> bool {
+        if self.child(id).is_some() {
+            return self.peeked() == Some(id);
+        }
         let shared = crate::engine::shared().is_some_and(|shared| {
             let (layout, _) = shared.layout();
             let in_layout = layout
@@ -849,7 +853,7 @@ fn place_in_front(view: &View) -> (&Option<String>, &[String]) {
 fn patience(method: &Method) -> Duration {
     match method.operation().name {
         "agent.wait" | "agent.prompt" | "agent.start" | "agent.stop" | "agent.read"
-        | "agent.reattach" => Duration::from_secs(24 * 60 * 60),
+        | "agent.reattach" | "agent.message" | "agent.interrupt" => Duration::from_secs(24 * 60 * 60),
         _ => PATIENCE,
     }
 }

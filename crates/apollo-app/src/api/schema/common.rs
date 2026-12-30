@@ -56,6 +56,21 @@ pub struct AgentTarget {
     pub target: String,
 }
 
+/// Text for an agent, which gets it with Enter. It goes when nobody types there, and never to an
+/// agent that asks something.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentMessageParams {
+    pub target: String,
+    pub text: String,
+}
+
+/// Starts an agent in a new pane as soon as the shell there waits for a command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentLaunchParams {
+    pub pane_id: String,
+    pub kind: String,
+}
+
 crate::cli::projection::cli_params! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct ClientWindowTitleSetParams => ClientWindowTitleSetProjection {

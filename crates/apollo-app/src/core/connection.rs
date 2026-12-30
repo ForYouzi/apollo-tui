@@ -58,6 +58,7 @@ const METHODS: &[&str] = &[
     "terminal.resume",
     "terminal.rm",
     "terminal.run",
+    "terminal.send",
     "terminal.wait",
     "terminal.write",
 ];

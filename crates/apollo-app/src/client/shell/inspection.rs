@@ -65,6 +65,21 @@ impl ClientShellState {
             return;
         }
         let Some(snapshot) = endpoint.snapshot.as_deref() else { return; };
+        let facts = endpoint.facts.as_deref();
+        let child = snapshot.agents.iter().find(|a| &a.pane_id == pane_id && !a.has_pane());
+        if let Some(agent) = child {
+            let workspace = snapshot.workspaces.iter().find(|w| w.workspace_id == agent.workspace_id);
+            let starter = families::starter_of(facts, agent).map(|starter| starter.name.as_str());
+            let lines = vec!["Sidebar details (snapshot)".into(), String::new(),
+                format!("Apollo name: {}", agent.name.as_deref().unwrap_or("Unnamed agent")),
+                format!("From: {}", starter.unwrap_or("Unknown")),
+                format!("Native session: {}{}", tree::pane_details::native_name(endpoint, pane_id),
+                    reported_suffix(tree::pane_details::agent_fallback(endpoint, agent))),
+                format!("Workspace: {}", workspace.map_or("Workspace unavailable", |w| w.label.as_str())),
+                format!("Terminal: {pane_id}")];
+            self.open_inspection_lines(lines, out);
+            return;
+        }
         let Some(pane) = snapshot.panes.iter().find(|p| &p.pane_id == pane_id) else { return; };
         let workspace = snapshot.workspaces.iter().find(|w| w.workspace_id == pane.workspace_id)
             .map(|w| w.label.as_str()).unwrap_or("Workspace unavailable");

@@ -262,12 +262,9 @@ impl ClientShellState {
             if targets.is_empty() {
                 return None;
             }
-            let focused = self
-                .snapshot
-                .as_deref()
-                .and_then(|snapshot| snapshot.focused_pane_id.as_deref());
+            let here = self.looked_at_id();
             let current = targets.iter().position(|(endpoint_id, pane_id)| {
-                endpoint_id == &self.active_endpoint_id && Some(pane_id.as_str()) == focused
+                endpoint_id == &self.active_endpoint_id && Some(pane_id) == here.as_ref()
             });
             let previous = matches!(
                 action,

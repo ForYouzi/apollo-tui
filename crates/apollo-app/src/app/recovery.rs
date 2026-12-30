@@ -151,7 +151,7 @@ impl App {
     }
 
     /// What a pane runs without a command; `None` for the login shell, and when there is none.
-    fn pane_shell(&self) -> Option<Vec<String>> {
+    pub(super) fn pane_shell(&self) -> Option<Vec<String>> {
         let config =
             crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode);
         crate::pane::shell_argv(config).unwrap_or_else(|error| {
