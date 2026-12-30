@@ -33,7 +33,7 @@ const PROGRAMS: [&str; 20] = [
 ];
 
 /// What to run for `program`, a name or a path. Every program of the desktop goes through here.
-/// Windows has native calls instead.
+/// Windows does it with native calls, which ask [`noted`].
 #[cfg(any(unix, test))]
 pub(crate) fn program(program: &str) -> PathBuf {
     let name = Path::new(program).file_name().unwrap_or_default();

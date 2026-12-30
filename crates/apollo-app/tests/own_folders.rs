@@ -59,13 +59,12 @@ fn no_test_file_takes_the_stand_ins_of_the_desktop_away() {
             }
             let text = std::fs::read_to_string(&path).unwrap();
             // Who starts with nothing has to add them, or to copy an environment that has them.
-            let keeps = [
+            let ways = [
                 "own_folders::desktop()",
                 "world.environment()",
                 "iter_full_env_as_str()",
-            ]
-            .iter()
-            .any(|way| text.contains(way));
+            ];
+            let keeps = ways.iter().any(|way| text.contains(way));
             let clears = text.contains("env_clear()") && !keeps;
             let changes = ["APOLLO_TEST_DESKTOP", "\"DISPLAY\"", "WAYLAND_DISPLAY"]
                 .iter()

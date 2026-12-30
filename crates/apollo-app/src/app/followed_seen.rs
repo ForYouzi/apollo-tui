@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde_json::json;
 
 use super::App;
+use crate::api::schema::Method;
 use crate::detect::AgentState;
 use crate::terminal::TerminalId;
 
@@ -72,16 +73,37 @@ impl App {
     /// A person looks at the tab in front of this window.
     pub(super) fn tell_looked_at(&mut self) {
         for id in self.terminals_in_front() {
-            let Some((turn, label)) = self.turn_and_label(&id) else {
-                continue;
-            };
-            if label.is_none_or(|label| turn > label)
-                && turn > 0
-                && self.looks_at(&id)
-                && self.seen_flag(&id).is_some_and(|seen| *seen)
-            {
-                self.write_seen(&id, turn);
+            if self.looks_at(&id) {
+                self.tell_seen_here(&id);
             }
+        }
+    }
+
+    /// A command without a window went to a tab: that is as good as a look.
+    pub(crate) fn tell_focused(&mut self, method: &Method) {
+        let goes_there = matches!(
+            method,
+            Method::AgentFocus(_)
+                | Method::PaneFocus(_)
+                | Method::PaneFocusDirection(_)
+                | Method::TabFocus(_)
+                | Method::WorkspaceFocus(_)
+        );
+        if goes_there {
+            let front = self.terminals_in_front();
+            front.iter().for_each(|id| self.tell_seen_here(id));
+        }
+    }
+
+    fn tell_seen_here(&mut self, id: &TerminalId) {
+        let Some((turn, label)) = self.turn_and_label(id) else {
+            return;
+        };
+        if label.is_none_or(|label| turn > label)
+            && turn > 0
+            && self.seen_flag(id).is_some_and(|seen| *seen)
+        {
+            self.write_seen(id, turn);
         }
     }
 

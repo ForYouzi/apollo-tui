@@ -538,3 +538,32 @@ fn a_view_of_the_agents_reaches_an_open_window_and_goes_again() {
     assert_eq!(cleared["result"]["active"], false);
     window.wait_without("waiting");
 }
+
+#[test]
+fn a_program_of_somebody_else_with_the_name_of_the_helper_lives_on() {
+    let Some(world) = World::new("name") else {
+        return;
+    };
+    let other = world.core(&[
+        "run",
+        "--bg",
+        "--keep",
+        "--name",
+        "tui-helper",
+        "sleep",
+        "300",
+    ]);
+    let other = other["address"].as_str().unwrap().to_owned();
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    wait_until("the helper runs under another name", || {
+        let list = world.core(&["ls"]);
+        let all = list["terminals"].as_array().unwrap();
+        assert!(
+            all.iter()
+                .any(|one| one["address"] == other && one["state"] == "live"),
+            "{list}"
+        );
+        all.iter().any(|one| one["name"] == "tui-helper-2")
+    });
+}
