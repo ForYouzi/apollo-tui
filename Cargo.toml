@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/apollo-app", "crates/apollo-frames", "crates/apollo-layout", "crates/ghostty-vt"]
-default-members = ["crates/apollo-app", "crates/apollo-frames", "crates/apollo-layout", "crates/ghostty-vt"]
+members = ["crates/apollo-app", "crates/apollo-frames", "crates/ghostty-vt"]
+default-members = ["crates/apollo-app", "crates/apollo-frames", "crates/ghostty-vt"]
 
 [workspace.package]
 version = "1.0.0"
@@ -10,8 +10,10 @@ license = "Apache-2.0"
 repository = "https://github.com/ForYouzi/apollo-tui"
 
 [workspace.dependencies]
+# Of apollo-core: what Apollo TUI and the Apollo app share.
+apollo-layout = { git = "https://github.com/ForYouzi/apollo-core", rev = "6d32389f303e90b7008140e98dab7d1346a1b57c" }
+
 # Internal
-apollo-layout = { path = "crates/apollo-layout" }
 ghostty-vt = { path = "crates/ghostty-vt" }
 
 # Core runtime and UI

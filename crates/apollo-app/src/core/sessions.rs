@@ -111,6 +111,26 @@ pub(crate) fn status() -> Result<Result<Status, Option<String>>, CoreError> {
     }))
 }
 
+/// What the core that this process is connected to says about itself.
+pub(crate) fn status_there() -> Result<Status, CoreError> {
+    let hello = super::connect()?.hello().clone();
+    Ok(Status {
+        version: hello["version"].as_str().map(str::to_owned),
+        socket: None,
+        hello: Some(hello),
+        replaced: false,
+    })
+}
+
+/// Ends what is Apollo's in the core that this process is connected to, on another machine. That
+/// core goes on: others use it too.
+pub(crate) fn stop_there() -> Result<(), CoreError> {
+    let core = super::connect()?;
+    core.call("events.emit", json!({"topic": STOP_TOPIC}))?;
+    std::thread::sleep(LEAVE_TIME);
+    park_ours(&core)
+}
+
 fn unsure(session: &Session) -> CoreError {
     let why = session.why.as_deref().unwrap_or("no reason given");
     CoreError::unreachable(format!(

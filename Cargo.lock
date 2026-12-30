@@ -96,11 +96,12 @@ dependencies = [
 [[package]]
 name = "apollo-layout"
 version = "0.1.0"
+source = "git+https://github.com/ForYouzi/apollo-core?rev=6d32389f303e90b7008140e98dab7d1346a1b57c#6d32389f303e90b7008140e98dab7d1346a1b57c"
 dependencies = [
  "libc",
  "serde",
  "serde_json",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

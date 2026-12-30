@@ -175,7 +175,15 @@ fn print_server_status_body(server: &ServerStatusJson, indent: &str) {
 }
 
 fn read_server_status() -> std::io::Result<ServerStatusJson> {
-    if !crate::core::in_use() || super::target::is_remote() {
+    if super::target::is_remote() {
+        let status = crate::core::sessions::status_there()?;
+        let mut json = core_status_json(&status);
+        json.socket = super::target::socket_label();
+        json.session = super::target::remote_identity().map(|(_, session)| session);
+        json.server_binary_stale = None;
+        return Ok(json);
+    }
+    if !crate::core::in_use() {
         return Ok(server_status_json(&read_server_runtime_status()?));
     }
     match crate::core::sessions::status() {
@@ -249,7 +257,7 @@ fn stopped_status_json(socket: String) -> ServerStatusJson {
 }
 
 fn read_server_runtime_status() -> std::io::Result<ServerRuntimeStatus> {
-    match super::target::server_status(&super::target::api_client()?) {
+    match super::target::api_client()?.status() {
         Ok(status) => Ok(ServerRuntimeStatus::Running {
             version: status.version,
             protocol: status.protocol,
