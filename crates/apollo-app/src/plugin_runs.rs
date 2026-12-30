@@ -174,7 +174,10 @@ impl Runs {
             log: log.clone(),
         };
         if let Err(error) = launch(run) {
-            tracing::warn!(%error, "a plugin command did not start");
+            tracing::info!(
+                "a plugin command did not start: {}",
+                crate::logging::known(&error)
+            );
             fail(&mut log, format!("could not start plugin command: {error}"));
             write(&finished, &log).map_err(unwritable)?;
             let _ = std::fs::remove_file(&file);

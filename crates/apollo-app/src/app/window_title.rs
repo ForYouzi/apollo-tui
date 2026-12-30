@@ -39,7 +39,10 @@ impl App {
                 )
             });
         if let Err(error) = told {
-            tracing::warn!(%error, "could not tell the other windows a title");
+            tracing::error!(
+                "cannot tell the other windows a title: {}",
+                crate::logging::known(&error)
+            );
         }
     }
 

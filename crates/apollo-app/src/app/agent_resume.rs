@@ -302,11 +302,9 @@ impl App {
         }
 
         let Some(resume_command) = shell_command_from_argv(&plan.argv) else {
-            tracing::warn!(
-                pane = pane_id.raw(),
-                terminal = %terminal_id,
-                agent = %plan.agent,
-                "failed to start deferred agent resume with empty argv"
+            tracing::error!(
+                "no command to resume the agent of {}",
+                crate::logging::terminal(terminal_id.as_str())
             );
             return false;
         };
@@ -343,12 +341,10 @@ impl App {
         ) {
             Ok(runtime) => runtime,
             Err(err) => {
-                tracing::warn!(
-                    pane = pane_id.raw(),
-                    terminal = %terminal_id,
-                    agent = %plan.agent,
-                    err = %err,
-                    "failed to start shell for deferred agent resume"
+                tracing::error!(
+                    "cannot start a shell to resume the agent of {}: {}",
+                    crate::logging::terminal(terminal_id.as_str()),
+                    crate::logging::known(&err)
                 );
                 if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
                     terminal.pending_agent_resume_plan = None;
@@ -362,12 +358,10 @@ impl App {
         let mut input = resume_command;
         input.push('\r');
         if let Err(err) = runtime.try_send_bytes(Bytes::from(input)) {
-            tracing::warn!(
-                pane = pane_id.raw(),
-                terminal = %terminal_id,
-                agent = %plan.agent,
-                err = %err,
-                "failed to send deferred agent resume command to shell"
+            tracing::error!(
+                "cannot resume the agent of {}: {}",
+                crate::logging::terminal(terminal_id.as_str()),
+                crate::logging::known(&err)
             );
             runtime.shutdown();
             return false;

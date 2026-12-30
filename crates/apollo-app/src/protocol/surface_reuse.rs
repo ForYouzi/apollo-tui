@@ -35,8 +35,8 @@ pub(crate) fn message(
     );
     match size {
         Ok(size) => Ok((size <= super::MAX_FRAME_SIZE).then_some(message)),
-        Err(error) => {
-            tracing::warn!(%error, "failed to size surface reuse");
+        Err(_) => {
+            tracing::debug!("cannot tell the size of a screen: it is sent whole");
             Ok(None)
         }
     }

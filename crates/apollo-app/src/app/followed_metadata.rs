@@ -115,10 +115,16 @@ impl App {
             next.seq = sequences.into_iter().collect();
             next.note_write(source, SystemClock.now_ms());
             match self.write_metadata(&name, &next, version) {
-                Ok(()) => break,
+                Ok(()) => {
+                    crate::logging::works("metadata");
+                    break;
+                }
                 Err(SetError::Conflict) => {}
-                Err(SetError::Failed(error)) => {
-                    tracing::warn!(error, name, "metadata was not saved");
+                Err(SetError::Failed(_)) => {
+                    crate::logging::failing!(
+                        "metadata",
+                        "what a script said about a space or pane was not saved"
+                    );
                     break;
                 }
             }
@@ -225,11 +231,12 @@ impl App {
         let (Some(store), Some(on)) = (self.store(), &self.on_core) else {
             return;
         };
+        let (layout, _) = on.shared.layout();
         for (name, (metadata, version)) in &on.agents.metadata {
             let exists = if *name == metadata::of_terminal(&metadata.of) {
-                on.agents.record(&metadata.of).is_some()
+                on.agents.record(&metadata.of).is_some() || layout.remembers(&metadata.of)
             } else {
-                self.state.workspaces.iter().any(|workspace| workspace.id == metadata.of)
+                layout.remembers_workspace(&metadata.of)
             };
             if !exists {
                 let _ = store.set(name, Value::Null, *version, &[]);

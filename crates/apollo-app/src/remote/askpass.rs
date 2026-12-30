@@ -208,13 +208,18 @@ fn serve(listener: &LocalListener, stop: &AtomicBool, on_question: &dyn Fn(Asked
         match listener.accept() {
             Ok(stream) => match receive(stream, stop) {
                 Ok(asked) => on_question(asked),
-                Err(error) => tracing::warn!(%error, "refused an SSH question"),
+                Err(error) => {
+                    tracing::debug!(
+                        "refused a question of ssh: {}",
+                        crate::logging::known(&error)
+                    );
+                }
             },
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 std::thread::sleep(ACCEPT_POLL);
             }
             Err(error) => {
-                tracing::warn!(%error, "stopped taking SSH questions");
+                tracing::error!("ssh cannot ask any more: {}", crate::logging::known(&error));
                 return;
             }
         }

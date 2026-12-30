@@ -181,6 +181,11 @@ impl App {
             AppEvent::WorktreeRemoveFinished(result) => {
                 self.handle_api_worktree_remove_finished(*result)
             }
+            AppEvent::WorktreeAsked(request) => {
+                let (request, respond_to) = *request;
+                self.wait_for_worktree_turn(request, respond_to);
+                Vec::new()
+            }
             AppEvent::WorktreeTurn(turn) => {
                 self.handle_worktree_turn(*turn);
                 Vec::new()
@@ -776,11 +781,10 @@ impl App {
         ) {
             Ok(runtime) => runtime,
             Err(err) => {
-                tracing::warn!(
-                    pane = pane_id.raw(),
-                    terminal = %terminal_id,
-                    err = %err,
-                    "failed to respawn shell after launch command exited"
+                tracing::error!(
+                    "cannot start a shell again in {}: {}",
+                    crate::logging::terminal(terminal_id.as_str()),
+                    crate::logging::known(&err)
                 );
                 return false;
             }

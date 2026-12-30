@@ -1,9 +1,12 @@
 //! `apollo import`: makes the workspaces of the old Apollo server on core, from its saved files.
 //! The files and the old server stay as they are.
 
+mod make;
 mod plan;
+#[cfg(test)]
+mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,27 +14,19 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::api::client::{ApiClient, ConnectionTarget};
+use crate::api::client::{ApiClient, ApiClientError, ConnectionTarget};
 use crate::api::schema::{EmptyParams, Method, PingParams, Request};
 use crate::app::on_core::Documents;
 use crate::config::Config;
 use crate::core::{Attach, Core};
 use crate::pane::{PaneLaunchEnv, PaneShellConfig};
-use crate::shared::conversation;
-use crate::shared::layout::{Layout, DOCUMENT as LAYOUT};
-use crate::shared::repair::{DETACHED_LABEL, PANE_LABEL};
-use crate::shared::sync::{Clock, SetError, Store, SystemClock};
+use crate::shared::layout::Layout;
+use crate::shared::sync::{Clock, Emit, SetError, Store, SystemClock};
+use make::{change, imported, layout, Host, Maker};
 use plan::{plan, NewTerminal, Plan};
 
-/// `{sessions: {<old session>: {made: {<old id>: <new id>}, told_ms}}}`
+/// `{sessions: {<old session>: {told_ms}}}`
 const NOTE: &str = "tui.import";
-/// One import at a time.
-const LEASE: &str = "tui.lease.import";
-const LEASE_MS: u64 = 60_000;
-/// Which workspace or agent of which old session a terminal was made for.
-const LABEL: &str = "tui.import";
-const NAMES: &str = "tui.names";
-const TRIES: usize = 8;
 /// How long the old server may take to answer.
 const PATIENCE: Duration = Duration::from_secs(2);
 const USAGE: &str = "usage: apollo import [--from <old-session>] [--check]";
@@ -78,40 +73,45 @@ pub(crate) fn run(args: &[String]) -> io::Result<i32> {
     };
     crate::platform::begin_cli_output();
 
-    let core = crate::core::connect()?;
-    let import = Import {
-        store: Documents::new(core.clone()),
-        core,
-        config: Config::load().config,
-        runs: saved.ask().is_some(),
-        saved,
-    };
-    // A look changes nothing.
-    let _lease = if only_check {
-        None
-    } else {
-        Some(import.lease()?)
-    };
-    let (layout, _) = import.layout()?;
-    let known = import.known(&layout)?;
-    let is_folder = |path: &Path| path.is_dir();
-    let plan = plan(&snapshot, &layout, &known, is_folder);
-    if plan.is_empty() {
-        println!(
-            "Everything of session {} is here already.",
-            import.saved.title()
-        );
-        print!("{}", other_sessions(&import.saved));
-        return Ok(0);
+    let host = OnCore::new(crate::core::connect()?, Config::load().config);
+    let old = saved.ask();
+    let title = saved.title();
+    let planned = |layout: &Layout| plan(&snapshot, layout, &imported(layout, title), Path::is_dir);
+    let (now, _) = layout(&host).map_err(io::Error::other)?;
+    let first = planned(&now);
+    let nothing_new = || println!("Everything of session {title} is here already.");
+    if !first.is_empty() {
+        print!("{}", not_brought(&saved, &old, &first));
     }
-    print!("{}", import.not_brought(&plan));
     if only_check {
-        println!("\nWould make: {}", summary(&plan));
+        if first.is_empty() {
+            nothing_new();
+        } else {
+            println!("\nWould make: {}", summary(&first));
+        }
+        print!("{}", other_sessions(&saved));
         return Ok(0);
     }
-    let made = import.make(&snapshot, plan)?;
-    print!("{}", import.report(&made));
-    print!("{}", other_sessions(&import.saved));
+
+    let me = format!("{}-{:x}", std::process::id(), SystemClock.random());
+    let resumes = matches!(old, OldServer::None);
+    let maker = Maker::new(&host, title, resumes, &me).map_err(io::Error::other)?;
+    let (made, was_empty) = maker.make(planned).map_err(io::Error::other)?;
+    if made.is_empty() {
+        nothing_new();
+    } else {
+        if was_empty {
+            crate::app::save_view(&made.view);
+        }
+        print!("{}", report(&old, &made));
+    }
+    // What is left of imports that were cut short.
+    let left = maker.label_panes().and_then(|()| maker.left_behind());
+    match left {
+        Ok(left) => print!("{}", left_behind(&left)),
+        Err(error) => tracing::warn!(%error, "imports from before are not looked at"),
+    }
+    print!("{}", other_sessions(&saved));
     Ok(0)
 }
 
@@ -142,10 +142,15 @@ struct OldSession {
     folder: PathBuf,
 }
 
-/// What an old server that answers says about itself.
-struct OldServer {
-    version: String,
-    socket: PathBuf,
+/// The old server of a session.
+enum OldServer {
+    None,
+    Runs {
+        version: String,
+        socket: PathBuf,
+    },
+    /// Something has the socket but doesn't answer as it should.
+    Silent,
 }
 
 impl OldSession {
@@ -170,28 +175,45 @@ impl OldSession {
             .collect()
     }
 
-    /// The old server of this session, if it runs.
-    fn ask(&self) -> Option<OldServer> {
-        self.sockets().into_iter().find_map(|socket| {
-            let answer = call(&socket, Method::Ping(PingParams::default()))?;
-            Some(OldServer {
-                version: answer["version"].as_str()?.to_owned(),
-                socket,
-            })
-        })
+    fn ask(&self) -> OldServer {
+        let mut answer = OldServer::None;
+        for socket in self.sockets() {
+            match call(&socket, Method::Ping(PingParams::default())) {
+                Ok(pong) => {
+                    if let Some(version) = pong["version"].as_str() {
+                        return OldServer::Runs {
+                            version: version.to_owned(),
+                            socket,
+                        };
+                    }
+                    answer = OldServer::Silent;
+                }
+                Err(error) if is_nobody(&error) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "the old server doesn't answer");
+                    answer = OldServer::Silent;
+                }
+            }
+        }
+        answer
     }
 }
 
+/// Whether no server has the socket.
+fn is_nobody(error: &ApiClientError) -> bool {
+    matches!(error, ApiClientError::Io(error)
+        if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused))
+}
+
 /// Calls a method that only looks.
-fn call(socket: &Path, method: Method) -> Option<Value> {
+fn call(socket: &Path, method: Method) -> Result<Value, ApiClientError> {
     let request = Request {
         id: "import".into(),
         method,
     };
     let mut answer = ApiClient::for_target(ConnectionTarget::SocketPath(socket.to_owned()))
-        .request_value_with_timeout(&request, PATIENCE)
-        .ok()?;
-    Some(answer["result"].take()).filter(|result| !result.is_null())
+        .request_value_with_timeout(&request, PATIENCE)?;
+    Ok(answer["result"].take())
 }
 
 /// The other saved sessions, and how to import them.
@@ -250,158 +272,59 @@ fn summary(plan: &Plan) -> String {
     text
 }
 
-struct Import {
+/// The real core.
+struct OnCore {
     core: Arc<Core>,
-    store: Documents,
+    documents: Documents,
     config: Config,
-    saved: OldSession,
-    /// The old server runs, and with it the programs of the session.
-    runs: bool,
 }
 
-impl Import {
-    fn layout(&self) -> io::Result<(Layout, u64)> {
-        let (value, version) = self.store.get(LAYOUT).map_err(io::Error::other)?;
-        let layout = Layout::read(value).map_err(|error| io::Error::other(error.to_string()))?;
-        Ok((layout, version))
-    }
-
-    /// Changes a document until nobody else wrote in between.
-    fn change(&self, name: &str, change: impl Fn(&mut Value)) -> io::Result<()> {
-        for _ in 0..TRIES {
-            let (mut value, version) = self.store.get(name).map_err(io::Error::other)?;
-            if !value.is_object() {
-                value = json!({});
-            }
-            change(&mut value);
-            match self.store.set(name, value, version, &[]) {
-                Ok(_) => return Ok(()),
-                Err(SetError::Conflict) => SystemClock.sleep_ms(20),
-                Err(SetError::Failed(why)) => return Err(io::Error::other(why)),
-            }
-        }
-        Err(io::Error::other(format!(
-            "{name} is being changed by others; try again"
-        )))
-    }
-
-    fn lease(&self) -> io::Result<Lease<'_>> {
-        let (value, version) = self.store.get(LEASE).map_err(io::Error::other)?;
-        let now = SystemClock.now_ms();
-        let taken = value["expires_ms"]
-            .as_u64()
-            .is_some_and(|expires| expires > now);
-        let mine = json!({"holder": std::process::id(), "expires_ms": now + LEASE_MS});
-        if taken || self.store.set(LEASE, mine, version, &[]).is_err() {
-            return Err(io::Error::other(
-                "another import is running; try again in a minute",
-            ));
-        }
-        Ok(Lease(self))
-    }
-
-    fn label(&self, from: &str) -> String {
-        format!("{}/{from}", self.saved.title())
-    }
-
-    /// What imports before this one made of this session. Core also lists the terminals of other
-    /// machines and of other imports, so none is ended here.
-    fn known(&self, layout: &Layout) -> io::Result<HashSet<String>> {
-        let (note, _) = self.store.get(NOTE).map_err(io::Error::other)?;
-        let made = &note["sessions"][self.saved.title()]["made"];
-        let mut known: HashSet<String> = made
-            .as_object()
-            .into_iter()
-            .flat_map(|made| made.keys().cloned())
-            .collect();
-        let named = layout.terminals();
-        let list = self.core.call("terminal.list", json!({}))?;
-        for record in list["terminals"].as_array().into_iter().flatten() {
-            let (Some(label), Some(terminal)) =
-                (record["labels"][LABEL].as_str(), record["address"].as_str())
-            else {
-                continue;
-            };
-            if let Some(from) = label
-                .strip_prefix(&self.label(""))
-                .filter(|_| named.contains(terminal))
-            {
-                known.insert(from.to_owned());
-            }
-        }
-        Ok(known)
-    }
-
-    fn end(&self, terminal: &str) {
-        let terminal = json!({"terminal": terminal});
-        if self.core.call("terminal.kill", terminal.clone()).is_ok() {
-            let _ = self.core.call("terminal.rm", terminal);
+impl OnCore {
+    fn new(core: Arc<Core>, config: Config) -> Self {
+        Self {
+            documents: Documents::new(core.clone()),
+            core,
+            config,
         }
     }
 
-    fn not_brought(&self, plan: &Plan) -> String {
-        let mut text = format!(
-            "Import of session {} from {}\n\nWhat does not come along:\n",
-            self.saved.title(),
-            self.saved.folder.display()
-        );
-        text.push_str("  what the panes show, and their history\n");
-        text.push_str(if self.runs {
-            "  the programs: they go on in the old server, and every pane here gets a new shell\n"
-        } else {
-            "  the programs: they ended with the old server\n"
-        });
-        for line in &plan.missing {
-            text.push_str(&format!("  {line}\n"));
-        }
-        text
+    fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.core
+            .call(method, params)
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl Store for OnCore {
+    fn get(&self, name: &str) -> Result<(Value, u64), String> {
+        self.documents.get(name)
     }
 
-    /// Starts the terminals, writes what is known about their agents, and then puts everything
-    /// into the layout at once.
-    fn make(&self, snapshot: &crate::persist::SessionSnapshot, first: Plan) -> io::Result<Plan> {
-        let mut now = first;
-        for _ in 0..TRIES {
-            let terminals = self.start(&now)?;
-            let written = self.place(&now, &terminals);
-            match written {
-                Ok(true) => {
-                    self.finish(&now, &terminals)?;
-                    return Ok(now);
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    terminals.values().for_each(|terminal| self.end(terminal));
-                    return Err(error);
-                }
-            }
-            // Somebody made a workspace meanwhile, so the ids are other ones.
-            terminals.values().for_each(|terminal| self.end(terminal));
-            let (layout, _) = self.layout()?;
-            let known = self.known(&layout)?;
-            now = plan(snapshot, &layout, &known, |path: &Path| path.is_dir());
-        }
-        Err(io::Error::other(
-            "the layout is being changed by others; try again",
-        ))
+    fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError> {
+        self.documents.set(name, value, version, emit)
+    }
+}
+
+impl Clock for OnCore {
+    fn now_ms(&self) -> u64 {
+        SystemClock.now_ms()
     }
 
-    fn start(&self, plan: &Plan) -> io::Result<HashMap<String, String>> {
-        crate::kitty_graphics::set_enabled(self.config.kitty_graphics_enabled());
-        let mut terminals = HashMap::new();
-        for new in &plan.terminals {
-            match self.start_one(new) {
-                Ok(terminal) => drop(terminals.insert(new.key.clone(), terminal)),
-                Err(error) => {
-                    terminals.values().for_each(|terminal| self.end(terminal));
-                    return Err(error);
-                }
-            }
-        }
-        Ok(terminals)
+    fn random(&self) -> u64 {
+        SystemClock.random()
     }
 
-    fn start_one(&self, new: &NewTerminal) -> io::Result<String> {
+    fn sleep_ms(&self, ms: u64) {
+        SystemClock.sleep_ms(ms);
+    }
+}
+
+impl Host for OnCore {
+    fn run(
+        &self,
+        new: &NewTerminal,
+        labels: BTreeMap<&'static str, String>,
+    ) -> Result<String, String> {
         // It waits for its folder; until then core has to start it somewhere.
         let home = || std::env::home_dir().unwrap_or_else(std::env::temp_dir);
         let cwd = if new.cwd.is_dir() {
@@ -415,6 +338,7 @@ impl Import {
             new.pane.clone(),
         );
         let (cols, rows) = self.config.headless_size();
+        crate::kitty_graphics::set_enabled(self.config.kitty_graphics_enabled());
         let record = crate::pane::run_shell_on_core(
             &self.core,
             &cwd,
@@ -431,197 +355,152 @@ impl Import {
                 theme: Default::default(),
                 appearance: None,
             },
-            BTreeMap::from([(LABEL, self.label(&new.from))]),
-        )?;
-        let terminal = record["address"]
-            .as_str()
-            .ok_or_else(|| io::Error::other("apollo-core gave no terminal"))?
-            .to_owned();
-        self.tell_about_agent(&terminal, new)
-            .inspect_err(|_| self.end(&terminal))?;
-        Ok(terminal)
+            labels,
+        )
+        .map_err(|error| error.to_string())?;
+        let terminal = record["address"].as_str();
+        terminal
+            .map(str::to_owned)
+            .ok_or_else(|| "apollo-core gave no terminal".into())
     }
 
-    /// What is known about the agent of a pane, as the agent itself would have told it.
-    fn tell_about_agent(&self, terminal: &str, new: &NewTerminal) -> io::Result<()> {
-        if new.session.is_some() || new.resume.is_some() {
-            self.change(&conversation::document(terminal), |value| {
-                value["terminal"] = json!(terminal);
-                value["incarnation"] = json!(0);
-                value["session"] = json!(new.session.as_ref().map(|session| json!({
-                    "kind": session.session_ref.kind,
-                    "value": session.session_ref.value,
-                    "source": session.source,
-                    "agent": session.agent,
-                })));
-                if let Some(resume) = &new.resume {
-                    value["resume"] = json!({
-                        "source": resume.source, "agent": resume.agent, "argv": resume.argv,
-                    });
-                }
-            })?;
-        }
-        if let Some(name) = &new.name {
-            // It is there again as soon as such an agent runs in the pane.
-            self.change(NAMES, |value| {
-                let mut entry = json!({"name": name.name, "kind": name.kind});
-                if let Some(session) = &name.session {
-                    entry["session"] = json!(session);
-                }
-                value["dormant"][terminal] = entry;
-            })?;
-        }
-        Ok(())
+    fn park(&self, terminals: &[&str]) -> Result<(), String> {
+        self.ask("terminal.park", json!({"terminals": terminals}))
+            .map(drop)
     }
 
-    /// Writes the layout. False when the ids of the plan are taken by now.
-    fn place(&self, plan: &Plan, terminals: &HashMap<String, String>) -> io::Result<bool> {
-        for _ in 0..TRIES {
-            let (mut layout, version) = self.layout()?;
-            let free = |id: &String| {
-                crate::workspace::public_workspace_number(id)
-                    .is_none_or(|number| number >= layout.next_ws)
-            };
-            if !plan.spaces.iter().all(|space| free(&space.id)) {
-                return Ok(false);
-            }
-            let first = layout.workspaces.is_empty();
-            plan.put_into(&mut layout, terminals);
-            let value = serde_json::to_value(&layout)?;
-            match self.store.set(LAYOUT, value, version, &[]) {
-                Ok(_) => {
-                    if first {
-                        crate::app::save_view(&plan.view);
-                    }
-                    return Ok(true);
-                }
-                Err(SetError::Conflict) => SystemClock.sleep_ms(20),
-                Err(SetError::Failed(why)) => return Err(io::Error::other(why)),
-            }
-        }
-        Err(io::Error::other(
-            "the layout is being changed by others; try again",
-        ))
+    fn label(&self, terminal: &str, labels: BTreeMap<&'static str, String>) -> Result<(), String> {
+        let params = json!({"terminal": terminal, "labels": labels});
+        self.ask("terminal.label", params).map(drop)
     }
 
-    fn finish(&self, plan: &Plan, terminals: &HashMap<String, String>) -> io::Result<()> {
-        self.change(NOTE, |value| {
-            let session = &mut value["sessions"][self.saved.title()];
-            for (from, id) in &plan.made {
-                session["made"][from] = json!(id);
-            }
-        })?;
-        for new in &plan.terminals {
-            let mut labels = json!({PANE_LABEL: new.pane});
-            if plan.detached.iter().any(|agent| agent.terminal == new.key) {
-                labels[DETACHED_LABEL] = json!("1");
-            }
-            let terminal = &terminals[&new.key];
-            self.core.call(
-                "terminal.label",
-                json!({"terminal": terminal, "labels": labels}),
-            )?;
-        }
-        // The next window brings them back as after a restart: with their conversation, or with
-        // word of a missing folder. While the old server runs, the agents are still there.
-        let waiting: Vec<&String> = plan
-            .terminals
-            .iter()
-            .filter(|new| !self.runs || !new.cwd.is_dir())
-            .map(|new| &terminals[&new.key])
-            .collect();
-        if !waiting.is_empty() {
-            self.core
-                .call("terminal.park", json!({"terminals": waiting}))?;
-        }
-        Ok(())
+    fn list(&self) -> Result<Vec<Value>, String> {
+        let mut list = self.ask("terminal.list", json!({}))?;
+        serde_json::from_value(list["terminals"].take()).map_err(|error| error.to_string())
     }
 
-    fn report(&self, made: &Plan) -> String {
-        let mut text = format!("\nMade: {}\n", summary(made));
-        for space in &made.spaces {
-            let name = space.name.clone().unwrap_or_else(|| {
-                crate::workspace::fallback_label_from_cwd(Path::new(&space.cwd))
-            });
-            text.push_str(&format!("  {}  {name}\n", space.id));
+    fn end(&self, terminal: &str) {
+        let terminal = json!({"terminal": terminal});
+        // It may wait, or be over.
+        let _ = self.core.call("terminal.kill", terminal.clone());
+        if let Err(error) = self.core.call("terminal.rm", terminal) {
+            tracing::warn!(%error, "a terminal of this import is left");
         }
-        let agents: Vec<String> = made
-            .terminals
-            .iter()
-            .filter_map(|new| {
-                let plan = match (&new.resume, &new.session) {
-                    (Some(resume), _) => resume.plan(&new.cwd),
-                    (None, Some(session)) => crate::agent_resume::plan(
-                        &session.source,
-                        &session.agent,
-                        &session.session_ref,
-                    )?,
-                    (None, None) => return None,
-                };
-                Some(format!("  {}  {}\n", new.pane, plan.argv.join(" ")))
-            })
-            .collect();
-        if !agents.is_empty() {
-            text.push_str(if self.runs {
-                "\nThese agents still run in the old server. Stop them there, then go on here with:\n"
-            } else {
-                "\nThese agents go on with their conversation in the next Apollo window:\n"
-            });
-            agents.iter().for_each(|line| text.push_str(line));
-        }
-        text.push_str("\nThe old files are unchanged.\n");
-        text
     }
 }
 
-struct Lease<'a>(&'a Import);
-
-impl Drop for Lease<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.change(LEASE, |value| value["expires_ms"] = json!(0));
+fn not_brought(saved: &OldSession, old: &OldServer, plan: &Plan) -> String {
+    let mut text = format!(
+        "Import of session {} from {}\n\nWhat does not come along:\n",
+        saved.title(),
+        saved.folder.display()
+    );
+    text.push_str("  what the panes show, and their history\n");
+    text.push_str(match old {
+        OldServer::None => "  the programs: they ended with the old server\n",
+        OldServer::Runs { .. } => {
+            "  the programs: they go on in the old server, and every pane here gets a new shell\n"
+        }
+        OldServer::Silent => {
+            "  the programs: the old server does not answer, so they may still run there. Every pane here gets a new shell\n"
+        }
+    });
+    if plan.terminals.iter().any(|new| new.session.is_some()) {
+        text.push_str(
+            "  options that a person typed to start an agent: the old server did not save them\n",
+        );
     }
+    for line in &plan.missing {
+        text.push_str(&format!("  {line}\n"));
+    }
+    text
+}
+
+fn report(old: &OldServer, made: &Plan) -> String {
+    let mut text = format!("\nMade: {}\n", summary(made));
+    for space in &made.spaces {
+        let name = space
+            .name
+            .clone()
+            .unwrap_or_else(|| crate::workspace::fallback_label_from_cwd(Path::new(&space.cwd)));
+        text.push_str(&format!("  {}  {name}\n", space.id));
+    }
+    let agents: Vec<String> = made
+        .terminals
+        .iter()
+        .filter_map(|new| {
+            let plan = new.agent()?;
+            Some(format!("  {}  {}\n", new.pane, plan.argv.join(" ")))
+        })
+        .collect();
+    if !agents.is_empty() {
+        text.push_str(match old {
+            OldServer::None => {
+                "\nThese agents go on with their conversation in the next Apollo window:\n"
+            }
+            OldServer::Runs { .. } => {
+                "\nThese agents still run in the old server. Stop them there, then go on here with:\n"
+            }
+            OldServer::Silent => {
+                "\nThe old server does not answer, so these agents may still run there. None was started here. Make sure that they have ended, then go on here with:\n"
+            }
+        });
+        agents.iter().for_each(|line| text.push_str(line));
+    }
+    text.push_str("\nThe old files are unchanged.\n");
+    text
+}
+
+/// What to do about terminals that nothing shows.
+fn left_behind(terminals: &[(String, bool)]) -> String {
+    if terminals.is_empty() {
+        return String::new();
+    }
+    let mut text = "\nAn import that was cut short left these terminals. No pane shows them. To remove them:\n".to_owned();
+    for (terminal, runs) in terminals {
+        let how = if *runs { "kill" } else { "rm" };
+        text.push_str(&format!("  apollo-core {how} {terminal}\n"));
+    }
+    text
 }
 
 /// Says once that an old server runs, what is in it, and how to go on, before the window opens.
 pub(crate) fn tell_about_old_server(core: &Arc<Core>) {
-    let saved = OldSession::named(crate::session::active_name());
-    let Some(server) = saved.ask() else {
-        return;
-    };
-    let store = Documents::new(core.clone());
-    let Ok((note, _)) = store.get(NOTE) else {
-        return;
-    };
-    let session = &note["sessions"][saved.title()];
-    if !session["told_ms"].is_null() || !session["made"].is_null() {
+    // Whoever can't press Enter isn't told, and hears of it in the next window.
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return;
     }
-    let mut out = io::stdout().lock();
-    let _ = write!(out, "{}", notice(&saved, &server));
-    let import = Import {
-        core: core.clone(),
-        store,
-        config: Config::default(),
-        saved,
-        runs: true,
+    let saved = OldSession::named(crate::session::active_name());
+    let OldServer::Runs { version, socket } = saved.ask() else {
+        return;
     };
-    let told = import.change(NOTE, |value| {
-        value["sessions"][import.saved.title()]["told_ms"] = json!(SystemClock.now_ms());
+    let host = OnCore::new(core.clone(), Config::default());
+    let title = saved.title();
+    let (Ok((note, _)), Ok((now, _))) = (host.get(NOTE), layout(&host)) else {
+        return;
+    };
+    if !note["sessions"][title]["told_ms"].is_null() || !imported(&now, title).is_empty() {
+        return;
+    }
+    // Before the wait: a start that ends there must not ask again.
+    let told = change(&host, NOTE, |value| {
+        value["sessions"][title]["told_ms"] = json!(SystemClock.now_ms());
     });
-    if let Err(error) = told {
-        tracing::warn!(%error, "the notice about the old server will come again");
+    let mut out = io::stdout().lock();
+    let _ = write!(out, "{}", notice(&saved, &version, &socket));
+    if told.is_err() {
+        tracing::debug!("the notice about the old server comes again: it was not noted");
+        return;
     }
     // The window covers it at once.
-    if io::stdin().is_terminal() && out.is_terminal() {
-        let _ = write!(out, "\nPress Enter to open Apollo. ");
-        let _ = out.flush();
-        let _ = io::stdin().read_line(&mut String::new());
-    }
+    let _ = write!(out, "\nPress Enter to open Apollo. ");
+    let _ = out.flush();
+    let _ = io::stdin().read_line(&mut String::new());
 }
 
-fn notice(saved: &OldSession, server: &OldServer) -> String {
+fn notice(saved: &OldSession, version: &str, socket: &Path) -> String {
     let list = |method, name: &str| {
-        let answer = call(&server.socket, method).unwrap_or_default();
+        let answer = call(socket, method).unwrap_or_default();
         answer[name].as_array().cloned().unwrap_or_default()
     };
     let workspaces = list(Method::WorkspaceList(EmptyParams::default()), "workspaces");
@@ -629,7 +508,7 @@ fn notice(saved: &OldSession, server: &OldServer) -> String {
     let word = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let mut text = format!(
         "The old Apollo server {} still runs, with {} and {}:\n",
-        server.version,
+        version,
         count(workspaces.len(), "workspace"),
         count(agents.len(), "agent")
     );
@@ -659,11 +538,10 @@ fn notice(saved: &OldSession, server: &OldServer) -> String {
         .map(|name| format!(" --session {name}"))
         .unwrap_or_default();
     text.push_str("\nThey stay there. To open them, run the old version:\n");
-    match old_program(&server.version) {
+    match old_program(version) {
         Some(program) => text.push_str(&format!("  {}{session}\n", program.display())),
         None => text.push_str(&format!(
-            "  apollo{session}, from https://github.com/ForYouzi/apollo-tui/releases/tag/v{}\n",
-            server.version
+            "  apollo{session}, from https://github.com/ForYouzi/apollo-tui/releases/tag/v{version}\n"
         )),
     }
     text.push_str("To make the same workspaces here:\n");

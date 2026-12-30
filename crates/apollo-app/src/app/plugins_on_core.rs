@@ -109,9 +109,7 @@ impl App {
 
     /// The installed plugins changed: this keeps the files of the new ones.
     pub(super) fn hear_plugins(&mut self) {
-        if let Err(error) = self.refresh_installed_plugins() {
-            tracing::warn!(%error, "could not read the installed plugins again");
-        }
+        let _ = self.refresh_installed_plugins();
         self.heard_agents();
     }
 

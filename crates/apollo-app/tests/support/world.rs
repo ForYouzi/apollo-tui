@@ -23,6 +23,8 @@ pub struct World {
     /// The folder with core, first in `PATH`.
     pub core: PathBuf,
     pub session: String,
+    /// More variables, which win over those of every test.
+    pub more: Vec<(&'static str, String)>,
 }
 
 impl World {
@@ -49,6 +51,7 @@ impl World {
             root,
             core,
             session: format!("acc-{name}"),
+            more: Vec::new(),
         };
         world.configure("onboarding = false\n");
         world
@@ -76,6 +79,7 @@ impl World {
             ("TERM", "xterm-256color".into()),
         ];
         environment.extend(own_folders::desktop());
+        environment.extend(self.more.iter().cloned());
         environment
     }
 

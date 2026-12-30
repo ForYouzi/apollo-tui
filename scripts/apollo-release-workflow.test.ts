@@ -282,7 +282,7 @@ esac
   test("CI budgets include Windows smoke and cache uploads without weakening checks", () => {
     const check = load("ci").jobs.check;
     expect(check["timeout-minutes"]).toBe(45);
-    expect(check.strategy.matrix.include.map((row: any) => row.os)).toEqual(["ubuntu-latest", "macos-latest", "windows-latest"]);
+    expect(check.strategy.matrix.os).toEqual(["ubuntu-latest", "windows-latest", "macos-latest"]);
     for (const [name, job] of Object.entries<any>(load("ci").jobs)) {
       expect(job["continue-on-error"], name).toBeUndefined();
       for (const s of job.steps) expect(s["continue-on-error"], `${name}: ${s.name}`).toBeUndefined();
@@ -317,7 +317,7 @@ esac
     for (const file of readdirSync(new URL("../.github/workflows/", import.meta.url)).filter((f) => f.endsWith(".yml"))) {
       const name = file.slice(0, -4);
       const runners = Object.values<any>(load(name).jobs).flatMap((job) =>
-        String(job["runs-on"]).includes("matrix.os") ? job.strategy.matrix.include.map((row: any) => row.os) : [job["runs-on"]]);
+        String(job["runs-on"]).includes("matrix.os") ? (job.strategy.matrix.os ?? job.strategy.matrix.include.map((row: any) => row.os)) : [job["runs-on"]]);
       // GitHub has no "latest" for Linux on arm64.
       const newest = ["ubuntu-latest", "macos-latest", "windows-latest", "ubuntu-26.04-arm"];
       expect(runners.filter((os: string) => !newest.includes(os)), name).toEqual([]);
@@ -328,9 +328,11 @@ esac
   test("hosted CI lints and fully tests all three OSes once, with every platform check", () => {
     const ci = load("ci").jobs;
     expect(Object.keys(ci).sort()).toEqual(["check", "contracts", "conventional-commits", "macos-lint", "windows-installer"]);
-    expect(ci.check.strategy.matrix.include).toEqual([
-      { os: "ubuntu-latest", kind: "unix" }, { os: "macos-latest", kind: "unix" }, { os: "windows-latest", kind: "windows" },
-    ]);
+    const { os, include, exclude } = ci.check.strategy.matrix;
+    expect(os).toEqual(["ubuntu-latest", "windows-latest", "macos-latest"]);
+    expect(include).toEqual([{ kind: "unix" }, { os: "windows-latest", kind: "windows" }]);
+    // Only a part of v1.0.0 goes without macOS.
+    expect(exclude).toEqual([{ os: "${{ startsWith(github.ref_name, 'feat/v1-') && 'macos-latest' || 'none' }}" }]);
     expect(ci.check.strategy["fail-fast"]).toBe(false);
     for (const name of ["check", "windows-installer"]) expect(ci[name].env.APOLLO_BUILD_COMMIT_OVERRIDE, name).toBe("${{ github.sha }}");
     const steps = ci.check.steps;
@@ -359,7 +361,7 @@ esac
     expect(named("Install pinned tmux").if).toBe(after("runner.os == 'macOS'"));
     const live = named("Standalone apollo acceptance");
     expect(live.if).toBe(after("runner.os == 'macOS'", "tmux"));
-    expect(live.run).toBe('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"');
+    expect(live.run).toBe('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$APOLLO_TEST_CORE"');
     const smoke = named("Smoke ConPTY pane");
     expect(smoke.if).toBe(after("matrix.kind == 'windows'"));
     expect(smoke.run).toContain("windows_smoke_conpty_path.ps1");

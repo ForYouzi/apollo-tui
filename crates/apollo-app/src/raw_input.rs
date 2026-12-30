@@ -188,10 +188,7 @@ fn events_from_framed_chunks(chunks: Vec<Vec<u8>>) -> Vec<RawInputEvent> {
                 return parse_terminal_key_sequence(text)
                     .map(|key| RawInputEvent::Key(key.with_vt_bytes(chunk.clone())));
             }
-            extract_one_event(&chunk).map(|(event, _consumed)| {
-                tracing::debug!(raw_bytes = ?chunk, event = ?event, "raw input event parsed");
-                event
-            })
+            extract_one_event(&chunk).map(|(event, _consumed)| event)
         })
         .collect()
 }
@@ -325,10 +322,6 @@ impl RawInputByteFramer {
         {
             return;
         }
-        tracing::debug!(
-            len = self.buffer.len(),
-            "dropping unfinished host color response before new input"
-        );
         self.buffer.clear();
         self.partial_host_color_reply_read_at = None;
     }
@@ -542,10 +535,6 @@ impl RawInputByteFramer {
         }
 
         if self.lone_escape_recently_flushed && self.buffer.starts_with(b"[<") {
-            tracing::debug!(
-                len = self.buffer.len(),
-                "discarding incomplete orphaned SGR mouse tail after input timeout"
-            );
             let mut prefix = vec![ESC];
             prefix.append(&mut self.buffer);
             self.retain_timed_out_mouse_prefix(prefix);
@@ -554,10 +543,6 @@ impl RawInputByteFramer {
         }
 
         if starts_with_incomplete_sgr_mouse_sequence(&self.buffer) {
-            tracing::debug!(
-                bytes = ?self.buffer,
-                "discarding incomplete SGR mouse sequence after input timeout"
-            );
             let prefix = std::mem::take(&mut self.buffer);
             self.retain_timed_out_mouse_prefix(prefix);
             return chunks;
@@ -566,10 +551,6 @@ impl RawInputByteFramer {
         if self.buffer.starts_with(BRACKETED_PASTE_START)
             && find_subsequence(&self.buffer, BRACKETED_PASTE_END).is_none()
         {
-            tracing::trace!(
-                len = self.buffer.len(),
-                "waiting for bracketed paste terminator"
-            );
             return chunks;
         }
 
@@ -602,18 +583,10 @@ impl RawInputByteFramer {
         if starts_with_incomplete_default_color_response(&self.buffer) {
             if self.host_color_reply_abandoned() {
                 // The host went quiet mid-reply; never let it hold input (#5052).
-                tracing::debug!(
-                    len = self.buffer.len(),
-                    "dropping unfinished host color response after idle limit"
-                );
                 self.buffer.clear();
                 self.partial_host_color_reply_read_at = None;
                 return chunks;
             }
-            tracing::trace!(
-                len = self.buffer.len(),
-                "waiting for host color response terminator"
-            );
             return chunks;
         }
 
@@ -622,7 +595,6 @@ impl RawInputByteFramer {
         {
             if !self.held_pending_host_reply_esc && !mouse_wait_served {
                 self.held_pending_host_reply_esc = true;
-                tracing::trace!("holding incomplete host CSI reply one flush");
                 return chunks;
             }
             self.host_cell_size_replies_awaited = 0;
@@ -633,10 +605,6 @@ impl RawInputByteFramer {
         if self.host_cell_size_replies_awaited > 0
             && starts_with_incomplete_host_cell_size_report(&self.buffer)
         {
-            tracing::debug!(
-                len = self.buffer.len(),
-                "discarding incomplete host cell size report after input timeout"
-            );
             self.host_cell_size_replies_awaited = 0;
             self.held_pending_host_reply_esc = false;
             self.discard_until = Some(ControlStringFamily::HostReplyCsi);
@@ -648,16 +616,8 @@ impl RawInputByteFramer {
         if starts_with_incomplete_host_color_scheme_report(&self.buffer) {
             if self.host_appearance_reply_awaited && !self.held_pending_host_reply_esc {
                 self.held_pending_host_reply_esc = true;
-                tracing::trace!(
-                    len = self.buffer.len(),
-                    "holding incomplete host color scheme report one flush"
-                );
                 return chunks;
             }
-            tracing::debug!(
-                len = self.buffer.len(),
-                "discarding incomplete host color scheme report after input timeout"
-            );
             self.host_appearance_reply_awaited = false;
             self.held_pending_host_reply_esc = false;
             self.discard_until = Some(ControlStringFamily::HostReplyCsi);
@@ -676,10 +636,6 @@ impl RawInputByteFramer {
         }
 
         if let Some(ControlString::Incomplete { family }) = control_string(&self.buffer) {
-            tracing::debug!(
-                len = self.buffer.len(),
-                "discarding incomplete host control string after input timeout"
-            );
             // This intentionally gives host control replies precedence over legacy
             // Alt forms like Alt+] after timeout, so later reply tails cannot leak.
             self.discard_until = Some(family);
@@ -699,7 +655,6 @@ impl RawInputByteFramer {
             if self.awaiting_host_reply() && !self.held_pending_host_reply_esc && !mouse_wait_served
             {
                 self.held_pending_host_reply_esc = true;
-                tracing::trace!("holding lone escape one flush while awaiting host reply");
                 return chunks;
             }
             // No continuation arrived; give up the window so Escape is not delayed again.
@@ -711,10 +666,6 @@ impl RawInputByteFramer {
             self.host_cell_size_replies_awaited = 0;
             self.host_appearance_reply_awaited = false;
             self.held_pending_host_reply_esc = false;
-            tracing::warn!(
-                bytes = ?self.buffer,
-                "flushing lone escape after input timeout; if this follows an alt chord or focus switch it may reach the pane as plain esc"
-            );
             self.lone_escape_recently_flushed = true;
             chunks.push(std::mem::take(&mut self.buffer));
             return chunks;
@@ -728,17 +679,14 @@ impl RawInputByteFramer {
         }
 
         if starts_with_incomplete_utf8_char(&self.buffer) {
-            tracing::trace!(bytes = ?self.buffer, "waiting for UTF-8 continuation bytes");
             return chunks;
         }
 
         if self.buffer.first() == Some(&ESC) && starts_with_incomplete_utf8_char(&self.buffer[1..])
         {
-            tracing::trace!(bytes = ?self.buffer, "waiting for escaped UTF-8 continuation bytes");
             return chunks;
         }
 
-        tracing::debug!(bytes = ?self.buffer, "dropping incomplete raw input buffer after timeout");
         self.lone_escape_recently_flushed = false;
         self.buffer.clear();
         chunks
@@ -1072,7 +1020,6 @@ fn extract_one_event(buffer: &[u8]) -> Option<(RawInputEvent, usize)> {
             ));
         }
 
-        tracing::debug!(sequence = ?seq, "dropping unsupported escape sequence");
         return Some((RawInputEvent::Unsupported, seq_len));
     }
 

@@ -54,7 +54,7 @@ pub(crate) fn clamp_cells(text: &str, max: u16, key: &str) -> String {
     if cell_width(text) <= max && text.len() <= max_bytes {
         return text.to_owned();
     }
-    tracing::warn!(key, max, "[apollo.ui] value is too wide; truncated");
+    tracing::debug!("{key} is too wide: cut to {max} cells");
     let mut clamped = truncate_to_width(text, max);
     if clamped.len() > max_bytes {
         let mut end = max_bytes;

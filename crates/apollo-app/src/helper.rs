@@ -18,7 +18,7 @@ const VERSION_LABEL: &str = "tui.helper-version";
 const REPLACE_FOR: Duration = Duration::from_secs(10);
 
 /// Where the helper finds the same files and programs as the one who starts it.
-const VARIABLES: [&str; 13] = [
+const VARIABLES: [&str; 12] = [
     "HOME",
     "PATH",
     "SHELL",
@@ -31,13 +31,12 @@ const VARIABLES: [&str; 13] = [
     "LOCALAPPDATA",
     crate::config::CONFIG_PATH_ENV_VAR,
     crate::session::SESSION_ENV_VAR,
-    "APOLLO_LOG",
 ];
 
 /// Starts the helper if none runs.
 pub(crate) fn ensure(core: &Core) {
     if let Err(error) = start(core) {
-        tracing::warn!(%error, "could not start the helper");
+        tracing::error!("cannot start the helper: {}", crate::logging::known(&error));
     }
 }
 
@@ -135,7 +134,7 @@ fn who_is(record: &serde_json::Value) -> Holder {
 
 /// Runs until core ends it.
 pub(crate) fn run() -> std::io::Result<()> {
-    crate::logging::init_file_logging("apollo-helper.log");
+    crate::logging::started();
     crate::engine::start(crate::engine::Role::Helper)?;
     loop {
         std::thread::park();

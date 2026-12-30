@@ -55,6 +55,7 @@ impl TerminalRuntimeRegistry {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.runtimes.len()
     }

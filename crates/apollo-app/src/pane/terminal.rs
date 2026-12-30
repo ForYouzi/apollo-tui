@@ -9,7 +9,6 @@ use ratatui::{layout::Rect, Frame};
 #[cfg(any(unix, test))]
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Notify};
-use tracing::{debug, error, warn};
 use unicode_width::UnicodeWidthStr;
 
 use crate::detect::ProgramStatus;
@@ -36,7 +35,7 @@ use super::{
         current_transient_default_color_owner, parse_reported_cwd,
         restore_host_terminal_theme_if_needed, write_host_terminal_theme_selective,
         AgentOscStateTracker, DefaultColorEvent, DefaultColorEventTracker, DefaultColorOscTracker,
-        DefaultColorQuery, DefaultColorTrackedEvent, OscDebugTracker, ProgramStatusQuery,
+        DefaultColorQuery, DefaultColorTrackedEvent, ProgramStatusQuery,
     },
     xtgettcap::{C1XtgettcapQueryTracker, C1XtgettcapResponse},
 };
@@ -229,7 +228,6 @@ pub(crate) struct GhosttyPaneCore {
     c1_xtgettcap_tracker: C1XtgettcapQueryTracker,
     pub child_default_foreground_changed: bool,
     pub child_default_background_changed: bool,
-    pub osc_debug_tracker: OscDebugTracker,
     pub agent_osc_state: AgentOscStateTracker,
     decscusr_tracker: DecscusrTracker,
     cursor_settle_state: CursorPositionSettleState,
@@ -778,9 +776,9 @@ impl PaneTerminal {
         self.ghostty.has_transient_default_color_override()
     }
 
-    pub fn maybe_restore_host_terminal_theme(&self, pane_id: PaneId, shell_pid: u32) -> bool {
+    pub fn maybe_restore_host_terminal_theme(&self, shell_pid: u32) -> bool {
         self.ghostty
-            .maybe_restore_host_terminal_theme(pane_id, shell_pid)
+            .maybe_restore_host_terminal_theme(shell_pid)
     }
 
     pub fn terminal_title(&self) -> Option<String> {
@@ -1640,7 +1638,6 @@ impl GhosttyPaneTerminal {
                 c1_xtgettcap_tracker: C1XtgettcapQueryTracker::default(),
                 child_default_foreground_changed: false,
                 child_default_background_changed: false,
-                osc_debug_tracker: OscDebugTracker::default(),
                 agent_osc_state: AgentOscStateTracker::default(),
                 decscusr_tracker: DecscusrTracker::default(),
                 cursor_settle_state: CursorPositionSettleState::default(),
@@ -1794,7 +1791,10 @@ impl GhosttyPaneTerminal {
                 }
             }
             if let Err(err) = core.terminal.set_default_palette(&palette) {
-                debug!(err = %err, "failed to apply host terminal palette");
+                tracing::debug!(
+                    "the colors of the window were not taken over: {}",
+                    crate::logging::known(&err)
+                );
             }
 
             write_host_terminal_theme_selective(
@@ -1839,7 +1839,7 @@ impl GhosttyPaneTerminal {
             .unwrap_or(false)
     }
 
-    pub fn maybe_restore_host_terminal_theme(&self, pane_id: PaneId, shell_pid: u32) -> bool {
+    pub fn maybe_restore_host_terminal_theme(&self, shell_pid: u32) -> bool {
         {
             let Ok(core) = self.core.lock() else {
                 return false;
@@ -1861,7 +1861,6 @@ impl GhosttyPaneTerminal {
             .unwrap_or(false);
         restore_host_terminal_theme_if_needed(
             &mut core,
-            pane_id,
             shell_pid,
             alternate_screen,
             foreground_job.as_ref(),
@@ -1917,7 +1916,8 @@ impl GhosttyPaneTerminal {
     ) -> ProcessBytesResult {
         crate::render_prof::counter("pty.bytes", bytes.len() as u64);
         let Ok(mut core) = self.core.lock() else {
-            error!(pane = pane_id.raw(), "ghostty core lock poisoned in reader");
+            let what = format!("the screen of pane {}", pane_id.raw());
+            crate::logging::failing!(&what, "{what} broke and stands still");
             return ProcessBytesResult {
                 request_render: false,
                 render_delay: None,
@@ -1939,22 +1939,9 @@ impl GhosttyPaneTerminal {
         if shell_pid > 0 && default_color_observation {
             if let Some(owner_pgid) = current_transient_default_color_owner(shell_pid) {
                 core.transient_default_color_owner_pgid = Some(owner_pgid);
-                debug!(
-                    pane = pane_id.raw(),
-                    owner_pgid, "tracked transient default color override"
-                );
             }
         }
 
-        core.osc_debug_tracker.observe(bytes);
-        for event in core.osc_debug_tracker.drain_pending() {
-            debug!(
-                pane = pane_id.raw(),
-                osc_command = %event.command,
-                osc_payload = ?event.payload,
-                "agent OSC evidence observed"
-            );
-        }
         let terminal_title_changed = core.agent_osc_state.observe(bytes);
 
         core.kitty_keyboard.observe(bytes);
@@ -2008,9 +1995,6 @@ impl GhosttyPaneTerminal {
 
         let has_kitty_graphics_sequence =
             crate::kitty_graphics::is_enabled() && contains_kitty_graphics_sequence(bytes);
-        if has_kitty_graphics_sequence {
-            debug!(pane = pane_id.raw(), "processed kitty graphics sequence");
-        }
         if let Ok(mut key_encoder) = self.key_encoder.lock() {
             configure_key_encoder(&mut key_encoder, &core.terminal);
         }
@@ -2621,7 +2605,6 @@ impl GhosttyPaneTerminal {
         // Before the Windows record fallback too: a remote client can report
         // Super, and a record would deliver the bare key (#3710).
         if negotiated_nothing && legacy_super_chord(&key) {
-            debug!(code = ?key.code, "super chord in a pane without keyboard protocol; not forwarded");
             return Vec::new();
         }
         #[cfg(windows)]
@@ -3083,7 +3066,6 @@ fn encode_key_with(
 ) -> Vec<u8> {
     // Before the shell table: Super+Enter must not become a plain Enter.
     if negotiated_nothing && legacy_super_chord(&key) {
-        debug!(code = ?key.code, "super chord in a pane without keyboard protocol; not forwarded");
         return Vec::new();
     }
     let key = if negotiated_nothing {
@@ -3092,11 +3074,10 @@ fn encode_key_with(
         key
     };
     let Some(event) = ghostty_key_event_from_terminal_key(&key, negotiated_nothing) else {
-        debug!(code = ?key.code, modifiers = ?key.modifiers, "key has no libghostty equivalent; not forwarded");
         return Vec::new();
     };
     encoder.encode(&event).unwrap_or_else(|err| {
-        warn!(?err, code = ?key.code, "libghostty key encoding failed");
+        tracing::debug!("a key could not be encoded: {}", crate::logging::known(&err));
         Vec::new()
     })
 }

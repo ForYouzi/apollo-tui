@@ -1918,7 +1918,9 @@ fn pane_clear_agent_authority_restores_fallback_state() {
                 pane_id
             ),
         );
-        if pane["result"]["pane"]["agent"] == "pi" {
+        // Its line is there a moment after its process.
+        let pane = &pane["result"]["pane"];
+        if pane["agent"] == "pi" && pane["agent_status"] == "working" {
             break;
         }
         assert!(

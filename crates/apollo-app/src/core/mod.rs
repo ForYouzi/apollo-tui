@@ -8,11 +8,15 @@ mod connection;
 mod find;
 pub(crate) mod sessions;
 mod terminal;
+mod typed;
 
 use std::sync::{Arc, OnceLock};
 
 pub(crate) use connection::{Core, CoreError, Stream, Viewer, GENERATION};
-pub(crate) use find::{find, install_command, start, SESSION_VARIABLE, SOCKET_VARIABLE};
+pub(crate) use find::{
+    find, install_command, program_in_use, start, PROGRAM_VARIABLE, SESSION_VARIABLE,
+    SOCKET_VARIABLE,
+};
 pub(crate) use terminal::{
     end_own, kill, put, run, run_own, type_steps, Attach, CoreTerminal, Launch, Part,
 };
@@ -25,6 +29,7 @@ pub(crate) fn connect() -> Result<Arc<Core>, CoreError> {
         return Ok(core.clone());
     }
     let core = Core::connect(find::command(None)?)?;
+    crate::logging::rare(format_args!("connected to apollo-core"));
     Ok(CORE.get_or_init(|| core).clone())
 }
 

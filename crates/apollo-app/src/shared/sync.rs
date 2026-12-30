@@ -124,6 +124,8 @@ impl fmt::Display for ChangeError {
     }
 }
 
+impl std::error::Error for ChangeError {}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Lease {
     #[serde(default)]

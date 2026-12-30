@@ -94,7 +94,10 @@ impl App {
         {
             Ok(thread) => self.session_save_thread = Some(thread),
             Err(err) => {
-                tracing::warn!(err = %err, "failed to spawn session save thread; saving inline");
+                tracing::debug!(
+                    "no thread to save the session: {}",
+                    crate::logging::known(&err)
+                );
                 run_session_save_job(self.capture_session_save_job(), &self.session_writer);
             }
         }
@@ -148,8 +151,8 @@ fn run_session_save_job(
 ) {
     let mut writer = match writer.lock() {
         Ok(writer) => writer,
-        Err(err) => {
-            tracing::warn!(err = %err, "session writer is poisoned; refusing to modify session");
+        Err(_) => {
+            tracing::error!("the session is not saved: an earlier try broke");
             return;
         }
     };
