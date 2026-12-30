@@ -19,7 +19,7 @@ workspace.create	workspace create	stays	tests/cli/api.rs::workspace_list_and_cre
 workspace.list	workspace list	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 workspace.get	workspace get	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 workspace.focus	workspace focus	stays	src/server/headless/tests/mod.rs::public_workspace_focus_preserves_each_clients_remembered_tabs
-workspace.rename	workspace rename	stays	tests/cli/api.rs::events_subscribe_streams_tab_and_workspace_close_events
+workspace.rename	workspace rename	stays	tests/core_events.rs::a_command_without_a_window_tells_every_process_once
 workspace.move	api call	stays	src/app/api/workspaces.rs::api_workspace_move_reorders_workspaces
 workspace.move_block	api call	stays	src/app/api/workspaces.rs::api_workspace_move_block_reorders_atomically
 workspace.report_metadata	workspace report-metadata	stays	src/app/api/workspaces.rs::workspace_metadata_tokens_patch_clear_and_emit_snapshot
@@ -51,7 +51,7 @@ agent.wait	agent wait	stays	tests/cli/agents.rs::agent_wait_tolerates_detection_
 agent.detach	agent detach	stays	tests/detached_agent_lifecycle.rs::detached_agent_real_pty_lifecycle
 agent.reattach	agent reattach	stays	tests/detached_agent_lifecycle.rs::detached_agent_real_pty_lifecycle
 agent.stop	agent stop	stays	tests/detached_agent_lifecycle.rs::detached_agent_real_pty_lifecycle
-pane.split	pane split	stays	tests/cli/api.rs::events_subscribe_streams_pane_split_and_close_events
+pane.split	pane split	stays	tests/core_events.rs::a_command_without_a_window_tells_every_process_once
 pane.swap	pane swap	stays	src/app/api/panes.rs::api_pane_swap_explicit_source_and_target_preserves_focus_and_returns_layout
 pane.move	pane move	stays	src/app/api/panes.rs::api_pane_move_to_existing_tab_preserves_internal_pane_and_terminal
 pane.zoom	pane zoom	stays	src/app/api/panes.rs::api_pane_zoom_on_and_off_are_idempotent
@@ -89,23 +89,23 @@ pane.clear_agent_authority	api call	stays	tests/cli/api.rs::pane_clear_agent_aut
 pane.release_agent	pane release-agent	stays	tests/cli/api.rs::official_release_waits_for_confirmed_process_exit
 pane.close	pane close	stays	tests/cli/api.rs::events_subscribe_streams_pane_split_and_close_events
 popup.close	api call	stays	src/app/popup.rs::popup_close_api_closes_only_active_popup
-events.subscribe	api subscribe	stays	tests/core_commands.rs::api_subscribe_runs_until_its_output_closes
-events.wait	api call	stays	src/api/server.rs::events_wait_agent_status_returns_initial_match
+events.subscribe	api subscribe	stays	tests/core_events.rs::a_command_without_a_window_tells_every_process_once
+events.wait	api call	stays	tests/core_events.rs::events_wait_answers_with_the_status_that_another_process_reports
 pane.wait_for_output	pane wait-output	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 integration.list	integration status	stays	src/server/headless/tests/mod.rs::client_shell_endpoint_request_uses_the_selected_connection
 integration.install	integration install	stays	tests/cli/sessions.rs::integration_commands_run_locally_when_core_does_not_run
 integration.uninstall	integration uninstall	stays	tests/cli/sessions.rs::integration_commands_run_locally_when_core_does_not_run
-plugin.link	plugin link	stays	src/app/api/plugins/mod.rs::plugin_link_lists_and_unlinks_manifest
-plugin.list	plugin list	stays	src/app/api/plugins/mod.rs::plugin_link_lists_and_unlinks_manifest
-plugin.unlink	plugin unlink	stays	src/app/api/plugins/mod.rs::plugin_link_lists_and_unlinks_manifest
-plugin.enable	plugin enable	stays	src/app/api/plugins/mod.rs::plugin_enable_disable_updates_registry_state
-plugin.disable	plugin disable	stays	src/app/api/plugins/mod.rs::plugin_enable_disable_updates_registry_state
-plugin.action.list	plugin action list	stays	src/app/api/plugins/mod.rs::manifest_action_list_and_invoke_with_context
-plugin.action.invoke	plugin action invoke	stays	src/app/api/plugins/mod.rs::manifest_action_invoke_runs_command_and_captures_log
-plugin.log.list	plugin log list	stays	src/app/api/plugins/mod.rs::manifest_action_invoke_runs_command_and_captures_log
-plugin.pane.open	plugin pane open	stays	src/app/api/plugins/mod.rs::plugin_pane_open_uses_plugin_root_title_env_and_target_context
-plugin.pane.focus	plugin pane focus	stays	src/app/api/plugins/mod.rs::plugin_pane_record_survives_pane_move
-plugin.pane.close	plugin pane close	stays	-
+plugin.link	plugin link	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.list	plugin list	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.unlink	plugin unlink	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.enable	plugin enable	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.disable	plugin disable	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.action.list	plugin action list	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.action.invoke	plugin action invoke	stays	tests/core_plugins.rs::an_action_is_logged_and_goes_on_without_the_window_that_ran_it
+plugin.log.list	plugin log list	stays	tests/core_plugins.rs::an_action_is_logged_and_goes_on_without_the_window_that_ran_it
+plugin.pane.open	plugin pane open	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.pane.focus	plugin pane focus	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
+plugin.pane.close	plugin pane close	stays	tests/core_plugins.rs::a_plugin_is_linked_listed_invoked_opened_and_unlinked
 agent.list_scoped	agent list	stays	src/app/api/agents.rs::v022_agent_list_scoped_requires_exactly_one_valid_scope
 agent.resolve	agent resolve	stays	src/app/api/agents.rs::v022_identity_api_rejects_restored_or_foreign_session
 agent.validate	api call	stays	src/app/api/agents.rs::v022_identity_audit_validate_rejects_each_changed_tuple_field_independently

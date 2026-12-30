@@ -236,7 +236,8 @@ impl ActiveSubscription {
                 )))
             }
             Subscription::PaneScrollChanged { pane_id } => {
-                let probe = pane_get(format!("{request_id}:sub:{index}:probe"), &pane_id, api_tx)?;
+                let id = format!("{request_id}:sub:{index}{SCROLL_REQUEST}");
+                let probe = pane_get(id, &pane_id, api_tx)?;
 
                 Ok(Self::ScrollChanged(ActiveScrollChangedSubscription {
                     pane_id: probe.pane_id,
@@ -538,10 +539,21 @@ impl ActiveAgentStatusChangedSubscription {
     }
 }
 
+/// The end of the id of a request for the scroll position of a pane.
+const SCROLL_REQUEST: &str = ":scroll";
+
+/// Whether this wants to know how far a person scrolled, which only a window knows.
+pub(crate) fn asks_for_scroll(request: &Request) -> Option<&str> {
+    match &request.method {
+        Method::PaneGet(target) if request.id.ends_with(SCROLL_REQUEST) => Some(&target.pane_id),
+        _ => None,
+    }
+}
+
 impl ActiveScrollChangedSubscription {
     fn poll(&mut self, api_tx: &ApiRequestSender) -> Option<SubscriptionEventEnvelope> {
         let pane = pane_get(
-            format!("{}:pane", self.request_prefix),
+            format!("{}{SCROLL_REQUEST}", self.request_prefix),
             &self.pane_id,
             api_tx,
         )

@@ -1244,6 +1244,9 @@ fn scrub_apollo_runtime_env(command: &mut Command) {
         crate::api::SOCKET_PATH_ENV_VAR,
         crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR,
         crate::session::SESSION_ENV_VAR,
+        crate::core::SESSION_VARIABLE,
+        crate::core::SOCKET_VARIABLE,
+        crate::plugin_runs::TERMINAL_VARIABLE,
         "APOLLO_BIN_PATH",
         "APOLLO_ENV",
         "APOLLO_WORKSPACE_ID",
@@ -1348,9 +1351,7 @@ fn is_connection_error(err: &std::io::Error) -> bool {
 
 /// Without a running core, plugins are changed in their file, which the next start reads.
 fn send_plugin_request(method: Method) -> std::io::Result<serde_json::Value> {
-    if crate::core::in_use()
-        && !super::target::is_remote()
-        && !crate::core::sessions::is_running()?
+    if crate::core::in_use() && !super::target::is_remote() && !crate::core::sessions::is_running()?
     {
         return Err(std::io::ErrorKind::NotFound.into());
     }

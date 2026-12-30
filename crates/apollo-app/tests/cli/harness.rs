@@ -38,7 +38,7 @@ pub(super) fn managed_github_plugin_dir(config_home: &Path) -> PathBuf {
     config_home
         .join("apollo-dev")
         .join("plugins")
-        .join("github-installations")
+        .join("installations")
 }
 
 pub(super) fn path_missing_or_empty(path: &Path) -> bool {
