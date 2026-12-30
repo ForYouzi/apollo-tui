@@ -157,7 +157,6 @@ impl Arrangement {
             world.until("the shell waits", || world.text(&terminal).contains('$'));
             world.json(&["agent", "start", name, "--kind", "claude", "--pane", pane]);
         }
-        }
         let mut all = Self {
             world,
             window: None,
