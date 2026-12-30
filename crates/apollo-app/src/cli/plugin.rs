@@ -269,10 +269,7 @@ fn install_github_plugin(
         if updating { "update" } else { "install" },
     )?;
     let install_result = (|| {
-        let manifest_root = source.manifest_root(&checkout);
-        if files.0.is_none() {
-            ensure_inside_checkout(&checkout, &manifest_root)?;
-        }
+        let manifest_root = files.manifest_root(&source, &checkout)?;
         let preview_plugin = load_cli_plugin_manifest(&manifest_root, enabled)?;
         if let Some(plugin) = updating_plugin {
             if preview_plugin.plugin_id != plugin.plugin_id {
@@ -319,20 +316,19 @@ fn install_github_plugin(
         let mut activation_attempted = false;
         let install_attempt = (|| {
             files.fill(&checkout, &final_checkout)?;
-            let final_manifest_root = source.manifest_root(&final_checkout);
-            if files.0.is_none() {
-                ensure_inside_checkout(&final_checkout, &final_manifest_root)?;
-            }
+            let final_manifest_root = files.manifest_root(&source, &final_checkout)?;
             let mut preview_plugin = preview_plugin.clone();
             let relocated_plugin = load_cli_plugin_manifest(&final_manifest_root, enabled)?;
             preview_plugin.manifest_path = relocated_plugin.manifest_path;
             preview_plugin.plugin_root = relocated_plugin.plugin_root;
-            run_plugin_build_commands(&files, &preview_plugin, &final_manifest_root).map_err(|err| {
-                io::Error::other(format!(
-                    "{err}\n\nPlugin was not {}.",
-                    if updating { "updated" } else { "installed" }
-                ))
-            })?;
+            run_plugin_build_commands(&files, &preview_plugin, &final_manifest_root).map_err(
+                |err| {
+                    io::Error::other(format!(
+                        "{err}\n\nPlugin was not {}.",
+                        if updating { "updated" } else { "installed" }
+                    ))
+                },
+            )?;
             let mut plugin = load_cli_plugin_manifest(&final_manifest_root, enabled)?;
             ensure_manifest_unchanged_after_build(&preview_plugin, &plugin)?;
             source_info.managed_path = Some(final_checkout.display().to_string());
@@ -433,6 +429,31 @@ impl Files {
         }
     }
 
+    /// The folder of the plugin in a repository, whose manifest has to be in there too.
+    fn manifest_root(&self, source: &GithubPluginSource, checkout: &Path) -> io::Result<PathBuf> {
+        let folder = source.subdir.as_deref().unwrap_or_default();
+        let is_inside = match &self.0 {
+            Some(there) => {
+                let windows = there.platform() == PluginPlatform::Windows;
+                is_inside(folder, windows, |path| there.link(checkout, path))
+            }
+            None => is_inside(folder, cfg!(windows), |path| {
+                match std::fs::read_link(checkout.join(path)) {
+                    Ok(to) => Ok(Some(to.to_string_lossy().into_owned())),
+                    // It is no link, or nothing is there.
+                    Err(_) => Ok(None),
+                }
+            }),
+        }?;
+        if !is_inside {
+            return Err(io::Error::other(format!(
+                "{} is not in the repository",
+                Path::new(folder).join("apollo-plugin.toml").display()
+            )));
+        }
+        Ok(source.manifest_root(checkout))
+    }
+
     /// Keeps others from changing this plugin. On another machine only the end of a change is
     /// checked, in `persist_updated_plugin`.
     fn lock(&self, plugin_id: &str) -> io::Result<Option<std::fs::File>> {
@@ -478,6 +499,45 @@ impl Files {
             None => std::fs::remove_dir_all(folder),
         }
     }
+}
+
+/// Whether the manifest in this folder of a repository is in the repository. `link` says where a path
+/// from there leads, if it is a link. Only Windows knows `\` and `:` as more than letters.
+fn is_inside(
+    folder: &str,
+    windows: bool,
+    link: impl Fn(&str) -> io::Result<Option<String>>,
+) -> io::Result<bool> {
+    let slash = |letter: char| letter == '/' || (windows && letter == '\\');
+    let parts =
+        |path: &str| -> Vec<String> { path.split(slash).rev().map(str::to_owned).collect() };
+    let leads_out = |path: &str| {
+        // A name that is no text can't be followed.
+        path.starts_with(slash) || (windows && path.contains(':')) || path.contains('\u{fffd}')
+    };
+    let mut left = parts(&format!("{folder}/apollo-plugin.toml"));
+    let (mut at, mut links): (Vec<String>, _) = (Vec::new(), 0);
+    if leads_out(folder) {
+        return Ok(false);
+    }
+    while let Some(part) = left.pop() {
+        match part.as_str() {
+            "" | "." => continue,
+            ".." if at.pop().is_none() => return Ok(false),
+            ".." => continue,
+            _ => at.push(part),
+        }
+        let Some(to) = link(&at.join("/"))? else {
+            continue;
+        };
+        links += 1;
+        if leads_out(&to) || links > 40 {
+            return Ok(false);
+        }
+        at.pop();
+        left.extend(parts(&to));
+    }
+    Ok(true)
 }
 
 fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
@@ -658,25 +718,6 @@ impl GithubPluginSource {
     }
 }
 
-/// The manifest is a file of the repository, also when a link leads to it.
-fn ensure_inside_checkout(checkout: &Path, manifest_root: &Path) -> io::Result<()> {
-    let manifest = if manifest_root.is_dir() {
-        manifest_root.join("apollo-plugin.toml")
-    } else {
-        manifest_root.to_path_buf()
-    };
-    // Whoever reads it says that it is missing.
-    let Ok(manifest) = manifest.canonicalize() else {
-        return Ok(());
-    };
-    if manifest.starts_with(checkout.canonicalize()?) {
-        return Ok(());
-    }
-    Err(io::Error::other(
-        "apollo-plugin.toml is not in the repository of the plugin",
-    ))
-}
-
 fn ensure_replacement_allowed(
     plugin: &InstalledPluginInfo,
     existing: Option<&InstalledPluginInfo>,
@@ -755,7 +796,7 @@ fn git_checkout(
     run_git(Some(checkout), ["init"])?;
     run_git(
         Some(checkout),
-        ["remote", "add", "origin", &source.remote_url()],
+        ["remote", "add", "--", "origin", &source.remote_url()],
     )?;
     git_fetch(checkout, requested_ref.unwrap_or("HEAD"))?;
     run_git(Some(checkout), ["checkout", "--detach", "FETCH_HEAD"])?;
@@ -1530,6 +1571,39 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_manifest_is_one_of_its_repository() {
+        let links = [
+            ("b/apollo-plugin.toml", "../a/apollo-plugin.toml"),
+            ("c/apollo-plugin.toml", "../../x/apollo-plugin.toml"),
+            ("d/apollo-plugin.toml", "apollo-plugin.toml"),
+            ("e", "/x"),
+            ("f", r"C:\x"),
+            ("g", "a/./more"),
+            ("h/apollo-plugin.toml", r"a\b"),
+            (r"h/a\b", "../../x"),
+            ("i", "no text \u{fffd}"),
+        ];
+        let inside = |folder: &str, windows: bool| {
+            let link = |path: &str| {
+                let link = links.iter().find(|(from, _)| *from == path);
+                Ok(link.map(|(_, to)| (*to).to_owned()))
+            };
+            is_inside(folder, windows, link).unwrap()
+        };
+        for windows in [false, true] {
+            for folder in ["", "a", "a/more", "b", "g", "a/../a"] {
+                assert!(inside(folder, windows), "{folder}");
+            }
+            for folder in ["c", "d", "e", "e/more", "i", "..", "a/../..", "/x"] {
+                assert!(!inside(folder, windows), "{folder}");
+            }
+        }
+        assert!(!inside("f", true) && !inside(r"C:\x", true) && !inside(r"a\..\..", true));
+        // There it is the name of a file, which is a link again.
+        assert!(!inside("h", false));
+    }
+
     fn unique_plugin_id(label: &str) -> String {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1680,7 +1754,12 @@ mod tests {
         symlink(&other, checkout.join("outside")).unwrap();
         let file = "file/apollo-plugin.toml";
         symlink(other.join("apollo-plugin.toml"), checkout.join(file)).unwrap();
+        // The name of a file can have a backslash here.
+        std::fs::create_dir_all(checkout.join("name")).unwrap();
+        symlink(r"a\b", checkout.join("name/apollo-plugin.toml")).unwrap();
+        symlink("../../other/apollo-plugin.toml", checkout.join(r"name/a\b")).unwrap();
         for (root, is_right) in [
+            ("name", false),
             ("own", true),
             ("inside", true),
             ("missing", true),
@@ -1688,7 +1767,12 @@ mod tests {
             ("file", false),
             (file, false),
         ] {
-            let checked = ensure_inside_checkout(&checkout, &checkout.join(root));
+            let source = GithubPluginSource {
+                owner: "o".into(),
+                repo: "r".into(),
+                subdir: Some(root.into()),
+            };
+            let checked = Files(None).manifest_root(&source, &checkout);
             assert_eq!(checked.is_ok(), is_right, "{root}");
         }
         std::fs::remove_dir_all(folder).unwrap();
