@@ -29,7 +29,11 @@ fn choose(window: &Window, search: &str, line: &str) {
     let is_open = || window.screen().contains("Command palette");
     let asked = Instant::now();
     while is_open() {
-        assert!(asked.elapsed() < Duration::from_secs(20), "{line}:\n{}", window.screen());
+        assert!(
+            asked.elapsed() < Duration::from_secs(20),
+            "{line}:\n{}",
+            window.screen()
+        );
         window.types("\r");
         let drawn = Instant::now() + Duration::from_secs(1);
         while is_open() && Instant::now() < drawn {
