@@ -1067,6 +1067,12 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     super::parse_agent_env_hint(procargs2_env(&buf)?)
 }
 
+/// A variable that a process was started with, empty without one. `None`: it can't be read.
+pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
+    let buf = kern_procargs2(pid)?;
+    Some(super::variable_in(procargs2_env(&buf)?, name))
+}
+
 fn procargs2_argv_start(rest: &[u8]) -> Option<usize> {
     let exec_end = rest.iter().position(|&byte| byte == 0)?;
     let mut pos = exec_end;

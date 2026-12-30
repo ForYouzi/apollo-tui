@@ -178,6 +178,70 @@ fn a_pane_that_gave_its_conversation_up_gets_a_shell_whatever_core_still_knows()
     assert_eq!(shell, json!(["/bin/sh", "-l"]));
 }
 
+/// As npm installs one, so that its command line shows how it was started.
+const NODE_AGENT: &str = r#"#!/usr/bin/env node
+echo "$* in $(pwd -P)" >>"$HOME/starts"
+while :; do sleep 1; done
+"#;
+
+#[test]
+fn an_agent_comes_back_with_the_options_it_was_started_with() {
+    let Some(world) = Desk::new("options") else {
+        return;
+    };
+    std::os::unix::fs::symlink("/bin/bash", world.core.join("node")).unwrap();
+    std::fs::write(world.core.join("claude"), NODE_AGENT).unwrap();
+    let kept = world.workspace("one");
+    let unknown = world.split(&kept, "two");
+    let _window = world.window();
+    let start = |pane: &str, line: &str, session: &str| {
+        world.types(pane, line);
+        world.until("the agent is known", || {
+            world.run(&["agent", "get", pane]).status.success()
+        });
+        let source = ["--source", "apollo:claude", "--agent", "claude"];
+        let report = [
+            &["pane", "report-agent-session", pane][..],
+            &source,
+            &["--agent-session-id", session],
+        ];
+        let output = world.run(&report.concat());
+        assert!(output.status.success(), "{output:?}");
+        let name = format!("tui.agent.{}", world.terminal(pane));
+        let document = || world.call("doc.get", json!({"name": name}))["value"].clone();
+        world.until("its options are noted", || {
+            document()["options"].is_object()
+        });
+        document()["options"]["argv"].clone()
+    };
+    let line = "claude --permission-mode plan --add-dir /a --verbose 'the first message'";
+    let options = [
+        "claude",
+        "--permission-mode",
+        "plan",
+        "--add-dir",
+        "/a",
+        "--verbose",
+    ];
+    assert_eq!(start(&kept, line, "mine"), json!(options));
+    let line = "claude --disallowedTools Bash --new-option";
+    assert_eq!(start(&unknown, line, "other"), Value::Null);
+    assert_eq!(world.starts().len(), 2);
+
+    world.crash();
+    world.until("the agent runs again", || world.starts().len() > 2);
+    world.all_run(2);
+    std::thread::sleep(Duration::from_secs(1));
+    let folder = physical(&world.folder("one"));
+    let again = "--permission-mode plan --add-dir /a --verbose --resume mine";
+    assert_eq!(
+        world.starts()[2..],
+        [format!("{again} in {}", folder.display())]
+    );
+    let shell = world.record(&world.terminal(&unknown))["argv"].clone();
+    assert_eq!(shell, json!(["/bin/sh", "-l"]));
+}
+
 #[test]
 fn the_shell_of_the_config_runs_the_agent_and_stays() {
     let Some(world) = Desk::new("shell") else {

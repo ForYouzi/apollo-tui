@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::agent_resume::{self, AgentSessionRef, PersistedAgentSession, ReportedAgentResume};
+use crate::agent_resume::{
+    self, options, AgentResumePlan, AgentSessionRef, PersistedAgentSession, ReportedAgentResume,
+};
 use crate::persist::{
     DetachedAgentSnapshot, DirectionSnapshot, LayoutSnapshot, PaneSnapshot, SessionSnapshot,
     TabSnapshot, WorkspaceSnapshot,
@@ -36,8 +38,24 @@ pub(super) struct NewTerminal {
     pub pane: String,
     pub cwd: PathBuf,
     pub session: Option<PersistedAgentSession>,
+    /// The command that starts the agent of `session`, without the conversation.
+    pub start: Vec<String>,
     pub resume: Option<ReportedAgentResume>,
     pub name: Option<AgentName>,
+}
+
+impl NewTerminal {
+    /// How its agent goes on.
+    pub(super) fn agent(&self) -> Option<AgentResumePlan> {
+        if let Some(resume) = &self.resume {
+            return Some(resume.plan(&self.cwd));
+        }
+        let session = self.session.as_ref()?;
+        if options::folder_variable(&session.agent).is_some() {
+            return options::plan(session, &self.start);
+        }
+        agent_resume::plan(&session.source, &session.agent, &session.session_ref)
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -206,6 +224,7 @@ impl Maker<'_> {
                     pane: pane_id.clone(),
                     cwd: saved.cwd.clone(),
                     session: None,
+                    start: Vec::new(),
                     resume: None,
                     name: None,
                 },
@@ -267,6 +286,7 @@ impl Maker<'_> {
                 pane: pane.clone().unwrap_or_default(),
                 cwd: old.pane.cwd.clone(),
                 session: None,
+                start: Vec::new(),
                 resume: None,
                 name: None,
             },
@@ -312,8 +332,16 @@ impl Maker<'_> {
             .or_else(|| new.name.as_ref().map(|name| name.kind.clone()));
         match plan {
             Some(plan) if self.conversations.insert(plan.dedupe_key.clone()) => {
+                new.start = started_as(&plan.agent, saved);
                 new.session = session;
                 new.resume = resume;
+                if new.agent().is_none() {
+                    new.session = None;
+                    self.plan.missing.push(format!(
+                        "{place}: {} was started with an option that is not known here, so it does not go on",
+                        plan.agent
+                    ));
+                }
             }
             Some(plan) => self.plan.missing.push(format!(
                 "{place}: another pane goes on with this conversation of {}",
@@ -328,6 +356,17 @@ impl Maker<'_> {
             }
         }
         self.plan.terminals.push(new);
+    }
+}
+
+/// How the old server started an agent, if it did. It never saved what a person typed.
+/// Empty when that can't be done again.
+fn started_as(agent: &str, saved: &PaneSnapshot) -> Vec<String> {
+    match &saved.launch_argv {
+        Some(argv) if options::runs(agent, argv) => {
+            options::start_again(agent, argv, "").unwrap_or_default()
+        }
+        _ => vec![agent.to_owned()],
     }
 }
 
@@ -553,6 +592,33 @@ mod tests {
                 "api, w4:p1: the conversation of codex is not known",
             ]
         );
+    }
+
+    #[test]
+    fn an_agent_goes_on_with_the_options_that_the_old_server_gave_it() {
+        let agent = |argv: Value| {
+            let mut old = saved();
+            let argv = serde_json::from_value(argv).unwrap();
+            let pane = old.workspaces[0].tabs[0].panes.get_mut(&7).unwrap();
+            pane.launch_argv = argv;
+            let plan = plan(&old, &Layout::default(), &HashSet::new(), there);
+            let told = plan.missing.iter().any(|line| line.contains("option"));
+            (plan.terminals[0].agent().map(|plan| plan.argv), told)
+        };
+        let back = |options: &[&str]| {
+            let argv = [&["claude"], options, &["--resume", "s1"]].concat();
+            (
+                Some(argv.iter().map(|word| word.to_string()).collect()),
+                false,
+            )
+        };
+        assert_eq!(agent(json!(null)), back(&[]));
+        assert_eq!(agent(json!(["just", "dev"])), back(&[]));
+        assert_eq!(
+            agent(json!(["claude", "--permission-mode", "plan", "go"])),
+            back(&["--permission-mode", "plan"])
+        );
+        assert_eq!(agent(json!(["claude", "--unknown"])), (None, true));
     }
 
     #[test]

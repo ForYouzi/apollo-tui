@@ -107,6 +107,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 计算机重启或 apollo-core 结束后，下一个 Apollo 窗口会逐个恢复所有窗格，每个窗格都回到原来的文件夹。普通窗格会得到新的 shell，按 `[terminal] default_shell` 和 `shell_mode` 启动。如果窗格的文件夹已不存在，窗格会说明原因并等待。重新建立该文件夹，再打开一个新窗口即可。
 
 - `[session] resume_agents_on_restore`（默认 `true`）：已知对话的智能体会继续该对话。如果两个窗格有同一个对话，只有较新的窗格会继续，另一个得到 shell。设为 `false` 时，所有窗格都得到 shell。以 root 身份运行，或在 Windows 上以管理员权限运行的 core 不保存这些命令，此时每个窗格都得到 shell。
+- Claude Code 和 Codex 会带着启动时的选项回来，例如权限模式、沙盒和模型，但不带第一条消息。如果其中有 Apollo 不认识的选项，窗格会得到 shell，这样智能体不会带着更多权限回来。其他智能体回来时不带选项，除非它们自己报告命令。
 - `[session] startup_per_agent_delay_ms`（默认 `100`）：启动两个智能体之间的间隔。
 
 若要在新 shell 上方看到旧文字，请在 apollo-core 的配置文件 `~/.config/apollo-core/config.toml` 中设置 `restore_screen = true`。默认值为 `false`；继续对话的智能体从不显示旧文字。以前由 `[experimental] pane_history` 控制。它不再起作用，Apollo 会提示您删除它。
