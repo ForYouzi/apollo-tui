@@ -273,7 +273,7 @@ pub(crate) fn ssh_defaults(host: &str) -> Option<SshDefaults> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     crate::platform::configure_background_command(&mut command);
-    let output = super::process::wait_with_output_limit(
+    let output = super::process::wait_with_output(
         command.spawn().ok()?,
         std::time::Duration::from_secs(5),
         Default::default(),

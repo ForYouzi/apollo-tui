@@ -319,7 +319,7 @@ fn planned(layout: &Layout) -> Plan {
             "public_pane_numbers": {"7": 2, "9": 5}, "next_public_pane_number": 8,
             "public_tab_numbers": [3], "next_public_tab_number": 4,
             "tabs": [{"zoomed": false, "root_pane": 7, "layout": split, "panes": {
-                "7": {"cwd": "/work", "agent_session": claude("front"),
+                "7": {"cwd": "/work", "launch_argv": ["claude"], "agent_session": claude("front"),
                       "unmanaged_alias": {"name": "builder", "owner": "claude"}},
                 "9": {"cwd": "/work"}}}]
         }, {
@@ -329,11 +329,17 @@ fn planned(layout: &Layout) -> Plan {
         "detached_agents": [{
             "pane_id": 12, "origin_public_pane_id": "w4:p3", "origin_workspace_id": "w4",
             "detached_at_unix_ms": 77,
-            "pane": {"cwd": "/work", "agent_session": claude("back")}
+            "pane": {"cwd": "/work", "launch_argv": ["claude"], "agent_session": claude("back")}
         }]
     });
     let saved = crate::persist::parse_snapshot(&saved.to_string()).unwrap();
-    plan(&saved, layout, &imported(layout, SESSION), |_: &Path| true)
+    plan(
+        &saved,
+        layout,
+        &imported(layout, SESSION),
+        |_: &Path| true,
+        |_, _| None,
+    )
 }
 
 fn import(process: &Process) -> Result<(), String> {

@@ -16,14 +16,22 @@ use super::typed::{Program, Typing};
 /// The protocol generation of core that Apollo speaks.
 pub(crate) const GENERATION: u32 = 1;
 /// What Apollo calls. A core without one of them is too old.
-const METHODS: [&str; 30] = [
+const METHODS: [&str; 38] = [
     "doc.get",
     "doc.list",
     "doc.set",
     "events.emit",
     "events.subscribe",
+    "file.read",
+    "file.stat",
+    "machine.add",
+    "machine.connect",
+    "machine.disconnect",
     "machine.exec",
     "machine.list",
+    "machine.rename",
+    "machine.rm",
+    "machine.update",
     "network.status",
     "server.status",
     "server.stop",
@@ -72,7 +80,7 @@ pub(crate) struct CoreError {
 }
 
 impl CoreError {
-    pub(super) fn new(kind: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(kind: &str, message: impl Into<String>) -> Self {
         Self {
             kind: kind.to_owned(),
             message: message.into(),
@@ -97,7 +105,7 @@ impl CoreError {
     }
 
     /// What a command of core printed when it failed: a line of JSON for people and programs.
-    pub(super) fn from_stderr(stderr: &[u8]) -> Self {
+    pub(crate) fn from_stderr(stderr: &[u8]) -> Self {
         let error = &serde_json::from_slice::<Value>(stderr).unwrap_or_default()["error"];
         let Some(message) = error["message"].as_str() else {
             let said = String::from_utf8_lossy(stderr);
@@ -183,7 +191,8 @@ enum Item {
     Snapshot(Vec<u8>),
     Close(Value),
     /// The line to the machine of the terminal was cut and is back.
-    Reattached,
+    /// With what core sent, which it wants back, and how many bytes of this viewer the program got.
+    Reattached(Vec<u8>, Option<u64>),
 }
 
 type Reply = Result<Value, CoreError>;
@@ -209,6 +218,55 @@ pub(crate) struct Asked {
     method: &'static str,
     id: u64,
     answer: Receiver<Reply>,
+}
+
+/// Calls that were sent before anybody needs their answers.
+#[derive(Default)]
+struct Ahead {
+    calls: HashMap<String, std::collections::VecDeque<Sent>>,
+    streams: HashMap<String, Opening>,
+    /// The versions that a subscription gave after them.
+    versions: HashMap<String, u64>,
+}
+
+enum Sent {
+    Waits(u64, Receiver<Reply>),
+    Came(Reply),
+}
+
+/// A stream whose answer has not come yet.
+struct Opening {
+    open: Open,
+    items: Receiver<Item>,
+    answer: Receiver<Reply>,
+}
+
+fn key(method: &str, params: &Value) -> String {
+    format!("{method} {params}")
+}
+
+impl Ahead {
+    /// Whether a document of this answer changed before anybody listened.
+    fn is_old(&self, method: &str, params: &Value, answer: &Value) -> bool {
+        let older = |name: &Value, version: &Value| {
+            let name = name.as_str().unwrap_or_default();
+            let known = self.versions.get(name).copied().unwrap_or(0);
+            version.as_u64().unwrap_or(0) < known
+        };
+        match method {
+            "doc.get" => older(&params["name"], &answer["version"]),
+            "doc.list" => {
+                let prefix = params["prefix"].as_str().unwrap_or_default();
+                let listed = answer["docs"].as_array().map_or(&[][..], Vec::as_slice);
+                let known = self.versions.keys();
+                listed.iter().any(|doc| older(&doc["name"], &doc["version"]))
+                    || known
+                        .filter(|name| name.starts_with(prefix))
+                        .any(|name| listed.iter().all(|doc| doc["name"] != name.as_str()))
+            }
+            _ => false,
+        }
+    }
 }
 
 struct Waiting {
@@ -242,6 +300,7 @@ pub(crate) struct Core {
     shared: Mutex<Shared>,
     next_id: AtomicU64,
     hello: Value,
+    ahead: Mutex<Ahead>,
 }
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -328,7 +387,7 @@ fn check(hello: &Value) -> Result<(), CoreError> {
 }
 
 impl Core {
-    pub(super) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
+    pub(crate) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
         let (line, reader, hello) = dial(&mut command)?;
         let core = Arc::new(Self {
             command: Mutex::new(command),
@@ -336,6 +395,7 @@ impl Core {
             shared: Mutex::default(),
             next_id: AtomicU64::new(1),
             hello,
+            ahead: Mutex::default(),
         });
         core.read_from(reader)?;
         Ok(core)
@@ -363,6 +423,11 @@ impl Core {
         &self.hello
     }
 
+    /// The permanent id of this core.
+    pub(crate) fn id(&self) -> &str {
+        self.hello["core"]["id"].as_str().unwrap_or_default()
+    }
+
     /// Core is about to end, and this process must not start it again.
     pub(crate) fn leave(&self) {
         lock(&self.shared).leaving = true;
@@ -376,8 +441,92 @@ impl Core {
         let _ = line.child.wait();
     }
 
+    /// Sends calls that will be needed soon, all at once: over a long line each one takes a trip.
+    /// The next equal call gets the answer. Listen to the documents before.
+    pub(crate) fn send_ahead(&self, calls: impl IntoIterator<Item = (&'static str, Value)>) {
+        for (method, params) in calls {
+            let key = key(method, &params);
+            if let Ok(sent) = self.send_call(method, params, None) {
+                lock(&self.ahead)
+                    .calls
+                    .entry(key)
+                    .or_default()
+                    .push_back(Sent::Waits(sent.0, sent.1));
+            }
+        }
+    }
+
+    /// The same for a stream: the next equal [`Self::open`] gets it.
+    pub(crate) fn open_ahead(&self, method: &str, params: Value) {
+        let key = key(method, &params);
+        if let Ok(opening) = self.begin_open(method, params, Arc::default()) {
+            lock(&self.ahead).streams.insert(key, opening);
+        }
+    }
+
+    /// Waits for the answer of a call that was sent ahead. Whether it is there and not old.
+    pub(crate) fn has_ahead(&self, method: &str, params: &Value) -> bool {
+        let key = key(method, params);
+        let sent = lock(&self.ahead)
+            .calls
+            .get_mut(&key)
+            .and_then(std::collections::VecDeque::pop_front);
+        let Some(sent) = sent else {
+            return false;
+        };
+        let reply = self.came(method, sent);
+        let mut ahead = lock(&self.ahead);
+        let good = reply
+            .as_ref()
+            .is_ok_and(|answer| !ahead.is_old(method, params, answer));
+        let sent = ahead.calls.entry(key).or_default();
+        sent.push_front(Sent::Came(reply));
+        good
+    }
+
+    fn came(&self, method: &str, sent: Sent) -> Reply {
+        match sent {
+            Sent::Waits(id, answer) => self.wait(method, id, &answer, CALL_TIMEOUT),
+            Sent::Came(reply) => reply,
+        }
+    }
+
+    /// Forgets what was sent ahead and not used: later it would be old.
+    pub(crate) fn drop_ahead(&self) {
+        let left = std::mem::take(&mut *lock(&self.ahead));
+        for opening in left.streams.into_values() {
+            opening.open.channel.store(CLOSED, Ordering::Release);
+        }
+    }
+
+    /// The versions of documents that a subscription began with.
+    pub(crate) fn heard_versions(&self, docs: &Value) {
+        let versions = docs.as_array().into_iter().flatten().filter_map(|doc| {
+            Some((doc["name"].as_str()?.to_owned(), doc["version"].as_u64()?))
+        });
+        lock(&self.ahead).versions.extend(versions);
+    }
+
+    fn take_ahead(&self, method: &str, params: &Value) -> Option<Reply> {
+        let sent = {
+            let mut ahead = lock(&self.ahead);
+            if ahead.calls.is_empty() {
+                return None;
+            }
+            ahead.calls.get_mut(&key(method, params))?.pop_front()?
+        };
+        let reply = self.came(method, sent);
+        let good = reply
+            .as_ref()
+            .is_ok_and(|answer| !lock(&self.ahead).is_old(method, params, answer));
+        good.then_some(reply)
+    }
+
     /// Calls a method and waits for its answer.
     pub(crate) fn call(&self, method: &str, params: Value) -> Reply {
+        if let Some(reply) = self.take_ahead(method, &params) {
+            return reply;
+        }
         self.call_for(method, params, CALL_TIMEOUT)
     }
 
@@ -399,6 +548,9 @@ impl Core {
 
     /// The same as `call`, but only on this connection.
     pub(crate) fn call_on(&self, connection: u64, method: &str, params: Value) -> Reply {
+        if let Some(reply) = self.take_ahead(method, &params) {
+            return reply;
+        }
         let (id, answer) = self.send(Way::Calls(Some(connection)), method, params, None)?;
         self.wait(method, id, &answer, CALL_TIMEOUT)
     }
@@ -444,15 +596,15 @@ impl Core {
         typing: Arc<Typing>,
         viewer: impl FnOnce(&Value, &Stream) -> Box<dyn Viewer> + Send + 'static,
     ) -> Result<(Value, Stream), CoreError> {
-        let (items, received) = mpsc::channel();
-        let open = Open {
-            items,
-            method: method.to_owned(),
-            params: Arc::new(Mutex::new(params.clone())),
-            channel: Arc::default(),
-            typing,
+        let ahead = lock(&self.ahead).streams.remove(&key(method, &params));
+        let Opening {
+            open,
+            items: received,
+            answer,
+        } = match ahead {
+            Some(opening) => opening,
+            None => self.begin_open(method, params, typing)?,
         };
-        let (_, answer) = self.send_call(method, params, Some(open.clone()))?;
         let answer = answer.recv_timeout(CALL_TIMEOUT).map_err(|_| {
             CoreError::new("timeout", format!("apollo-core did not answer {method}"))
         })??;
@@ -464,7 +616,7 @@ impl Core {
             params: open.params,
             typing: open.typing,
         };
-        stream.go_on_typing(Some(answer["confirms_input"] == true));
+        stream.go_on_typing(answer["input_received"].as_u64());
         let viewer = viewer(&answer, &stream);
         let used = stream.clone();
         crate::thread_spawn::spawn_named("apollo-core-stream", move || {
@@ -472,6 +624,28 @@ impl Core {
         })
         .map_err(|error| CoreError::new("unavailable", error.to_string()))?;
         Ok((answer, stream))
+    }
+
+    fn begin_open(
+        &self,
+        method: &str,
+        params: Value,
+        typing: Arc<Typing>,
+    ) -> Result<Opening, CoreError> {
+        let (items, received) = mpsc::channel();
+        let open = Open {
+            items,
+            method: method.to_owned(),
+            params: Arc::new(Mutex::new(params.clone())),
+            channel: Arc::default(),
+            typing,
+        };
+        let (_, answer) = self.send_call(method, params, Some(open.clone()))?;
+        Ok(Opening {
+            open,
+            items: received,
+            answer,
+        })
     }
 
     fn send_call(
@@ -554,7 +728,10 @@ impl Core {
                 u16::from_le_bytes([*r0, *r1]),
                 flags & 1 != 0,
             ),
-            (REATTACHED, _) => Item::Reattached,
+            (REATTACHED, _) => {
+                let received = payload.get(4..12).and_then(|count| count.try_into().ok());
+                Item::Reattached(payload, received.map(u64::from_le_bytes))
+            }
             (CLOSE, _) => Item::Close(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
             _ => return,
         };
@@ -604,6 +781,7 @@ impl Core {
 
     /// Fails what waits for an answer, and gives the streams that need a new connection.
     fn lose(&self) -> Vec<Open> {
+        self.drop_ahead();
         let mut shared = lock(&self.shared);
         shared.lost = true;
         if !shared.leaving && self.is_main() {
@@ -662,7 +840,7 @@ impl Core {
                     params: open.params.clone(),
                     typing: open.typing.clone(),
                 };
-                stream.go_on_typing(Some(answer["confirms_input"] == true));
+                stream.go_on_typing(answer["input_received"].as_u64());
                 let _ = open.items.send(Item::Reopened(answer));
                 let queue = open.items.clone();
                 std::thread::spawn(move || {
@@ -699,8 +877,10 @@ impl Core {
     }
 }
 
-/// Dials until core answers again, then opens the streams that were open.
+/// Dials until core answers again, then opens the streams that were open. A process that works on
+/// another machine ends instead: its window shows that, and starts the next one.
 fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
+    super::machines::end_lost();
     for pause in RETRY
         .iter()
         .chain(std::iter::repeat(&RETRY[RETRY.len() - 1]))
@@ -791,8 +971,8 @@ fn read_frame(reader: &mut impl Read) -> std::io::Result<(u32, u8, Vec<u8>)> {
 fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) {
     let mut snapshot = Vec::new();
     for item in received {
-        // Another kind of frame before the end of a snapshot: it was cut short.
-        if !matches!(item, Item::Snapshot(_)) {
+        // Something of the screen before the end of a snapshot: it was cut short.
+        if !matches!(item, Item::Snapshot(_) | Item::Reattached(..)) {
             snapshot.clear();
         }
         match item {
@@ -816,10 +996,10 @@ fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) 
                 }
             }
             Item::Size(cols, rows, leads) => viewer.size(cols, rows, leads),
-            Item::Reattached => {
+            Item::Reattached(told, received) => {
                 // Core takes nothing until it hears this.
-                let _ = stream.write(REATTACHED, &[]);
-                stream.go_on_typing(None);
+                let _ = stream.write(REATTACHED, &told);
+                stream.go_on_typing(received);
             }
             Item::Close(reason) => {
                 viewer.closed(reason);
@@ -854,7 +1034,7 @@ impl Stream {
     }
 
     /// The stream is open: what waited goes in, if the same program still runs.
-    fn go_on_typing(&self, confirms: Option<bool>) {
+    fn go_on_typing(&self, received: Option<u64>) {
         let terminal = lock(&self.params)["terminal"].clone();
         if terminal.is_null() {
             return;
@@ -862,7 +1042,7 @@ impl Stream {
         let terminal = json!({"terminal": terminal});
         let now = || Program::of(&self.core.call("terminal.get", terminal.clone()).ok()?);
         self.typing
-            .attached(confirms, now, |bytes| self.types(bytes));
+            .attached(received, now, |bytes| self.types(bytes));
         // Heard only when somebody needs it, so that nobody waits for it now.
         if let Ok(asked) = self.core.ask("terminal.get", terminal) {
             let core = Arc::downgrade(&self.core);
@@ -1008,6 +1188,42 @@ mod tests {
         };
         lock(&core.shared).streams.insert(channel, open);
         stream
+    }
+
+    /// The line to another machine is cut and back while a picture comes.
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_goes_on_after_a_cut_but_not_after_other_output() {
+        struct Pictures(mpsc::Sender<Vec<u8>>);
+        impl Viewer for Pictures {
+            fn data(&mut self, _bytes: &[u8]) -> Vec<bytes::Bytes> {
+                Vec::new()
+            }
+            fn snapshot(&mut self, snapshot: &[u8]) {
+                self.0.send(snapshot.to_vec()).unwrap();
+            }
+        }
+        let core = greeting_core();
+        let stream = stream_on(&core, 5);
+        let whole = [&4_u32.to_le_bytes()[..], b"seen"].concat();
+        for (between, seen) in [
+            (Item::Reattached(vec![0; 12], Some(0)), true),
+            (Item::Data(b"new".to_vec()), false),
+        ] {
+            let (items, received) = mpsc::channel();
+            let (first, rest) = whole.split_at(6);
+            for item in [
+                Item::Snapshot(first.to_vec()),
+                between,
+                Item::Snapshot(rest.to_vec()),
+                Item::Close(Value::Null),
+            ] {
+                items.send(item).unwrap();
+            }
+            let (tell, pictures) = mpsc::channel();
+            view(received, Box::new(Pictures(tell)), &stream);
+            assert_eq!(pictures.try_iter().collect::<Vec<_>>().contains(&b"seen".to_vec()), seen);
+        }
     }
 
     #[cfg(unix)]

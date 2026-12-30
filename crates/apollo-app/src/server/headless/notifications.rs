@@ -1,5 +1,32 @@
 use super::*;
 
+/// The kind of a notice about an agent, what it says, and its sound.
+fn event_of(
+    kind: crate::app::state::ToastKind,
+) -> (
+    protocol::SemanticNotificationKind,
+    &'static str,
+    Option<protocol::SemanticNotificationSound>,
+) {
+    match kind {
+        crate::app::state::ToastKind::NeedsAttention => (
+            protocol::SemanticNotificationKind::NeedsAttention,
+            "needs attention",
+            Some(protocol::SemanticNotificationSound::Request),
+        ),
+        crate::app::state::ToastKind::Finished => (
+            protocol::SemanticNotificationKind::Finished,
+            "finished",
+            Some(protocol::SemanticNotificationSound::Done),
+        ),
+        crate::app::state::ToastKind::UpdateInstalled => (
+            protocol::SemanticNotificationKind::UpdateInstalled,
+            "updated",
+            None,
+        ),
+    }
+}
+
 impl HeadlessServer {
     fn pane_effective_state(&self, pane_id: crate::layout::PaneId) -> crate::detect::AgentState {
         self.app
@@ -67,23 +94,7 @@ impl HeadlessServer {
         let Some(agent_label) = agent_label.or(previous_agent_label) else {
             return false;
         };
-        let (semantic_kind, event_text, sound) = match kind {
-            crate::app::state::ToastKind::NeedsAttention => (
-                protocol::SemanticNotificationKind::NeedsAttention,
-                "needs attention",
-                Some(protocol::SemanticNotificationSound::Request),
-            ),
-            crate::app::state::ToastKind::Finished => (
-                protocol::SemanticNotificationKind::Finished,
-                "finished",
-                Some(protocol::SemanticNotificationSound::Done),
-            ),
-            crate::app::state::ToastKind::UpdateInstalled => (
-                protocol::SemanticNotificationKind::UpdateInstalled,
-                "updated",
-                None,
-            ),
-        };
+        let (semantic_kind, event_text, sound) = event_of(kind);
         let workspace_id = workspace.id.clone();
         let tab_id = crate::workspace::public_tab_id_for_number(&workspace_id, tab_number);
         let workspace_label =
@@ -109,6 +120,59 @@ impl HeadlessServer {
         } else {
             self.show_without_alert(message)
         }
+    }
+
+    /// The same for what has no pane: an agent in the background, and a program that failed as
+    /// soon as it was started.
+    pub(super) fn tell_background_news(&mut self) -> bool {
+        let delay = self
+            .app
+            .state
+            .toast_config
+            .delay_seconds
+            .min(config::MAX_TOAST_DELAY_SECONDS);
+        let agents = self.app.take_background_notices(Duration::from_secs(delay));
+        let failed = self.app.take_failed_starts();
+        let mut messages: Vec<_> = agents
+            .into_iter()
+            .map(|notice| {
+                let (kind, text, sound) = event_of(notice.kind);
+                protocol::SemanticNotification {
+                    kind,
+                    title: format!("{} {text}", notice.label),
+                    body: non_empty_body(&notice.context),
+                    sound,
+                    agent: notice.agent.map(|agent| crate::detect::agent_label(agent).to_owned()),
+                    workspace_id: None,
+                    tab_id: None,
+                    pane_id: None,
+                    position: None,
+                }
+            })
+            .collect();
+        messages.extend(failed.into_iter().map(|(title, lines)| {
+            protocol::SemanticNotification {
+                kind: protocol::SemanticNotificationKind::Custom,
+                title,
+                body: sanitize_notification_text(&lines, 240),
+                sound: None,
+                agent: None,
+                workspace_id: None,
+                tab_id: None,
+                pane_id: None,
+                position: None,
+            }
+        }));
+        let first = self.app.acts_for_all(None);
+        let mut told = false;
+        for message in messages {
+            told |= if first {
+                self.send_to_client_shells(ServerMessage::SemanticNotification(message))
+            } else {
+                self.show_without_alert(message)
+            };
+        }
+        told
     }
 
     /// Shows a message on this screen while another window calls the person.

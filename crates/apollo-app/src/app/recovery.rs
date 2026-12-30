@@ -14,6 +14,7 @@ use crate::agent_resume::options;
 use crate::core::{Core, CoreError, Viewer};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
+use crate::place::place;
 use crate::shared::conversation::{self, decide, without_options, Candidate, Conversation, PREFIX};
 use crate::shared::sync::{SetError, Store};
 use crate::terminal::TerminalId;
@@ -292,6 +293,10 @@ impl App {
 
     /// Keeps the folder of a terminal for the next time it is brought back.
     fn follow_folder(&mut self, terminal: &TerminalId) {
+        let record = self.on_core.as_ref().and_then(|on| on.agents.record(terminal.as_str()));
+        if let (Some(record), Some(runtime)) = (record, self.terminal_runtimes.get(terminal)) {
+            runtime.take_folders(record);
+        }
         if crate::engine::role() == Some(Role::Command) {
             return;
         }
@@ -306,7 +311,7 @@ impl App {
         };
         let cwd = std::path::PathBuf::from(cwd);
         // The shell may have told the same folder by another path.
-        if state.cwd != cwd && std::fs::canonicalize(&state.cwd).ok().as_ref() != Some(&cwd) {
+        if state.cwd != cwd && place().real_path(&state.cwd) != cwd {
             state.cwd = cwd;
             self.note_state_change();
         }
@@ -447,8 +452,13 @@ fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, Strin
         forget(core, lost);
     }
     let mut keeps = decision.keeps;
-    if let (Some(conversation), Some(home)) = (&mut keeps, std::env::home_dir()) {
-        options::leave_out_empty(&mut conversation.plan, &home);
+    // Its files are read only on this computer.
+    let home = std::env::home_dir().filter(|_| place().is_here());
+    if let (Some(conversation), Some(home)) = (&mut keeps, home) {
+        // In another folder it can have messages, and a new one there would have other rights.
+        if conversation.folder {
+            options::leave_out_empty(&mut conversation.plan, &home);
+        }
     }
     Ok(keeps)
 }
@@ -464,20 +474,32 @@ fn note_options(core: &Arc<Core>, terminal: &str, document: &str) -> Result<(), 
     let processes = core
         .call("terminal.processes", json!({"terminal": terminal}))
         .map_err(|error| error.to_string())?;
-    let argv = processes["processes"]
+    let processes: Vec<(u64, bool, Vec<String>)> = processes["processes"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|process| process["pid"] == pid && process["started_ms"] == started_ms)
-        .and_then(|process| serde_json::from_value::<Vec<String>>(process["argv"].clone()).ok());
-    let folder = options::folder_variable(agent)
-        .zip(u32::try_from(pid).ok())
-        .and_then(|(name, pid)| crate::platform::process_variable(pid, name));
-    let (Some(argv), Some(folder)) = (argv, folder) else {
+        .filter_map(|process| {
+            let known = process["pid"] == pid && process["started_ms"] == started_ms;
+            let argv = serde_json::from_value(process["argv"].clone()).ok()?;
+            Some((process["pid"].as_u64()?, known, argv))
+        })
+        .collect();
+    let Some(known) = processes.iter().find(|(_, known, _)| *known) else {
         return Err("its process can't be read".into());
     };
-    let start = options::start_again(agent, &argv, &folder);
-    conversation::note_options(&mut value, start);
+    // The one that is known can be a launcher, such as `npx claude`: then its child tells more.
+    let mut agents = processes
+        .iter()
+        .filter(|(_, _, argv)| options::runs(agent, argv));
+    let one = agents.next().filter(|_| agents.next().is_none());
+    let runs = options::runs(agent, &known.2);
+    let (pid, _, argv) = if runs { known } else { one.unwrap_or(known) };
+    let folder = options::folder_variable(agent)
+        .zip(u32::try_from(*pid).ok())
+        .filter(|_| place().is_here())
+        .and_then(|(name, pid)| crate::platform::process_variable(pid, name));
+    let start = options::start_again(agent, argv, folder.as_deref());
+    conversation::note_options(&mut value, start, folder.is_some());
     match store.set(document, value, version, &[]) {
         // Who wrote meanwhile brings the document here again.
         Ok(_) | Err(SetError::Conflict) => Ok(()),
@@ -520,7 +542,7 @@ fn forget(core: &Core, terminal: &str) {
 /// runs the agent and stays when it ends; else the login shell does.
 fn resume_params(terminal: &str, conversation: &Conversation, shell: Option<&[String]>) -> Value {
     let argv = &conversation.plan.argv;
-    match shell.filter(|_| cfg!(unix)) {
+    match shell.filter(|_| !place().facts().is_windows()) {
         Some(shell) => {
             let quoted = super::agent_resume::shell_command_from_argv;
             // Without the trap, zsh and newer bash give up the whole line when Ctrl+C ends the

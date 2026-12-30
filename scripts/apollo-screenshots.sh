@@ -1,13 +1,16 @@
 #!/bin/bash
-# Real screenshots of the local Apollo pair and a stock apollo SSH fixture.
+# Real screenshots of Apollo on apollo-core, here and over SSH.
 #
-#   scripts/apollo-screenshots.sh <apollo> [stock=/opt/homebrew/bin/apollo]
+#   scripts/apollo-screenshots.sh <apollo> [folder-of-apollo-core]
 #   scripts/apollo-screenshots.sh --privacy-check <dir>
 #
-# Everything runs under one fresh root $T (see apollo-env.sh): the local
-# server, an isolated tmux server at $T/tmux.sock with one 160x40 pane per
+# The default folder is $APOLLO_TEST_CORE, then PATH.
+#
+# Everything runs under one fresh root $T (see apollo-env.sh): a local
+# core, an isolated tmux server at $T/tmux.sock with one 160x40 pane per
 # client, a demo git project in the isolated HOME ($T/home/apollo-demo), a
-# fake `claude` on PATH, a fake `ssh` and a fake remote HOME ($T/rhome). The
+# fake `claude` on PATH, a fake `ssh` and a fake remote HOME ($T/rhome) with a
+# core of its own. The
 # user and host on every screen are `demo` and `apollo`/`demo-host`.
 #
 # Scenes, each a `capture-pane -p -e` to $T/out/<name>.ansi: hero, prefix,
@@ -29,7 +32,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/.." && pwd -P)
 
 usage() {
-    echo "usage: $(basename "$0") <apollo> [stock-apollo] | --privacy-check <dir>" >&2
+    echo "usage: $(basename "$0") <apollo> [folder-of-apollo-core] | --privacy-check <dir>" >&2
     exit 2
 }
 die() {
@@ -102,17 +105,12 @@ fi
 [ $# -ge 1 ] && [ $# -le 2 ] || usage
 case "$1" in -*) usage ;; esac
 APOLLO=$1
-STOCK=${2:-/opt/homebrew/bin/apollo}
 [ -x "$APOLLO" ] || die "not executable: $APOLLO"
-[ -x "$STOCK" ] || die "not executable: $STOCK"
+find_core "${2:-}" || die "no apollo-core in ${2:-${TEST_CORE_DIR:-PATH}}"
 [ -n "$PYTHON_BIN" ] || die "python3 not found"
 APOLLO=$("$PYTHON_BIN" -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$APOLLO") || die "cannot resolve apollo"
-COMPANION=$(dirname "$APOLLO")/apollo-server
-[ -x "$COMPANION" ] || die "install the matching apollo-server beside apollo to capture live status"
-version=$("$APOLLO" --version) && [[ "$version" == apollo\ * ]] &&
-    [ "$("$COMPANION" --version)" = "apollo-server ${version#apollo }" ] || die "Apollo pair does not match"
-printf 'capturing %s\n' "$version"
-STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
+version=$("$APOLLO" --version) && [[ "$version" == apollo\ * ]] || die "not Apollo: $APOLLO"
+printf 'capturing %s on %s\n' "$version" "$("$CORE" --version)"
 FIXTURE=$REPO/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml
 SHOTS_DIR=$REPO/assets/screenshots
 RENDER=$HERE/apollo-ansi-to-svg.py
@@ -168,14 +166,16 @@ for d in "$DEMO/src" "$T/fakebin" "$T/rbin" "$T/work" "$OUT" \
     guard_dir "$d"
 done
 chmod 700 "$RHOME/run"
-for f in "$AE_CONFIG" "$AE_HOME/.shrc" "$AE_HOME/.gitconfig" "$RHOME/.shrc" \
+for f in "$AE_CONFIG" "$AE_HOME/.shrc" "$AE_HOME/.gitconfig" "$RHOME/.shrc" "$RHOME/.profile" \
     "$RHOME/.config/apollo/config.toml" "$T/bin/isolated" "$T/bin/claude" "$T/bin/review-demo" \
-    "$T/fakebin/ssh" "$T/bin/apollo" "$T/rbin/apollo"; do
+    "$T/fakebin/ssh" "$T/bin/apollo" "$T/bin/apollo-core" "$T/rbin/apollo-core" "$T/offline"; do
     guard_path "$f"
 done
 export PATH="$T/fakebin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-ln -s "$STOCK_REAL" "$T/bin/apollo"
-ln -s "$STOCK_REAL" "$T/rbin/apollo"
+ln -s "$APOLLO" "$T/bin/apollo"
+ln -s "$CORE" "$T/bin/apollo-core"
+# Nothing of Apollo is there.
+ln -s "$CORE" "$T/rbin/apollo-core"
 
 {
     # This demo runs both endpoints on the capture machine. Never publish its real hostname.
@@ -186,8 +186,6 @@ sidebar_width = 40
 '
     # Safe glyph-only copy of current appearance; never read the live config here.
     cat "$HERE/fixtures/apollo-capture-icons.toml"
-    # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
-    printf '\n[remote]\nmanage_ssh_config = false\n'
 } >"$AE_CONFIG"
 echo "onboarding = false" >"$RHOME/.config/apollo/config.toml"
 # sh reads $ENV in interactive shells; fixed, fake user and host names.
@@ -195,6 +193,8 @@ echo "onboarding = false" >"$RHOME/.config/apollo/config.toml"
 printf '%s\n' "PS1='demo@apollo:\\w\\$ '" >"$AE_HOME/.shrc"
 # shellcheck disable=SC2016
 printf '%s\n' "PS1='demo@demo-host:\\w\\$ '" >"$RHOME/.shrc"
+# A core that Apollo starts there gives its programs the variables of a login.
+printf 'export ENV=%q\n' "$RHOME_REAL/.shrc" >"$RHOME/.profile"
 cat >"$AE_HOME/.gitconfig" <<'EOF'
 [user]
 	name = demo
@@ -357,17 +357,21 @@ while [ \$# -gt 0 ]; do
         *) host=\$1; shift; break ;;
     esac
 done
-if [ "\$host" = offline-host ]; then echo 'ssh: connection refused' >&2; exit 255; fi
+# It answers until the file is there.
+if [ "\$host" = offline-host ]; then
+    [ ! -e '$T/offline' ] || { echo 'ssh: connection refused' >&2; exit 255; }
+    host=demo-host
+fi
 [ "\$host" = demo-host ] || { echo "fake ssh: unknown host \$host" >&2; exit 255; }
 [ -z "\$query" ] || exit 0
 [ \$# -gt 0 ] || { echo "fake ssh: no remote command" >&2; exit 255; }
 cd '$RHOME_REAL' || exit 255
-exec /usr/bin/env -i HOME='$RHOME_REAL' USER=demo LOGNAME=demo \\
-    PATH='$T/rbin':/usr/bin:/bin:/usr/sbin:/sbin ENV='$RHOME_REAL/.shrc' \\
+/usr/bin/env -i HOME='$RHOME_REAL' USER=demo LOGNAME=demo \\
+    PATH='$T/rbin':/usr/bin:/bin:/usr/sbin:/sbin \\
     XDG_CONFIG_HOME='$RHOME/.config' XDG_STATE_HOME='$RHOME/.local/state' \\
     XDG_DATA_HOME='$RHOME/.local/share' XDG_CACHE_HOME='$RHOME/.cache' \\
     XDG_RUNTIME_DIR='$RHOME/run' TMPDIR='$RHOME/tmp' SHELL=/bin/sh \\
-    SSH_CONNECTION='$FAKE_SSH_CONNECTION' \\
+    SSH_CONNECTION='$FAKE_SSH_CONNECTION' APOLLO_TEST_DESKTOP='$T/rbin' \\
     TERM=xterm-256color LANG=en_US.UTF-8 /bin/sh -c "\$*"
 EOF
 chmod 755 "$T/fakebin/ssh"
@@ -381,20 +385,19 @@ remote_env_run() {
         SSH_CONNECTION="$FAKE_SSH_CONNECTION" "$@"
 }
 
-# Stops both servers with their own `server stop`; the EXIT trap then
-# signals only the pids recorded at spawn time.
+# Stops both cores and their programs; the EXIT trap then signals only the
+# pids recorded at spawn time.
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
-    if [ -S "$RHOME/.config/apollo/apollo.sock" ] || [ -S "$RHOME/.config/apollo-dev/apollo.sock" ]; then
-        remote_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
-    fi
-    [ -S "$AE_SOCKET" ] && apollo_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
+    remote_env_run "$CORE" server stop >/dev/null 2>&1
+    remote_env_run env APC_SESSION=lab "$CORE" server stop >/dev/null 2>&1
+    apollo_env_run "$CORE" server stop >/dev/null 2>&1
 }
 APOLLO_ENV_STOP_HOOK=stop_servers
 
 # --- helpers --------------------------------------------------------------------
 SESSION=shots
-hcli() { "$T/bin/isolated" "$STOCK_REAL" "$@"; }
+hcli() { "$T/bin/isolated" "$APOLLO" "$@"; }
 # jget KEY.PATH: one field of the JSON on stdin.
 jget() {
     "$PYTHON_BIN" -I -c '
@@ -487,15 +490,9 @@ tm new-session -d -s "$SESSION" -n idle -x 160 -y 40 "/bin/sh -c 'while :; do sl
 apollo_record_pid "$(tm display-message -p -t "$SESSION:idle" '#{pid}' 2>/dev/null)"
 tm set-option -g status off >/dev/null 2>&1
 
-# --- companion server, apollo window ----------------------------------------------
-(cd "$T/work" && exec "$T/bin/isolated" "$COMPANION" server) \
-    </dev/null >"$T/server.out" 2>&1 &
-apollo_record_pid "$!"
-for _ in $(seq 1 100); do
-    [ -S "$AE_RUNTIME_DIR/apollo-client.sock" ] && break
-    sleep 0.1
-done
-[ -S "$AE_RUNTIME_DIR/apollo-client.sock" ] || die "companion server did not come up"
+# --- core, apollo window ------------------------------------------------------------
+core_pid=$("$T/bin/isolated" "$CORE" --json server start </dev/null | jget pid) || die "core did not come up"
+apollo_record_pid "$core_pid"
 window ui "$PYTHON_BIN" -I "$GRAPHICS_HOST" "$OUT/graphics" "$CELL_PX_W" "$CELL_PX_H" -- "$APOLLO"
 wait_for ui ' #1 ' 20 || die "apollo drew no tab row"
 
@@ -582,7 +579,7 @@ for scope in 'Focus workspace' 'All workspaces'; do
     typing ui
     wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "scope action redirected input"
 done
-# Check the first-create prompt against the isolated stock API, not just its pixels.
+# Check the first-create prompt against the API, not just its pixels.
 workspace_ids() {
     hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys;print(sorted(w["workspace_id"] for w in json.load(sys.stdin)["result"]["workspaces"]))'
 }
@@ -722,13 +719,11 @@ shoot ui ledger-long-names
 hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
 
-for appdir in apollo apollo-dev; do
-    catalog="$AE_STATE_HOME/$appdir/client/endpoints.json"
-    guard_path "$catalog"
-    [ ! -e "$catalog" ] || die "unexpected fixture catalog"
-    printf '%s\n' '{"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"Build host","target":"offline-host","session":"default","enabled":true}]}' >"$catalog"
-done
-wait_for ui 'Build host ◐ reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
+hcli machine add offline-host --label build-host --remote-session lab >/dev/null </dev/null || die "could not add the machine"
+hcli machine disable build-host >/dev/null || die "could not turn the machine off"
+: >"$T/offline"
+hcli machine enable build-host >/dev/null || true
+wait_for ui 'build-host ◐ reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
 shoot ui ledger-reconnecting
 
 # --- render, gate, write PNGs -------------------------------------------------------

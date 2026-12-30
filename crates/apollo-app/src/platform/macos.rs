@@ -18,9 +18,9 @@ pub(crate) use super::unix_common::{
     create_remote_ssh_config_dir,
     create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
     remote_reattach_argument, remote_reattach_program,
-    remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
+    set_default_plugin_pane_pwd, shutdown_client_stream,
     status_commands_supported, wait_client_stream_readable, write_client_stream,
-    ClientStreamReader, PinnedSshControlSocket,
+    ClientStreamReader,
 };
 
 mod bootstrap;
@@ -1068,10 +1068,12 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     super::parse_agent_env_hint(procargs2_env(&buf)?)
 }
 
-/// A variable that a process was started with, empty without one. `None`: it can't be read.
+/// A variable that a process was started with, empty without one. `None`: it can't be read, as
+/// with the programs of macOS itself, which show no variables at all.
 pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
     let buf = kern_procargs2(pid)?;
-    Some(super::variable_in(procargs2_env(&buf)?, name))
+    let environ = procargs2_env(&buf).filter(|environ| environ.iter().any(|&byte| byte != 0))?;
+    Some(super::variable_in(environ, name))
 }
 
 fn procargs2_argv_start(rest: &[u8]) -> Option<usize> {

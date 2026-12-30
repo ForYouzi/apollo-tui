@@ -1366,7 +1366,8 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
             && !json.contains("private label")
             && !json.contains("prefix+")
     );
-    for (boot, expected) in [("boot-1", true), ("boot-2", false)] {
+    // Each window has an engine of its own, so the same machine comes with another boot.
+    for boot in ["boot-1", "boot-2"] {
         let mut next = ClientShellState::new(
             ClientShellConfig::from_config_for(&legacy_shell_config(), true)
                 .with_preferences_path(prefs.clone()),
@@ -1379,12 +1380,9 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
         next.set_pane_surface(frame);
         next.handle_input_bytes(b"\x02p");
         let frame = next.compose(100, 30).unwrap();
-        assert_eq!(
-            frame_rows(&frame)
-                .iter()
-                .any(|r| r.contains("Recent") && r.contains("rename workspace")),
-            expected
-        );
+        assert!(frame_rows(&frame)
+            .iter()
+            .any(|r| r.contains("Recent") && r.contains("rename workspace")));
     }
     std::fs::remove_dir_all(root).unwrap();
 }

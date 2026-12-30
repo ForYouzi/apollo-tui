@@ -164,15 +164,18 @@ pub(crate) fn run(
         .iter()
         .map(|arg| text(arg))
         .collect();
+    let elsewhere = super::machines::elsewhere().is_some();
     let own: Vec<_> = OWN_VARIABLES
         .into_iter()
-        .filter(|_| launch.temporary)
+        .filter(|_| launch.temporary && !elsewhere)
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
         .collect();
     let env: BTreeMap<_, _> = own
         .iter()
         .map(|(name, value)| (*name, value.as_str()))
         .chain(launch.command.iter_extra_env_as_str())
+        // No program of Apollo is on another machine, so nothing there may look for one.
+        .filter(|(name, _)| !elsewhere || !name.starts_with("APOLLO_"))
         .collect();
     let unset: Vec<_> = launch
         .unset
@@ -452,7 +455,7 @@ impl CoreTerminal {
         });
         match self.part() {
             Part::Use => {
-                params["confirm_input"] = json!(true);
+                params["input_id"] = json!(self.typing.id());
                 params["display"] = view.display();
                 params["resumed"] = json!(passive);
                 lock(&self.grid).leads = !passive;

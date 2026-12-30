@@ -48,6 +48,8 @@ struct Look {
     since: Instant,
     next: Option<Instant>,
     asking: bool,
+    /// The agent that was known when core was asked.
+    asked_with: Option<Owner>,
     misses: u8,
     /// The agent has the terminal, so that its screen says how it is.
     in_front: bool,
@@ -61,6 +63,7 @@ impl Look {
             since: now,
             next: Some(now),
             asking: false,
+            asked_with: None,
             misses: 0,
             in_front: false,
             appeared: None,
@@ -238,6 +241,7 @@ impl App {
             if look.front != front {
                 *look = Look {
                     asking: look.asking,
+                    asked_with: look.asked_with,
                     in_front: look.in_front,
                     appeared: look.appeared,
                     ..Look::new(front, now)
@@ -252,6 +256,7 @@ impl App {
                 continue;
             }
             look.asking = true;
+            look.asked_with = on.agents.owner(id.as_str()).map(|(_, owner)| owner);
             let (core, events, id) = (core.clone(), self.event_tx.clone(), id.clone());
             let asking = crate::thread_spawn::spawn_named("apollo-processes", move || {
                 let list = processes(&core, id.as_str());
@@ -273,6 +278,10 @@ impl App {
             .on_core
             .as_ref()
             .and_then(|on| on.agents.owner(id.as_str()));
+        let has_told = self
+            .on_core
+            .as_ref()
+            .is_some_and(|on| on.agents.has_conversation(id.as_str()));
         let Some(look) = self.watch().and_then(|watch| watch.looks.get_mut(id)) else {
             return;
         };
@@ -292,10 +301,17 @@ impl App {
             look.next = Some(look.next_for_new(now));
             return;
         };
+        // Another process found an agent meanwhile. This list can be older than that agent, and
+        // would say that it is gone.
+        if look.asked_with != known.map(|(_, owner)| owner) {
+            look.next = Some(now);
+            return;
+        }
         let mut sight = list.look_for(known);
         if sight == Sight::Unclear {
             look.misses += 1;
-            if look.misses >= MISSES {
+            // Its hook told a conversation: it is the agent for as long as it lives.
+            if look.misses >= MISSES && !has_told {
                 sight = Sight::Gone;
             }
         } else {

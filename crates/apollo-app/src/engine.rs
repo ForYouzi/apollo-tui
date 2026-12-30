@@ -146,23 +146,61 @@ fn end_own() {
     }
 }
 
-/// Names this process for the others: its number, and when it started, as numbers come again.
-pub(crate) fn mark() -> String {
-    let pid = std::process::id();
-    let started = crate::platform::process_start_token(pid).unwrap_or_default();
-    format!("{pid}-{started}")
+/// The id of the core of this computer, whichever core this process works with.
+static COMPUTER: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn is_on(computer: &str) {
+    let _ = COMPUTER.set(computer.to_owned());
 }
 
-/// Whether the process with this mark still runs.
+fn computer() -> &'static str {
+    COMPUTER.get().map_or("", String::as_str)
+}
+
+/// A name for something of this process, which others can look up with [`is_alive`]: its number,
+/// `own`, and its computer.
+pub(crate) fn name(own: &str) -> String {
+    format!("{}-{own}.{}", std::process::id(), computer())
+}
+
+/// The number and the rest of a name, and whether it is of this computer.
+fn parts(name: &str) -> Option<(u32, &str, bool)> {
+    let (pid, rest) = name.split_once('-')?;
+    let (own, there) = rest.split_once('.').unwrap_or((rest, computer()));
+    // An operation of the process adds its own number.
+    let there = there.split('-').next()?;
+    Some((pid.parse().ok()?, own, there == computer()))
+}
+
+/// Whether the process with this name still is there. `None` when it is on another computer,
+/// where only the time that it gave counts.
+pub(crate) fn is_alive(name: &str) -> Option<bool> {
+    match parts(name) {
+        Some((_, _, false)) => None,
+        Some((pid, ..)) => Some(crate::platform::process_exists(pid)),
+        None => Some(false),
+    }
+}
+
+/// Names this process for the others: also when it started, as numbers come again.
+pub(crate) fn mark() -> String {
+    let started = crate::platform::process_start_token(std::process::id()).unwrap_or_default();
+    name(&started.to_string())
+}
+
+/// Whether the process with this mark still runs. `None` as for [`is_alive`].
+pub(crate) fn has_mark(mark: &str) -> Option<bool> {
+    let started = || {
+        let (pid, started, _) = parts(mark)?;
+        let now = crate::platform::process_start_token(pid).unwrap_or_default();
+        Some(now == started.parse::<u64>().ok()?)
+    };
+    is_alive(mark).map(|alive| alive && started() == Some(true))
+}
+
+/// Whether the process with this mark still runs, or may do so on another computer.
 pub(crate) fn runs(mark: &str) -> bool {
-    let Some((pid, started)) = mark.split_once('-') else {
-        return false;
-    };
-    let (Ok(pid), Ok(started)) = (pid.parse(), started.parse::<u64>()) else {
-        return false;
-    };
-    crate::platform::process_exists(pid)
-        && crate::platform::process_start_token(pid).unwrap_or_default() == started
+    has_mark(mark).unwrap_or(true)
 }
 
 /// The folder in which the client and the commands of this process find its engine.
@@ -175,7 +213,9 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
     if ROLE.set(role).is_err() {
         return Ok(());
     }
-    crate::core::connect()?;
+    let core = crate::core::connect()?;
+    crate::app::ask_ahead(&core);
+    crate::core::machines::ask_settings_ahead(&core);
     let folder = private_folder()?;
     let _ = FOLDER.set(folder);
     finish_at_exit();
@@ -321,10 +361,16 @@ mod tests {
     fn a_mark_is_for_one_process_only() {
         let mark = mark();
         assert!(runs(&mark));
-        let (pid, started) = mark.split_once('-').unwrap();
+        let (pid, started, _) = parts(&mark).unwrap();
         let started: u64 = started.parse().unwrap();
         assert!(!runs(&format!("{pid}-{}", started + 1)), "its number again");
         assert!(!runs("4000000-1"));
-        assert!(!runs("") && !runs("x-1") && !runs(pid));
+        assert!(!runs("") && !runs("x-1") && !runs(&pid.to_string()));
+        // The same number on another computer says nothing.
+        let there = format!("{pid}-{}.elsewhere", started + 1);
+        assert_eq!((has_mark(&there), is_alive(&there)), (None, None));
+        assert!(runs(&there));
+        assert_eq!(is_alive(&name("x")), Some(true));
+        assert_eq!(is_alive(&format!("{}-7", name("x"))), Some(true));
     }
 }

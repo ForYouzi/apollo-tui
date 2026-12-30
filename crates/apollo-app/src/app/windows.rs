@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::App;
 use crate::api::schema::{Method, PaneTarget, Request};
 use crate::engine::Role;
+use crate::layout::PaneId;
 use crate::shared::apply::{has_pane, restore_view, view, View};
 use crate::shared::sync::{Clock, SystemClock};
 use crate::terminal::TerminalId;
@@ -30,11 +31,15 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// What a window tells the other processes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct OpenWindow {
+    /// `engine::mark` of its process.
     #[serde(default)]
-    pid: u32,
+    process: String,
     /// The terminals on its screen.
     #[serde(default)]
     shows: Vec<String>,
+    /// Those of them that a zoomed pane hides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hides: Vec<String>,
     /// The ids of panes that only this window has, such as an overlay.
     #[serde(default)]
     private: Vec<String>,
@@ -55,7 +60,7 @@ struct OpenWindow {
 
 impl OpenWindow {
     fn is_open(&self) -> bool {
-        self.expires_ms > SystemClock.now_ms() && crate::platform::process_exists(self.pid)
+        self.expires_ms > SystemClock.now_ms() && crate::engine::runs(&self.process)
     }
 
     fn shows(&self, terminal: &str) -> bool {
@@ -342,13 +347,16 @@ impl App {
             return;
         }
         let area = self.state.view.terminal_area;
+        let drawn = self.drawn_terminals();
+        let shows = self.terminals_in_front();
         let mut window = OpenWindow {
-            pid: std::process::id(),
-            shows: self
-                .terminals_in_front()
+            process: crate::engine::mark(),
+            hides: shows
                 .iter()
+                .filter(|id| !drawn.contains(id))
                 .map(ToString::to_string)
                 .collect(),
+            shows: shows.iter().map(ToString::to_string).collect(),
             focused,
             private: self.private_panes(),
             view: view(&self.state),
@@ -440,11 +448,27 @@ impl App {
             .collect()
     }
 
+    /// Those of them that are drawn: a zoomed pane hides the others.
+    pub(super) fn drawn_terminals(&self) -> Vec<TerminalId> {
+        let tab = self
+            .state
+            .active
+            .and_then(|at| self.state.workspaces.get(at)?.active_tab());
+        tab.into_iter()
+            .flat_map(|tab| {
+                let shown = tab.zoomed.then(|| tab.layout.focused());
+                let panes = tab.panes.iter();
+                panes.filter(move |(pane, _)| shown.is_none_or(|shown| shown == **pane))
+            })
+            .map(|(_, pane)| pane.attached_terminal_id.clone())
+            .collect()
+    }
+
     /// Whether a person sees this terminal in this window.
     pub(super) fn looks_at(&self, id: &TerminalId) -> bool {
         crate::engine::has_window()
             && self.state.outer_terminal_focus != Some(false)
-            && self.terminals_in_front().contains(id)
+            && self.drawn_terminals().contains(id)
     }
 
     /// Whether a person sees this terminal in any window, or, when none is open, will see it
@@ -458,26 +482,38 @@ impl App {
             return self.opens_with(id);
         }
         windows.iter().any(|(_, window)| {
-            window.focused != Some(false) && window.shows.iter().any(|shown| shown == id.as_str())
+            window.focused != Some(false)
+                && window.shows(id.as_str())
+                && !window.hides.iter().any(|hidden| hidden == id.as_str())
         })
     }
 
     /// Whether this terminal is in the tab that the next window opens with.
     fn opens_with(&self, id: &TerminalId) -> bool {
         let View {
-            workspace, tabs, ..
+            workspace,
+            tabs,
+            panes,
+            zoomed,
         } = Saved::read().view;
         let in_front = |place: &&crate::workspace::Workspace| Some(&place.id) == workspace.as_ref();
         let Some(place) = self.state.workspaces.iter().find(in_front) else {
-            return self.terminals_in_front().contains(id);
+            return self.drawn_terminals().contains(id);
         };
-        let tab = place.tabs.iter().find(|tab| {
-            tabs.contains(&crate::workspace::public_tab_id_for_number(&place.id, tab.number))
-        });
+        let name = |tab: &crate::workspace::Tab| {
+            crate::workspace::public_tab_id_for_number(&place.id, tab.number)
+        };
+        let tab = place.tabs.iter().find(|tab| tabs.contains(&name(tab)));
         let tab = tab.or_else(|| place.active_tab());
+        let is_shown = |tab: &crate::workspace::Tab, pane: PaneId| {
+            let public = place.public_pane_number(pane).map(|number| {
+                crate::workspace::public_pane_id_for_number(&place.id, number)
+            });
+            !zoomed.contains(&name(tab)) || public.is_some_and(|public| panes.contains(&public))
+        };
         tab.is_some_and(|tab| {
-            let mut panes = tab.panes.values();
-            panes.any(|pane| pane.attached_terminal_id == *id)
+            let mut panes = tab.panes.iter();
+            panes.any(|(pane, shown)| shown.attached_terminal_id == *id && is_shown(tab, *pane))
         })
     }
 
