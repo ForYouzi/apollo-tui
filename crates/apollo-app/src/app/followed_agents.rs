@@ -517,7 +517,11 @@ impl App {
             let hook = terminal.hook_authority.clone();
             change(&mut terminal);
             let report = hook_report(hook.as_ref(), &terminal);
-            let mut next = terminal.agent_document(&before);
+            let record = on.agents.record(id.as_str()).unwrap_or(&nothing);
+            let mut next = match report {
+                Some(_) => terminal.agent_document_after_report(&before, record),
+                None => terminal.agent_document(&before),
+            };
             next.owner = owner.or(next.owner);
             let mut metadata = terminal.metadata_document(&metadata_before);
             let mut written = Ok(());

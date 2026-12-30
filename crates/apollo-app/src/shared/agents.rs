@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::layout::Extra;
 use super::names::part;
 use crate::agent_resume::AgentSessionRefKind;
+use crate::detect::AgentState;
 use crate::terminal::{HookMemory, Launch};
 
 pub(crate) const PREFIX: &str = "tui.agent.";
@@ -40,9 +41,13 @@ pub(crate) struct Session {
 pub(crate) struct Hook {
     pub source: String,
     pub agent: String,
-    /// It said that it doesn't know. Core has no word for that.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unknown: bool,
+    /// What it said, when core can't keep it: that it doesn't know, or anything about a terminal
+    /// whose shell is in front, where core forgets it soon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<AgentState>,
+    /// The program of the terminal then. With another one, `state` says nothing any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<u32>,
 }
 
 /// The command that opens the conversation again, as the agent reported it.
