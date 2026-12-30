@@ -141,7 +141,7 @@ apollo-core 在每次改动时保存布局，并保留前一个状态的副本�
 
 打开第一个窗口时，如果旧服务器正在运行，Apollo 会说明一次其中有什么，以及如何用旧版本打开它。按 Enter 继续。命令和脚本不会看到这段说明。
 
-`apollo import` 会在 apollo-core 上重新建立旧服务器的工作区：标签页、分屏、文件夹、名称、后台智能体，以及智能体的对话。它读取旧的保存文件，不做任何改动，也不会触碰正在运行的旧服务器。
+`apollo import` 会在 apollo-core 上重新建立旧服务器的工作区：标签页、分屏、文件夹、名称、后台智能体，以及智能体的对话。它还会为所有会话添加你原有的插件。它读取旧的保存文件，不做任何改动，也不会触碰正在运行的旧服务器。
 
 - `apollo import --check` 不做任何改动，只说明会建立什么，以及什么无法带来：正在运行的程序、屏幕上的文字和已不存在的文件夹。
 - 如有可能，请在旧服务器仍在运行时导入。这样它可以读取每个智能体的启动方式，并显示用相同选项（例如权限模式）继续对话的命令。请先结束旧服务器中的智能体，再在新窗格中启动它。
@@ -149,7 +149,7 @@ apollo-core 在每次改动时保存布局，并保留前一个状态的副本�
 - 可以再次运行导入。以前建立的内容不会重复建立，即使之后已被您关闭。如果导入被中断，请在 15 秒后再次运行。它不会结束任何不是由它自己启动的程序。如果之前的导入留下了没有窗格显示的终端，它会显示移除它们的命令。
 - `apollo --session NAME import` 导入命名会话。apollo-core 的名称允许 1 到 32 个 `a-z 0-9 - _ .` 字符。旧名称不符合时，请选择新名称：`apollo --session NEW import --from OLD`。
 
-不再需要旧服务器时，请用它自己的版本停止它，然后删除 `~/.config/apollo` 中的旧文件：`session.json`、`session-history.json`、`session-snapshots`、`session-backups`，以及 `sessions/NAME` 中的同名文件。保留 `config.toml` 和 `plugins.json`。
+不再需要旧服务器时，请用它自己的版本停止它，然后删除 `~/.config/apollo` 中的旧文件：`session.json`、`session-history.json`、`session-snapshots`、`session-backups`，以及 `sessions/NAME` 中的同名文件。保留 `config.toml` 和文件夹 `plugins`。导入后也可以删除 `plugins.json`。只要它还在，再次导入就会重新添加你已卸载的插件。
 
 若要退回，请安装最后一个带 `apollo-server` 的版本；它保存的会话保持原样：
 

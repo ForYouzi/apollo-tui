@@ -38,7 +38,7 @@ A session is a core of its own, with its own terminals and workspaces. Two sessi
 - `apollo --session NAME` or `apollo session attach NAME` opens a window on a session. `--session NAME` also works with other commands.
 - `apollo session list` shows every session of core as `running`, `stopped` or `unknown`. With `unknown`, the next line says why core can't tell. Add `--json` for scripts.
 - `apollo session stop NAME` does the same as `apollo --session NAME server stop`.
-- `apollo session delete NAME` deletes a stopped session with all that is in it: workspaces, terminals that wait to come back, documents and machines. The Apollo app shows the same workspaces, so they are gone there too. A session that runs is not deleted.
+- `apollo session delete NAME` deletes a stopped session with all that is in it: workspaces, terminals that wait to come back, documents and machines. The Apollo app shows the same workspaces, so they are gone there too. A session that runs is not deleted. A name that no session has is an error.
 
 ## Call the API from a script
 

@@ -95,7 +95,7 @@ When the connection is lost, or core there restarts, the window stays and connec
 
 If something is missing, Apollo says so and shows what to do:
 
-- Core is too old there: `apollo-core on <machine> is too old; update it with: apollo-core machine update <machine>`
+- Core is too old there: `apollo-core on <machine> is too old; update it with: apollo machine update <machine>`
 - SSH needs you: `<machine> needs a login: ...`
 - No answer: `<machine> is unreachable: ...`
 
