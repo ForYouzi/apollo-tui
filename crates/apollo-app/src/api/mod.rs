@@ -31,6 +31,17 @@ pub struct ApiRequestMessage {
 
 pub type ApiRequestSender = mpsc::UnboundedSender<ApiRequestMessage>;
 
+/// The socket for a command that this process starts. On core there is none: the command uses
+/// `apollo`.
+pub(crate) fn socket_env() -> Option<(String, String)> {
+    crate::engine::role().is_none().then(|| {
+        (
+            SOCKET_PATH_ENV_VAR.to_string(),
+            socket_path().display().to_string(),
+        )
+    })
+}
+
 pub fn socket_path() -> PathBuf {
     crate::session::active_api_socket_path()
 }

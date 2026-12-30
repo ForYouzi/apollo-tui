@@ -21,8 +21,6 @@ use manifest::{
 #[cfg(test)]
 use crate::api::schema::{PluginCommandStatus, PluginInvocationContext};
 pub(crate) use manifest::load_plugin_manifest;
-#[cfg(test)]
-use runtime::{read_capped_plugin_output, MAX_PLUGIN_COMMANDS_IN_FLIGHT};
 
 impl App {
     fn replace_installed_plugins(&mut self, entries: Vec<InstalledPluginInfo>) {
@@ -36,7 +34,7 @@ impl App {
             .collect();
     }
 
-    fn refresh_installed_plugins(&mut self) -> std::io::Result<()> {
+    pub(crate) fn refresh_installed_plugins(&mut self) -> std::io::Result<()> {
         if !self.policy.persist_plugin_registry {
             return Ok(());
         }
@@ -416,20 +414,7 @@ impl App {
             Err(response) => return response,
         };
         let limit = params.limit.unwrap_or(50).clamp(1, 200);
-        let mut logs = self
-            .state
-            .plugin_command_logs
-            .iter()
-            .filter(|log| {
-                plugin_id
-                    .as_deref()
-                    .is_none_or(|plugin_id| log.plugin_id == plugin_id)
-            })
-            .rev()
-            .take(limit)
-            .cloned()
-            .collect::<Vec<_>>();
-        logs.reverse();
+        let logs = self.plugin_runs.list(plugin_id.as_deref(), limit);
         encode_success(id, ResponseResult::PluginLogList { logs })
     }
 
@@ -915,7 +900,7 @@ action = "open"
 "#,
         );
         link_manifest(&mut app, &root);
-        app.state.plugin_commands_in_flight = runtime::MAX_PLUGIN_COMMANDS_IN_FLIGHT;
+        app.plugin_runs.fill_for_test();
         let response = app.handle_pane_link_activate(
             "click".into(),
             PaneLinkActivateParams {
@@ -1523,13 +1508,6 @@ platforms = ["linux", "macos"]
         assert_eq!(plugin.events.len(), 1);
         assert_eq!(plugin.panes.len(), 1);
         assert!(plugin.warnings.is_empty());
-    }
-
-    #[test]
-    fn plugin_command_output_reader_caps_and_marks_truncation() {
-        let output = read_capped_plugin_output("abcdef".as_bytes(), 3);
-
-        assert_eq!(output, "abc\n[apollo truncated plugin output after 3 bytes]");
     }
 
     #[test]
@@ -2695,7 +2673,7 @@ command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
         assert_eq!(pane["error"]["code"], "plugin_disabled");
 
         make_stale(&mut app);
-        let logs_before = app.state.plugin_command_logs.len();
+        let logs_before = app.plugin_runs.list(None, 200).len();
         let workspace = app.workspace_info(0);
         app.run_plugin_event_hooks(&crate::api::schema::EventEnvelope {
             event: crate::api::schema::EventKind::WorktreeCreated,
@@ -2713,7 +2691,7 @@ command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
                 },
             },
         });
-        assert_eq!(app.state.plugin_command_logs.len(), logs_before);
+        assert_eq!(app.plugin_runs.list(None, 200).len(), logs_before);
 
         let _ = std::fs::remove_dir_all(&base);
         match previous_config_home {
@@ -2859,7 +2837,7 @@ command = ["sh", "-c", "printf '%s' \"$APOLLO_PLUGIN_ACTION_ID\""]
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             app.drain_all_internal_events();
-            if app.state.plugin_command_logs.iter().any(|entry| {
+            if app.plugin_runs.list(None, 200).iter().any(|entry| {
                 entry.log_id == log.log_id && entry.status != PluginCommandStatus::Running
             }) {
                 break;
@@ -2925,7 +2903,7 @@ command = ["sh", "-c", "printf '%s\n%s\n%s' \"$APOLLO_PLUGIN_ROOT\" \"$APOLLO_PL
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             app.drain_all_internal_events();
-            if app.state.plugin_command_logs.iter().any(|entry| {
+            if app.plugin_runs.list(None, 200).iter().any(|entry| {
                 entry.log_id == log.log_id && entry.status != PluginCommandStatus::Running
             }) {
                 break;
@@ -3109,7 +3087,7 @@ command = ["sh", "-c", "printf '%s' \"$APOLLO_PLUGIN_CONTEXT_JSON\" > {}"]
         let root = unique_temp_path("plugin-command-limit");
         write_manifest(&root);
         link_manifest(&mut app, &root);
-        app.state.plugin_commands_in_flight = MAX_PLUGIN_COMMANDS_IN_FLIGHT;
+        app.plugin_runs.fill_for_test();
 
         let invoke = app.handle_api_request(Request {
             id: "invoke-limit".into(),
@@ -3122,9 +3100,9 @@ command = ["sh", "-c", "printf '%s' \"$APOLLO_PLUGIN_CONTEXT_JSON\" > {}"]
         let value: serde_json::Value = serde_json::from_str(&invoke).unwrap();
         assert_eq!(value["error"]["code"], "plugin_command_limit_reached");
         let log = app
-            .state
-            .plugin_command_logs
-            .last()
+            .plugin_runs
+            .list(None, 200)
+            .pop()
             .expect("rejected command should be logged");
         assert_eq!(log.status, PluginCommandStatus::Failed);
         assert!(log
@@ -3300,16 +3278,15 @@ action = "open"
             .expect("link handler should invoke");
         assert!(handled);
         let log = app
-            .state
-            .plugin_command_logs
-            .last()
-            .expect("plugin command log should be recorded")
-            .clone();
+            .plugin_runs
+            .list(None, 200)
+            .pop()
+            .expect("plugin command log should be recorded");
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             app.drain_all_internal_events();
-            if app.state.plugin_command_logs.iter().any(|entry| {
+            if app.plugin_runs.list(None, 200).iter().any(|entry| {
                 entry.log_id == log.log_id && entry.status != PluginCommandStatus::Running
             }) {
                 break;
@@ -3318,9 +3295,9 @@ action = "open"
         }
 
         let finished = app
-            .state
-            .plugin_command_logs
-            .iter()
+            .plugin_runs
+            .list(None, 200)
+            .into_iter()
             .find(|entry| entry.log_id == log.log_id)
             .expect("log should exist");
         assert_eq!(finished.status, PluginCommandStatus::Succeeded);
@@ -3688,7 +3665,7 @@ command = ["sh", "-c", "echo ok"]
         });
 
         assert!(
-            app.state.plugin_command_logs.is_empty(),
+            app.plugin_runs.list(None, 200).is_empty(),
             "pane.output_changed hooks should be warning-only until hook semantics exist"
         );
 
@@ -3826,7 +3803,7 @@ command = ["sh", "-c", "echo ok"]
 
         let registry_dir = unique_temp_path("registry-dir");
         std::fs::create_dir_all(&registry_dir).unwrap();
-        let registry_path = registry_dir.join("plugins.json");
+        let registry_path = registry_dir.join("registry.json");
 
         // link via load_plugin_manifest + save_to_path (simulating what the App does)
         let plugin = load_plugin_manifest(&root.display().to_string(), true).unwrap();
@@ -3835,7 +3812,7 @@ command = ["sh", "-c", "echo ok"]
         assert!(registry_path.exists());
 
         // load back and verify
-        let loaded = crate::persist::plugin_registry::load_from_path(&registry_path);
+        let loaded = crate::persist::plugin_registry::plugins_in(&registry_path);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].plugin_id, "example.worktree-bootstrap");
         assert_eq!(loaded[0].name, "Worktree Bootstrap");
@@ -4205,10 +4182,10 @@ command = ["act.exe"]
 
         let registry_dir = unique_temp_path("platform-rt-registry");
         std::fs::create_dir_all(&registry_dir).unwrap();
-        let registry_path = registry_dir.join("plugins.json");
+        let registry_path = registry_dir.join("registry.json");
         crate::persist::plugin_registry::save_to_path(&registry_path, &[plugin]).unwrap();
 
-        let loaded = crate::persist::plugin_registry::load_from_path(&registry_path);
+        let loaded = crate::persist::plugin_registry::plugins_in(&registry_path);
         assert_eq!(
             loaded[0].platforms,
             Some(vec![PluginPlatform::Linux, PluginPlatform::Macos])
