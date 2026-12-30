@@ -48,9 +48,9 @@ mod transport;
 #[cfg(test)]
 use clipboard_forwarding::decode_clipboard_payload;
 use clipboard_forwarding::forward_clipboard;
+use config_reload::apply_reload;
 #[cfg(test)]
 use config_reload::reload_local_client_config;
-use config_reload::{apply_reload};
 use events::ClientLoopEvent;
 use loop_config::ClientLoopConfig;
 use shell_runtime::*;
@@ -85,7 +85,10 @@ use terminal_setup::{
 
 fn refresh_host_mouse_capture(enabled: bool, sgr_pixels: bool) {
     if let Err(err) = set_mouse_capture(enabled, sgr_pixels) {
-        debug!("cannot set the mouse of the terminal again: {}", logging::known(&err));
+        debug!(
+            "cannot set the mouse of the terminal again: {}",
+            logging::known(&err)
+        );
     }
 }
 
@@ -99,7 +102,10 @@ fn refresh_host_keyboard_protocol(
         report_all_keys,
         focus_reporting,
     ) {
-        debug!("cannot set the keyboard of the terminal again: {}", logging::known(&err));
+        debug!(
+            "cannot set the keyboard of the terminal again: {}",
+            logging::known(&err)
+        );
     }
 }
 
@@ -131,7 +137,6 @@ use frame_output::{
     contains_kitty_graphics_bytes, record_received_kitty_graphics,
     write_encoded_frame_with_graphics,
 };
-pub(crate) use handshake::probe_endpoint_negotiation;
 use handshake::{
     client_shell_keybinding_source, do_handshake, is_remote_client_process,
     HandshakePixelCapabilities,
@@ -155,9 +160,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::logging;
 use interprocess::local_socket::traits::Stream as _;
 use interprocess::TryClone as _;
-use crate::logging;
 use tracing::{debug, error};
 
 use crate::ipc::LocalStream;
@@ -236,12 +241,16 @@ fn run_client_with_mode(
         apollo_ui: loaded_config.config.apollo.ui.clone(),
     };
 
-
     let mut endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
-        endpoint::EndpointCatalog::load().unwrap_or_else(|_| {
-            error!("cannot read the saved machines: they are missing from this window");
-            endpoint::EndpointCatalog::default()
-        })
+        crate::core::active()
+            .map_or_else(
+                || Ok(endpoint::EndpointCatalog::default()),
+                |core| endpoint::EndpointCatalog::load(core),
+            )
+            .unwrap_or_else(|_| {
+                error!("cannot read the list of machines: they are missing from this window");
+                endpoint::EndpointCatalog::default()
+            })
     } else {
         endpoint::EndpointCatalog::default()
     };
@@ -254,7 +263,10 @@ fn run_client_with_mode(
     let initial_stream = match crate::ipc::connect_local_stream(&socket_path) {
         Ok(stream) => Some(stream),
         Err(error) if allow_unavailable_local => {
-            error!("cannot reach this machine, the others stay: {}", logging::known(&error));
+            error!(
+                "cannot reach this machine, the others stay: {}",
+                logging::known(&error)
+            );
             None
         }
         Err(error) => {
@@ -345,7 +357,10 @@ fn run_client_with_mode(
     let initial = match initial {
         Ok(initial) => initial,
         Err(error) if allow_unavailable_local => {
-            error!("cannot use this machine, the others stay: {}", logging::known(&error));
+            error!(
+                "cannot use this machine, the others stay: {}",
+                logging::known(&error)
+            );
             None
         }
         Err(error) => return Err(error),
@@ -411,7 +426,11 @@ fn run_client_with_mode(
         let connection_lost_during_terminal_hangup =
             terminal_restore_failed && matches!(&err, ClientError::ConnectionLost(_));
         if detached || connection_lost_during_terminal_hangup {
-            logging::ended(if detached { "detached" } else { "its terminal is gone" });
+            logging::ended(if detached {
+                "detached"
+            } else {
+                "its terminal is gone"
+            });
             return Ok(());
         }
 
@@ -553,7 +572,11 @@ async fn run_client_loop(
         shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
         shell.set_endpoint_catalog(&endpoint_catalog.ssh);
         if let Some((_, handshake)) = &initial {
-            shell.set_server_version(&endpoint::ClientEndpointId::Local, 1, handshake.server_version.as_deref());
+            shell.set_server_version(
+                &endpoint::ClientEndpointId::Local,
+                1,
+                handshake.server_version.as_deref(),
+            );
         }
         shell.set_endpoint_methods_for(
             &endpoint::ClientEndpointId::Local,
@@ -738,7 +761,7 @@ async fn run_client_loop(
     let mut scheduled_activation = None;
     let mut pending_catalog: Option<Result<Vec<endpoint::SavedSshEndpoint>, String>> = None;
     if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
-        catalog_reload::watch_profiles(event_tx.clone(), should_quit.clone());
+        catalog_reload::watch_machines(&event_tx);
         if let Some(shell) = state.shell.as_mut() {
             shell.enable_machines(event_tx.clone());
         }
@@ -958,6 +981,10 @@ async fn run_client_loop(
                 }
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+            ClientLoopEvent::MachineConnected(id) => {
+                let machine = endpoint::ClientEndpointId::Ssh(id);
+                supervisors.retry_now(&machine, std::time::Instant::now());
+            }
             #[cfg(unix)]
             ClientLoopEvent::StdinInput(data) => {
                 let image_bridge_active = endpoint_accepts_local_images(
@@ -1489,7 +1516,11 @@ async fn run_client_loop(
                         crate::protocol::endpoint::AGENT_VIEW_PROJECTION_CAPABILITY,
                     );
                     let frame = state.shell.as_mut().and_then(|shell| {
-                        shell.set_server_version(&endpoint_id, generation, negotiation.server_version.as_deref());
+                        shell.set_server_version(
+                            &endpoint_id,
+                            generation,
+                            negotiation.server_version.as_deref(),
+                        );
                         shell.set_endpoint_methods_for(&endpoint_id, Some(negotiation.methods()));
                         shell.set_endpoint_agent_view_projection_supported(
                             &endpoint_id,

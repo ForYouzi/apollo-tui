@@ -42,10 +42,9 @@ impl PluginHooks {
     }
 }
 
-/// Whether the process with this name runs. Its number is in its name.
+/// Whether the process with this name runs, or may do so on another computer.
 fn lives(name: &str) -> bool {
-    let pid = name.split('-').next().and_then(|pid| pid.parse().ok());
-    pid.is_some_and(crate::platform::process_exists)
+    crate::engine::is_alive(name).unwrap_or(true)
 }
 
 impl App {

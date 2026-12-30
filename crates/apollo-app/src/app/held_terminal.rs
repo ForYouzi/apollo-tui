@@ -39,13 +39,12 @@ pub(crate) enum NotHeld {
     Failed(String),
 }
 
-/// Whether the process that wrote this lease still has it. Its name begins with its number, so
-/// one that crashed doesn't keep others waiting.
-fn is_held(lease: &Value, now_ms: u64, lives: impl FnOnce(u32) -> bool) -> bool {
-    let pid = lease["holder"]
-        .as_str()
-        .and_then(|holder| holder.split('-').next()?.parse().ok());
-    lease["expires_ms"].as_u64().unwrap_or(0) > now_ms && pid.is_some_and(lives)
+/// Whether the process that wrote this lease still has it. One that crashed doesn't keep others
+/// waiting.
+fn is_held(lease: &Value, now_ms: u64) -> bool {
+    let holder = lease["holder"].as_str();
+    lease["expires_ms"].as_u64().unwrap_or(0) > now_ms
+        && holder.is_some_and(|holder| crate::engine::is_alive(holder).unwrap_or(true))
 }
 
 impl Held {
@@ -82,7 +81,7 @@ impl Held {
             let now = SystemClock.now_ms();
             let (lease, version) = self.read().map_err(NotHeld::Failed)?;
             let mine = lease["holder"] == self.me.as_str();
-            if !mine && !takeover && is_held(&lease, now, crate::platform::process_exists) {
+            if !mine && !takeover && is_held(&lease, now) {
                 return Err(NotHeld::Taken);
             }
             if self
@@ -140,11 +139,7 @@ impl App {
             .core()
             .and_then(|core| core.call("doc.get", json!({"name": document(terminal)})).ok())
             .unwrap_or_default();
-        is_held(
-            &lease["value"],
-            SystemClock.now_ms(),
-            crate::platform::process_exists,
-        )
+        is_held(&lease["value"], SystemClock.now_ms())
     }
 
     /// Renews the lease in time. Gives the terminal whose control another process took.
@@ -179,11 +174,12 @@ mod tests {
 
     #[test]
     fn a_lease_ends_with_its_time_and_with_its_process() {
-        let lease = json!({"holder": "42-abc", "epoch": 1, "expires_ms": 1000});
-        assert!(is_held(&lease, 999, |pid| pid == 42));
-        assert!(!is_held(&lease, 1000, |_| true));
-        assert!(!is_held(&lease, 999, |_| false));
-        assert!(!is_held(&Value::Null, 0, |_| true));
-        assert!(!is_held(&json!({"holder": "?", "expires_ms": 9}), 0, |_| true));
+        let lease = |holder: &str| json!({"holder": holder, "epoch": 1, "expires_ms": 1000});
+        let mine = lease(&crate::engine::name("abc"));
+        assert!(is_held(&mine, 999) && !is_held(&mine, 1000));
+        assert!(!is_held(&lease("4000000-abc"), 999));
+        let there = lease("4000000-abc.elsewhere");
+        assert!(is_held(&there, 999) && !is_held(&there, 1000));
+        assert!(!is_held(&Value::Null, 0) && !is_held(&lease("?"), 0));
     }
 }
