@@ -40,7 +40,7 @@ pub(crate) struct OnCore {
     recovery: Recovery,
 }
 
-pub(super) struct Documents(pub(super) Arc<Core>);
+pub(crate) struct Documents(pub(crate) Arc<Core>);
 
 impl Store for Documents {
     fn get(&self, name: &str) -> Result<(Value, u64), String> {

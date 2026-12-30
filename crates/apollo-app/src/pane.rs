@@ -2175,6 +2175,47 @@ pub enum WheelRouting {
     AlternateScroll,
 }
 
+/// The shell of a pane, with the variables that every pane has.
+fn shell_command(
+    cwd: &std::path::Path,
+    shell_config: PaneShellConfig<'_>,
+    launch_env: &PaneLaunchEnv,
+) -> std::io::Result<CommandBuilder> {
+    let mut cmd = pane_shell_command_builder(shell_config)?;
+    cmd.cwd(crate::platform::normalize_cwd_for_launch(cwd));
+    apply_pane_terminal_env(&mut cmd);
+    apply_pane_launch_env(&mut cmd, launch_env);
+    Ok(cmd)
+}
+
+/// The variables that a program must not take over from core.
+fn variables_of_core() -> Vec<&'static str> {
+    HOST_TERMINAL_VARIABLES
+        .into_iter()
+        .chain(PARENT_AGENT_VARIABLES)
+        .collect()
+}
+
+/// Starts the shell of a pane without showing it, and gives the record of its terminal.
+pub(crate) fn run_shell_on_core(
+    core: &crate::core::Core,
+    cwd: &std::path::Path,
+    shell_config: PaneShellConfig<'_>,
+    launch_env: &PaneLaunchEnv,
+    scrollback_bytes: usize,
+    view: &crate::core::Attach,
+    labels: std::collections::BTreeMap<&'static str, String>,
+) -> std::io::Result<serde_json::Value> {
+    let launch = crate::core::Launch {
+        command: &shell_command(cwd, shell_config, launch_env)?,
+        unset: &variables_of_core(),
+        scrollback_bytes,
+        labels,
+        temporary: false,
+    };
+    Ok(crate::core::run(core, &launch, view)?)
+}
+
 /// What a new pane shows.
 enum PaneProgram {
     Start(CommandBuilder),
@@ -2190,10 +2231,7 @@ fn run_on_core(
     agent_detection: AgentDetection,
     view: &crate::core::Attach,
 ) -> std::io::Result<serde_json::Value> {
-    let unset: Vec<_> = HOST_TERMINAL_VARIABLES
-        .into_iter()
-        .chain(PARENT_AGENT_VARIABLES)
-        .collect();
+    let unset = variables_of_core();
     // A pane without agents is a popup or the like: it belongs to its window only.
     let temporary = is_temporary(agent_detection);
     let run = |labels: std::collections::BTreeMap<&'static str, String>| {
@@ -3058,10 +3096,7 @@ impl PaneRuntime {
     ) -> std::io::Result<Self> {
         let windows_powershell_prompt_cwd_reporting =
             uses_windows_powershell_pane_shell(shell_config);
-        let mut cmd = pane_shell_command_builder(shell_config)?;
-        cmd.cwd(crate::platform::normalize_cwd_for_launch(&cwd));
-        apply_pane_terminal_env(&mut cmd);
-        apply_pane_launch_env(&mut cmd, launch_env);
+        let cmd = shell_command(&cwd, shell_config, launch_env)?;
         Self::spawn_command_builder(
             pane_id,
             rows,

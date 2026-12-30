@@ -29,6 +29,7 @@ mod engine;
 mod events;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
+mod import;
 mod input;
 mod integration;
 mod ipc;
@@ -775,6 +776,7 @@ fn main() -> io::Result<()> {
         println!("       apollo pane <subcommand> ...");
         println!("       apollo session <subcommand> ...");
         println!("       apollo integration <subcommand> ...");
+        println!("       apollo import [--from <old-session>] [--check]");
         println!();
         println!("Common commands:");
         for (command, description) in [
@@ -841,6 +843,10 @@ fn main() -> io::Result<()> {
             (
                 "apollo session <subcommand>",
                 "Manage named persistent sessions",
+            ),
+            (
+                "apollo import",
+                "Make the workspaces of the old server again on apollo-core",
             ),
             (
                 "apollo integration <subcommand>",

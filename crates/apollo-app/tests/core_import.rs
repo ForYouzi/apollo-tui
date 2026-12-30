@@ -1,0 +1,248 @@
+//! `apollo import`, and the word about an old server, with the real program on a real core.
+//!
+//! `APOLLO_TEST_CORE` is a folder with `apollo-core`.
+#![cfg(unix)]
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+#[path = "support/core_world.rs"]
+mod core_world;
+
+use core_world::World;
+
+/// The folder of the old server's files.
+fn old_folder(world: &World, session: Option<&str>) -> PathBuf {
+    let config = if cfg!(debug_assertions) {
+        "c/apollo-dev"
+    } else {
+        "c/apollo"
+    };
+    let folder = world.root.join(config);
+    match session {
+        Some(name) => folder.join("sessions").join(name),
+        None => folder,
+    }
+}
+
+/// Saves what the old server wrote: a workspace with a split and an agent, one whose folder is
+/// gone, and an agent in the background.
+fn save(world: &World, session: Option<&str>) {
+    let claude =
+        |id: &str| json!({"source": "apollo:claude", "agent": "claude", "kind": "id", "value": id});
+    let (one, two) = (world.folder("one"), world.folder("two"));
+    let split = json!({"Split": {"direction": "Horizontal", "ratio": 0.25,
+        "first": {"Pane": 3}, "second": {"Pane": 4}}});
+    let saved = json!({
+        "version": 3, "active": 0, "selected": 0,
+        "workspaces": [{
+            "id": "w2", "custom_name": "shop", "identity_cwd": one,
+            "public_pane_numbers": {"3": 1, "4": 6}, "next_public_pane_number": 7,
+            "public_tab_numbers": [2], "next_public_tab_number": 3,
+            "tabs": [{"custom_name": "code", "layout": split, "zoomed": false, "focused": 4,
+                "root_pane": 3, "panes": {
+                    "3": {"cwd": one, "label": "left"},
+                    "4": {"cwd": two, "agent_session": claude("front"),
+                          "unmanaged_alias": {"name": "builder", "owner": "claude"}}}}]
+        }, {
+            "id": "w5", "identity_cwd": "/not/there",
+            "tabs": [{"layout": {"Pane": 9}, "panes": {"9": {"cwd": "/not/there"}},
+                      "zoomed": false}]
+        }],
+        "detached_agents": [{"pane_id": 12, "origin_public_pane_id": "w2:p3",
+            "origin_workspace_id": "w2", "detached_at_unix_ms": 77,
+            "pane": {"cwd": one, "agent_session": claude("back")}}]
+    });
+    let folder = old_folder(world, session);
+    std::fs::create_dir_all(folder.join("session-snapshots")).unwrap();
+    std::fs::write(folder.join("session.json"), saved.to_string()).unwrap();
+    std::fs::write(folder.join("session-history.json"), "{}").unwrap();
+    std::fs::write(old_folder(world, None).join("plugins.json"), "[]").unwrap();
+}
+
+/// Every old file with its text and time.
+fn files(folder: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+    let mut files = BTreeMap::new();
+    for name in ["session.json", "session-history.json", "plugins.json"] {
+        let path = folder.join(name);
+        if let Ok(bytes) = std::fs::read(&path) {
+            let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+            files.insert(path, (bytes, time));
+        }
+    }
+    files
+}
+
+fn import(world: &World, args: &[&str]) -> String {
+    let output = world.run(args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Answers as an old server does, as long as the test runs.
+fn old_server(world: &World) {
+    let socket = old_folder(world, None).join("apollo.sock");
+    let listener = UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).is_err() {
+                continue;
+            }
+            let request: Value = serde_json::from_str(&line).unwrap_or_default();
+            let result = match request["method"].as_str() {
+                Some("ping") => json!({"type": "pong", "version": "0.5.8", "protocol": 22}),
+                Some("workspace.list") => json!({"type": "workspace_list", "workspaces": [
+                    {"workspace_id": "w2", "label": "shop", "pane_count": 2},
+                    {"workspace_id": "w5", "label": "there", "pane_count": 1}]}),
+                Some("agent.list") => json!({"type": "agent_list", "agents": [
+                    {"workspace_id": "w2", "agent": "claude", "name": "builder"}]}),
+                other => panic!("the old server was asked for {other:?}"),
+            };
+            let answer = json!({"id": request["id"], "result": result});
+            let _ = writeln!(&stream, "{answer}");
+        }
+    });
+}
+
+#[test]
+fn a_saved_session_is_made_again_once() {
+    let Some(world) = World::new("import") else {
+        return;
+    };
+    save(&world, None);
+    let before = files(&old_folder(&world, None));
+
+    let told = import(&world, &["import", "--check"]);
+    assert!(
+        told.contains("what the panes show, and their history"),
+        "{told}"
+    );
+    assert!(told.contains("the folder /not/there is gone"), "{told}");
+    let would = "2 workspaces with 3 panes, 1 background agent";
+    assert!(told.contains(&format!("Would make: {would}")), "{told}");
+    assert_eq!(world.layout(), Value::Null);
+
+    let told = import(&world, &["import"]);
+    assert!(told.contains(&format!("Made: {would}")), "{told}");
+    assert!(told.contains("w2:p6  claude --resume front"), "{told}");
+    let layout = world.layout();
+    let shop = &layout["workspaces"][0];
+    assert_eq!((&shop["id"], &shop["name"]), (&json!("w2"), &json!("shop")));
+    let tab = &shop["tabs"][0];
+    assert_eq!(
+        (&tab["id"], &tab["name"]),
+        (&json!("w2:t2"), &json!("code"))
+    );
+    let split = json!({"split": "right", "ratio": 0.25,
+        "first": {"pane": "w2:p1"}, "second": {"pane": "w2:p6"}});
+    assert_eq!(tab["layout"], split);
+    assert_eq!(tab["panes"]["w2:p1"]["label"], "left");
+    assert_eq!(layout["detached"][0]["pane"], "w2:p3");
+    let builder = world.terminal("w2:p6");
+    let names = world.call("doc.get", json!({"name": "tui.names"}))["value"].clone();
+    assert_eq!(
+        names["dormant"][&builder],
+        json!({"name": "builder", "kind": "claude"})
+    );
+
+    // Again: nothing is doubled, also when the import before was cut short.
+    let again = import(&world, &["import"]);
+    assert!(
+        again.contains("Everything of session default is here already."),
+        "{again}"
+    );
+    world.put("tui.import", Value::Null);
+    let left = json!({"argv": ["/bin/sh"], "keep": true, "recovery": "manual", "no_parent": true,
+        "labels": {"tui.import": "default/w2"}});
+    let left = world.call("terminal.run", left)["address"].clone();
+    import(&world, &["import"]);
+    assert_eq!(world.layout(), layout);
+    assert_eq!(world.records().len(), 4);
+    let list = world.call("terminal.list", json!({}));
+    assert!(!list["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|one| one["address"] == left));
+
+    // The next window goes on with the conversations, in their folders.
+    let window = world.window();
+    world.until("both agents run", || world.starts().len() == 2);
+    let mut starts = world.starts();
+    starts.sort();
+    let started =
+        |session: &str, folder: &str| format!("--resume {session} in {}", world.folder(folder));
+    assert_eq!(starts, [started("back", "one"), started("front", "two")]);
+    window.shows("agent --resume front");
+    world.json(&["workspace", "focus", "w5"]);
+    window.shows("Saved directory is unavailable");
+    assert_eq!(files(&old_folder(&world, None)), before);
+}
+
+#[test]
+fn a_named_session_can_get_another_name() {
+    let Some(world) = World::new("named") else {
+        return;
+    };
+    save(&world, Some("Old_Work"));
+    let output = world.run(&["import"]);
+    assert_eq!(output.status.code(), Some(1));
+    let told = String::from_utf8(output.stderr).unwrap();
+    let command = "apollo --session <new-name> import --from Old_Work";
+    assert!(told.contains(command), "{told}");
+    let told = import(&world, &["import", "--from", "Old_Work"]);
+    assert!(told.contains("Import of session Old_Work"), "{told}");
+    assert_eq!(world.records().len(), 4);
+}
+
+#[test]
+fn agents_of_a_running_server_are_not_started_a_second_time() {
+    let Some(world) = World::new("runs") else {
+        return;
+    };
+    save(&world, None);
+    old_server(&world);
+    let told = import(&world, &["import"]);
+    assert!(
+        told.contains("These agents still run in the old server."),
+        "{told}"
+    );
+    // Only the one without a folder waits.
+    let waiting = |record: &&Value| record["waiting"] == true;
+    assert_eq!(world.records().iter().filter(waiting).count(), 1);
+    let window = world.window();
+    window.shows("code");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(world.starts(), Vec::<String>::new());
+}
+
+#[test]
+fn a_window_says_once_what_runs_in_the_old_server() {
+    let Some(world) = World::new("notice") else {
+        return;
+    };
+    old_server(&world);
+    let mut window = world.window();
+    window.shows("Press Enter to open Apollo.");
+    let screen = window.screen();
+    for line in [
+        "The old Apollo server 0.5.8 still runs, with 2 workspaces and 1 agent:",
+        "  shop: 2 panes, claude (builder)",
+        "  there: 1 pane",
+        "  apollo import",
+    ] {
+        assert!(screen.contains(line), "{line}:\n{screen}");
+    }
+    window.typed("\r");
+    window.shows_no("Press Enter");
+    window.shows("#1");
+    let second = world.window();
+    second.shows("#1");
+    assert!(!second.screen().contains("Press Enter"));
+}

@@ -51,6 +51,15 @@ pub(super) fn command() -> Command {
         .subcommand(pane_command())
         .subcommand(terminal_command())
         .subcommand(session_command())
+        .subcommand(
+            Command::new("import")
+                .about("Make the workspaces of the old Apollo server again on apollo-core")
+                .arg(
+                    option("from", "OLD-SESSION")
+                        .help("The old session, if it has another name than this one"),
+                )
+                .arg(flag("check").help("Only say what would be made")),
+        )
         .subcommand(integration_command())
         .subcommand(plugin_command());
     configure_help(command, 0)
