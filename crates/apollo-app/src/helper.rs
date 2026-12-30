@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::brand::APOLLO_VERSION;
-use crate::core::{machines, Core};
+use crate::core::{machines, Core, CoreError};
 use crate::shared::repair::HELPER_LABEL;
 
 /// Core gives a name to one terminal only, so there is one helper. The others are for when a
@@ -124,6 +124,30 @@ fn start(core: &Core, machine: Option<&str>) -> std::io::Result<()> {
         "terminal.resume",
         json!({"terminal": record["address"], "argv": argv, "how": "direct"}),
     )?;
+    Ok(())
+}
+
+/// Ends the helper on this computer for the machine that this process works on. One that has no line
+/// to it yet doesn't hear that Apollo stops there.
+pub(crate) fn end() -> Result<(), CoreError> {
+    let Some(machine) = machines::elsewhere() else {
+        return Ok(());
+    };
+    let home = machines::home()?;
+    for name in names(Some(&machine.id)) {
+        let record = match home.call("terminal.get", json!({"terminal": name})) {
+            Err(error) if error.kind == "not_found" => continue,
+            record => record?,
+        };
+        if record["labels"][HELPER_LABEL] == "1" {
+            match home.call("terminal.kill", json!({"terminal": record["address"]})) {
+                Err(error) if !matches!(error.kind.as_str(), "not_found" | "finished") => {
+                    return Err(error);
+                }
+                _ => {}
+            }
+        }
+    }
     Ok(())
 }
 

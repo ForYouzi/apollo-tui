@@ -132,6 +132,7 @@ pub(crate) fn stop_there() -> Result<(), CoreError> {
     let core = super::connect()?;
     core.call("events.emit", json!({"topic": STOP_TOPIC}))?;
     std::thread::sleep(LEAVE_TIME);
+    crate::helper::end()?;
     park_ours(&core)
 }
 
