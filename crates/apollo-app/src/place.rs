@@ -309,14 +309,13 @@ impl Place {
     /// Writes a file that has to be as it was read, `None` when nothing was there. The error is
     /// [`CHANGED`] when somebody else wrote it meanwhile. Nothing is written then.
     pub(crate) fn replace(&self, path: &Path, old: Option<&[u8]>, new: &[u8]) -> io::Result<()> {
-        let changed = || io::Error::new(CHANGED, format!("{} was changed meanwhile; try again", path.display()));
         let Self::There { core, .. } = self else {
             let same = match (look_here(path)?, old) {
                 (Found::File(now), Some(old)) => now == old,
                 (Found::Nothing, None) => true,
                 _ => false,
             };
-            return if same { self.write(path, new) } else { Err(changed()) };
+            return if same { self.write(path, new) } else { Err(changed(path)) };
         };
         let mut params = json!({"path": text(path), "data": BASE64.encode(new)});
         match old {
@@ -325,7 +324,7 @@ impl Place {
         }
         match core.call("file.write", params) {
             Ok(_) => Ok(()),
-            Err(error) if error.kind == "conflict" => Err(changed()),
+            Err(error) if error.kind == "conflict" => Err(changed(path)),
             Err(error) => Err(error.into()),
         }
     }
@@ -392,6 +391,15 @@ impl Place {
             Self::There { .. } => {
                 self.do_with(path, &["rm", "-f"], "[System.IO.File]::Delete($env:APOLLO_PATH)")
             }
+        }
+    }
+
+    /// Removes a file that has to be as it was read, else the error is [`CHANGED`]. It may be gone.
+    pub(crate) fn remove_same(&self, path: &Path, old: &[u8]) -> io::Result<()> {
+        match self.look_at(&[path.to_path_buf()]).remove(0)? {
+            Found::Nothing => Ok(()),
+            Found::File(now) if now == old => self.remove_file(path),
+            _ => Err(changed(path)),
         }
     }
 
@@ -617,6 +625,11 @@ impl Place {
             None => path.into(),
         }
     }
+}
+
+fn changed(path: &Path) -> io::Error {
+    let why = format!("{} was changed meanwhile; try again", path.display());
+    io::Error::new(CHANGED, why)
 }
 
 fn look_here(path: &Path) -> io::Result<Found> {

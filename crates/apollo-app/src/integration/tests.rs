@@ -109,7 +109,7 @@ fn a_hook_is_written_updated_and_removed() {
     assert_eq!(home.state(Agent::Claude), NotInstalled);
     assert_eq!(
         fs::read_to_string(&settings).unwrap(),
-        "{\"theme\": \"dark\",\"hooks\": {}}\n"
+        "{\"theme\": \"dark\"}\n"
     );
 }
 
@@ -137,6 +137,27 @@ fn a_file_that_cannot_be_changed_safely_stops_all() {
     };
     let error = carry_out(place(), plan).unwrap_err().to_string();
     assert!(error.contains("changed meanwhile"), "{error}");
+    let mine = home.folder.join("mine");
+    let remove = |before: &[u8]| {
+        let step = Step::Remove {
+            path: mine.to_string_lossy().into_owned(),
+            before: before.to_vec(),
+        };
+        let steps = vec![step];
+        carry_out(
+            place(),
+            Plan {
+                steps,
+                ..Plan::default()
+            },
+        )
+    };
+    assert_eq!(remove(b"old").unwrap_err().kind(), CHANGED);
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "new");
+    remove(b"new").unwrap();
+    // It is gone already.
+    remove(b"new").unwrap();
+    assert!(!mine.exists());
 }
 
 #[cfg(unix)]
@@ -209,6 +230,14 @@ fn hooks_are_put_on_another_machine_through_its_core() {
     assert_eq!(qwen(), (true, NotInstalled));
     let text = fs::read_to_string(&real).unwrap();
     assert!(!text.contains("apollo-agent-session"), "{text}");
+
+    let mine = write("mine", "new");
+    let error = place().remove_same(&mine, b"old").unwrap_err();
+    assert_eq!(error.kind(), CHANGED);
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "new");
+    place().remove_same(&mine, b"new").unwrap();
+    place().remove_same(&mine, b"new").unwrap();
+    assert!(!mine.exists());
 
     // The variable of a login shell there moves the folder of Claude Code, and it is missing.
     let error = install(Agent::Claude).unwrap_err().to_string();

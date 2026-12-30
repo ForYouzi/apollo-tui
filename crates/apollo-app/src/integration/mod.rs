@@ -194,7 +194,7 @@ fn carry_out(place: &Place, plan: Plan) -> io::Result<Vec<String>> {
                 before,
                 after,
             } => place.replace(Path::new(&path), before.as_deref(), &after)?,
-            Step::Remove { path } => place.remove_file(Path::new(&path))?,
+            Step::Remove { path, before } => place.remove_same(Path::new(&path), &before)?,
             // Somebody may have put something there.
             Step::RemoveFolder { path } => place.remove_empty_folder(Path::new(&path)),
         }
