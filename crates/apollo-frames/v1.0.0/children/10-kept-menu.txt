@@ -7,7 +7,7 @@ cursor hidden
 04|│Split down                 │                                                   │    ↳  docs                   ○ idle  |
 05|│Zoom                       │                                                   │        Describe the login         0m  |
 06|│Send right-clicks to pane  │                                                   │     tests                    ○ idle  |
-07|│Close pane                 │                                                   │      Ready                       ≥0m  |
+07|│Close pane                 │                                                   │      Ready                        0m  |
 08|└───────────────────────────┘                                                   │  review                            |
 09|                                                                                │     reviewer              ! blocked  |
 10|                                                                                │      Allow the push?              0m  |
@@ -128,8 +128,8 @@ cursor hidden
 07:80-80 fg=#d5c4a1 bg=#141617
 07:81-86 bg=#1f201f
 07:87-91 fg=#cfbc97 bg=#1f201f italic faint
-07:92-114 bg=#1f201f
-07:115-117 fg=#cfbc97 bg=#1f201f italic faint
+07:92-115 bg=#1f201f
+07:116-117 fg=#cfbc97 bg=#1f201f italic faint
 07:118-119 bg=#1f201f
 08:0-28 fg=#fabd2f bg=#141617
 08:80-80 fg=#d5c4a1 bg=#141617

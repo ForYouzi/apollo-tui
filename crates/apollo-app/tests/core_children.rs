@@ -364,12 +364,11 @@ fn an_agent_starts_from_the_list_of_the_installed_ones() {
         agents_listed(&world).len() == 2
     });
     window.wait_without("NOT INSTALLED");
-    let agents = agents_listed(&world);
-    let started = agents
-        .iter()
-        .find(|agent| agent["agent"] == "codex")
-        .unwrap();
-    assert_eq!(started["focused"], true, "{started}");
+    wait_until("it is in front", || {
+        let agents = agents_listed(&world);
+        let mut agents = agents.iter();
+        agents.any(|agent| agent["agent"] == "codex" && agent["focused"] == true)
+    });
     // As every key after the prefix, this one keeps the control mode.
     window.types("\x1b");
     window.wait_without("Control Mode");

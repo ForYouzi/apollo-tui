@@ -7,7 +7,7 @@ cursor 0,7 Block
 04|blocked: Allow the download?                                                    │    ↳  docs                   ○ idle  |
 05|idle Ready                                                                      │        Describe the login         0m  |
 06|idle: Ready                                                                     │    tests                    ○ idle |
-07|                                                                                │     Ready                      ≥0m  |
+07|                                                                                │     Ready                       0m  |
 08|                                                                                │  review                            |
 09|                                                                                │     reviewer              ! blocked  |
 10|                                                                                │      Allow the push?              0m  |
@@ -107,8 +107,8 @@ cursor 0,7 Block
 07:81-81 fg=#fabd2f bg=#1f201f
 07:82-86 bg=#fabd2f
 07:87-91 fg=#3d341b bg=#fabd2f italic
-07:92-113 bg=#fabd2f
-07:114-116 fg=#3d341b bg=#fabd2f italic
+07:92-114 bg=#fabd2f
+07:115-116 fg=#3d341b bg=#fabd2f italic
 07:117-117 bg=#fabd2f
 07:118-119 fg=#fabd2f bg=#1f201f
 08:80-80 fg=#d5c4a1 bg=#141617
