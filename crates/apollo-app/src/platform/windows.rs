@@ -1971,7 +1971,7 @@ pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Op
 }
 
 fn process_entry_identifies_agent(entry: &WindowsProcessEntry) -> bool {
-    crate::detect::identify_agent(&entry.name).is_some()
+    crate::detect::parse_agent_label(&entry.name).is_some()
         || crate::detect::identify_agent_in_job(&foreground_job_from_entry(entry)).is_some()
 }
 

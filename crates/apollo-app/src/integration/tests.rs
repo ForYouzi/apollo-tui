@@ -1,3 +1,4 @@
+use std::fs;
 use super::*;
 
 /// A home folder of its own, for as long as it lives.

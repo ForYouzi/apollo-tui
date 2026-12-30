@@ -2,7 +2,6 @@
 //! it where the panes are.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -224,7 +223,7 @@ pub(crate) fn make_executable(_path: &Path) -> io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
 
-        fs::set_permissions(_path, fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(_path, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }

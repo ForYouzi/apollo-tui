@@ -792,7 +792,7 @@ fn process_state_allows_remote_memory_read(state: char) -> bool {
 
 fn process_allows_remote_memory_read(state: char, comm: &str, running_inside_wsl: bool) -> bool {
     process_state_allows_remote_memory_read(state)
-        && (!running_inside_wsl || crate::detect::identify_agent(comm).is_none())
+        && (!running_inside_wsl || crate::detect::parse_agent_label(comm).is_none())
 }
 
 fn process_argv(pid: u32) -> Option<Vec<String>> {
