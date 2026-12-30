@@ -301,6 +301,8 @@ fn what_somebody_else_writes_there_meanwhile_stays() {
         "{text}"
     );
 
+    // Without a hook in the settings, each plan has to change them.
+    fs::write(folder.join("settings.json"), "{}\n").unwrap();
     UNTIL.store(usize::MAX, Ordering::Relaxed);
     let error = change(place(), Agent::Qwen, busy).unwrap_err().to_string();
     assert!(
