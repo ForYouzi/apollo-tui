@@ -121,6 +121,8 @@ pub struct App {
     pub(crate) last_focus: Option<(usize, crate::layout::PaneId)>,
     pub(crate) policy: AppPolicy,
     pub(crate) agent_server_id: String,
+    /// What is wrong with the saved layout, until core has a good one again.
+    pub(crate) layout_diagnostic: Option<String>,
     pub(crate) config_diagnostic_deadline: Option<Instant>,
     pub(crate) toast_deadline: Option<Instant>,
     pub(crate) last_api_notification_at: Option<Instant>,
@@ -624,6 +626,7 @@ impl App {
             overlay_panes: HashMap::new(),
             config_reloaded_from_disk: false,
             agent_server_id: crate::terminal::TerminalId::alloc().to_string(),
+            layout_diagnostic: None,
             client_shell_keybindings_profile,
             endpoint_commands,
         };

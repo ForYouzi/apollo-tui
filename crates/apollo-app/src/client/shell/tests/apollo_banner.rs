@@ -170,6 +170,18 @@ fn endpoint_banner_that_differs_from_the_computed_summary_is_shown_unchanged() {
 }
 
 #[test]
+fn a_damaged_layout_stands_before_what_client_and_endpoint_both_say() {
+    use crate::client::shell::config::merged_config_diagnostic as merged;
+    let (keys, layout) = ("config.toml has unknown keys", "the saved layout is lost");
+    let both = format!("{layout}\n{keys}");
+    let shown = |endpoint| merged(Some(keys), Some(endpoint)).unwrap();
+    assert_eq!(shown(&both), format!("{layout}\nclient + endpoint: {keys}"));
+    assert_eq!(shown(keys), format!("client + endpoint: {keys}"));
+    assert_eq!(shown(layout), format!("client: {keys}\nendpoint: {layout}"));
+    assert_eq!(merged(None, Some(&both)), Some(both));
+}
+
+#[test]
 fn reload_that_adds_a_typo_restores_the_banner() {
     let config = TempConfig::new("reload-typo", APOLLO_ONLY);
     let mut state = shell(true);

@@ -129,7 +129,7 @@ The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.
 - **Path links** open only on Cmd/Ctrl+click, and only for files that exist on this machine. Remote endpoints (`apollo --remote`) link URLs only. An untitled `ssh` session inside a local plain pane can still link a printed path to a same-named local file.
 - **`host_cwd = "osc7"`** (macOS and Linux) sends the folder of the focused pane's program as the OS reports it. It sends nothing while `ssh`, `mosh` or `et` runs in the pane, inside an SSH login, or for remote endpoints. On Windows it sends nothing.
 - **Stopping a session ends its panes.** `apollo --session NAME server stop` **ends that session’s panes and live processes**. Save your work first.
-- **Agent names aren’t conversations.** After a cold restart, Apollo recovers an unmanaged alias only once a live agent of the same kind reports in the same restored pane, with a matching native session reference if one was saved. Recovering a name does not resume a conversation.
+- **Agent names aren’t conversations.** After a restart, the name of an agent stays hidden until the same kind of agent runs in that pane again, with the same conversation if it is known. A name that is back does not mean that the conversation goes on.
 
 ## Thanks, herdr
 

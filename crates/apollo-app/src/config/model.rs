@@ -401,7 +401,7 @@ pub struct KeysConfig {
     pub navigate_pane_up: BindingConfig,
     /// Focus the pane to the right in navigate mode. Default: "l". Right arrow is always an alias.
     pub navigate_pane_right: BindingConfig,
-    /// Detach the current client from its Apollo server. Default: "prefix+d".
+    /// Close this window; its programs go on in apollo-core. Default: "prefix+d".
     pub detach: BindingConfig,
     /// Reload config.toml in the running app/server. Default: "prefix+r".
     pub reload_config: BindingConfig,

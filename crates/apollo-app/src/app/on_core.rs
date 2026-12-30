@@ -469,29 +469,25 @@ impl App {
         Ok(())
     }
 
-    /// Says it when core could not keep the saved layout.
+    /// Notes what a window says when core could not keep the saved layout.
     fn check_documents(&mut self, core: &Core) -> std::io::Result<()> {
         let status = core.call("server.status", json!({}))?;
         if let Some(id) = status["core"]["id"].as_str() {
             self.agent_server_id = id.to_owned();
         }
         let why = status["documents_why"].as_str().unwrap_or_default();
-        let told = match status["documents"].as_str() {
+        self.layout_diagnostic = match status["documents"].as_str() {
             Some("unreadable") => {
                 return Err(std::io::Error::other(format!(
                     "apollo-core can't read its saved layout: {why}"
                 )));
             }
-            Some("recovered") => format!(
+            Some("recovered") => Some(format!(
                 "the saved layout was damaged; the one before the last change is back: {why}"
-            ),
-            Some("lost") => format!("the saved layout was damaged and is lost: {why}"),
-            _ => return Ok(()),
+            )),
+            Some("lost") => Some(format!("the saved layout was damaged and is lost: {why}")),
+            _ => None,
         };
-        self.state.config_diagnostic = Some(match self.state.config_diagnostic.take() {
-            Some(diagnostic) => format!("{diagnostic}\n{told}"),
-            None => told,
-        });
         Ok(())
     }
 
@@ -926,7 +922,7 @@ impl App {
                 self.tell_window_again();
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
-                        self.state.config_diagnostic = Some(error.to_string());
+                        self.layout_diagnostic = Some(error.to_string());
                     }
                 }
                 return self.handle_core_news(CoreNews::Missed);

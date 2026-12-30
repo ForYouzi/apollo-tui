@@ -22,12 +22,12 @@
 
 ## 服务器命令
 
-- `apollo server` 启动 core 而不打开窗口，例如用于只能通过 SSH 访问的电脑。在 Windows 上，从提升权限的终端运行 `apollo server --allow-unelevated-clients`，会启动一个本账户的普通程序也能使用的 core；这些程序由此获得该 core 的权限。
+- `apollo server` 启动 core 而不打开窗口，例如用于只能通过 SSH 访问的电脑。在 Windows 上，从提升权限的终端运行 `apollo server --allow-unelevated-clients`，会启动一个本账户的普通程序也能使用的 core；这些程序由此获得该 core 的权限。它取代 0.5.8 的设置 `[server].allow_unelevated_clients`。
 - `apollo server stop` 结束 Apollo 在 core 中运行的程序，不会询问。打开的窗口会关闭。布局中的窗格会在下次启动时回来，在原来的目录中使用新的 shell。
 - core 也会停止，除非其他程序（例如 Apollo 桌面应用）在其中还有终端。这时 core 继续运行，命令会说明这一点。
 - `apollo server stop --all` 停止 core 以及其中的一切。它会先列出其他程序的终端。在终端中运行时，它会先询问再结束它们；在脚本中不询问。
 - `apollo server reload-config` 让每个打开的窗口重新读取 `config.toml`。它会显示文件中的错误；有错误的部分保留原来的设置。
-- `apollo status` 显示本程序和 core 的状态，不会启动 core。`apollo status --json` 为脚本提供相同的字段：`protocol` 是 core 的协议代数，`server_binary_stale` 表示磁盘上的 core 已更新，而旧的仍在运行。
+- `apollo status` 显示本程序和 core 的状态，不会启动 core。`apollo status --json` 为脚本打印同样的内容：`protocol` 是 core 的协议代数，`server_binary_stale` 表示磁盘上的 core 已更新，而旧的仍在运行。0.5.8 的字段 `detached_server_daemon`、`surface_interest` 和 `capabilities.live_handoff` 已移除。
 
 core 重启或更新时，程序会继续运行。
 
@@ -98,7 +98,7 @@ core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进�
 
 等待焦点确认时，Apollo 不会向原窗格发送输入或粘贴内容。按 `Esc` 取消，也可以用分离快捷键（默认 `prefix+d`）。如果无法确认焦点，窗口会显示提示，不会一直锁住。要跳转到此工作区以外的通知，或打开会切换焦点的工作树，请先选 `All workspaces`。
 
-要打开连接到同一本机服务器的两个窗口，在两个终端中分别运行以下命令，使用已有工作区的 ID 或准确且唯一的名称：
+要在同一个会话上打开两个窗口，在两个终端中分别运行以下命令，使用已有工作区的 ID 或准确且唯一的名称：
 
 ```sh
 apollo --workspace 'Build team'
@@ -111,7 +111,7 @@ apollo --workspace w2
 
 ## 智能体名称
 
-按 `prefix+a` 或在命令面板中选择 `Rename agent`，可为当前聚焦的智能体命名。若要在不切换焦点的情况下为另一个智能体命名，请按 `prefix+w` 打开树，选中该智能体后按 `r`。输入名称（例如 `Agent Hello`），或清空后保存以恢复原有标签。服务器拒绝时，输入内容会保留。通过键盘、命令面板或侧栏菜单重命名智能体只支持 macOS 或 Linux 上经验证的活动 Local 连接。使用 `--remote`、已保存的 SSH 端点、仅覆盖客户端套接字路径、两个套接字路径不匹配或 Windows 时不可用。
+按 `prefix+a` 或在命令面板中选择 `Rename agent`，可为当前聚焦的智能体命名。若要在不切换焦点的情况下为另一个智能体命名，请按 `prefix+w` 打开树，选中该智能体后按 `r`。输入名称（例如 `Agent Hello`），或清空后保存以恢复原有标签。被拒绝时，输入内容会保留。通过键盘、命令面板或侧栏菜单重命名智能体只支持 macOS 或 Linux 上经验证的活动 Local 连接。使用 `--remote`、已保存的 SSH 端点、仅覆盖客户端套接字路径、两个套接字路径不匹配或 Windows 时不可用。
 
 名称区分大小写，原样保留空格、标点和 Unicode 字符。名称必须是非空白的单行文本，最多 1024 个 UTF-8 字节。不能使用控制字符、换行符或 `w1:p2` 这样的窗格 ID。正在运行且已显式命名的智能体不能重名。在 shell 中，请用引号包住带空格的名称：
 
@@ -211,7 +211,7 @@ apollo agent stop <target>
 
 按住 `Ctrl` 并点击链接即可打开它。普通点击不会在 Apollo 中打开链接；读取鼠标的程序会收到这次点击。终端可以用自己的手势打开它收到的链接，例如 macOS 上的 `Cmd` 点击。
 
-从 Apollo 0.1.1 起，无需鼠标即可在[复制模式](Keybindings-zh-CN#复制模式)中打开网页链接。与 Ctrl 点击相同，服务器可以通过已安装的插件处理链接；否则 Apollo 只将 HTTP 或 HTTPS 链接交给本机浏览器，不会用这种方式打开文件路径。
+从 Apollo 0.1.1 起，无需鼠标即可在[复制模式](Keybindings-zh-CN#复制模式)中打开网页链接。与 Ctrl 点击相同，已安装的插件可以处理链接；否则 Apollo 只将 HTTP 或 HTTPS 链接交给本机浏览器，不会用这种方式打开文件路径。
 
 支持 OSC 7501 的智能体可直接报告状态。收到 `state=clear` 报告或返回空闲 shell 后，该状态结束。重复的相同报告不会唤醒检测。在 macOS 和 Linux 上，已识别的智能体在窗格后台继续运行或暂停时，会保留身份和匹配的名称，直到进程退出或被替换。匹配的钩子仍可提供状态；前台屏幕不能代表后台任务。Copilot CLI 检测会将选择提示与底部控制提示配对，并检查底部 14 行中的后台智能体工作状态。
 
@@ -235,7 +235,7 @@ Apollo 不显示窗格中的 iTerm2（OSC 1337）或 Sixel 图像。
 
 设置 `host_cwd = "osc7"` 后，当聚焦的本地窗格的目录变化或焦点移动时，apollo 会用 OSC 7（`ESC ] 7 ; file://...`）把该目录报告给你的终端，让终端里新开的标签页和分屏从那里开始。这个目录是操作系统报告的窗格前台进程所在的目录。
 
-发送前，apollo 会先问服务器窗格里在运行哪些程序。只要窗格里运行着远程 shell、处在 SSH 登录中、是远程端点，或者窗格被标记为远程 shell，就不发送。它只在 macOS 和 Linux 上工作。默认值是 `osc7`；设置 `host_cwd = "off"` 可禁用。
+发送前，Apollo 会先问 core 窗格里在运行哪些程序。只要窗格里运行着远程 shell、处在 SSH 登录中、是远程端点，或者窗格被标记为远程 shell，就不发送。它只在 macOS 和 Linux 上工作。默认值是 `osc7`；设置 `host_cwd = "off"` 可禁用。
 
 ## 消息
 

@@ -764,6 +764,23 @@ impl HeadlessServer {
         );
     }
 
+    /// What a window says above its panes: that its machine is away, else what is wrong with the
+    /// saved layout, then with the settings.
+    fn window_diagnostic(&self, endpoint_keybindings: bool) -> Option<String> {
+        if self.away.is_some() {
+            return self.away.clone();
+        }
+        let settings = if endpoint_keybindings {
+            &self.server_config_diagnostic
+        } else {
+            &self.server_config_diagnostic_without_keybindings
+        };
+        match (&self.app.layout_diagnostic, settings) {
+            (Some(layout), Some(settings)) => Some(format!("{layout}\n{settings}")),
+            (layout, settings) => layout.clone().or_else(|| settings.clone()),
+        }
+    }
+
     fn sync_visible_server_config_diagnostic(&mut self, uses_local_keybindings: bool) {
         let visible = if uses_local_keybindings {
             &self.server_config_diagnostic_without_keybindings
@@ -1829,16 +1846,12 @@ impl HeadlessServer {
                     .render_state
                     .enable_surface_scroll(surface_scroll);
                 connection.shell_projection_revision = 1;
-                let config_diagnostic = if endpoint_keybindings {
-                    self.server_config_diagnostic.as_deref()
-                } else {
-                    self.server_config_diagnostic_without_keybindings.as_deref()
-                };
+                let diagnostic = self.window_diagnostic(endpoint_keybindings);
                 let (seed_snapshot, completion_projection) = client_shell_snapshot(
                     &self.app,
                     &self.client_shell_boot_id,
                     connection.shell_projection_revision,
-                    config_diagnostic,
+                    diagnostic.as_deref(),
                     None,
                 );
                 let location =

@@ -289,6 +289,7 @@ fn load_from_str(content: &str) -> LoadedConfig {
             ));
             if let Ok(table) = content.parse::<toml::Table>() {
                 suggest_toast_tables(&mut diagnostics, &table);
+                name_what_replaced_a_setting(&mut diagnostics);
             }
             diagnostics.extend(config.collect_diagnostics());
             LoadedConfig {
@@ -547,6 +548,7 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
     );
 
     suggest_toast_tables(&mut diagnostics, table);
+    name_what_replaced_a_setting(&mut diagnostics);
     diagnostics.extend(config.theme.diagnostics());
 
     Ok(LoadedConfig {
@@ -691,6 +693,16 @@ fn unknown_config_key_diagnostics(
             )
         })
         .collect()
+}
+
+/// What replaced a setting that v0.5.8 had.
+fn name_what_replaced_a_setting(diagnostics: &mut [String]) {
+    let gone = "unknown config key server.allow_unelevated_clients; ";
+    for diagnostic in diagnostics.iter_mut().filter(|text| text.starts_with(gone)) {
+        *diagnostic = format!(
+            "{gone}start core with `apollo server --allow-unelevated-clients` instead; ignoring key"
+        );
+    }
 }
 
 /// Names the tables of `[ui.toast]` where a config has another one in it.
@@ -1220,6 +1232,25 @@ mod tests {
             Some(PathBuf::from("profile").join("AppData").join("Roaming"))
         );
         assert_eq!(super::windows_roaming_root(None, || None), None);
+    }
+
+    #[test]
+    fn the_old_setting_for_programs_without_elevation_names_the_command() {
+        let content = "[server]\nallow_unelevated_clients = true\n";
+        let live = super::load_live_config_from_str(content).unwrap();
+        for diagnostics in [super::load_from_str(content).diagnostics, live.diagnostics] {
+            let [told] = &diagnostics[..] else {
+                panic!("{diagnostics:?}");
+            };
+            assert!(
+                told.starts_with("unknown config key server.allow_unelevated_clients; "),
+                "{told}"
+            );
+            assert!(
+                told.contains("`apollo server --allow-unelevated-clients`"),
+                "{told}"
+            );
+        }
     }
 
     #[test]

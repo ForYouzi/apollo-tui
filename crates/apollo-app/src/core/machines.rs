@@ -542,7 +542,9 @@ pub(super) fn may_dial() -> bool {
     };
     session.is_some_and(|session| {
         session.state != super::sessions::State::Stopped
-            || session.socket.is_some_and(|socket| std::path::Path::new(&socket).exists())
+            || session
+                .socket
+                .is_some_and(|socket| std::path::Path::new(&socket).exists())
     })
 }
 

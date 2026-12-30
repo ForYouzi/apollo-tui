@@ -26,6 +26,17 @@ function Get-LatestVersion {
     if ($release.draft -or $release.prerelease -or $release.tag_name -cnotmatch "^v($number)$") { throw 'No supported stable Apollo release found.' }
     return $Matches[1]
 }
+# What a release has beside apollo.exe. Before 1.0.0 it had a server of its own.
+function Get-OtherFiles([string]$Of) {
+    if ($Of.StartsWith('0.')) { return @('apollo-server.exe') }
+    return @('LICENSE', 'NOTICE')
+}
+# Runs a program with --version; it must answer with one line.
+function Get-Identity([string]$Program) {
+    $line = @(& $Program --version)
+    if ($LASTEXITCODE -ne 0 -or $line.Count -ne 1) { throw "Cannot verify $(Split-Path -Leaf $Program)." }
+    return $line[0]
+}
 # Downloads, or takes from -FromDir, one release zip; returns the directory with its verified files.
 function Get-Release([string]$Work) {
     # The progress bar makes Windows PowerShell downloads much slower.
@@ -49,8 +60,9 @@ function Get-Release([string]$Work) {
     $open = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $names = @($open.Entries | ForEach-Object { $_.FullName })
-        if ((($names | Sort-Object -CaseSensitive) -join '/') -cne 'apollo.exe/LICENSE/NOTICE') {
-            throw 'Archive must contain exactly apollo.exe, LICENSE and NOTICE.'
+        $wanted = @('apollo.exe') + (Get-OtherFiles $Version)
+        if ($names.Count -ne $wanted.Count -or @($wanted | Where-Object { $names -cnotcontains $_ })) {
+            throw "Archive must contain exactly $($wanted -join ', ')."
         }
         foreach ($item in $open.Entries) {
             if ($item.Length -gt 512MB) { throw "Invalid file in archive: $($item.FullName)" }
@@ -81,7 +93,7 @@ try {
         # Windows PowerShell may default to older TLS.
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         if (-not $Version) { $Version = Get-LatestVersion }
-        if ($Version -cnotmatch "^$number$" -or $Version.StartsWith('0.')) { throw '-Version must be a stable numeric triplet from 1.0.0 on.' }
+        if ($Version -cnotmatch "^$number$") { throw '-Version must be a stable numeric triplet, e.g. 1.0.0.' }
         $scratch = Join-Path ([IO.Path]::GetTempPath()) ('apollo-download-' + [guid]::NewGuid().ToString('N'))
         [IO.Directory]::CreateDirectory($scratch) | Out-Null
         $BinaryDir = Get-Release $scratch
@@ -103,17 +115,21 @@ try {
     [IO.Directory]::CreateDirectory($root) | Out-Null
     $stage = Join-Path $root ('.apollo-install-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
-    foreach ($name in 'apollo.exe', 'LICENSE', 'NOTICE') {
+    [IO.File]::Copy((Join-Path $source 'apollo.exe'), (Join-Path $stage 'apollo.exe'), $false)
+    $client = Get-Identity (Join-Path $stage 'apollo.exe')
+    if ($client -cnotmatch '^apollo ([0-9]+\.[0-9]+\.[0-9]+) \(([0-9a-f]{7,12})\)$') { throw 'Invalid Apollo version or build.' }
+    $found, $build = $Matches[1], $Matches[2]
+    if ($Version -and $found -cne $Version) { throw "The archive contains Apollo $found, not $Version." }
+    $dest = Join-Path $root "apollo-$found-$build"
+    $old = $found.StartsWith('0.')
+    foreach ($name in Get-OtherFiles $found) {
         $file = Join-Path $source $name
         # A build of your own has only the program.
-        if ($name -ceq 'apollo.exe' -or [IO.File]::Exists($file)) { [IO.File]::Copy($file, (Join-Path $stage $name), $false) }
+        if ($old -or [IO.File]::Exists($file)) { [IO.File]::Copy($file, (Join-Path $stage $name), $false) }
     }
-    $program = Join-Path $stage 'apollo.exe'
-    $client = @(& $program --version)
-    if ($LASTEXITCODE -ne 0 -or $client.Count -ne 1) { throw 'Cannot verify apollo.exe.' }
-    if ($client[0] -cnotmatch '^apollo ([0-9]+\.[0-9]+\.[0-9]+) \(([0-9a-f]{7,12})\)$') { throw 'Invalid Apollo version or build.' }
-    if ($Version -and $Matches[1] -cne $Version) { throw "The archive contains Apollo $($Matches[1]), not $Version." }
-    $dest = Join-Path $root "apollo-$($Matches[1])-$($Matches[2])"
+    if ($old -and (Get-Identity (Join-Path $stage 'apollo-server.exe')) -cne "apollo-server $found ($build)") {
+        throw 'apollo.exe and apollo-server.exe are of different builds.'
+    }
     if (Test-Path -LiteralPath $dest) {
         $dir = Get-Item -LiteralPath $dest -Force
         $new = @(Get-ChildItem -LiteralPath $stage -Force)
@@ -143,4 +159,9 @@ try {
     }
 }
 $quoted = $dest.Replace("'", "''")
-Write-Output $client[0], "Run: & '$quoted\apollo.exe'", "For this shell: `$env:Path = '$quoted;' + `$env:Path"
+Write-Output $client, "Run: & '$quoted\apollo.exe'", "For this shell: `$env:Path = '$quoted;' + `$env:Path"
+# Where Apollo looks for it too.
+$core = Join-Path $env:USERPROFILE '.local\bin\apollo-core.exe'
+if (-not $old -and -not (Get-Command apollo-core.exe -CommandType Application -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $core -PathType Leaf)) {
+    Write-Output 'Apollo needs apollo-core, which is not installed. Install it with:', '  powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"'
+}

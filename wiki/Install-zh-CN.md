@@ -37,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.
 - `--install-root <directory>` 修改版本目录的上级目录。
 - `--from-dir <directory>` 使用已下载的 zip 和可信的 `SHA256SUMS`，必须同时指定 `--version`。
 
-在源码仓库中也可运行 `sh ./install.sh`。重复安装相同文件不会改动它们；冲突的安装绝不会被覆盖。脚本不会启动或停止任何程序。
+在源码仓库中也可运行 `sh ./install.sh`。重复安装相同文件不会改动它们；冲突的安装绝不会被覆盖。脚本不会启动或停止任何程序。如果缺少 apollo-core，它最后会显示安装它的命令。
 
 ## 在 Windows 上安装
 
@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
 ```
 
-它选择最新的已发布版本，先校验再解压，把 `apollo.exe` 安装到 `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`。它会打印启动 Apollo 的命令，以及把它加入当前终端 `PATH` 的那一行。要长期生效，请在 Windows 设置中把该目录加入用户的 `Path`。程序没有代码签名，因此 Windows 可能会显示警告。
+它选择最新的已发布版本，先校验再解压，把 `apollo.exe` 安装到 `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`。它会打印启动 Apollo 的命令，以及把它加入当前终端 `PATH` 的那一行。如果缺少 apollo-core，它还会显示安装它的命令。要长期生效，请在 Windows 设置中把该目录加入用户的 `Path`。程序没有代码签名，因此 Windows 可能会显示警告。
 
 要传入选项，请在 PowerShell 中运行：
 
@@ -55,7 +55,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 1.0.0
 ```
 
-- `-Version <x.y.z>` 选择已发布的版本，从 1.0.0 开始。更旧的版本请下载它的 zip。
+- `-Version <x.y.z>` 选择已发布的版本，从 0.5.0 开始。
 - `-InstallRoot <directory>` 修改版本目录的上级目录。
 - `-FromDir <directory>` 使用已下载的 zip 和可信的 `SHA256SUMS`，必须同时指定 `-Version`。
 - `-BinaryDir <directory>` 安装你自己编译的可信的 `apollo.exe`。
@@ -147,6 +147,12 @@ apollo-core 在每次改动时保存布局，并保留前一个状态的副本�
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh -s -- --version 0.5.8
+```
+
+在 Windows 上，请在 PowerShell 中运行下面的命令，再用它显示的命令启动：
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 0.5.8
 ```
 
 ## 切换或回滚

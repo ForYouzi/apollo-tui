@@ -1119,6 +1119,13 @@ mod tests {
     }
 
     #[test]
+    fn extract_remote_args_says_that_handoff_is_gone() {
+        let args = ["apollo", "--remote", "dev", "--handoff"].map(String::from);
+        let error = extract_remote_args(&args).unwrap_err();
+        assert!(error.starts_with("--handoff is gone"), "{error}");
+    }
+
+    #[test]
     fn extract_remote_args_preserves_child_remote_options_after_separator() {
         let args = vec![
             "apollo".into(),

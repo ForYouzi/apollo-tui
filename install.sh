@@ -193,6 +193,10 @@ def install():
             else:
                 print(f'For this shell: export PATH={shlex.quote(str(linked_dir))}:"$PATH"')
         print(f'Run: {command}')
+        # Where Apollo looks for it too.
+        if not old and not shutil.which('apollo-core') and not (Path.home() / '.local/bin/apollo-core').is_file():
+            print('Apollo needs apollo-core, which is not installed. Install it with:')
+            print('  curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh')
 
 
 try:

@@ -56,6 +56,66 @@ fn client_agent_view_projection(
     serde_json::from_str(&data).expect("decode client agent view projection")
 }
 
+const DAMAGED: &str = "the saved layout was damaged and is lost";
+
+#[test]
+fn a_damaged_layout_is_told_before_what_is_wrong_in_the_settings() {
+    let mut server = test_headless_server();
+    let settings = Some("config.toml has unknown keys".to_owned());
+    server.server_config_diagnostic.clone_from(&settings);
+    assert_eq!(server.window_diagnostic(true), settings);
+    assert_eq!(server.window_diagnostic(false), None);
+    server.app.layout_diagnostic = Some(DAMAGED.into());
+    assert_eq!(
+        server.window_diagnostic(true).unwrap(),
+        format!("{DAMAGED}\nconfig.toml has unknown keys")
+    );
+    assert_eq!(server.window_diagnostic(false).as_deref(), Some(DAMAGED));
+    server.away = Some("buero is out of reach".into());
+    assert_eq!(server.window_diagnostic(true), server.away);
+    (server.away, server.app.layout_diagnostic) = (None, None);
+    assert_eq!(server.window_diagnostic(true), settings);
+}
+
+#[test]
+fn a_damaged_layout_is_still_told_after_the_settings_were_read_again() {
+    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let mut server = test_headless_server();
+    let path = std::env::temp_dir().join(format!("apollo-damaged-{}.toml", std::process::id()));
+    let previous = std::env::var_os(crate::config::CONFIG_PATH_ENV_VAR);
+    std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+    server.app.layout_diagnostic = Some(DAMAGED.into());
+    let mut told = Vec::new();
+    for config in ["", "[keys]\nunknown_key = true\n", "[broken"] {
+        std::fs::write(&path, config).unwrap();
+        server.reload_server_config(false);
+        told.push(server.window_diagnostic(true).unwrap_or_default());
+        told.push(server.window_diagnostic(false).unwrap_or_default());
+    }
+    match previous {
+        Some(value) => std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, value),
+        None => std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR),
+    }
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        told.iter().all(|told| told.starts_with(DAMAGED)),
+        "{told:?}"
+    );
+    assert!(told[2].contains('\n'), "{told:?}");
+}
+
+#[test]
+fn a_damaged_layout_is_still_told_when_a_passing_message_is_over() {
+    let mut server = test_headless_server();
+    server.app.layout_diagnostic = Some(DAMAGED.into());
+    server.app.state.config_diagnostic = Some("temporary error".into());
+    let now = Instant::now();
+    server.app.config_diagnostic_deadline = Some(now);
+    assert!(server.handle_scheduled_tasks_headless(now, false));
+    assert!(server.app.config_diagnostic_deadline.is_none());
+    assert_eq!(server.window_diagnostic(true).as_deref(), Some(DAMAGED));
+}
+
 fn test_headless_server() -> HeadlessServer {
     test_headless_server_with_event_hub(api::EventHub::default())
 }

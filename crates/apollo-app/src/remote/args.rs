@@ -42,6 +42,7 @@ pub(crate) fn extract_remote_args(
     let mut remote_target = None;
     let mut keybindings = RemoteKeybindings::Local;
     let mut keybindings_seen = false;
+    let mut handoff = false;
     let mut index = 1;
     while index < args.len() {
         let arg = &args[index];
@@ -90,6 +91,7 @@ pub(crate) fn extract_remote_args(
             continue;
         }
 
+        handoff |= arg == "--handoff";
         cleaned.push(arg.clone());
         index += 1;
     }
@@ -100,6 +102,13 @@ pub(crate) fn extract_remote_args(
     });
     if remote.is_none() && keybindings_seen {
         return Err("--remote-keybindings requires --remote".to_string());
+    }
+
+    if remote.is_some() && handoff {
+        return Err(
+            "--handoff is gone: programs run in apollo-core, which keeps them when Apollo changes"
+                .to_string(),
+        );
     }
 
     Ok((cleaned, remote))

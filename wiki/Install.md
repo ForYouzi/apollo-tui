@@ -37,7 +37,7 @@ Pass options after `-s --`, for example `curl -fsSL … | sh -s -- --version 1.0
 - `--install-root <directory>` changes the parent of the versioned directory.
 - `--from-dir <directory>` uses an already downloaded zip and its trusted `SHA256SUMS`; it requires `--version`.
 
-The same script runs from a checkout as `sh ./install.sh`. Reinstalling identical files leaves them untouched; a conflicting installation is never overwritten. The script starts and stops no program.
+The same script runs from a checkout as `sh ./install.sh`. Reinstalling identical files leaves them untouched; a conflicting installation is never overwritten. The script starts and stops no program. If apollo-core is missing, it ends with the command that installs it.
 
 ## Install on Windows
 
@@ -47,7 +47,7 @@ On Windows x64 (Windows 10 October 2018 or newer), run this in PowerShell or Com
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
 ```
 
-It selects the latest published release, verifies the checksum before extraction, and installs `apollo.exe` under `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`. It prints the command to start Apollo and a line that adds it to `PATH` for the current shell. To keep it on `PATH`, add that directory to your user `Path` in Windows Settings. The program is not code-signed, so Windows may show a warning.
+It selects the latest published release, verifies the checksum before extraction, and installs `apollo.exe` under `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`. It prints the command to start Apollo and a line that adds it to `PATH` for the current shell. If apollo-core is missing, it also prints the command that installs it. To keep it on `PATH`, add that directory to your user `Path` in Windows Settings. The program is not code-signed, so Windows may show a warning.
 
 To pass options, run this in PowerShell:
 
@@ -55,7 +55,7 @@ To pass options, run this in PowerShell:
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 1.0.0
 ```
 
-- `-Version <x.y.z>` selects a published version, from 1.0.0 on. For an older one, download its zip.
+- `-Version <x.y.z>` selects a published version, from 0.5.0 on.
 - `-InstallRoot <directory>` changes the parent of the versioned directory.
 - `-FromDir <directory>` uses an already downloaded zip and its trusted `SHA256SUMS`; it requires `-Version`.
 - `-BinaryDir <directory>` installs a trusted `apollo.exe` that you built.
@@ -147,6 +147,12 @@ To go back, install the last version with `apollo-server`; its saved session is 
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh -s -- --version 0.5.8
+```
+
+On Windows, run this in PowerShell, then start it with the command that it prints:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 0.5.8
 ```
 
 ## Switch or roll back

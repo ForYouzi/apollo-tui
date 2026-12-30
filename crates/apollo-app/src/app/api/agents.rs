@@ -552,7 +552,11 @@ impl App {
             Err(err) => return encode_error_body(id, self.agent_target_error_body(err)),
         };
         let Some(core) = self.core() else {
-            return encode_error(id, "agent_interrupt_failed", "the agent does not run on core");
+            return encode_error(
+                id,
+                "agent_interrupt_failed",
+                "the agent does not run on core",
+            );
         };
         // Whether it stopped shows in its status.
         let params = serde_json::json!({"terminal": terminal.as_str(), "timeout": 0});

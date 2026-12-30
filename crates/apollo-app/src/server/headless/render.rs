@@ -631,6 +631,10 @@ impl HeadlessServer {
                     .get(&client_id)
                     .and_then(|client| client.shell_location.clone());
                 let agent_view = self.app.state.agent_view_override.clone();
+                let Some(client) = self.clients.get(&client_id) else {
+                    continue;
+                };
+                let diagnostic = self.window_diagnostic(client.shell_uses_endpoint_keybindings);
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     continue;
                 };
@@ -638,16 +642,9 @@ impl HeadlessServer {
                     &self.app,
                     &self.client_shell_boot_id,
                     client.shell_projection_revision,
-                    None,
+                    diagnostic.as_deref(),
                     location.as_ref(),
                 );
-                candidate.core.config_diagnostic = if self.away.is_some() {
-                    self.away.clone()
-                } else if client.shell_uses_endpoint_keybindings {
-                    self.server_config_diagnostic.clone()
-                } else {
-                    self.server_config_diagnostic_without_keybindings.clone()
-                };
                 candidate.core.revision = client.shell_projection_revision;
                 let command_keys = command_keys.as_ref().expect("shell command keys collected");
                 if client.shell_metadata_changed(&candidate, command_keys)
