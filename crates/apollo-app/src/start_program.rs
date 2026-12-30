@@ -41,6 +41,7 @@ impl StartProgram for Command {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     /// Linux and Windows make pipes that no other program can get. The last three are only tests.
