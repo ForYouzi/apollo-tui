@@ -266,6 +266,9 @@ fn install_github_plugin(
     )?;
     let install_result = (|| {
         let manifest_root = source.manifest_root(&checkout);
+        if files.0.is_none() {
+            ensure_inside_checkout(&checkout, &manifest_root)?;
+        }
         let preview_plugin = load_cli_plugin_manifest(&manifest_root, enabled)?;
         if let Some(plugin) = updating_plugin {
             if preview_plugin.plugin_id != plugin.plugin_id {
@@ -313,6 +316,9 @@ fn install_github_plugin(
         let install_attempt = (|| {
             files.fill(&checkout, &final_checkout)?;
             let final_manifest_root = source.manifest_root(&final_checkout);
+            if files.0.is_none() {
+                ensure_inside_checkout(&final_checkout, &final_manifest_root)?;
+            }
             let mut preview_plugin = preview_plugin.clone();
             let relocated_plugin = load_cli_plugin_manifest(&final_manifest_root, enabled)?;
             preview_plugin.manifest_path = relocated_plugin.manifest_path;
@@ -641,6 +647,25 @@ impl GithubPluginSource {
             installed_unix_ms: Some(installed_unix_ms),
         }
     }
+}
+
+/// The manifest is a file of the repository, also when a link leads to it.
+fn ensure_inside_checkout(checkout: &Path, manifest_root: &Path) -> io::Result<()> {
+    let manifest = if manifest_root.is_dir() {
+        manifest_root.join("apollo-plugin.toml")
+    } else {
+        manifest_root.to_path_buf()
+    };
+    // Whoever reads it says that it is missing.
+    let Ok(manifest) = manifest.canonicalize() else {
+        return Ok(());
+    };
+    if manifest.starts_with(checkout.canonicalize()?) {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "apollo-plugin.toml is not in the repository of the plugin",
+    ))
 }
 
 fn ensure_replacement_allowed(
@@ -1595,6 +1620,37 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_is_in_the_repository_of_its_plugin() {
+        use std::os::unix::fs::symlink;
+
+        let folder = std::env::temp_dir().join(unique_plugin_id("checkout"));
+        let (checkout, other) = (folder.join("checkout"), folder.join("other"));
+        for place in [&checkout.join("own"), &checkout.join("file"), &other] {
+            std::fs::create_dir_all(place).unwrap();
+        }
+        for place in [&checkout.join("own"), &other] {
+            std::fs::write(place.join("apollo-plugin.toml"), "").unwrap();
+        }
+        symlink("own", checkout.join("inside")).unwrap();
+        symlink(&other, checkout.join("outside")).unwrap();
+        let file = "file/apollo-plugin.toml";
+        symlink(other.join("apollo-plugin.toml"), checkout.join(file)).unwrap();
+        for (root, is_right) in [
+            ("own", true),
+            ("inside", true),
+            ("missing", true),
+            ("outside", false),
+            ("file", false),
+            (file, false),
+        ] {
+            let checked = ensure_inside_checkout(&checkout, &checkout.join(root));
+            assert_eq!(checked.is_ok(), is_right, "{root}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
