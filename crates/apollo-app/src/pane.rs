@@ -2343,13 +2343,13 @@ impl crate::core::Viewer for PaneViewer {
         }
     }
 
-    fn snapshot(&mut self, snapshot: &[u8]) {
-        let title = crate::core::active()
-            .and_then(|core| {
-                let terminal = serde_json::json!({"terminal": self.id.as_str()});
-                let record = core.call("terminal.get", terminal).ok()?;
-                record["title"].as_str().map(str::to_owned)
-            })
+    fn snapshot(
+        &mut self,
+        snapshot: &[u8],
+        record: &dyn Fn() -> Option<serde_json::Value>,
+    ) {
+        let title = record()
+            .and_then(|record| record["title"].as_str().map(str::to_owned))
             .unwrap_or_default();
         {
             let _guard = self
@@ -3730,7 +3730,7 @@ impl PaneRuntime {
                     // A pane that was there already is shown when it comes on the screen.
                     if shows && started && !temporary {
                         // At once with what follows, such as the layout that has the new pane.
-                        shown.attach_later()?;
+                        shown.attach_later(false)?;
                     } else if shows && temporary {
                         shown.attach(false).inspect_err(|_| {
                             const OP: &str = crate::shared::repair::OP_LABEL;

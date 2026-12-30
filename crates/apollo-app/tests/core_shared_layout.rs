@@ -3,7 +3,6 @@
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
@@ -14,8 +13,11 @@ use apollo_layout::{
 use base64::Engine as _;
 use serde_json::{json, Value};
 
+#[path = "support/slow_line.rs"]
+mod slow_line;
 #[path = "support/world.rs"]
 mod world;
+use slow_line::slow_line;
 use world::{Window, World, PATIENCE};
 
 /// How long a change may take from one client to the picture of the other one.
@@ -180,7 +182,7 @@ impl Other {
             content: Box::new(Pane::default()),
             to,
             by: Writer::here("another"),
-            now_ms: 1,
+            now_ms: now_ms(),
         };
         let begun = self.does(&begin);
         let mut labels = start_labels(&begun.layout, op);
@@ -193,7 +195,7 @@ impl Other {
         let started = self.does(&Intent::Started {
             op: op.into(),
             terminal: terminal.clone(),
-            now_ms: 1,
+            now_ms: now_ms(),
         });
         (started.made.pane.unwrap(), terminal)
     }
@@ -207,7 +209,8 @@ impl Other {
                 "it never came: {:#?}",
                 self.layout().0
             );
-            if line["params"]["data"]["name"] == DOCUMENT {
+            // One that waited is of a change before.
+            if at >= begun && line["params"]["data"]["name"] == DOCUMENT {
                 // The next answers are later, but this is when it could draw.
                 if fits(&self.layout().0) {
                     return at.duration_since(begun);
@@ -215,6 +218,12 @@ impl Other {
             }
         }
     }
+}
+
+/// An old time would say that the one who wrote it died.
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_millis() as u64
 }
 
 fn shows_after(window: &Window, begun: Instant, text: &str) -> Duration {
@@ -407,52 +416,6 @@ fn a_person_closes_one_client_and_goes_on_in_the_other() {
     );
 }
 
-/// Stands between a client and core, and holds back all that goes either way for half of the time
-/// that a line to another machine takes there and back.
-const LINE: &str = r#"#!/usr/bin/env python3
-import os, queue, subprocess, sys, threading, time
-core, half = "CORE", HALF
-if sys.argv[1:2] != ["connect"]:
-    os.execv(core, ["apollo-core"] + sys.argv[1:])
-child = subprocess.Popen([core] + sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-def way(read, write):
-    line = queue.Queue()
-    def late():
-        while True:
-            at, data = line.get()
-            time.sleep(max(0, at - time.monotonic()))
-            if not data:
-                return os.close(write)
-            try:
-                os.write(write, data)
-            except OSError:
-                return
-    thread = threading.Thread(target=late, daemon=True)
-    thread.start()
-    while True:
-        data = os.read(read, 65536)
-        line.put((time.monotonic() + half, data))
-        if not data:
-            return thread.join()
-threading.Thread(target=way, args=(0, child.stdin.fileno()), daemon=True).start()
-way(child.stdout.fileno(), 1)
-os._exit(child.wait())
-"#;
-
-/// Every client of this world reaches core over such a line.
-fn slow_line(world: &mut World, there_and_back: Duration) {
-    let programs = world.root.join("bin");
-    std::fs::create_dir_all(&programs).unwrap();
-    let real = world.core.join("apollo-core");
-    let text = LINE
-        .replace("CORE", real.to_str().unwrap())
-        .replace("HALF", &(there_and_back.as_secs_f64() / 2.0).to_string());
-    let line = programs.join("apollo-core");
-    std::fs::write(&line, text).unwrap();
-    std::fs::set_permissions(&line, std::fs::Permissions::from_mode(0o755)).unwrap();
-    world.core = programs;
-}
-
 /// The times of a change from one client to the other, both ways, printed.
 fn measure(world: &World, line: Duration) {
     let folder = world.root.to_str().unwrap().to_owned();
@@ -579,7 +542,7 @@ fn a_script_hears_what_the_app_changes() {
         what: What::Tab(tab.id),
         by: Writer::here("another"),
         layout: None,
-        now_ms: 1,
+        now_ms: now_ms(),
     });
     let mut again = 0;
     let mut said = Vec::new();
@@ -604,7 +567,7 @@ fn a_program_that_was_started_for_a_workspace_gets_its_pane_at_once() {
     let Some(world) = World::new("asked") else {
         return;
     };
-    let window = Window::open_known(&world);
+    let _window = Window::open_known(&world);
     let mut app = Other::open(&world);
     let begun = Instant::now();
     let run = json!({"argv": ["/bin/sh", "-c", "echo for-review; exec /bin/sh"],
@@ -620,8 +583,9 @@ fn a_program_that_was_started_for_a_workspace_gets_its_pane_at_once() {
     assert!(took < AT_ONCE, "{took:?}");
     let (layout, _) = app.layout();
     assert_eq!(layout.workspaces.len(), 2, "one more, for the unknown name");
+    let made = layout.workspaces.last().unwrap();
+    assert_eq!(made.asked_for.as_deref(), Some("review"));
     world::wait_until("it is kept", || world.terminal(&terminal)["keep"] == true);
-    window.wait_for("review");
 }
 
 /// A person drags the border between two panes, slowly enough to see each step.

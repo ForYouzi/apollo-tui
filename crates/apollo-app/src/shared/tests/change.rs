@@ -50,6 +50,7 @@ fn a_hundred_changes_of_two_processes_all_survive() {
 fn hundred_changes(seed: u64) -> usize {
     let (fake, mut a, b) = two();
     fake.random.store(seed, Ordering::Relaxed);
+    fake.late.store(seed % 2 == 0, Ordering::Relaxed);
     let b = Arc::new(Mutex::new((b, 0)));
     for number in 0..50 {
         // B works in the middle of A's change, at another place each time:
@@ -85,7 +86,15 @@ fn hundred_changes(seed: u64) -> usize {
             );
         }
     }
-    let started = fake.started.lock().unwrap().clone();
+    let mut started = fake.started.lock().unwrap().clone();
+    if fake.late.load(Ordering::Relaxed) {
+        // A shell that started with the id of another pane was ended, and another one started.
+        let mut number = 0;
+        started.retain(|_| {
+            number += 1;
+            fake.alive().contains(&format!("t{number}"))
+        });
+    }
     assert_eq!(started.len(), 100, "every program was started once");
     assert_eq!(started.iter().collect::<HashSet<_>>().len(), 100);
     let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();

@@ -376,6 +376,7 @@ impl Workspace {
                 at: None,
             });
             coming.content.argv = argv.map(<[String]>::to_vec);
+            coming.is_shell = argv.is_none();
         });
         let launch_env = PaneLaunchEnv::from_extra(extra_env).with_identity(
             id.clone(),
@@ -549,6 +550,7 @@ impl Workspace {
                 at: None,
             });
             coming.content.argv = argv.map(<[String]>::to_vec);
+            coming.is_shell = argv.is_none();
         });
         let events = self
             .active_tab()
@@ -665,7 +667,8 @@ impl Workspace {
             .expect("workspace must always have at least one tab");
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
         if let Some(pane) = self.focused_pane_id() {
-            self.new_pane_goes_beside(pane, direction, None);
+            self.new_pane_goes_beside(pane, direction, None, None);
+            crate::engine::comes(|coming| coming.is_shell = false);
         }
         let new_pane = self
             .active_tab_mut()
@@ -817,7 +820,13 @@ impl Workspace {
     }
 
     /// Tells the shared layout where the pane goes that is made now.
-    fn new_pane_goes_beside(&self, pane: PaneId, direction: Direction, ratio: Option<f32>) {
+    fn new_pane_goes_beside(
+        &self,
+        pane: PaneId,
+        direction: Direction,
+        ratio: Option<f32>,
+        argv: Option<&[String]>,
+    ) {
         use crate::shared::layout::{Split, Spot};
         let Some(number) = self.public_pane_number(pane) else {
             return;
@@ -832,6 +841,8 @@ impl Workspace {
                 ratio: ratio.unwrap_or(0.5),
                 before: false,
             });
+            coming.content.argv = argv.map(<[String]>::to_vec);
+            coming.is_shell = argv.is_none();
         });
     }
 
@@ -856,7 +867,7 @@ impl Workspace {
         let pane_number = self.next_public_pane_number;
         let tab_number = self.tabs[tab_idx].number;
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
-        self.new_pane_goes_beside(pane_id, direction, ratio);
+        self.new_pane_goes_beside(pane_id, direction, ratio, argv);
         let tab = &mut self.tabs[tab_idx];
         let new_pane = match if let Some(argv) = argv {
             tab.split_pane_argv(
