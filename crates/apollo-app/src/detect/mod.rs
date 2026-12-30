@@ -9,7 +9,7 @@ pub mod manifest_update;
 pub(crate) use apollo_agents::processes;
 pub use apollo_agents::rules::AgentDetection;
 pub use apollo_agents::{Agent, AgentState};
-use apollo_agents::{ForegroundJob, Os, System};
+use apollo_agents::{ForegroundJob, System};
 
 /// The place where the panes are. The processes and links of another machine can't be read.
 pub(crate) struct Here;
@@ -29,10 +29,6 @@ impl System for Here {
 
 pub fn agent_label(agent: Agent) -> &'static str {
     agent.label()
-}
-
-pub fn interactive_agent_executable(agent: Agent) -> &'static str {
-    agent.command(Os::HERE)
 }
 
 pub fn parse_agent_label(name: &str) -> Option<Agent> {

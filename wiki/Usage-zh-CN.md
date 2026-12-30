@@ -4,7 +4,7 @@
 
 ## 启动
 
-在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。Apollo 应用显示同样的工作区和标签页；apollo-core 的[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)页面说明它们如何保存。
+在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`（Windows 上为 `%LOCALAPPDATA%\Programs\apollo-core`）；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。Apollo 应用显示同样的工作区和标签页；apollo-core 的[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)页面说明它们如何保存。
 
 ## 关于 Apollo
 

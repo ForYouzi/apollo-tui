@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use super::find::{command as connect_here, program};
 use super::{Core, CoreError, Viewer};
 use crate::config::LoadedConfig;
-use crate::place::{Facts, Place};
+use crate::place::{Facts, Place, POWERSHELL};
 use crate::session::DEFAULT_SESSION_NAME;
 
 /// How long core may dial a machine before it answers.
@@ -258,8 +258,13 @@ pub(crate) fn sessions(core: &Core, machine: &Machine) -> Vec<String> {
     let ask = r#"for core in apollo-core "$HOME/.local/bin/apollo-core" apc; do
         command -v "$core" >/dev/null && exec "$core" --json server ls
     done"#;
+    let ask_on_windows = r"$installed = Join-Path $env:LOCALAPPDATA 'Programs\apollo-core\apollo-core.exe'
+    foreach ($name in 'apollo-core', $installed, 'apc') {
+        $core = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($core) { & $core.Source --json server ls; exit $LASTEXITCODE }
+    }";
     let mut params = match machine.facts["os"] == "windows" {
-        true => json!({"line": "apollo-core --json server ls"}),
+        true => json!({"argv": ([&POWERSHELL[..], &[ask_on_windows]].concat())}),
         false => json!({"argv": ["/bin/sh", "-c", ask]}),
     };
     params["on"] = json!(machine.name);

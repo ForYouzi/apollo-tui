@@ -72,7 +72,7 @@ Apollo 自己就能看出有哪些智能体在运行。钩子提供更多信息�
 - `apollo integration uninstall <agent>` 移除钩子。
 - `apollo integration status` 显示所有钩子。加上 `--outdated-only` 时只显示已过期的钩子。
 
-智能体钩子用 `apc` 向 apollo-core 报告，不需要任何 Apollo 程序。每次升级后，`apollo integration status` 会列出已过期的钩子。请对其中每一个重新运行 `apollo integration install <agent>`。
+智能体钩子向 apollo-core 报告，不需要任何 Apollo 程序。每次升级后，`apollo integration status` 会列出已过期的钩子。请对其中每一个重新运行 `apollo integration install <agent>`。
 
 ## 下载
 

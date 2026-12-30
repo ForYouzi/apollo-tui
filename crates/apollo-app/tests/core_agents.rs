@@ -281,10 +281,6 @@ fn hook_of(world: &World, name: &str, settings: &str) -> String {
     let settings = world.root.join("h").join(settings);
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     works(world, &["integration", "install", name]);
-    // The hooks call core by its short name, which its installers make and a plain build has not.
-    let short = world.root.join("h/bin/apc");
-    std::fs::create_dir_all(short.parent().unwrap()).unwrap();
-    let _ = std::os::unix::fs::symlink(world.core.join("apollo-core"), short);
     let text = std::fs::read_to_string(settings).unwrap();
     let start = text.find("bash '").unwrap();
     let end = text[start..].find("' ").unwrap() + 1;
