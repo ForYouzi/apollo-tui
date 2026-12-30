@@ -68,7 +68,10 @@ impl World {
             ("XDG_CONFIG_HOME", path("c")),
             ("XDG_STATE_HOME", path("s")),
             ("XDG_RUNTIME_DIR", path("r")),
-            ("PATH", format!("{}:{}:/usr/bin:/bin", path("h/bin"), self.core.display())),
+            (
+                "PATH",
+                format!("{}:{}:/usr/bin:/bin", path("h/bin"), self.core.display()),
+            ),
             ("APC_SESSION", self.session.clone()),
             ("SHELL", "/bin/sh".into()),
             ("TERM", "xterm-256color".into()),
