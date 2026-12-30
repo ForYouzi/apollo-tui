@@ -291,10 +291,12 @@ pub(crate) fn type_steps(
 /// Ends the program of a terminal and forgets the terminal. `ended` hears whether it is gone.
 pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce(bool) + Send + 'static) {
     let (core, id) = (core.clone(), id.to_owned());
+    // Sent before the lease of the layout is given back, so the terminal can't move in between.
+    let asked = core.ask("terminal.kill", json!({"terminal": id}));
     // Core asks the program first; nobody has to wait for that.
     let ending = crate::thread_spawn::spawn_named("apollo-core-kill", move || {
         let terminal = json!({"terminal": id});
-        let gone = match core.call("terminal.kill", terminal.clone()) {
+        let gone = match asked.and_then(|asked| core.hear(&asked)) {
             // Core gives up on a program that doesn't end, and says so in the record.
             Ok(record) if record["state"] == "finished" => {
                 let _ = core.call("terminal.rm", terminal);

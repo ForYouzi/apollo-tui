@@ -75,6 +75,42 @@ impl HeadlessServer {
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(&mut message.respond_to, proxy);
         let changed = self.answer_public_request(message);
+        self.answer_when_shown(answer, respond_to);
+        changed
+    }
+
+    /// Ends what a command asked of `git`. The window may look elsewhere by now.
+    pub(super) fn finish_worktree_command(&mut self, mut event: AppEvent) -> Result<bool, AppEvent> {
+        if crate::engine::role() != Some(crate::engine::Role::Command) {
+            return Err(event);
+        }
+        let respond_to = match &mut event {
+            AppEvent::WorktreeAddFinished(result) => {
+                result.api_request.as_mut().map(|request| &mut request.respond_to)
+            }
+            AppEvent::WorktreeRemoveFinished(result) => {
+                result.api_request.as_mut().map(|request| &mut request.respond_to)
+            }
+            AppEvent::WorktreeReadFinished(result) => Some(&mut result.respond_to),
+            _ => None,
+        };
+        let Some(respond_to) = respond_to else {
+            return Err(event);
+        };
+        let (proxy, answer) = std::sync::mpsc::channel();
+        let respond_to = std::mem::replace(respond_to, proxy);
+        self.app.find_place();
+        let changed = self.app.handle_internal_event_with_render_impact(event);
+        self.answer_when_shown(answer, respond_to);
+        Ok(changed)
+    }
+
+    /// Gives the answer to a command when the window shows what the command put in front.
+    fn answer_when_shown(
+        &mut self,
+        answer: std::sync::mpsc::Receiver<String>,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) {
         self.app.tell_focus_of_command();
         self.app.sync_core();
         let (there, followed) = std::sync::mpsc::channel();
@@ -91,6 +127,5 @@ impl HeadlessServer {
         if let Err(error) = waiting {
             warn!(%error, "could not answer a command");
         }
-        changed
     }
 }

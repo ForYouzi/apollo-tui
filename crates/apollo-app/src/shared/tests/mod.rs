@@ -23,6 +23,7 @@ use crate::workspace::{public_pane_id_for_number, Workspace};
 mod change;
 mod crash;
 mod document;
+mod hold;
 mod lease;
 mod repair;
 

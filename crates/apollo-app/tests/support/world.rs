@@ -139,6 +139,12 @@ impl World {
 
     /// Calls a method of core.
     pub fn call(&self, method: &str, params: Value) -> Value {
+        self.try_call(method, params)
+            .unwrap_or_else(|error| panic!("{method}: {error}"))
+    }
+
+    /// Calls a method of core, which may refuse.
+    pub fn try_call(&self, method: &str, params: Value) -> Result<Value, Value> {
         let mut connection = self
             .command(self.core.join("apollo-core"), &["connect"])
             .stdin(Stdio::piped())
@@ -153,8 +159,11 @@ impl World {
             .unwrap();
         connection.wait().unwrap();
         let mut answer: Value = serde_json::from_str(&line).unwrap();
-        assert!(answer["error"].is_null(), "{method}: {answer}");
-        answer["result"].take()
+        if answer["error"].is_null() {
+            Ok(answer["result"].take())
+        } else {
+            Err(answer["error"].take())
+        }
     }
 
     /// Calls a method of Apollo's API, and gives its result.

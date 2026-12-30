@@ -266,6 +266,7 @@ fn changes_layout(method: &Method) -> bool {
             | "pane.resize"
             | "pane.edit_scrollback"
             | "pane.rename"
+            | "pane.input.set"
             | "pane.close"
             | "plugin.pane.open"
             | "plugin.pane.close"
@@ -424,7 +425,7 @@ impl App {
         self.on_core.as_mut().map(|on| &mut on.recovery)
     }
 
-    fn follow_layout(&mut self) -> Result<(), ChangeError> {
+    pub(super) fn follow_layout(&mut self) -> Result<(), ChangeError> {
         let Some(shared) = self.on_core.as_ref().map(|on| on.shared.clone()) else {
             return Ok(());
         };
@@ -476,18 +477,27 @@ impl App {
     /// changed the layout meanwhile, and then only its last answer counts.
     pub(crate) fn change_layout<R>(
         &mut self,
-        mut intent: impl FnMut(&mut Self) -> R,
+        intent: impl FnMut(&mut Self) -> R,
     ) -> Result<R, ChangeError> {
-        let Some(on) = &self.on_core else {
-            return Ok(intent(self));
+        self.change_layout_then(intent, |_, _| {})
+    }
+
+    /// The same, and `then` runs once after the last write, before anybody else can change the
+    /// layout.
+    pub(super) fn change_layout_then<R>(
+        &mut self,
+        mut intent: impl FnMut(&mut Self) -> R,
+        then: impl FnOnce(&mut Self, &R),
+    ) -> Result<R, ChangeError> {
+        let shared = self.on_core.as_ref().map(|on| on.shared.clone());
+        let Some(shared) = shared.filter(|shared| !shared.is_changing()) else {
+            let result = intent(self);
+            then(self, &result);
+            return Ok(result);
         };
-        let shared = on.shared.clone();
-        if shared.is_changing() {
-            return Ok(intent(self));
-        }
         self.send_events();
         let begun = std::time::Instant::now();
-        let result = shared.change(self, intent);
+        let result = shared.change_then(self, intent, then);
         tracing::debug!(
             ms = begun.elapsed().as_millis() as u64,
             "changed the shared layout"
@@ -740,14 +750,47 @@ impl App {
         }
     }
 
-    /// Ends the program of a pane that stays in the layout.
+    /// Tells the other processes that the programs of these panes end and the panes stay.
+    pub(super) fn hold_panes(&self, panes: &[String]) {
+        if let Some(on) = &self.on_core {
+            on.shared.hold(panes);
+        }
+    }
+
+    /// Whether a process gives this pane another program.
+    pub(crate) fn is_pane_held(&self, pane_id: PaneId) -> bool {
+        let Some(on) = &self.on_core else {
+            return false;
+        };
+        self.find_pane(pane_id)
+            .and_then(|(ws_idx, _)| self.public_pane_id(ws_idx, pane_id))
+            .is_some_and(|pane| on.shared.is_held(&pane))
+    }
+
+    /// Stops showing the program of a pane that stays.
+    pub(super) fn look_away(&mut self, pane_id: PaneId) {
+        let terminal = self
+            .find_pane(pane_id)
+            .map(|(_, pane)| pane.attached_terminal_id.clone());
+        if let Some(terminal) = terminal {
+            self.terminal_runtimes.remove(&terminal);
+        }
+    }
+
+    /// Ends the program of a pane that stays in the layout. `ended` goes when it is gone.
     pub(super) fn end_terminal_for_worktree_remove(
         &mut self,
         terminal: TerminalId,
         pane_id: PaneId,
+        ended: std::sync::mpsc::Sender<()>,
     ) {
+        // Look away first, so that its end is told once.
+        let runtime = self.terminal_runtimes.remove(&terminal);
         let Some(on) = &self.on_core else {
-            return self.shutdown_terminal_runtime(terminal);
+            if let Some(runtime) = runtime {
+                runtime.shutdown();
+            }
+            return;
         };
         let events = self.event_tx.clone();
         crate::core::kill(&on.core, terminal.as_str(), move |_| {
@@ -755,8 +798,8 @@ impl App {
                 pane_id,
                 exit_reason: crate::platform::ChildExitReason::Exited,
             });
+            drop(ended);
         });
-        self.terminal_runtimes.remove(&terminal);
     }
 
     fn tell_ended(&self, terminal: &TerminalId) {
