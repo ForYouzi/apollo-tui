@@ -9,6 +9,7 @@ const CHILD: &str = "t7";
 struct Window {
     shell: ClientShellState,
     size: (u16, u16),
+    boot: &'static str,
 }
 
 impl Window {
@@ -17,6 +18,7 @@ impl Window {
         let mut window = Self {
             shell: ClientShellState::new(config),
             size: (120, 36),
+            boot: "boot-1",
         };
         window.child_is(status);
         window.draw();
@@ -25,6 +27,7 @@ impl Window {
 
     fn child_is(&mut self, status: AgentStatus) {
         let mut core = snapshot();
+        core.boot_id = self.boot.into();
         let mut starter = endpoints::agent("claude", AgentStatus::Working, 1);
         starter.pane_id = "pane_1".into();
         let mut child = endpoints::agent("reviewer", status, 2);
@@ -58,9 +61,14 @@ impl Window {
 
     /// The picture of the box comes with what the window says about its program.
     fn shows(&mut self, state: PeekState, message: Option<PeekMessage>) {
+        self.shows_child(CHILD, state, message);
+    }
+
+    fn shows_child(&mut self, child: &str, state: PeekState, message: Option<PeekMessage>) {
         let mut shown = surface_with_popup();
+        shown.boot_id = self.boot.into();
         let popup = shown.popup.as_mut().unwrap();
-        popup.terminal_id = CHILD.into();
+        popup.terminal_id = child.into();
         popup.title = "reviewer".into();
         popup.width = Some(crate::protocol::ClientShellPopupSize::Percent(90));
         popup.height = Some(crate::protocol::ClientShellPopupSize::Percent(90));
@@ -85,6 +93,19 @@ impl Window {
         let out = self.shell.handle_input_bytes(keys.as_bytes());
         self.draw();
         out
+    }
+
+    /// A right click on the title of the box.
+    fn open_menu(&mut self) {
+        let title = self.shell.hits.popup.as_ref().unwrap().rect;
+        let click = MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Right),
+            column: title.x + 4,
+            row: title.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        self.shell
+            .handle_mouse(click, &mut ClientShellInput::default());
     }
 
     /// The menu that is open.
@@ -293,25 +314,14 @@ fn escape_closes_the_box_and_the_text_stays() {
 #[test]
 fn the_title_of_the_box_has_the_menu_of_the_entry() {
     let mut window = Window::new(AgentStatus::Working);
-    let title = window.shell.hits.popup.as_ref().unwrap().rect;
-    let click = MouseEvent {
-        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Right),
-        column: title.x + 4,
-        row: title.y,
-        modifiers: crossterm::event::KeyModifiers::NONE,
-    };
-    window
-        .shell
-        .handle_mouse(click, &mut ClientShellInput::default());
+    window.open_menu();
     let all = ["Peek", "Rename agent", "Keep as a tab", "Interrupt", "End"];
     assert_eq!(window.menu(), all);
     window.shell.overlay = None;
 
     window.child_is(AgentStatus::Idle);
     window.draw();
-    window
-        .shell
-        .handle_mouse(click, &mut ClientShellInput::default());
+    window.open_menu();
     assert!(
         !window.menu().contains(&"Interrupt".to_owned()),
         "it does nothing now"
@@ -338,4 +348,143 @@ fn the_keys_of_the_commands_reach_the_agent_in_the_box() {
     );
     window.keys("\x02E");
     assert!(window.draw().contains("End reviewer?"));
+}
+
+#[test]
+fn control_mode_stays_on_from_one_agent_to_the_next() {
+    let mut window = Window::new(AgentStatus::Idle);
+    let is_on = |window: &Window| window.shell.mode == ClientShellMode::Prefix;
+    window.keys("\x02");
+    window.shows_child("t8", PeekState::Idle, None);
+    assert!(is_on(&window), "another one");
+    window.shell.set_pane_surface(surface());
+    assert!(is_on(&window), "a pane");
+    window.shows(PeekState::Idle, None);
+    assert!(is_on(&window), "an agent without a pane again");
+    // Another popup takes the keys, as always.
+    window.shell.set_pane_surface(surface_with_popup());
+    window.keys("\x1b");
+    window.keys("\x02");
+    window.shell.set_pane_surface(surface());
+    assert!(!is_on(&window));
+}
+
+#[test]
+fn an_agent_that_is_not_ended_gets_the_keys_again() {
+    let mut window = Window::new(AgentStatus::Idle);
+    window.open_menu();
+    let end = window.menu().iter().position(|item| item == "End").unwrap();
+    window.keys(&"\x1b[B".repeat(end));
+    window.keys("\r");
+    assert!(window.draw().contains("End reviewer?"));
+    window.keys("\x1b");
+    window.keys("go on");
+    assert!(window.draw().contains("go on"));
+}
+
+#[test]
+fn what_works_on_a_pane_does_not_begin_behind_the_box() {
+    for key in ["[", "r"] {
+        let mut window = Window::new(AgentStatus::Idle);
+        window.keys("\x02");
+        window.keys(key);
+        let mode = window.shell.mode;
+        assert_eq!(mode, ClientShellMode::Prefix, "{key}");
+        assert!(window.draw().contains("over the tab"), "{key}");
+    }
+}
+
+#[test]
+fn every_text_that_did_not_get_there_comes_back() {
+    let failed = |number, text: &str| {
+        let text = text.to_owned();
+        Some(PeekMessage { number, text, failed: true })
+    };
+    let mut window = Window::new(AgentStatus::Idle);
+    window.shows_child("t8", PeekState::Idle, failed(2, "to the second"));
+    assert!(window.draw().contains("to the second"));
+    window.shows(PeekState::Idle, failed(1, "to the first"));
+    assert!(window.draw().contains("to the first"));
+    // Whoever counts them begins again after a restart.
+    window.keys("\x15");
+    window.boot = "boot-2";
+    window.child_is(AgentStatus::Idle);
+    window.shows(PeekState::Idle, failed(1, "after a restart"));
+    assert!(window.draw().contains("after a restart"));
+}
+
+#[test]
+fn a_kept_agent_gets_its_tab_in_the_workspace_that_is_shown_alone() {
+    let mut window = Window::new(AgentStatus::Idle);
+    let workspace = window.shell.snapshot.as_ref().unwrap().workspaces[0].workspace_id.clone();
+    window.shell.tree.pin = window
+        .shell
+        .navigation_target(&ClientEndpointId::Local, &workspace);
+    let kept = requests(window.keys("\x02t"));
+    let [(_, Method::AgentReattach(place))] = &kept[..] else {
+        panic!("its own tab: {kept:?}");
+    };
+    assert_eq!(place.workspace_id.as_ref(), Some(&workspace));
+}
+
+#[test]
+fn the_key_to_paste_works_in_the_field() {
+    let mut window = Window::new(AgentStatus::Idle);
+    let key = crate::input::TerminalKey::new(
+        crossterm::event::KeyCode::Char('v'),
+        crossterm::event::KeyModifiers::CONTROL,
+    );
+    let paste = |window: &mut Window| {
+        let mut out = ClientShellInput::default();
+        let read = || Some("from elsewhere".to_owned());
+        window
+            .shell
+            .handle_modal_paste_shortcut_with(&key, &mut out, read)
+    };
+    assert!(paste(&mut window));
+    assert!(window.draw().contains("from elsewhere"));
+    window.keys("\t");
+    assert!(!paste(&mut window), "its program gets the key itself");
+}
+
+#[test]
+fn the_next_agent_is_the_next_in_the_list_also_in_the_background() {
+    let mut window = Window::new(AgentStatus::Idle);
+    let mut core = window.shell.snapshot.as_deref().unwrap().clone();
+    let mut boss = core.agents[1].clone();
+    (boss.pane_id, boss.name) = ("t9".into(), Some("below boss".into()));
+    // Its workspace is closed.
+    boss.workspace_id = "gone".into();
+    core.agents.insert(0, boss);
+    let mut plain = core.panes[0].clone();
+    (plain.pane_id, plain.focused) = ("pane_2".into(), false);
+    core.panes.push(plain);
+    let detached = serde_json::json!({
+        "terminal_id": "t5", "name": "boss", "agent": "claude", "agent_status": "idle",
+        "cwd": "/repo", "detached_at_unix_ms": 0,
+    });
+    let by = |id: &str| Starter { id: id.into(), name: "someone".into() };
+    let facts = SessionFacts {
+        children: [
+            (CHILD.to_owned(), by("pane_1")),
+            ("t9".to_owned(), by("t5")),
+        ]
+        .into(),
+        detached_agents: vec![serde_json::from_value(detached).unwrap()],
+        ..Default::default()
+    };
+    for workspace in ["gone".to_owned(), core.workspaces[0].workspace_id.clone()] {
+        core.agents[0].workspace_id = workspace;
+        core.revision += 1;
+        let snapshot = EndpointSnapshot {
+            core: core.clone(),
+            session_facts: Some(facts.clone()),
+        };
+        window
+            .shell
+            .install_endpoint_snapshot(&ClientEndpointId::Local, 1, snapshot, true);
+        let next = window.shell.sidebar_cycle_targets(true).into_iter();
+        let next: Vec<_> = next.map(|(_, id)| id).collect();
+        assert_eq!(next, ["pane_1", CHILD, "pane_2", "t9"]);
+    }
 }

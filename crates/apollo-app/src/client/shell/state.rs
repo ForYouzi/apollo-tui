@@ -2038,7 +2038,13 @@ impl ClientShellState {
                 self.input_leases
                     .remove_target(&ClientInputTarget::Popup(terminal_id.clone()));
             }
-            self.mode = ClientShellMode::Terminal;
+            // From an agent without a pane to the next one, control mode goes on as between panes.
+            let peeks = surface.popup.as_ref().is_some_and(|popup| popup.peek.is_some());
+            let goes_on = previous_popup.is_none() || had_peek;
+            let goes_on = goes_on && (next_popup.is_none() || peeks);
+            if !(goes_on && self.mode == ClientShellMode::Prefix) {
+                self.mode = ClientShellMode::Terminal;
+            }
             self.navigate_workspace_id = None;
             if !matches!(
                 self.overlay.as_ref(),

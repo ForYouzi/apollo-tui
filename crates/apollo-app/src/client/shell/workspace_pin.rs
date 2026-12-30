@@ -309,6 +309,9 @@ impl ClientShellState {
             &self.active_endpoint_id,
             crate::config::AgentPanelSortConfig::Spaces,
         );
+        let agent_rows = agent_rows
+            .into_iter()
+            .filter(|row| !families::is_in_background(row.endpoint.facts, row.agent));
 
         let mut out = Vec::new();
         if self.tree_selecting() {
@@ -481,6 +484,23 @@ impl ClientShellState {
                     }
                     out.push((e.endpoint_id.clone(), pane.pane_id.clone()));
                 }
+            }
+        }
+        // The background is last, and an agent there is only shown once it is back.
+        for e in &self.endpoints {
+            let online = e.status == ClientEndpointStatus::Online;
+            let (Some(s), Some(facts)) = (e.snapshot.as_deref(), e.facts.as_deref()) else {
+                continue;
+            };
+            let detached = facts.detached_agents.iter().filter(|agent| {
+                let home = agent.origin_workspace_id.as_deref().unwrap_or_default();
+                online && in_scope(&e.endpoint_id, home)
+            });
+            for agent in detached {
+                let started = families::started_by(s, Some(facts), &agent.terminal_id);
+                out.extend(started.into_iter().map(|(_, agent, _)| {
+                    (e.endpoint_id.clone(), agent.pane_id.clone())
+                }));
             }
         }
         out

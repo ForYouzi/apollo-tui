@@ -216,6 +216,7 @@ Click it, press `Enter` on it or go to it with the keys for agents to look at it
 - `Enter` sends the text to the agent. `Shift+Enter`, `Alt+Enter` or `Ctrl+j` starts a new line, and pasted lines stay lines. The text stays in the field as `sending…` until the agent has it, for example while somebody types in its terminal. When it can't get there, it comes back into the field, and only this window says why.
 - `Tab` gives your keys and the mouse to the program in the box, and `Tab` again takes them back. When the agent asks something, the field says so and keeps your text: answer with keys first.
 - `Esc` closes the box while the field has your keys. The agent goes on, and the text in the field is still there the next time. `prefix+x` closes the box at any time. When the agent ends, the box says so and stays with your text until you close it.
+- Copy mode and resize mode are for panes. Close the box first, or keep the agent as a tab.
 
 Right-click the entry or the title of the box for more:
 
