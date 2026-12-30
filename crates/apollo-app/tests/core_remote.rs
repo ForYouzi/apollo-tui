@@ -678,6 +678,31 @@ fn shells_and_folders_there_come_from_the_settings_there() {
 }
 
 #[test]
+fn settings_there_that_nobody_can_read_are_told_once() {
+    let Some(world) = World::new("deny") else {
+        return;
+    };
+    for folder in ["apollo", "apollo-dev"] {
+        let config = world.path("there/c").join(folder).join("config.toml");
+        std::fs::set_permissions(config, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let window = world.remote_window(&[]);
+    window.sees("the settings there can't be read");
+    let told = || -> Vec<String> {
+        let logs = ["apollo", "apollo-dev"].map(|app| {
+            let log = world.path("here/s").join(app).join("apollo.log");
+            std::fs::read_to_string(log).unwrap_or_default()
+        });
+        let all = logs.concat();
+        let lines = all.lines().filter(|line| {
+            line.contains("error tui") && line.contains("cannot read the settings of a machine")
+        });
+        lines.map(str::to_owned).collect()
+    };
+    assert_eq!(told().len(), 1, "{:?}", told());
+}
+
+#[test]
 fn a_new_tab_beside_a_folder_that_is_gone_starts_at_home() {
     let Some(world) = World::new("gone") else {
         return;

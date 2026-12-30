@@ -487,10 +487,25 @@ pub(crate) fn with_settings(here: LoadedConfig) -> LoadedConfig {
     let (Some(machine), Some(core)) = (elsewhere(), super::active()) else {
         return here;
     };
-    let there = settings_file(core)
-        .and_then(|(method, params)| core.call(method, params).ok())
-        .and_then(|answer| answer["text"].as_str().map(str::to_owned));
-    crate::config::for_machine(here, &machine.name, &there.unwrap_or_default())
+    let read = settings_file(core).map(|(method, params)| core.call(method, params));
+    let there = match read {
+        None => Ok(String::new()),
+        Some(Ok(answer)) => Ok(answer["text"].as_str().unwrap_or_default().to_owned()),
+        Some(Err(error)) if error.kind == "not_found" => Ok(String::new()),
+        Some(Err(error)) => {
+            crate::logging::failing!(
+                "settings there",
+                "cannot read the settings of a machine, so no agent starts by itself there: {}",
+                crate::logging::known(&error)
+            );
+            Err(error.message)
+        }
+    };
+    if there.is_ok() {
+        crate::logging::works("settings there");
+    }
+    let there = there.as_deref().map_err(Clone::clone);
+    crate::config::for_machine(here, &machine.name, there)
 }
 
 /// The connection to the core that this process works with.

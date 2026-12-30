@@ -158,9 +158,23 @@ impl Config {
 const OF_THE_MACHINE: [&str; 5] = ["keys", "terminal", "session", "worktrees", "advanced"];
 
 /// The settings of this computer for a window on another machine, whose own settings are `there`.
-/// Without any it has the defaults, such as its login shell.
-pub(crate) fn for_machine(here: LoadedConfig, machine: &str, there: &str) -> LoadedConfig {
-    let there = load_from_str(there);
+/// Without any (`Ok("")`) it has the defaults, such as its login shell. When nobody could read them
+/// a window keeps those it has, and starts no agent that they may forbid.
+pub(crate) fn for_machine(
+    here: LoadedConfig,
+    machine: &str,
+    there: Result<&str, String>,
+) -> LoadedConfig {
+    let there = match there {
+        Ok(there) => load_from_str(there),
+        Err(why) => {
+            let mut unread = load_from_str("");
+            unread.config.session.resume_agents_on_restore = false;
+            unread.diagnostics = vec![format!("the settings there can't be read: {why}")];
+            unread.invalid_sections = OF_THE_MACHINE.map(str::to_owned).to_vec();
+            unread
+        }
+    };
     let ours = |section: &String| !OF_THE_MACHINE.contains(&section.as_str());
     let told = there.diagnostics.into_iter();
     LoadedConfig {
@@ -1135,6 +1149,34 @@ fn expect_array_of_tables(item: &toml_edit::Item, path: &str) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_has_its_own_settings_and_none_that_nobody_read() {
+        let here = || {
+            super::load_from_str(
+                "[terminal]\ndefault_shell = \"fish\"\n[keys]\nnew_tab = \"prefix+m\"\n[theme]\nname = \"nord\"\n",
+            )
+        };
+        let looks = here().config.theme.name;
+        let shell = |loaded: &super::LoadedConfig| loaded.config.terminal.default_shell.clone();
+        let resumes = |loaded: &super::LoadedConfig| loaded.config.session.resume_agents_on_restore;
+
+        let none = super::for_machine(here(), "box", Ok(""));
+        assert_eq!((shell(&none), resumes(&none)), (String::new(), true));
+        assert_eq!(none.config.theme.name, looks);
+        assert!(none.invalid_sections.is_empty() && none.diagnostics.is_empty());
+
+        let own = "[terminal]\ndefault_shell = \"nu\"\n[session]\nresume_agents_on_restore = false\n";
+        let own = super::for_machine(here(), "box", Ok(own));
+        assert_eq!((shell(&own), resumes(&own)), ("nu".to_owned(), false));
+
+        let unread = super::for_machine(here(), "box", Err("denied".into()));
+        assert_eq!((shell(&unread), resumes(&unread)), (String::new(), false));
+        assert_eq!(unread.config.theme.name, looks);
+        assert_eq!(unread.diagnostics, ["box: the settings there can't be read: denied"]);
+        // A window that reads them again keeps what it has.
+        assert!(unread.invalid_sections.contains(&"terminal".to_owned()));
+    }
 
     #[test]
     fn the_windows_config_directory_is_the_roaming_one() {
