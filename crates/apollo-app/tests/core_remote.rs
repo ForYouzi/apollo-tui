@@ -186,7 +186,7 @@ impl World {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 30,
-                cols: 100,
+                cols: 200,
                 ..PtySize::default()
             })
             .unwrap();
@@ -460,6 +460,30 @@ echo "ln -s 'THERE/$name' '$HOME/.local/bin/$name'"
     );
     setup.answer("save");
     assert_eq!(setup.step("saved")["label"], "office");
+}
+
+#[test]
+fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
+    let Some(world) = World::new("img") else {
+        return;
+    };
+    // The most that a picture can have.
+    let picture: Vec<u8> = (0..16 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect();
+    let dropped = world.path("here/h/picture.png");
+    std::fs::write(&dropped, &picture).unwrap();
+
+    let mut window = world.window(&["--remote", "box"]);
+    window.see("$ ");
+    window.press("cp ");
+    window.press(&format!("\x1b[200~{}\x1b[201~", dropped.display()));
+    window.see("clipboard.png");
+    window.press(" copy; mv copy whole\r");
+    let whole = world.path("there/h/whole");
+    wait("the picture there", || whole.exists().then_some(()));
+    assert!(
+        std::fs::read(whole).unwrap() == picture,
+        "not the same bytes"
+    );
 }
 
 struct SshAgent(Child);

@@ -3,15 +3,19 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use base64::Engine as _;
 use portable_pty::CommandBuilder;
 use serde_json::{json, Value};
 
 use super::{Core, CoreError, Stream, Viewer};
+use crate::shared::sync::{Clock as _, SystemClock};
 use crate::terminal_theme::{HostAppearance, RgbColor, TerminalTheme};
 
 /// Lines of history in a paint of escape sequences. A snapshot has all of it.
 const HISTORY_LINES: usize = 10_000;
 const BYTES_PER_MB: f64 = 1024.0 * 1024.0;
+/// The most that core takes of a file at once.
+const PUT_PIECE: usize = 1024 * 1024;
 
 /// How a viewer shows a terminal.
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +113,36 @@ pub(crate) fn run(core: &Core, launch: &Launch<'_>, view: &Attach) -> Result<Val
     core.call("terminal.run", params)
 }
 
+/// Puts a file beside a terminal, where it stays as long as the terminal, and gives its path.
+pub(crate) fn put(
+    core: &Core,
+    terminal: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, CoreError> {
+    let transfer = format!("{:016x}", SystemClock.random());
+    core.call(
+        "terminal.put_begin",
+        json!({"terminal": terminal, "name": name, "bytes": bytes.len(), "transfer": transfer}),
+    )?;
+    for (index, piece) in bytes.chunks(PUT_PIECE).enumerate() {
+        let data = base64::engine::general_purpose::STANDARD.encode(piece);
+        let sent = core.call(
+            "terminal.put_chunk",
+            json!({"transfer": transfer, "offset": index * PUT_PIECE, "data": data}),
+        );
+        if let Err(error) = sent {
+            core.post("terminal.put_abort", json!({"transfer": transfer}));
+            return Err(error);
+        }
+    }
+    let answer = core.call("terminal.put_finish", json!({"transfer": transfer}))?;
+    answer["path"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| CoreError::new("unavailable", "apollo-core gave no path for a file"))
+}
+
 /// An attached terminal. Dropping it detaches; the program runs on.
 pub(crate) struct CoreTerminal {
     core: Arc<Core>,
@@ -186,7 +220,6 @@ impl CoreTerminal {
         enter: bytes::Bytes,
         pause: std::time::Duration,
     ) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
-        use base64::Engine as _;
         let data = |bytes: &[u8]| {
             json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)})
         };

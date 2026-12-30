@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) use connection::{Core, CoreError, Stream, Viewer};
 pub(crate) use find::{find, install_command, INSTALL_COMMAND};
-pub(crate) use terminal::{kill, run, Attach, CoreTerminal, Launch};
+pub(crate) use terminal::{kill, put, run, Attach, CoreTerminal, Launch};
 
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 
