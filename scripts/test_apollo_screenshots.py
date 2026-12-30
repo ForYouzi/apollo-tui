@@ -135,6 +135,7 @@ fc-match() {
         *) exit 70 ;;
     esac
 }
+fc-list() { :; }
 die() { echo "$*" >&2; exit 2; }
 guard_dir() { mkdir -p "$1"; }
 ''' + preflight + '\nguard_dir "$T/render-fonts"\n' + staging
