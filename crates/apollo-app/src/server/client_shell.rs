@@ -94,7 +94,7 @@ pub(super) fn snapshot_with_completions(
     let snapshot = app.session_metadata_snapshot();
     let command_sample_at = std::time::Instant::now();
     let session_facts = crate::brand::IS_APOLLO_SERVER.then(|| protocol::endpoint::SessionFacts {
-        hostname: protocol::endpoint::local_hostname().map(str::to_owned),
+        hostname: protocol::endpoint::panes_hostname().map(str::to_owned),
         tab_focus: snapshot
             .layouts
             .into_iter()

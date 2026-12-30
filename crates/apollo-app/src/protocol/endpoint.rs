@@ -187,6 +187,16 @@ pub(crate) fn local_hostname() -> Option<&'static str> {
     .as_deref()
 }
 
+/// The same for the machine that this process works on.
+pub(crate) fn panes_hostname() -> Option<&'static str> {
+    static HOST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| {
+        let name = crate::place::place().hostname();
+        name.as_deref().and_then(short_hostname).map(str::to_owned)
+    })
+    .as_deref()
+}
+
 pub(crate) fn snapshot_message(snapshot: &EndpointSnapshot) -> serde_json::Result<ServerMessage> {
     Ok(ServerMessage::EndpointControl {
         kind: ENDPOINT_SNAPSHOT_KIND.into(),

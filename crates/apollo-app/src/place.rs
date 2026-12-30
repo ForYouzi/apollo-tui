@@ -179,6 +179,16 @@ impl Place {
         matches!(self, Self::Here(_))
     }
 
+    /// Its name in the network. A core has that name unless somebody gave it another one.
+    pub(crate) fn hostname(&self) -> Option<String> {
+        match self {
+            Self::Here(_) => crate::platform::hostname(),
+            Self::There { core, .. } => {
+                core.hello()["core"]["name"].as_str().map(str::to_owned)
+            }
+        }
+    }
+
     /// The home folder, as shells know it.
     pub(crate) fn home(&self) -> Option<PathBuf> {
         match self {

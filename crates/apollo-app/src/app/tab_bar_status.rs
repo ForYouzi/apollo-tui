@@ -54,7 +54,7 @@ impl App {
                     self.state
                         .tab_bar_right
                         .push(TabBarStatusSegment::Text(sanitize_status_text(
-                            crate::platform::hostname().as_deref().unwrap_or_default(),
+                            crate::place::place().hostname().as_deref().unwrap_or_default(),
                         )));
                 }
                 TabBarRightEntryConfig::Datetime { format } => {
