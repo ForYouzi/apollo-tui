@@ -37,6 +37,9 @@ fn repository(world: &World) -> PathBuf {
     std::fs::write(repo.join("README.md"), "test\n").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "--quiet", "-m", "initial"]);
+    // Core starts here and not from several threads at once, where it could inherit a pipe of
+    // another program, whose output would then never end.
+    workspaces(world);
     repo
 }
 
@@ -137,7 +140,7 @@ fn assert_layout_fits(world: &World) {
     shown.sort();
     live.sort();
     assert_eq!(shown, live);
-    let layout = world.call("doc.get", json!({"name": "tui.layout"}))["value"].take();
+    let layout = world.call("doc.get", json!({"name": "apollo.layout"}))["value"].take();
     for left in ["pending", "closing"] {
         assert!(
             layout[left].as_object().is_none_or(|left| left.is_empty()),
@@ -589,11 +592,11 @@ fn worktree_work_that_runs_again_answers_once_and_leaves_nothing() {
         let writer = scope.spawn(|| {
             let mut written = 0;
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let mut layout = world.call("doc.get", json!({"name": "tui.layout"}));
+                let mut layout = world.call("doc.get", json!({"name": "apollo.layout"}));
                 let mut value = layout["value"].take();
                 value["test"] = json!(written);
                 let change = json!({
-                    "name": "tui.layout", "value": value, "version": layout["version"],
+                    "name": "apollo.layout", "value": value, "version": layout["version"],
                 });
                 written += usize::from(world.try_call("doc.set", change).is_ok());
             }
@@ -807,7 +810,7 @@ fn workspaces_tabs_and_panes_change_without_a_window() {
         "pane.input.set",
         json!({"pane_id": root, "right_click": "pane"}),
     );
-    let layout = world.call("doc.get", json!({"name": "tui.layout"}))["value"].take();
+    let layout = world.call("doc.get", json!({"name": "apollo.layout"}))["value"].take();
     assert!(
         layout.to_string().contains(r#""right_click":"pane""#),
         "{layout}"
@@ -1004,7 +1007,7 @@ fn force_deletes_no_folder_that_git_refused_to_remove() {
 /// As if what is pending began `ms` earlier.
 fn age_pending(world: &World, ms: u64) {
     wait_until("the layout is written", || {
-        let mut document = world.call("doc.get", json!({"name": "tui.layout"}));
+        let mut document = world.call("doc.get", json!({"name": "apollo.layout"}));
         let mut layout = document["value"].take();
         let pending = layout["pending"].as_object_mut().unwrap();
         assert!(!pending.is_empty(), "nothing is pending");
@@ -1012,7 +1015,7 @@ fn age_pending(world: &World, ms: u64) {
             entry["since_ms"] = json!(entry["since_ms"].as_u64().unwrap() - ms);
         }
         let version = document["version"].take();
-        let change = json!({"name": "tui.layout", "value": layout, "version": version});
+        let change = json!({"name": "apollo.layout", "value": layout, "version": version});
         world.try_call("doc.set", change).is_ok()
     });
 }

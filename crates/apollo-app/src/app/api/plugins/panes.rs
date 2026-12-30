@@ -128,6 +128,13 @@ impl App {
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return encode_error(id, "workspace_not_found", "workspace not found");
         };
+        crate::engine::comes(|coming| {
+            coming.content.plugin = Some(crate::shared::layout::Plugin {
+                plugin_id: plugin.plugin_id.clone(),
+                entrypoint: pane.id.clone(),
+                extra: Default::default(),
+            });
+        });
         let result = ws.split_pane_argv_command(
             target_pane,
             direction,
@@ -208,6 +215,13 @@ impl App {
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return encode_error(id, "workspace_not_found", "workspace not found");
         };
+        crate::engine::comes(|coming| {
+            coming.content.plugin = Some(crate::shared::layout::Plugin {
+                plugin_id: plugin.plugin_id.clone(),
+                entrypoint: pane.id.clone(),
+                extra: Default::default(),
+            });
+        });
         let (tab_idx, terminal, runtime) = match ws.create_tab_argv_command(
             rows,
             cols,

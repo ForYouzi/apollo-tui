@@ -410,13 +410,13 @@ fn run(first: (usize, Fault), second: Option<(usize, Fault)>, resumes: bool) -> 
     let all = ["claude --resume back", "claude --resume front"];
     assert_eq!(resumed, all[..if resumes { 2 } else { 0 }]);
     for (space, _, id, pane) in layout.panes() {
-        let labels = &core.terminals[&pane.terminal].labels;
-        assert_eq!(labels["tui.pane"], id);
+        let labels = &core.terminals[pane.terminal.as_ref().unwrap()].labels;
+        assert_eq!(labels["apollo.pane"], id);
         assert!(labels["tui.import"].starts_with("work/"), "{}", space.id);
     }
     let detached = &core.terminals[&layout.detached[0].terminal].labels;
-    assert_eq!(detached["tui.detached"], "1");
-    let builder = &layout.workspaces[0].tabs[0].panes["w1:p2"].terminal;
+    assert_eq!(detached["apollo.detached"], "1");
+    let builder = layout.workspaces[0].tabs[0].panes["w1:p2"].terminal.as_deref().unwrap();
     let names = &core.documents["tui.names"].0;
     assert_eq!(names["dormant"][builder]["name"], "builder");
     let left: HashSet<&str> = core
@@ -424,7 +424,7 @@ fn run(first: (usize, Fault), second: Option<(usize, Fault)>, resumes: bool) -> 
         .iter()
         .filter(|(id, terminal)| terminal.by != "somebody" && !named.contains(id.as_str()))
         // Core lost the layout after the import was over. A repair gives these a place.
-        .filter(|(_, terminal)| !terminal.labels.contains_key("tui.pane"))
+        .filter(|(_, terminal)| !terminal.labels.contains_key("apollo.pane"))
         .map(|(_, terminal)| terminal.by.as_str())
         .collect();
     assert!(left.len() <= left_by_the_dead, "{left:?} left terminals");

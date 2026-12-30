@@ -1,31 +1,28 @@
-//! Changing the shared layout: lease, read, apply, change, capture, write.
+//! Changing the shared layout: read, apply, change, capture, write. Nothing is locked: a write
+//! counts only when nobody wrote since the version that it is based on, else the change runs again
+//! on the newer layout.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::apply::{apply, pane_of_terminal, restore_view, view, Applied, Channels, Known, View};
-use super::capture::capture;
+use super::capture::{capture, closing};
 use super::events::LayoutEvent;
-use super::layout::{Extra, Layout, Pending, DOCUMENT};
+use super::layout::{Extra, Layout, Pane, Pending, Spot, DOCUMENT};
 use super::names;
 use super::lease::Owner;
-use super::repair::{is_old, repair, LiveTerminal};
+use super::repair::{is_old, repair, start_labels, LiveTerminal};
 use crate::app::state::{AppState, Mode, PaneFocusTarget};
 use crate::layout::PaneId;
 use crate::terminal::TerminalId;
 
-pub(crate) const LEASE: &str = "tui.lease.layout";
-pub(super) const LEASE_MS: u64 = 15_000;
-/// Renew a lease that has less than this left.
-const RENEW_BELOW_MS: u64 = 10_000;
-/// Give up when others hold the lease one after the other for so long.
-const WAIT_MS: u64 = 60_000;
 const TRIES: usize = 8;
+/// A change of a person or a script goes on for this long when others write at the same time.
+const PATIENCE_MS: u64 = 3_000;
 
 /// A topic that goes out with a write, so nobody sees one without the other.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,7 +47,15 @@ pub(crate) trait Store: Send + Sync {
     }
     fn get(&self, name: &str) -> Result<(Value, u64), String>;
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError>;
+    /// The same as `set`, but the answer is only waited for when what comes back is called.
+    fn begin_set(&self, name: &str, value: Value, version: u64) -> Written {
+        let written = self.set(name, value, version, &[]);
+        Box::new(move || written)
+    }
 }
+
+/// Waits for the answer to a write.
+pub(crate) type Written = Box<dyn FnOnce() -> Result<u64, SetError> + Send>;
 
 pub(crate) trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
@@ -126,18 +131,6 @@ impl fmt::Display for ChangeError {
 
 impl std::error::Error for ChangeError {}
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Lease {
-    #[serde(default)]
-    pub(super) holder: String,
-    #[serde(default)]
-    pub(super) epoch: u64,
-    #[serde(default)]
-    pub(super) expires_ms: u64,
-    #[serde(flatten)]
-    extra: super::layout::Extra,
-}
-
 /// Why a round didn't get through.
 enum Trouble {
     Conflict,
@@ -209,17 +202,45 @@ struct Started {
     terminal: TerminalId,
 }
 
+/// What is known of a pane before its program starts.
+#[derive(Debug, Default)]
+pub(crate) struct Coming {
+    pub to: Option<Spot>,
+    /// The name of the tab or workspace that is made for it.
+    pub name: Option<String>,
+    pub worktree: Option<super::layout::Worktree>,
+    pub content: Pane,
+    /// It is only a shell: when somebody else was faster it can be ended and started again. So it
+    /// starts while core still writes the note about it.
+    pub is_shell: bool,
+}
+
+impl Coming {
+    fn pane(self, cwd: Option<String>) -> (Option<Spot>, Pane) {
+        let mut to = self.to;
+        match &mut to {
+            Some(Spot::NewTab { name, .. }) => *name = self.name,
+            Some(Spot::NewWorkspace { name, worktree, .. }) => {
+                *name = self.name;
+                *worktree = self.worktree;
+            }
+            _ => {}
+        }
+        (to, Pane { cwd, ..self.content })
+    }
+}
+
 struct Core {
     store: Arc<dyn Store>,
     clock: Arc<dyn Clock>,
-    holder: String,
     /// The layout that the state has, and its version.
     layout: Layout,
     version: u64,
     connection: u64,
     loaded: bool,
-    lease: Option<(Lease, u64)>,
     changing: bool,
+    /// The next pane whose program starts.
+    coming: Coming,
     /// What this process had before the change that is going on, until that is written.
     before: Option<Before>,
     started: Vec<Started>,
@@ -246,19 +267,17 @@ struct Step<R> {
 }
 
 impl Shared {
-    /// `holder` names this process, and no other one, in the lease.
-    pub(crate) fn new(store: Arc<dyn Store>, clock: Arc<dyn Clock>, holder: String) -> Self {
+    pub(crate) fn new(store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> Self {
         Self {
             core: Arc::new(Mutex::new(Core {
                 store,
                 clock,
-                holder,
                 layout: Layout::default(),
                 version: 0,
                 connection: 0,
                 loaded: false,
-                lease: None,
                 changing: false,
+                coming: Coming::default(),
                 before: None,
                 started: Vec::new(),
                 ops: BTreeSet::new(),
@@ -323,8 +342,7 @@ impl Shared {
         self.change_then(host, intent, |_, _| {})
     }
 
-    /// The same, and `then` runs once after the last write, while nobody else can change the
-    /// layout yet.
+    /// The same, and `then` runs once after the last write.
     pub(crate) fn change_then<H: Host, R>(
         &self,
         host: &mut H,
@@ -339,6 +357,7 @@ impl Shared {
         self.cycle(
             host,
             |shared, host| {
+                host.state().closed_whole.clear();
                 let result = intent(host);
                 let hidden = host.hidden_panes();
                 let (last, now_ms, mut ended) = {
@@ -350,6 +369,7 @@ impl Shared {
                     (last.clone(), core.clock.now_ms(), core.ended.clone())
                 };
                 let mut next = capture(host.state(), &last, &hidden, now_ms);
+                host.state().closed_whole.clear();
                 // Core keeps these for a while, so they are not to be forgotten there now.
                 ended.retain(|terminal| {
                     next.closing.contains_key(terminal) && !last.closing.contains_key(terminal)
@@ -421,6 +441,10 @@ impl Shared {
                     Pending {
                         pane: pane.clone(),
                         since_ms,
+                        content: None,
+                        to: None,
+                        by: None,
+                        closed: false,
                         extra: Extra::from_iter([(OWNER.to_owned(), owner.clone())]),
                     },
                 );
@@ -462,20 +486,28 @@ impl Shared {
         )
     }
 
-    /// Start the program of a new pane, from inside `change`: note `pane` in
-    /// `pending`, call `run` with the value for the label `tui.op`, and give
-    /// back the terminal. `what` tells the programs of one change apart, such
-    /// as command and folder. When the change runs again, the program that
-    /// already runs is given back under its new pane id, and the old id finds
-    /// that pane.
+    /// Tells what is known of the pane whose program starts next. When this process dies in
+    /// between, the next one makes the pane from it.
+    pub(crate) fn comes(&self, tell: impl FnOnce(&mut Coming)) {
+        tell(&mut self.core().coming);
+    }
+
+    /// Start the program of a new pane, from inside `change`: note `pane` in `pending`, call `run`
+    /// with the labels for it, and give back the terminal. `what` tells the programs of one change
+    /// apart, such as command and folder. When the change runs again, the program that already runs
+    /// is given back under its new pane id, and the old id finds that pane.
     pub(crate) fn start(
         &self,
         pane: &str,
         what: &str,
-        run: impl FnOnce(&str) -> io::Result<TerminalId>,
+        cwd: Option<String>,
+        run: impl FnOnce(BTreeMap<String, String>) -> io::Result<TerminalId>,
     ) -> io::Result<TerminalId> {
-        let op = {
+        let (op, next, written, is_shell) = {
             let mut core = self.core();
+            let coming = std::mem::take(&mut core.coming);
+            let is_shell = coming.is_shell;
+            let (to, content) = coming.pane(cwd);
             if !core.changing {
                 return Err(io::Error::other("no change of the layout is going on"));
             }
@@ -493,6 +525,11 @@ impl Shared {
             // Pane ids are never used twice, so neither is this.
             let op = format!("op-{}", names::part(pane));
             if core.layout.pending.contains_key(&op) && !core.ops.contains(&op) {
+                if core.layout.pane_ids().contains(pane) {
+                    // Another process gives this pane its next program: wait until it is there.
+                    core.trouble = Some(Trouble::Conflict);
+                    return Err(io::Error::other("the layout changed meanwhile"));
+                }
                 // Its first program may run and know this id.
                 return Err(io::Error::other(format!("the pane id {pane} is used up")));
             }
@@ -505,19 +542,49 @@ impl Shared {
                 Pending {
                     pane: pane.to_owned(),
                     since_ms: core.clock.now_ms(),
-                    extra: Default::default(),
+                    content: Some(Box::new(content)),
+                    to,
+                    by: crate::engine::writer(),
+                    closed: false,
+                    extra: Extra::new(),
                 },
             );
-            if let Err(trouble) = core.write(next, &[]) {
-                core.trouble = Some(trouble);
+            let value = serde_json::to_value(&next).map_err(io::Error::other)?;
+            let written = core.store.begin_set(DOCUMENT, value, core.version);
+            (op, next, written, is_shell)
+        };
+        let labels = start_labels(&next, &op);
+        let (ran, written) = if is_shell {
+            // Whatever happens in between, core has both, or the program says itself which pane it
+            // belongs to.
+            let ran = run(labels);
+            (Some(ran), written())
+        } else {
+            let written = written();
+            (written.is_ok().then(|| run(labels)), written)
+        };
+        let refused = {
+            let mut core = self.core();
+            match written {
+                Ok(version) => {
+                    core.version = version;
+                    core.layout = next;
+                    core.ops.insert(op.clone());
+                    false
+                }
+                Err(error) => {
+                    core.trouble = Some(error.into());
+                    true
+                }
+            }
+        };
+        let terminal = match ran {
+            Some(Ok(terminal)) => terminal,
+            None => return Err(io::Error::other("the layout changed meanwhile")),
+            Some(Err(_)) if refused => {
                 return Err(io::Error::other("the layout changed meanwhile"));
             }
-            core.ops.insert(op.clone());
-            op
-        };
-        let terminal = match run(&op) {
-            Ok(terminal) => terminal,
-            Err(error) => {
+            Some(Err(error)) => {
                 let mut core = self.core();
                 core.behind = true;
                 if !surely_failed(&error) {
@@ -528,11 +595,15 @@ impl Shared {
             }
         };
         self.core().started.push(Started {
-            what: what.to_owned(),
+            // It believes in a pane id that somebody else has: no try takes this one, so it ends.
+            what: if refused { format!("refused {op}") } else { what.to_owned() },
             first_pane: pane.to_owned(),
             pane: Some(pane.to_owned()),
             terminal: terminal.clone(),
         });
+        if refused {
+            return Err(io::Error::other("the layout changed meanwhile"));
+        }
         Ok(terminal)
     }
 
@@ -549,13 +620,13 @@ impl Shared {
             Err(_) => self.undo(host),
         }
         let mut core = self.core();
-        core.release_lease();
         core.changing = false;
         core.before = None;
         core.started.clear();
         core.ops.clear();
         core.started_on = None;
         core.trouble = None;
+        core.coming = Coming::default();
         result
     }
 
@@ -564,13 +635,15 @@ impl Shared {
         host: &mut H,
         step: &mut impl FnMut(&Self, &mut H) -> Result<Step<R>, ChangeError>,
     ) -> Result<R, ChangeError> {
-        for round in 0..TRIES {
+        let mut waited = 0;
+        for round in 0.. {
             if round > 0 {
-                self.core().pause();
+                waited += self.core().pause();
             }
             match self.round(host, round > 0, step) {
                 Ok(result) => return Ok(result),
-                Err(Trouble::Conflict) => {}
+                Err(Trouble::Conflict) if waited < PATIENCE_MS => {}
+                Err(Trouble::Conflict) => break,
                 Err(Trouble::Error(err)) => return Err(err),
             }
         }
@@ -583,8 +656,10 @@ impl Shared {
         again: bool,
         step: &mut impl FnMut(&Self, &mut H) -> Result<Step<R>, ChangeError>,
     ) -> Result<R, Trouble> {
-        self.core().take_lease()?;
-        self.fetch(host, again)?;
+        // Every new layout is told. If this one is not the newest, nothing is written, and the next
+        // round reads it: so most changes need no answer before they begin.
+        let newest = !again && self.core().loaded;
+        self.fetch(host, again, newest)?;
         // What an earlier round sent never happened.
         host.take_back_emits(true);
         self.look_as_before(host);
@@ -616,7 +691,7 @@ impl Shared {
         let emit = host.take_emits();
 
         let (used, unused) = {
-            let mut core = self.core();
+            let core = self.core();
             {
                 let before = core.layout.pane_ids();
                 let after = next.pane_ids();
@@ -636,7 +711,7 @@ impl Shared {
             let (used, unused) = core.settle_started(&next);
             let now_ms = core.clock.now_ms();
             for terminal in &unused {
-                next.closing.insert(terminal.to_string(), now_ms);
+                next.closing.insert(terminal.to_string(), closing(now_ms));
             }
             (used, unused)
         };
@@ -671,16 +746,21 @@ impl Shared {
         Ok(result)
     }
 
-    /// Bring the newest layout into the state. `again` also takes back what a
-    /// failed round left there.
-    fn fetch<H: Host>(&self, host: &mut H, again: bool) -> Result<(), Trouble> {
+    /// Bring the newest layout into the state. `again` also takes back what a failed round left
+    /// there. `newest` says that it is the one that the state has.
+    fn fetch<H: Host>(&self, host: &mut H, again: bool, newest: bool) -> Result<(), Trouble> {
         let (base, layout) = {
             let mut core = self.core();
-            let (value, version, connection) = core
-                .store
-                .read(DOCUMENT)
-                .map_err(|why| Trouble::Error(ChangeError::Store(why)))?;
-            if !core.has(version, connection) {
+            let read = if newest {
+                None
+            } else {
+                let (value, version, connection) = core
+                    .store
+                    .read(DOCUMENT)
+                    .map_err(|why| Trouble::Error(ChangeError::Store(why)))?;
+                (!core.has(version, connection)).then_some((value, version, connection))
+            };
+            if let Some((value, version, connection)) = read {
                 core.take_over(value, version, connection)
                     .map_err(Trouble::Error)?
             } else if again || std::mem::take(&mut core.behind) {
@@ -731,10 +811,7 @@ impl Shared {
                 core.write(next, &[])
             };
             match written {
-                Err(Trouble::Conflict) => {
-                    self.core().take_lease()?;
-                    self.fetch(host, false)?;
-                }
+                Err(Trouble::Conflict) => self.fetch(host, false, false)?,
                 other => return other,
             }
         }
@@ -761,7 +838,7 @@ impl Shared {
         for _ in 0..TRIES {
             // Without the newest layout nobody knows whether a program has its pane: the last
             // write can be there though its answer was lost. A repair looks after it then.
-            if self.core().take_lease().is_err() || self.fetch(host, false).is_err() {
+            if self.fetch(host, false, false).is_err() {
                 return;
             }
             let (written, left) = {
@@ -781,7 +858,9 @@ impl Shared {
                 let mut next = core.layout.clone();
                 next.pending.retain(|op, _| !ops.contains(op));
                 for terminal in &left {
-                    next.closing.entry(terminal.to_string()).or_insert(now_ms);
+                    next.closing
+                        .entry(terminal.to_string())
+                        .or_insert_with(|| closing(now_ms));
                 }
                 if next == core.layout {
                     return;
@@ -809,7 +888,7 @@ impl Shared {
         let pending = core.layout.pending.values().map(|entry| entry.since_ms);
         let ended = core.layout.ended.iter().map(|entry| entry.since_ms);
         pending
-            .chain(core.layout.closing.values().copied())
+            .chain(core.layout.closing.values().map(|entry| entry.since_ms))
             .chain(ended)
             .min()
     }
@@ -867,7 +946,6 @@ impl Core {
     }
 
     fn write(&mut self, next: Layout, emit: &[Emit]) -> Result<(), Trouble> {
-        self.keep_lease()?;
         let value = serde_json::to_value(&next)
             .map_err(|err| Trouble::Error(ChangeError::Store(err.to_string())))?;
         self.version = self.store.set(DOCUMENT, value, self.version, emit)?;
@@ -878,12 +956,13 @@ impl Core {
     /// The programs whose pane has another id than they know, as old id, new
     /// id and terminal, and the terminals that this round has no use for.
     fn settle_started(
-        &mut self,
+        &self,
         next: &Layout,
     ) -> (Vec<(String, String, TerminalId)>, Vec<TerminalId>) {
         let named = next.terminals();
-        let (used, unused): (Vec<_>, Vec<_>) = std::mem::take(&mut self.started)
-            .into_iter()
+        let (used, unused): (Vec<_>, Vec<_>) = self
+            .started
+            .iter()
             .partition(|started| named.contains(started.terminal.as_str()));
         let moved = used
             .iter()
@@ -893,89 +972,15 @@ impl Core {
                     .then(|| (started.first_pane.clone(), new, started.terminal.clone()))
             })
             .collect();
-        self.started = used;
-        let unused = unused.into_iter().map(|started| started.terminal).collect();
+        let unused = unused.iter().map(|started| started.terminal.clone());
+        let unused = unused.collect();
         (moved, unused)
     }
 
-    fn pause(&self) {
-        self.clock.sleep_ms(5 + self.clock.random() % 40);
-    }
-
-    /// Wait until the lease is free, expired or mine, and take it.
-    fn take_lease(&mut self) -> Result<(), Trouble> {
-        self.lease = None;
-        let start = self.clock.now_ms();
-        let mut seen = None;
-        let mut since = start;
-        loop {
-            let (value, version) = self
-                .store
-                .get(LEASE)
-                .map_err(|why| Trouble::Error(ChangeError::Store(why)))?;
-            let lease: Lease = serde_json::from_value(value).unwrap_or_default();
-            let now = self.clock.now_ms();
-            if seen != Some(version) {
-                seen = Some(version);
-                since = now;
-            }
-            // The holder may have another clock, on another machine. So its
-            // lease also ends when nothing happened for as long as it is.
-            let free = lease.expires_ms <= now
-                || lease.holder == self.holder
-                || now.saturating_sub(since) >= LEASE_MS;
-            if free {
-                let mut mine = lease;
-                if mine.holder != self.holder {
-                    mine.holder.clone_from(&self.holder);
-                    mine.epoch += 1;
-                }
-                match self.put_lease(mine, version, now + LEASE_MS) {
-                    Ok(()) => return Ok(()),
-                    Err(SetError::Conflict) => {}
-                    Err(err) => return Err(err.into()),
-                }
-            }
-            if now.saturating_sub(start) >= WAIT_MS {
-                return Err(Trouble::Error(ChangeError::Busy));
-            }
-            self.pause();
-        }
-    }
-
-    fn put_lease(
-        &mut self,
-        mut lease: Lease,
-        version: u64,
-        expires_ms: u64,
-    ) -> Result<(), SetError> {
-        lease.expires_ms = expires_ms;
-        let value =
-            serde_json::to_value(&lease).map_err(|err| SetError::Failed(err.to_string()))?;
-        let version = self.store.set(LEASE, value, version, &[])?;
-        self.lease = Some((lease, version));
-        Ok(())
-    }
-
-    /// Renew the lease when it is getting short. A conflict means that
-    /// somebody else took it.
-    fn keep_lease(&mut self) -> Result<(), Trouble> {
-        let Some((lease, version)) = self.lease.clone() else {
-            return Err(Trouble::Conflict);
-        };
-        let now = self.clock.now_ms();
-        if lease.expires_ms < now + RENEW_BELOW_MS {
-            self.lease = None;
-            self.put_lease(lease, version, now + LEASE_MS)?;
-        }
-        Ok(())
-    }
-
-    /// Give the lease back. It keeps its epoch for the next holder.
-    fn release_lease(&mut self) {
-        if let Some((lease, version)) = self.lease.take() {
-            let _ = self.put_lease(lease, version, 0);
-            self.lease = None;
-        }
+    /// Waits a moment, and says how long.
+    fn pause(&self) -> u64 {
+        let ms = 5 + self.clock.random() % 40;
+        self.clock.sleep_ms(ms);
+        ms
     }
 }

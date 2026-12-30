@@ -10,7 +10,7 @@
 //! | started | parked | the same terminal, without a program | this import | this import |
 //! | parked | told | the documents of its agent | this import | this import |
 //! | told | placed | the layout has the panes and `imported`, in one write | every window | who closes the pane |
-//! | placed | labelled | the label `tui.pane` | every import | who closes the pane |
+//! | placed | labelled | the label `apollo.pane` | every import | who closes the pane |
 //!
 //! - Nobody sees a terminal before it is placed, and a placed one has no program: a window
 //!   brings it back as after a restart. So nothing that a person started is ended here.
