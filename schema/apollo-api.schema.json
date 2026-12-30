@@ -3278,7 +3278,7 @@
         },
         "PaneRightClickTarget": {
           "enum": [
-            "herdr",
+            "apollo",
             "pane"
           ],
           "type": "string"
@@ -3410,7 +3410,7 @@
             },
             "right_click": {
               "$ref": "#/schemas/request/$defs/PaneRightClickTarget",
-              "default": "herdr"
+              "default": "apollo"
             },
             "target_pane_id": {
               "type": [

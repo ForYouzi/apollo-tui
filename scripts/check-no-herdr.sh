@@ -1,12 +1,12 @@
 #!/bin/sh
 # Fail when the upstream name "herdr" appears outside the allowed places.
 # Apollo is a renamed fork of herdr; only attribution, vendored upstream code
-# and the frozen wire value may still name it.
+# and the checks that look for the name may still name it.
 set -eu
 cd "$(dirname "$0")/.."
 
 # Whole files that may name herdr.
-allowed_files='^(LICENSE|NOTICE|THIRD-PARTY-NOTICES|vendor/.*|crates/apollo-app/tests/fixtures/endpoint-[a-z-]+-v1\.json|scripts/check-no-herdr\.sh|scripts/check-apollo-docs\.sh|scripts/test_check_apollo_docs\.py|scripts/test_vendor_portable_pty\.py)$'
+allowed_files='^(LICENSE|NOTICE|THIRD-PARTY-NOTICES|vendor/.*|scripts/check-no-herdr\.sh|scripts/check-apollo-docs\.sh|scripts/test_check_apollo_docs\.py|scripts/test_vendor_portable_pty\.py)$'
 
 # Exact lines that may name herdr anywhere else (fixed strings).
 allowed_lines_file=$(mktemp "${TMPDIR:-/tmp}/check-no-herdr.XXXXXX")
@@ -19,14 +19,6 @@ cat <<'LINES' >"$allowed_lines_file"
 Apollo is a fork of [herdr](https://github.com/herdrdev/herdr). It keeps herdr's [LICENSE](LICENSE); see [NOTICE](NOTICE) for what changed.
 ## 感谢 herdr
 Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。它保留了 herdr 的 [LICENSE](LICENSE)；改动见 [NOTICE](NOTICE)。
-    // The frozen generation-1 wire value is the upstream name `"herdr"`
-    #[serde(rename = "herdr", alias = "apollo")]
-            "\"herdr\""
-        for input in ["\"herdr\"", "\"apollo\""] {
-            "herdr",
-              "const": "herdr",
-              "description": "The frozen generation-1 wire value is the upstream name `\"herdr\"`\n(see tests/fixtures/endpoint-method-shapes-v1.json); `\"apollo\"` is\naccepted as input. Users only ever see `apollo`.",
-              "default": "herdr"
 LINES
 
 status=0
