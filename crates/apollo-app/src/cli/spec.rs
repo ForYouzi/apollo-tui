@@ -163,10 +163,22 @@ fn channel_command() -> Command {
 }
 
 fn server_command() -> Command {
-    let command = Command::new("server")
-        .about("Control a running server; use `apollo-server server` to start one")
-        .subcommand(super::server::live_handoff_command())
-        .subcommand(Command::new("stop").about("Stop the running server"))
+    let on_core = crate::core::enabled();
+    let command = if on_core {
+        Command::new("server")
+            .about("Start apollo-core, or control what Apollo runs in it")
+            .subcommand(
+                Command::new("stop")
+                    .about("End what Apollo runs in apollo-core; its panes come back at the next start")
+                    .arg(flag("all").help("Stop apollo-core itself, with what other programs run in it")),
+            )
+    } else {
+        Command::new("server")
+            .about("Control a running server; use `apollo-server server` to start one")
+            .subcommand(super::server::live_handoff_command())
+            .subcommand(Command::new("stop").about("Stop the running server"))
+    };
+    let command = command
         .subcommand(Command::new("reload-config").about("Reload config in the running server"))
         .subcommand(
             Command::new("agent-manifests")
@@ -192,8 +204,27 @@ fn server_command() -> Command {
 
 fn api_command() -> Command {
     Command::new("api")
-        .about("Inspect socket API metadata and live runtime state")
+        .about("Call the JSON API, or show its schema")
         .subcommand(Command::new("snapshot").about("Print the live session snapshot"))
+        .subcommand(
+            Command::new("call")
+                .about("Call any method of the API and print its answer")
+                .arg(required("method", "METHOD").value_parser(api_method_values()))
+                .arg(
+                    Arg::new("params")
+                        .value_name("JSON")
+                        .help("Parameters (default: {})"),
+                ),
+        )
+        .subcommand(
+            Command::new("subscribe")
+                .about("Print events as JSON lines until the output closes")
+                .arg(
+                    Arg::new("params")
+                        .value_name("JSON")
+                        .help("Subscriptions (default: every event that needs no pane)"),
+                ),
+        )
         .subcommand(
             Command::new("schema")
                 .about("Print or write the bundled API schema")
@@ -309,6 +340,14 @@ fn integration_target_arg() -> Arg {
         .value_name("TARGET")
         .required(true)
         .value_parser(integration_target_values())
+}
+
+fn api_method_values() -> Vec<&'static str> {
+    crate::api::schema::Method::OPERATIONS
+        .iter()
+        .map(|operation| operation.name)
+        .filter(|name| *name != "events.subscribe")
+        .collect()
 }
 
 fn integration_target_values() -> Vec<&'static str> {

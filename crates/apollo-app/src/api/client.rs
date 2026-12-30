@@ -53,11 +53,17 @@ impl ApiClient {
     }
 
     pub fn request_value(&self, request: &Request) -> Result<serde_json::Value, ApiClientError> {
+        read_json_line(&mut self.send(request)?)
+    }
+
+    /// Sends a request of any shape, and gives what comes back line by line.
+    pub(crate) fn send(
+        &self,
+        request: &impl serde::Serialize,
+    ) -> Result<impl BufRead, ApiClientError> {
         let mut stream = self.connect()?;
         write_request(&mut stream, request)?;
-
-        let mut reader = BufReader::new(stream);
-        read_json_line(&mut reader)
+        Ok(BufReader::new(stream))
     }
 
     pub fn request_value_with_timeout(
@@ -123,9 +129,7 @@ impl ApiClient {
     }
 
     fn connect(&self) -> io::Result<LocalStream> {
-        if self.target == ConnectionTarget::LocalSession(None)
-            && std::env::var_os("APOLLO_ON_CORE").is_some()
-        {
+        if self.target == ConnectionTarget::LocalSession(None) && crate::core::enabled() {
             crate::engine::start(crate::engine::Role::Command)?;
         }
         crate::ipc::connect_local_stream(&self.socket_path())
@@ -189,7 +193,10 @@ impl From<serde_json::Error> for ApiClientError {
     }
 }
 
-fn write_request(stream: &mut LocalStream, request: &Request) -> Result<(), ApiClientError> {
+fn write_request(
+    stream: &mut LocalStream,
+    request: &impl serde::Serialize,
+) -> Result<(), ApiClientError> {
     stream.write_all(serde_json::to_string(request)?.as_bytes())?;
     stream.write_all(b"\n")?;
     stream.flush()?;
@@ -226,7 +233,9 @@ impl Read for DeadlineReader<'_> {
     }
 }
 
-fn read_json_line<T: DeserializeOwned>(reader: &mut impl BufRead) -> Result<T, ApiClientError> {
+pub(crate) fn read_json_line<T: DeserializeOwned>(
+    reader: &mut impl BufRead,
+) -> Result<T, ApiClientError> {
     let mut line = String::new();
     let read = reader.read_line(&mut line)?;
     if read == 0 || line.trim().is_empty() {

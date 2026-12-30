@@ -3,6 +3,15 @@ use crate::api::schema::server::ServerLiveHandoffProjection;
 use crate::api::schema::{EmptyParams, Method, Request, ServerLiveHandoffParams};
 
 pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>> {
+    if crate::core::enabled() {
+        match args {
+            [] => return server_start(false).map(Some),
+            [flag] if cfg!(windows) && flag == "--allow-unelevated-clients" => {
+                return server_start(true).map(Some);
+            }
+            _ => {}
+        }
+    }
     #[cfg(windows)]
     if args == ["--allow-unelevated-clients"] {
         crate::platform::allow_unelevated_clients();
@@ -31,14 +40,38 @@ pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>
     }
 }
 
+/// Starts core, for a computer without a window.
+fn server_start(all_programs: bool) -> std::io::Result<i32> {
+    crate::core::start(all_programs)?;
+    let core = crate::core::connect()?;
+    // `apollo helper` starts here as soon as there is one.
+    println!(
+        "apollo-core {} is running (session {})",
+        core.hello()["version"].as_str().unwrap_or("?"),
+        crate::session::display_name()
+    );
+    Ok(0)
+}
+
 fn server_stop(args: &[String]) -> std::io::Result<i32> {
-    if !args.is_empty() {
-        eprintln!("usage: apollo server stop");
-        return Ok(2);
-    }
+    let on_core = crate::core::enabled() && !super::target::is_remote();
+    let all = match args {
+        [] => false,
+        [flag] if on_core && flag == "--all" => true,
+        _ => {
+            eprintln!(
+                "usage: apollo server stop{}",
+                if on_core { " [--all]" } else { "" }
+            );
+            return Ok(2);
+        }
+    };
 
     if super::target::is_remote() {
         return super::send_ok_request(Method::ServerStop(EmptyParams::default()));
+    }
+    if on_core {
+        return stop_on_core(all);
     }
 
     match crate::session::stop_active_server() {
@@ -47,6 +80,56 @@ fn server_stop(args: &[String]) -> std::io::Result<i32> {
             eprintln!("{err}");
             Ok(1)
         }
+    }
+}
+
+fn stop_on_core(all: bool) -> std::io::Result<i32> {
+    let running = crate::core::sessions::Running::open(None)?;
+    if all {
+        let others = running.others()?;
+        if !others.is_empty() {
+            eprintln!("Other programs run in this apollo-core. They end too:");
+            for terminal in &others {
+                eprintln!("  {terminal}");
+            }
+            if !go_on()? {
+                eprintln!("Nothing was stopped.");
+                return Ok(1);
+            }
+        }
+    }
+    print_others_live_on(&crate::session::display_name(), running.stop(all)?);
+    Ok(0)
+}
+
+/// Asks a person. Nobody can answer in a script, where `--all` says it already.
+fn go_on() -> std::io::Result<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Ok(true);
+    }
+    eprint!("Stop them? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+/// Says why core goes on after a stop of the session, if it does.
+pub(super) fn print_others_live_on(session: &str, terminals: usize) {
+    if terminals > 0 {
+        let s = if terminals == 1 { "" } else { "s" };
+        let option = if session == crate::session::DEFAULT_SESSION_NAME {
+            String::new()
+        } else {
+            format!("--session {session} ")
+        };
+        eprintln!(
+            "apollo-core goes on for {terminals} terminal{s} of other programs; `apollo {option}server stop --all` ends them too"
+        );
     }
 }
 
@@ -262,6 +345,20 @@ fn parse_live_handoff_params(args: &[String]) -> Result<ServerLiveHandoffParams,
 
 fn print_server_help() {
     eprintln!("apollo server commands:");
+    if crate::core::enabled() {
+        eprintln!(
+            "  apollo server                start apollo-core, for a computer without a window"
+        );
+        #[cfg(windows)]
+        eprintln!("  apollo server --allow-unelevated-clients  start an elevated apollo-core that ordinary programs of this account can use");
+        eprintln!("  apollo server stop           end what Apollo runs in apollo-core");
+        eprintln!("  apollo server stop --all     stop apollo-core with all that runs in it");
+        eprintln!("  apollo server reload-config  read config.toml again in every window");
+        eprintln!("  apollo server agent-manifests [--json]  show agent detection manifest status");
+        eprintln!("  apollo server update-agent-manifests [--json]  fetch and reload agent detection manifests");
+        eprintln!("  apollo server reload-agent-manifests  reload agent detection manifests in every window");
+        return;
+    }
     eprintln!("  apollo server                run as headless server");
     #[cfg(windows)]
     eprintln!("  apollo server --allow-unelevated-clients  allow ordinary same-account clients to control an elevated server");

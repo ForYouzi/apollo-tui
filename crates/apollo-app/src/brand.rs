@@ -218,10 +218,22 @@ pub fn is_no_server(error: &io::Error) -> bool {
 
 /// Why apollo refuses `args` (argv without the program name): apollo never
 /// runs, replaces or hands off a server. Server client commands such as
-/// `server stop` pass through.
+/// `server stop` pass through. On core, `server` starts that.
 pub fn server_refusal(args: &[String]) -> Option<&'static str> {
+    refusal(args, crate::core::enabled())
+}
+
+fn refusal(args: &[String], on_core: bool) -> Option<&'static str> {
     if args.first().map(String::as_str) != Some("server") {
         return None;
+    }
+    if on_core {
+        return match args.get(1).map(String::as_str) {
+            Some("live-handoff" | "--handoff-import") => Some(
+                "apollo has no server to hand off; programs run on in apollo-core, also over `apc server restart` and `apc update`",
+            ),
+            _ => None,
+        };
     }
     match args.get(1).map(String::as_str) {
         None => Some("apollo starts apollo-server for you; run `apollo-server server` to start one by hand"),
@@ -495,6 +507,22 @@ mod tests {
             "integration status",
         ] {
             assert_eq!(super::server_refusal(&args(line)), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn on_core_only_a_handoff_is_refused() {
+        for line in [
+            "server",
+            "server stop --all",
+            "server help",
+            "server --allow-unelevated-clients",
+            "status",
+        ] {
+            assert_eq!(super::refusal(&args(line), true), None, "{line}");
+        }
+        for line in ["server live-handoff", "server --handoff-import sock token"] {
+            assert!(super::refusal(&args(line), true).is_some(), "{line}");
         }
     }
 

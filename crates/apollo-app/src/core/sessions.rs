@@ -1,0 +1,444 @@
+//! Sessions of core, and what Apollo has in one: its terminals, which are those with a `tui.`
+//! label, and its documents, whose names start with `tui.`. Other programs can use the same core.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::{find, Core, CoreError};
+
+/// Tells every window and command of Apollo on a core that it is about to end.
+pub(crate) const STOP_TOPIC: &str = "tui.stop";
+const OURS: &str = "tui.";
+const HELPER_LABEL: &str = "tui.helper";
+/// Time for windows to leave, so that none takes the end of its programs for a closed pane.
+const LEAVE_TIME: Duration = Duration::from_millis(300);
+const STOP_TIME: Duration = Duration::from_secs(15);
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
+/// Terminals and documents can change while they are being ended.
+const TRIES: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum State {
+    Running,
+    Stopped,
+    /// Core can't tell; `why` says the reason.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A line of `apollo-core server ls`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct Session {
+    #[serde(rename = "session")]
+    pub(crate) name: String,
+    pub(crate) state: State,
+    #[serde(default)]
+    pub(crate) socket: Option<String>,
+    #[serde(default)]
+    pub(crate) why: Option<String>,
+    #[serde(default)]
+    pub(crate) version: Option<String>,
+}
+
+/// Every session of this user. Starts no core.
+pub(crate) fn list() -> Result<Vec<Session>, CoreError> {
+    let mut answer = find::ask(None, &["server", "ls"])?;
+    serde_json::from_value(answer["sessions"].take())
+        .map_err(|error| CoreError::unreachable(format!("bad list of sessions: {error}")))
+}
+
+/// The session with this name. With a socket chosen by hand there can be two: the one that runs.
+fn pick(sessions: Vec<Session>, name: &str) -> Option<Session> {
+    let mut same = sessions.into_iter().filter(|session| session.name == name);
+    let first = same.next()?;
+    if first.state == State::Running {
+        return Some(first);
+    }
+    let running = same.find(|session| session.state == State::Running);
+    Some(running.unwrap_or(first))
+}
+
+fn named(session: Option<&str>) -> String {
+    session.map_or_else(crate::session::display_name, str::to_owned)
+}
+
+/// A session, or that of this process. `None` when no core ever ran in it.
+pub(crate) fn look_up(session: Option<&str>) -> Result<Option<Session>, CoreError> {
+    Ok(pick(list()?, &named(session)))
+}
+
+pub(crate) fn is_running() -> Result<bool, CoreError> {
+    Ok(look_up(None)?.is_some_and(|session| session.state == State::Running))
+}
+
+/// What the core of this process's session says about itself.
+pub(crate) struct Status {
+    pub(crate) version: Option<String>,
+    pub(crate) socket: Option<String>,
+    /// Its answer to `hello`, unless Apollo can't work with it.
+    pub(crate) hello: Option<Value>,
+    /// The program on disk is another version than the core that runs.
+    pub(crate) replaced: bool,
+}
+
+/// Looks without starting a core: `None` when none runs. The socket is where it was or is.
+pub(crate) fn status() -> Result<Result<Status, Option<String>>, CoreError> {
+    let Some(session) = look_up(None)? else {
+        return Ok(Err(None));
+    };
+    match session.state {
+        State::Running => {}
+        State::Stopped => return Ok(Err(session.socket)),
+        State::Unknown => return Err(unsure(&session)),
+    }
+    let hello = match Core::connect(find::command(None)?) {
+        Ok(core) => Some(core.hello().clone()),
+        Err(error) if matches!(error.kind.as_str(), "needs_update" | "too_new") => None,
+        Err(error) => return Err(error),
+    };
+    Ok(Ok(Status {
+        replaced: session.version != find::installed_version(),
+        version: session.version,
+        socket: session.socket,
+        hello,
+    }))
+}
+
+fn unsure(session: &Session) -> CoreError {
+    let why = session.why.as_deref().unwrap_or("no reason given");
+    CoreError::unreachable(format!(
+        "cannot tell whether session {} runs: {why}",
+        session.name
+    ))
+}
+
+/// The terminals of a core that have a program, or wait for one.
+#[derive(Default)]
+struct Terminals {
+    ours: Vec<Value>,
+    others: Vec<Value>,
+}
+
+fn has_label(terminal: &Value, prefix: &str) -> bool {
+    let labels = terminal["labels"].as_object();
+    labels.is_some_and(|labels| labels.keys().any(|label| label.starts_with(prefix)))
+}
+
+fn text<'a>(terminal: &'a Value, field: &str) -> &'a str {
+    terminal[field].as_str().unwrap_or_default()
+}
+
+/// Ours are the terminals with a `tui.` label, and what a program in one of them started.
+fn split(all: Vec<Value>) -> Terminals {
+    let by_address: HashMap<_, _> = all
+        .iter()
+        .map(|terminal| (text(terminal, "address"), terminal))
+        .collect();
+    let is_ours = |terminal: &Value| {
+        let mut next = Some(terminal);
+        // A chain is never longer than the list.
+        (0..all.len()).any(|_| {
+            let Some(terminal) = next else { return false };
+            next = by_address.get(text(terminal, "parent")).copied();
+            has_label(terminal, OURS)
+        })
+    };
+    let ours: Vec<bool> = all.iter().map(is_ours).collect();
+    let mut found = Terminals::default();
+    for (terminal, ours) in all.into_iter().zip(ours) {
+        match (text(&terminal, "state") == "live", ours) {
+            (true, true) => found.ours.push(terminal),
+            (true, false) => found.others.push(terminal),
+            (false, _) => {}
+        }
+    }
+    found
+}
+
+fn terminals(core: &Core) -> Result<Terminals, CoreError> {
+    let mut answer = core.call("terminal.list", json!({"all": true}))?;
+    let all = match answer["terminals"].take() {
+        Value::Array(all) => all,
+        _ => Vec::new(),
+    };
+    Ok(split(all))
+}
+
+/// One terminal in words: `t3 (claude) in /src/app`.
+fn in_words(terminal: &Value) -> String {
+    const LONGEST: usize = 60;
+    let argv = terminal["argv"].as_array().into_iter().flatten();
+    let command = argv.filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+    let command: String = command
+        .chars()
+        .map(|letter| if letter.is_control() { ' ' } else { letter })
+        .take(LONGEST)
+        .collect();
+    format!(
+        "{} ({command}) in {}",
+        text(terminal, "address"),
+        text(terminal, "cwd")
+    )
+}
+
+/// Ends terminals. Those that core keeps wait to come back with `park`.
+fn end(core: &Core, terminals: &[Value], park: bool) -> Result<(), CoreError> {
+    // The helper doesn't come back by itself: the next window that needs it starts one.
+    let (parked, killed): (Vec<_>, Vec<_>) = terminals.iter().partition(|terminal| {
+        park && terminal["keep"] == true && !has_label(terminal, HELPER_LABEL)
+    });
+    for terminal in killed {
+        let terminal = json!({"terminal": terminal["address"]});
+        match core.call("terminal.kill", terminal.clone()) {
+            Err(error) if !matches!(error.kind.as_str(), "not_found" | "finished") => {
+                return Err(error);
+            }
+            _ => drop(core.call("terminal.rm", terminal)),
+        }
+    }
+    if parked.is_empty() {
+        return Ok(());
+    }
+    let parked: Vec<_> = parked.iter().map(|terminal| &terminal["address"]).collect();
+    core.call("terminal.park", json!({"terminals": parked}))
+        .map(drop)
+}
+
+/// Ends everything of ours, also what starts or changes meanwhile.
+fn end_ours(core: &Core, park: bool) -> Result<(), CoreError> {
+    let mut last = None;
+    for _ in 0..TRIES {
+        let ours: Vec<_> = terminals(core)?
+            .ours
+            .into_iter()
+            .filter(|terminal| !park || terminal["waiting"] != true)
+            .collect();
+        if ours.is_empty() {
+            return Ok(());
+        }
+        match end(core, &ours, park) {
+            // One is just being started, or has ended by itself: core touched none.
+            Err(error) if matches!(error.kind.as_str(), "refused" | "not_found") => {
+                std::thread::sleep(LOOK_AGAIN);
+                last = Some(error);
+            }
+            done => done?,
+        }
+    }
+    Err(last.unwrap_or_else(|| CoreError::new("refused", "new terminals start all the time")))
+}
+
+/// Deletes the documents of Apollo.
+fn forget(core: &Core) -> Result<(), CoreError> {
+    let mut last = None;
+    for _ in 0..TRIES {
+        let answer = core.call("doc.list", json!({"prefix": OURS}))?;
+        let docs = answer["docs"].as_array().map_or(&[][..], Vec::as_slice);
+        if docs.is_empty() {
+            return Ok(());
+        }
+        for doc in docs {
+            let deleted = core.call(
+                "doc.set",
+                json!({
+                    "name": doc["name"],
+                    "value": null,
+                    "version": doc["version"],
+                    "ephemeral": doc["ephemeral"] == true,
+                }),
+            );
+            match deleted {
+                Err(error) if error.kind == "conflict" => last = Some(error),
+                done => drop(done?),
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| CoreError::new("conflict", "documents change all the time")))
+}
+
+/// Whether a core holds anything that isn't Apollo's.
+fn has_others(core: &Core) -> Result<bool, CoreError> {
+    if !terminals(core)?.others.is_empty() {
+        return Ok(true);
+    }
+    let docs = core.call("doc.list", json!({}))?;
+    let machines = core.call("machine.list", json!({}))?;
+    let network = core.call("network.status", json!({}))?;
+    let foreign = |doc: &Value| !text(doc, "name").starts_with(OURS);
+    Ok(docs["docs"].as_array().into_iter().flatten().any(foreign)
+        || machines["machines"]
+            .as_array()
+            .is_some_and(|machines| !machines.is_empty())
+        || network["joined"] == true)
+}
+
+/// Stops a core and waits for its end.
+fn stop_core(core: &Core, session: Option<&str>) -> Result<(), CoreError> {
+    core.leave();
+    match core.call("server.stop", json!({})) {
+        Err(error) if error.kind != "lost" => return Err(error),
+        _ => {}
+    }
+    let deadline = Instant::now() + STOP_TIME;
+    while look_up(session)?.is_some_and(|session| session.state != State::Stopped) {
+        if Instant::now() >= deadline {
+            return Err(CoreError::new(
+                "timeout",
+                format!("apollo-core did not stop within {}s", STOP_TIME.as_secs()),
+            ));
+        }
+        std::thread::sleep(LOOK_AGAIN);
+    }
+    Ok(())
+}
+
+/// A session whose core runs.
+pub(crate) struct Running {
+    session: Option<String>,
+    core: Arc<Core>,
+}
+
+impl Running {
+    /// A session by name, or that of this process. Starts no core.
+    pub(crate) fn open(session: Option<&str>) -> Result<Self, CoreError> {
+        match look_up(session)? {
+            Some(found) if found.state == State::Running => {}
+            Some(found) if found.state == State::Unknown => return Err(unsure(&found)),
+            _ => {
+                return Err(CoreError::new(
+                    "not_running",
+                    format!("session {} is not running", named(session)),
+                ));
+            }
+        }
+        Ok(Self {
+            session: session.map(str::to_owned),
+            core: Core::connect(find::command(session)?)?,
+        })
+    }
+
+    /// The terminals of other programs in this core, in words.
+    pub(crate) fn others(&self) -> Result<Vec<String>, CoreError> {
+        Ok(terminals(&self.core)?.others.iter().map(in_words).collect())
+    }
+
+    /// Ends what is Apollo's. Panes come back at the next start. Core ends with it when nothing
+    /// else lives there, or with `all`. Says how many terminals of other programs live on.
+    pub(crate) fn stop(self, all: bool) -> Result<usize, CoreError> {
+        self.core
+            .call("events.emit", json!({"topic": STOP_TOPIC}))?;
+        std::thread::sleep(LEAVE_TIME);
+        end_ours(&self.core, true)?;
+        let others = terminals(&self.core)?.others.len();
+        if others > 0 && !all {
+            return Ok(others);
+        }
+        stop_core(&self.core, self.session.as_deref())?;
+        Ok(0)
+    }
+}
+
+/// What a deletion left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Deleted {
+    Session,
+    /// The session stays, for what other programs have in it.
+    Ours,
+}
+
+/// Deletes what Apollo has in a session, and the session when nothing else is in it.
+pub(crate) fn delete(name: &str) -> Result<Deleted, CoreError> {
+    let Some(found) = look_up(Some(name))? else {
+        return Ok(Deleted::Session);
+    };
+    if found.state == State::Unknown {
+        return Err(unsure(&found));
+    }
+    // Only its core can say what is in it, so one that is stopped starts for a moment.
+    let core = Core::connect(find::command(Some(name))?)?;
+    if found.state == State::Running {
+        let runs = |terminal: &Value| terminal["waiting"] != true;
+        if terminals(&core)?.ours.iter().any(runs) {
+            return Err(CoreError::new(
+                "refused",
+                format!("session {name} is running; stop it before deleting"),
+            ));
+        }
+    }
+    end_ours(&core, false)?;
+    forget(&core)?;
+    if found.state == State::Running {
+        return Ok(Deleted::Ours);
+    }
+    let others = has_others(&core)?;
+    stop_core(&core, Some(name))?;
+    if others {
+        return Ok(Deleted::Ours);
+    }
+    match find::ask(None, &["server", "rm", name]) {
+        Err(error) if error.kind != "not_found" => Err(error),
+        _ => Ok(Deleted::Session),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn terminal(address: &str, parent: Option<&str>, labels: Value) -> Value {
+        json!({"address": address, "parent": parent, "labels": labels, "state": "live"})
+    }
+
+    fn addresses(terminals: &[Value]) -> Vec<&str> {
+        terminals.iter().map(|one| text(one, "address")).collect()
+    }
+
+    #[test]
+    fn ours_are_labeled_terminals_and_what_their_programs_started() {
+        let mut ended = terminal("t2", Some("t1"), json!({}));
+        ended["state"] = json!("finished");
+        let found = split(vec![
+            terminal("t1", None, json!({"tui.pane": "w1:p1"})),
+            ended,
+            terminal("t3", Some("t2"), json!({})),
+            terminal("t4", None, json!({"apollo.name": "reviewer"})),
+            terminal("t5", Some("t4"), json!({})),
+            terminal("t6", Some("box/t1"), json!({})),
+            terminal("t7", Some("t4"), json!({"tui.popup": "1"})),
+            // Two that name each other must not keep it looking forever.
+            terminal("t8", Some("t9"), json!({})),
+            terminal("t9", Some("t8"), json!({})),
+        ]);
+        assert_eq!(addresses(&found.ours), ["t1", "t3", "t7"]);
+        assert_eq!(addresses(&found.others), ["t4", "t5", "t6", "t8", "t9"]);
+    }
+
+    #[test]
+    fn a_terminal_is_named_with_its_program_and_folder() {
+        let one = json!({"address": "t3", "argv": ["sh", "-c", "a\nb"], "cwd": "/src"});
+        assert_eq!(in_words(&one), "t3 (sh -c a b) in /src");
+    }
+
+    #[test]
+    fn a_session_with_two_sockets_is_the_one_that_runs() {
+        let session = |name: &str, state: &str| -> Session {
+            serde_json::from_value(json!({"session": name, "state": state, "pid": 1})).unwrap()
+        };
+        let all = || {
+            vec![
+                session("a", "stopped"),
+                session("b", "running"),
+                session("a", "running"),
+                session("c", "half gone"),
+            ]
+        };
+        assert_eq!(pick(all(), "a").unwrap().state, State::Running);
+        assert_eq!(pick(all(), "c").unwrap().state, State::Unknown);
+        assert_eq!(pick(all(), "d"), None);
+    }
+}

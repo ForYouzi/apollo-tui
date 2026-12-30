@@ -518,8 +518,14 @@ fn session_stop(args: &[String]) -> std::io::Result<i32> {
             return Ok(1);
         }
     };
-    match crate::session::stop_session(target.as_deref()) {
-        Ok(session) => {
+    let stopped = if crate::core::enabled() {
+        crate::session::stop_core_session(&name)
+    } else {
+        crate::session::stop_session(target.as_deref()).map(|session| (session, 0))
+    };
+    match stopped {
+        Ok((session, others)) => {
+            server::print_others_live_on(&session.name, others);
             if json {
                 _print_json(&serde_json::json!({
                     "stopped": true,
@@ -544,13 +550,24 @@ fn session_delete(args: &[String]) -> std::io::Result<i32> {
             Err(code) => return Ok(code),
         };
 
-    match crate::session::delete_session(&name) {
-        Ok(session) => {
+    use crate::core::sessions::Deleted;
+    let deleted = if crate::core::enabled() {
+        crate::session::delete_core_session(&name)
+    } else {
+        crate::session::delete_session(&name).map(|session| (session, Deleted::Session))
+    };
+    match deleted {
+        Ok((session, deleted)) => {
             if json {
                 _print_json(&serde_json::json!({
                     "deleted": true,
                     "session": session,
                 }));
+            } else if deleted == Deleted::Ours {
+                println!(
+                    "deleted what Apollo had in session {}; it stays, as other programs use it",
+                    session.name
+                );
             } else {
                 println!("deleted session {}", session.name);
             }
@@ -790,11 +807,25 @@ pub(super) fn send_ok_request(method: Method) -> std::io::Result<i32> {
 }
 
 pub(super) fn send_request(request: &Request) -> std::io::Result<serde_json::Value> {
+    send_json(&request.id, request)
+}
+
+/// Sends a request that may be of any shape; the API says what is wrong with it.
+fn send_json(id: &str, request: &impl Serialize) -> std::io::Result<serde_json::Value> {
+    crate::api::client::read_json_line(&mut open_stream(id, request)?)
+        .map_err(api_client_error_to_io)
+}
+
+/// Sends a request, and gives what the API answers line by line.
+fn open_stream(id: &str, request: &impl Serialize) -> std::io::Result<impl std::io::BufRead> {
     let client = target::api_client()?;
-    ensure_server_protocol_compatible(&client, &request.id)?;
+    // On core, the state and the API are in this process.
+    if target::is_remote() || !crate::core::enabled() {
+        ensure_server_protocol_compatible(&client, id)?;
+    }
     client
-        .request_value(request)
-        .map_err(|err| map_server_not_running_or_io(err, &request.id, &client))
+        .send(request)
+        .map_err(|err| map_server_not_running_or_io(err, id, &client))
 }
 
 pub(super) fn send_request_unchecked(request: &Request) -> std::io::Result<serde_json::Value> {
@@ -863,6 +894,7 @@ fn map_server_not_running_or_io(
         return target::remote_error(api_client_error_to_io(err));
     }
     match err {
+        ApiClientError::Io(io_err) if crate::core::CoreError::inside(&io_err).is_some() => io_err,
         ApiClientError::Io(io_err) if server_not_running_error(&io_err) => {
             server_not_running::reported_error(server_not_running::response(
                 request_id,
@@ -964,7 +996,9 @@ fn print_session_table(sessions: &[crate::session::SessionInfo]) {
         println!(
             "{:<20} {:<8} {:<48} {}",
             session.name,
-            if session.connection_error.is_some() {
+            if session.state == Some(crate::core::sessions::State::Unknown) {
+                "unknown"
+            } else if session.state.is_none() && session.connection_error.is_some() {
                 "unavailable"
             } else if session.running {
                 "running"

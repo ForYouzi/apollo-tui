@@ -11,6 +11,7 @@ pub const SESSION_ENV_VAR: &str = "APOLLO_SESSION";
 pub const DEFAULT_SESSION_NAME: &str = "default";
 
 const MAX_SESSION_NAME_LEN: usize = 64;
+const MAX_CORE_SESSION_NAME_LEN: usize = 32;
 const STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_WAIT_POLL: Duration = Duration::from_millis(25);
 const MIN_SOCKET_TIMEOUT: Duration = Duration::from_millis(1);
@@ -22,6 +23,9 @@ pub struct SessionInfo {
     pub name: String,
     pub default: bool,
     pub running: bool,
+    /// What core says: also `unknown`, when it can't tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<crate::core::sessions::State>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_error: Option<String>,
     pub socket_path: String,
@@ -81,6 +85,15 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
 
     if let Some(session) = requested_session {
         apply_explicit_name(&session)?;
+    } else if crate::core::enabled() {
+        // Core gives its programs `APC_SESSION`, so inside a pane that is the nearer one.
+        let named = [variable(), SESSION_ENV_VAR]
+            .iter()
+            .find_map(|name| std::env::var(name).ok())
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+        set_name(named.map_or(Ok(None), |name| normalize_name(&name))?);
+        EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
     } else if std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR).is_some() {
         EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
     } else if let Ok(session) = std::env::var(SESSION_ENV_VAR) {
@@ -95,11 +108,25 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
     Ok(cleaned)
 }
 
+/// The variable with the name of the session of this process, and of what it starts.
+fn variable() -> &'static str {
+    if crate::core::enabled() {
+        crate::core::SESSION_VARIABLE
+    } else {
+        SESSION_ENV_VAR
+    }
+}
+
 pub fn active_name() -> Option<String> {
-    std::env::var(SESSION_ENV_VAR)
+    std::env::var(variable())
         .ok()
         .filter(|name| name != DEFAULT_SESSION_NAME)
-        .filter(|name| validate_name(name).is_ok())
+        .filter(|name| check_name(name).is_ok())
+}
+
+/// The name of this process's session, also of the default one.
+pub(crate) fn display_name() -> String {
+    active_name().unwrap_or_else(|| DEFAULT_SESSION_NAME.to_owned())
 }
 
 pub fn local_attach_command() -> String {
@@ -189,7 +216,44 @@ pub fn client_socket_path_for(name: Option<&str>) -> PathBuf {
     data_dir_for(name).join("apollo-client.sock")
 }
 
+fn core_session_info(name: &str, session: Option<crate::core::sessions::Session>) -> SessionInfo {
+    use crate::core::sessions::State;
+    let state = session
+        .as_ref()
+        .map_or(State::Stopped, |session| session.state);
+    let default = name == DEFAULT_SESSION_NAME;
+    let (socket, why) = session.map_or((None, None), |session| (session.socket, session.why));
+    SessionInfo {
+        name: name.to_owned(),
+        default,
+        running: state == State::Running,
+        state: Some(state),
+        connection_error: why,
+        // Core knows no socket of a session it never ran.
+        socket_path: socket.unwrap_or_default(),
+        session_dir: data_dir_for((!default).then_some(name))
+            .display()
+            .to_string(),
+    }
+}
+
+fn core_sessions() -> Result<Vec<SessionInfo>, crate::core::CoreError> {
+    let mut found = crate::core::sessions::list()?;
+    let default = found
+        .iter()
+        .position(|session| session.name == DEFAULT_SESSION_NAME)
+        .map(|index| found.remove(index));
+    let first = core_session_info(DEFAULT_SESSION_NAME, default);
+    let others = found
+        .into_iter()
+        .map(|session| core_session_info(&session.name.clone(), Some(session)));
+    Ok(std::iter::once(first).chain(others).collect())
+}
+
 pub fn list_sessions() -> std::io::Result<Vec<SessionInfo>> {
+    if crate::core::enabled() {
+        return Ok(core_sessions()?);
+    }
     let mut sessions = vec![session_info(None)];
     let sessions_dir = crate::config::config_dir().join("sessions");
     let entries = match std::fs::read_dir(&sessions_dir) {
@@ -216,6 +280,32 @@ pub fn list_sessions() -> std::io::Result<Vec<SessionInfo>> {
     Ok(sessions)
 }
 
+/// A session, and how many terminals of other programs its core goes on for.
+pub(crate) fn stop_core_session(name: &str) -> Result<(SessionInfo, usize), String> {
+    let stop = || {
+        let others = crate::core::sessions::Running::open(Some(name))?.stop(false)?;
+        let session = crate::core::sessions::look_up(Some(name))?;
+        Ok((core_session_info(name, session), others))
+    };
+    stop().map_err(|error: crate::core::CoreError| error.message)
+}
+
+/// The session as it is now, and what of it is gone.
+pub(crate) fn delete_core_session(
+    name: &str,
+) -> Result<(SessionInfo, crate::core::sessions::Deleted), String> {
+    if name == DEFAULT_SESSION_NAME {
+        return Err("deleting the default session is not supported".to_string());
+    }
+    check_name(name)?;
+    let delete = || {
+        let deleted = crate::core::sessions::delete(name)?;
+        let session = crate::core::sessions::look_up(Some(name))?;
+        Ok((core_session_info(name, session), deleted))
+    };
+    delete().map_err(|error: crate::core::CoreError| error.message)
+}
+
 pub fn session_info(name: Option<&str>) -> SessionInfo {
     let default = name.is_none();
     let display_name = name.unwrap_or(DEFAULT_SESSION_NAME).to_string();
@@ -231,6 +321,7 @@ pub fn session_info(name: Option<&str>) -> SessionInfo {
         name: display_name,
         default,
         running,
+        state: None,
         connection_error,
         socket_path: socket_path.display().to_string(),
         session_dir: session_dir.display().to_string(),
@@ -484,12 +575,41 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_explicit_name(name: &str) -> Result<(), String> {
-    let session = normalize_name(name)?;
-    if let Some(session) = session {
-        std::env::set_var(SESSION_ENV_VAR, session);
+/// The rule of core for a session's name.
+fn check_core_name(name: &str) -> Result<(), String> {
+    let allowed = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.');
+    if (1..=MAX_CORE_SESSION_NAME_LEN).contains(&name.len())
+        && name.bytes().all(allowed)
+        && !matches!(name, "." | "..")
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{name:?} cannot be the name of a session: use 1 to {MAX_CORE_SESSION_NAME_LEN} of a-z 0-9 - _ ."
+    ))
+}
+
+fn check_name(name: &str) -> Result<(), String> {
+    if crate::core::enabled() {
+        check_core_name(name)
     } else {
-        std::env::remove_var(SESSION_ENV_VAR);
+        validate_name(name)
+    }
+}
+
+/// Makes this the session of this process and of what it starts; `None` is the default one.
+fn set_name(session: Option<String>) {
+    match session {
+        Some(session) => std::env::set_var(variable(), session),
+        None => std::env::remove_var(variable()),
+    }
+}
+
+fn apply_explicit_name(name: &str) -> Result<(), String> {
+    set_name(normalize_name(name)?);
+    if crate::core::enabled() {
+        // It would win over the name.
+        std::env::remove_var(crate::core::SOCKET_VARIABLE);
     }
     EXPLICIT_SESSION_REQUESTED.store(true, Ordering::Relaxed);
     Ok(())
@@ -499,7 +619,7 @@ fn normalize_name(name: &str) -> Result<Option<String>, String> {
     if name == DEFAULT_SESSION_NAME {
         return Ok(None);
     }
-    validate_name(name)?;
+    check_name(name)?;
     Ok(Some(name.to_string()))
 }
 
@@ -597,6 +717,17 @@ mod tests {
         let client = crate::ipc::connect_local_stream(&path).unwrap();
         let server = listener.accept().unwrap();
         (client, server, path)
+    }
+
+    #[test]
+    fn core_has_a_rule_of_its_own_for_the_name_of_a_session() {
+        for name in ["a", "work-2_b.c", &"a".repeat(32)] {
+            assert_eq!(check_core_name(name), Ok(()), "{name}");
+        }
+        for name in ["", ".", "..", "Work", "a b", "a/b", "ä", &"a".repeat(33)] {
+            let error = check_core_name(name).unwrap_err();
+            assert!(error.ends_with("use 1 to 32 of a-z 0-9 - _ ."), "{error}");
+        }
     }
 
     #[test]

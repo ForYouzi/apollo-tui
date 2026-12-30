@@ -1,6 +1,11 @@
 const API_SCHEMA_JSON: &str = include_str!("../../../../schema/apollo-api.schema.json");
 
+use std::io::{BufRead, Write};
+
 use crate::api::schema::{EmptyParams, Method, Request};
+
+const CALL_USAGE: &str = "usage: apollo api call <method> [json]";
+const SUBSCRIBE_USAGE: &str = "usage: apollo api subscribe [json]";
 
 pub(super) fn run_api_command(args: &[String]) -> std::io::Result<i32> {
     let Some(subcommand) = args.first().map(String::as_str) else {
@@ -11,6 +16,8 @@ pub(super) fn run_api_command(args: &[String]) -> std::io::Result<i32> {
     match subcommand {
         "schema" => api_schema(&args[1..]),
         "snapshot" => api_snapshot(&args[1..]),
+        "call" => api_call(&args[1..]),
+        "subscribe" => api_subscribe(&args[1..]),
         "help" | "--help" | "-h" => {
             print_api_help();
             Ok(0)
@@ -65,6 +72,155 @@ fn api_snapshot(args: &[String]) -> std::io::Result<i32> {
     })?)
 }
 
+/// Methods that only made sense with a server, and end with it.
+const GONE: [&str; 4] = [
+    "client_shell.surface.set",
+    "ping",
+    "server.live_handoff",
+    "server.ssh_agent.register",
+];
+
+/// Who answers a method.
+#[derive(Debug, PartialEq, Eq)]
+enum Answers {
+    Api,
+    /// More than the state of one process.
+    Stop,
+    Stream,
+    Nobody,
+}
+
+fn who_answers(method: &str, on_core: bool) -> Answers {
+    match method {
+        "events.subscribe" => Answers::Stream,
+        "server.stop" if on_core => Answers::Stop,
+        method if on_core && GONE.contains(&method) => Answers::Nobody,
+        // It also says that it doesn't know a method.
+        _ => Answers::Api,
+    }
+}
+
+/// The parameters on the command line; none is an empty object.
+fn parse_params(text: Option<&String>) -> Result<serde_json::Value, serde_json::Error> {
+    text.map_or_else(
+        || Ok(serde_json::json!({})),
+        |text| serde_json::from_str(text),
+    )
+}
+
+fn api_call(args: &[String]) -> std::io::Result<i32> {
+    let (method, params) = match args {
+        [flag] if matches!(flag.as_str(), "help" | "--help" | "-h") => {
+            eprintln!("{CALL_USAGE}");
+            return Ok(0);
+        }
+        [method, rest @ ..] if !method.starts_with('-') && rest.len() <= 1 => {
+            (method.as_str(), rest.first())
+        }
+        _ => {
+            eprintln!("{CALL_USAGE}");
+            return Ok(2);
+        }
+    };
+    let params = match parse_params(params) {
+        Ok(params) => params,
+        Err(error) => {
+            eprintln!("the parameters are not JSON: {error}");
+            return Ok(2);
+        }
+    };
+    const ID: &str = "cli:api:call";
+    let on_core = crate::core::enabled() && !super::target::is_remote();
+    match who_answers(method, on_core) {
+        Answers::Stream => {
+            eprintln!("{SUBSCRIBE_USAGE}");
+            Ok(2)
+        }
+        Answers::Stop => {
+            let others = crate::core::sessions::Running::open(None)?.stop(false)?;
+            super::server::print_others_live_on(&crate::session::display_name(), others);
+            super::print_response(&serde_json::json!({"id": ID, "result": {"type": "ok"}}))
+        }
+        Answers::Nobody => super::print_response(&serde_json::json!({
+            "id": ID,
+            "error": {"code": "unknown_method", "message": format!("unknown method: {method}")},
+        })),
+        Answers::Api => super::print_response(&super::send_json(
+            ID,
+            &serde_json::json!({"id": ID, "method": method, "params": params}),
+        )?),
+    }
+}
+
+fn api_subscribe(args: &[String]) -> std::io::Result<i32> {
+    let params = match args {
+        [flag] if matches!(flag.as_str(), "help" | "--help" | "-h") => {
+            eprintln!("{SUBSCRIBE_USAGE}");
+            return Ok(0);
+        }
+        [] => every_event()?,
+        [text] if !text.starts_with('-') => match parse_params(Some(text)) {
+            Ok(params) => params,
+            Err(error) => {
+                eprintln!("the parameters are not JSON: {error}");
+                return Ok(2);
+            }
+        },
+        _ => {
+            eprintln!("{SUBSCRIBE_USAGE}");
+            return Ok(2);
+        }
+    };
+    const ID: &str = "cli:api:subscribe";
+    let mut lines = super::open_stream(
+        ID,
+        &serde_json::json!({"id": ID, "method": "events.subscribe", "params": params}),
+    )?;
+    crate::platform::exit_when_output_closes()?;
+    let mut output = std::io::stdout();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if lines.read_line(&mut line)? == 0 {
+            eprintln!("the events ended");
+            return Ok(1);
+        }
+        if is_error(&line) {
+            eprint!("{line}");
+            return Ok(1);
+        }
+        if output
+            .write_all(line.as_bytes())
+            .and_then(|()| output.flush())
+            .is_err()
+        {
+            return Ok(0);
+        }
+    }
+}
+
+fn is_error(line: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        error: Option<serde::de::IgnoredAny>,
+    }
+    serde_json::from_str::<Reply>(line).is_ok_and(|reply| reply.error.is_some())
+}
+
+/// Subscribes to every kind of event that needs no more than its name.
+fn every_event() -> std::io::Result<serde_json::Value> {
+    let schema: serde_json::Value = serde_json::from_str(API_SCHEMA_JSON)?;
+    let kinds = &schema["schemas"]["request"]["$defs"]["Subscription"]["oneOf"];
+    let subscriptions: Vec<_> = kinds
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|kind| kind["required"] == serde_json::json!(["type"]))
+        .map(|kind| serde_json::json!({"type": kind["properties"]["type"]["const"]}))
+        .collect();
+    Ok(serde_json::json!({"subscriptions": subscriptions}))
+}
+
 fn write_schema_file(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::write(path, API_SCHEMA_JSON)
 }
@@ -99,6 +255,8 @@ fn schema_summary_text() -> std::io::Result<String> {
 fn print_api_help() {
     eprintln!("apollo api commands:");
     eprintln!("  apollo api snapshot");
+    eprintln!("  apollo api call <method> [json]");
+    eprintln!("  apollo api subscribe [json]");
     eprintln!("  apollo api schema [--json | --output PATH]");
 }
 
@@ -108,6 +266,67 @@ fn print_api_schema_help() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn every_method_of_the_schema_has_somebody_to_answer_it() {
+        for operation in Method::OPERATIONS {
+            let name = operation.name;
+            let on_core = match name {
+                "events.subscribe" => Answers::Stream,
+                "server.stop" => Answers::Stop,
+                name if GONE.contains(&name) => Answers::Nobody,
+                _ => Answers::Api,
+            };
+            assert_eq!(who_answers(name, true), on_core, "{name}");
+            let today = if name == "events.subscribe" {
+                Answers::Stream
+            } else {
+                Answers::Api
+            };
+            assert_eq!(who_answers(name, false), today, "{name}");
+        }
+        for gone in GONE {
+            assert!(
+                Method::OPERATIONS.iter().any(|known| known.name == gone),
+                "{gone}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_subscription_without_parameters_is_valid_and_has_every_plain_event() {
+        let params: crate::api::schema::EventsSubscribeParams =
+            serde_json::from_value(every_event().unwrap()).unwrap();
+        let params = serde_json::to_value(params).unwrap();
+        let kinds: Vec<_> = params["subscriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| one["type"].as_str().unwrap())
+            .collect();
+        for kind in [
+            "workspace.created",
+            "tab.closed",
+            "pane.created",
+            "layout.updated",
+        ] {
+            assert!(kinds.contains(&kind), "{kind} is not in {kinds:?}");
+        }
+        assert!(!kinds.contains(&"pane.output_matched"));
+    }
+
+    #[test]
+    fn only_a_reply_with_an_error_ends_a_subscription() {
+        assert!(is_error(r#"{"id":"a","error":{"code":"x","message":"y"}}"#));
+        assert!(!is_error(
+            r#"{"id":"a","result":{"type":"subscription_started"}}"#
+        ));
+        assert!(!is_error(
+            r#"{"event":"pane.closed","data":{"error":"no"}}"#
+        ));
+    }
+
     #[test]
     fn schema_summary_text_stays_human_sized() {
         let text = super::schema_summary_text().unwrap();

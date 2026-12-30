@@ -573,6 +573,11 @@ fn finish_cli(outcome: io::Result<cli::CommandOutcome>) -> io::Result<()> {
             }
             std::process::exit(1);
         }
+        // As a returned error, it would be printed as Rust writes it, with its quotes escaped.
+        Err(err) if core::CoreError::inside(&err).is_some() => {
+            eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
+            std::process::exit(1);
+        }
         Err(err) => Err(err),
     }
 }
@@ -777,6 +782,7 @@ fn main() -> io::Result<()> {
         println!("       apollo session <subcommand> ...");
         println!("       apollo integration <subcommand> ...");
         println!();
+        let on_core = core::enabled();
         println!("Common commands:");
         for (command, description) in [
             ("apollo", "Launch or attach to the persistent session"),
@@ -795,7 +801,11 @@ fn main() -> io::Result<()> {
             ),
             (
                 "apollo server stop",
-                "Stop the running server via the API socket",
+                if on_core {
+                    "End what Apollo runs in apollo-core"
+                } else {
+                    "Stop the running server via the API socket"
+                },
             ),
             (
                 "apollo channel set <stable|preview>",
@@ -803,7 +813,11 @@ fn main() -> io::Result<()> {
             ),
             (
                 "apollo server reload-config",
-                "Reload config.toml in the running server",
+                if on_core {
+                    "Read config.toml again in every window"
+                } else {
+                    "Reload config.toml in the running server"
+                },
             ),
             (
                 "apollo config reset-keys",
@@ -816,7 +830,7 @@ fn main() -> io::Result<()> {
             ("apollo machine <subcommand>", "Manage saved SSH machines"),
             (
                 "apollo api <subcommand>",
-                "Inspect socket API metadata and live runtime state",
+                "Call the JSON API, or show its schema",
             ),
             (
                 "apollo workspace <subcommand>",
@@ -852,7 +866,11 @@ fn main() -> io::Result<()> {
         }
         println!();
         println!("Advanced commands:");
-        println!("  {:<32} Start the headless server", "apollo-server server");
+        if on_core {
+            println!("  {:<32} Start apollo-core without a window", "apollo server");
+        } else {
+            println!("  {:<32} Start the headless server", "apollo-server server");
+        }
         println!();
         println!("Options:");
         println!("  --session <name>    Use or create a named persistent session");
