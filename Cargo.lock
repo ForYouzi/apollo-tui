@@ -96,17 +96,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "apollo-frames"
-version = "0.0.0"
-dependencies = [
- "ghostty-vt",
- "libc",
- "portable-pty",
- "regex",
- "serde_json",
-]
-
-[[package]]
 name = "apollo-hooks"
 version = "0.1.0"
 source = "git+https://github.com/ForYouzi/apollo-core?rev=a0be5d9507fb91f21e80b49de06573e1b713fa21#a0be5d9507fb91f21e80b49de06573e1b713fa21"

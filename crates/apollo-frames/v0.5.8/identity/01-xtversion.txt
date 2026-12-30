@@ -1,1 +1,0 @@
-(start)             [\x1bP>|kitty apollo VERSION\x1b\\]

@@ -105,7 +105,7 @@ apollo_env_run() { echo "local:$*" >&3; }
         preflight = text.split("# Resolve the fonts before isolation.", 1)[1].split("\n", 1)[1].split("# --- isolated world", 1)[0]
         staging = text.split('guard_dir "$T/render-fonts"', 1)[1].split('cat >"$T/render-fonts.conf"', 1)[0]
         styles = ["Regular", "Bold", "Italic", "Bold Italic"]
-        for substitute in ["", "family", "icons", *styles]:
+        for substitute in ["", "family", "icons", "signs", "marks", *styles]:
             with self.subTest(substitute=substitute), tempfile.TemporaryDirectory(prefix="apollo-font-check-") as root:
                 # Invoke the actual shell preflight against a fake font matcher.
                 # No installed fonts or shared cache is needed by CI.
@@ -116,6 +116,12 @@ fc-match() {
     if [[ "$pattern" == Symbols* ]]; then
         family='Symbols Nerd Font Mono'; style='Regular'; file=icons
         [ "$SUBSTITUTE" != icons ] || family=Fallback
+    elif [[ "$pattern" == Menlo:* ]]; then
+        family=Menlo; style=Regular; file=signs
+        [ "$SUBSTITUTE" != signs ] || family=Fallback
+    elif [[ "$pattern" == 'Apple Symbols:'* ]]; then
+        family='Apple Symbols'; style=Regular; file=marks
+        [ "$SUBSTITUTE" != marks ] || family=Fallback
     else
         family='Rec Mono St.Helens'; style="${pattern#*:style=}"; file="$style"
         [ "$SUBSTITUTE" != family ] || family=Fallback
@@ -129,21 +135,31 @@ fc-match() {
         *) exit 70 ;;
     esac
 }
+fc-list() { :; }
 die() { echo "$*" >&2; exit 2; }
 guard_dir() { mkdir -p "$1"; }
 ''' + preflight + '\nguard_dir "$T/render-fonts"\n' + staging
-                for face in ["icons", *styles]:
+                for face in ["icons", "signs", "marks", *styles]:
                     Path(root, face + ".ttf").write_bytes(face.encode("ascii"))
                 result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
                     env={**os.environ, "T": Path(root).as_posix(), "SUBSTITUTE": substitute})
                 if substitute:
                     self.assertNotEqual(result.returncode, 0, "font substitution must fail")
-                    self.assertIn("Symbols Nerd Font Mono" if substitute == "icons" else "Rec Mono St.Helens", result.stderr)
+                    missing = {"icons": "Symbols Nerd Font Mono", "signs": "Menlo",
+                               "marks": "Apple Symbols"}.get(substitute, "Rec Mono St.Helens")
+                    self.assertIn(missing, result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     staged = {p.name: p.read_bytes() for p in Path(root, "render-fonts").iterdir()}
                     self.assertEqual(staged, {"icons.ttf": b"icons", "text.ttf": b"Regular", "bold.ttf": b"Bold",
-                                              "italic.ttf": b"Italic", "bold-italic.ttf": b"Bold Italic"})
+                                              "italic.ttf": b"Italic", "bold-italic.ttf": b"Bold Italic",
+                                              "signs.ttc": b"signs", "marks.ttf": b"marks"})
+
+    def test_the_rasterizer_asks_fontconfig_for_the_faces(self) -> None:
+        # CoreText misses the upright faces of St.Helens, and nothing says so.
+        calls = [line for _, line in code_lines(SHOTS) if '"$RSVG" -w 1600' in line]
+        self.assertEqual(len(calls), 1)
+        self.assertIn('PANGOCAIRO_BACKEND=fc FONTCONFIG_FILE="$T/render-fonts.conf"', calls[0])
 
     def test_gallery_renders_every_scene(self) -> None:
         loop = next(

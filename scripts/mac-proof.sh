@@ -66,13 +66,11 @@ installer() {
 # Colors would hide the numbers.
 plain() { sed $'s/\033\\[[0-9;]*m//g' target/mac-proof.out; }
 
-lint=passed tests='' scripts='' frames='' version='' installed='' accepted=''
+lint=passed tests='' scripts='' version='' installed='' accepted=''
 check lint just lint || lint=FAILED
 check tests just ci-tests
 tests=$(plain | sed -n 's/^ *Summary \[[^]]*\] *//p' | tail -1)
 scripts=$(plain | awk '/^Ran [0-9]+ tests? in / { sum += $2 } END { print sum + 0 }')
-check frames just frames
-frames=$(plain | awk -F'[: ]+' '/^[a-z0-9-]+: [0-9]+ frames?$/ { sum += $2; scenes++ } END { print sum + 0 " in " scenes + 0 " scenes" }')
 if check program program; then
     version=$(plain | tail -1)
     check installer installer
@@ -93,7 +91,6 @@ rm -f target/mac-proof.out
     printf -- '- lint: %s\n' "$lint"
     printf -- '- tests: %s\n' "${tests:-no result}"
     printf -- '- tests of scripts: %s run\n' "$scripts"
-    printf -- '- frames: %s\n' "$frames"
     printf -- '- program: %s\n' "${version:-wrong or not built}"
     printf -- '- installer: %s tests run\n' "${installed:-0}"
     printf -- '- acceptance: %s\n' "${accepted:-not run}"

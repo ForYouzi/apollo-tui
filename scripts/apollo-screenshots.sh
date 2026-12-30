@@ -127,6 +127,7 @@ RSVG=$(command -v rsvg-convert) || die "rsvg-convert not found"
 # Resolve the fonts before isolation. The rasterizer must not depend on the
 # caller's HOME or accept a missing-glyph box as an authentic CLI icon.
 FC_MATCH=$(command -v fc-match) || die "fontconfig is required for the capture fonts"
+FC_LIST=$(command -v fc-list) || die "fontconfig is required for the capture fonts"
 icon_face='Symbols Nerd Font Mono'
 [ "$("$FC_MATCH" -f '%{family}' "$icon_face:charset=f03ff")" = "$icon_face" ] || die "install Symbols Nerd Font Mono with the Pi glyph"
 icon_font=$("$FC_MATCH" -f '%{file}' "$icon_face:charset=f03ff") || die "cannot resolve icon font"
@@ -138,12 +139,19 @@ text_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Regular") || die "cannot 
 bold_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Bold") || die "cannot resolve bold font"
 italic_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Italic") || die "cannot resolve italic font"
 bold_italic_font=$("$FC_MATCH" -f '%{file}' "$text_face:style=Bold Italic") || die "cannot resolve bold italic font"
+# St.Helens has no filled or empty circle and no arrow of a child agent.
+sign_face='Menlo'
+[ "$("$FC_MATCH" -f '%{family}' "$sign_face:charset=25cf 25cb 21b3")" = "$sign_face" ] || die "install $sign_face for the signs $text_face lacks"
+sign_font=$("$FC_MATCH" -f '%{file}' "$sign_face:charset=25cf 25cb 21b3") || die "cannot resolve sign font"
+# The mark before what a tool of Claude Code answered is in neither of them.
+mark_face='Apple Symbols'
+[ "$("$FC_MATCH" -f '%{family}' "$mark_face:charset=23bf")" = "$mark_face" ] || die "install $mark_face for the mark of an answer"
+mark_font=$("$FC_MATCH" -f '%{file}' "$mark_face:charset=23bf") || die "cannot resolve mark font"
 
 # --- isolated world under $T --------------------------------------------------
 apollo_env_init
-# Stage text/icon faces for Fontconfig renderers. macOS CoreText also uses
-# installed system fallback for non-PUA symbols. Never expose source font paths
-# in distributable SVGs or write a user font cache.
+# Stage the faces for Fontconfig, the only ones the rasterizer gets. Never expose
+# source font paths in distributable SVGs or write a user font cache.
 guard_dir "$T/render-fonts"
 guard_dir "$T/render-font-cache"
 cp "$icon_font" "$T/render-fonts/icons.ttf" || die "cannot stage capture icons"
@@ -151,8 +159,11 @@ cp "$text_font" "$T/render-fonts/text.ttf" || die "cannot stage capture text fac
 cp "$bold_font" "$T/render-fonts/bold.ttf" || die "cannot stage capture bold face"
 cp "$italic_font" "$T/render-fonts/italic.ttf" || die "cannot stage capture italic face"
 cp "$bold_italic_font" "$T/render-fonts/bold-italic.ttf" || die "cannot stage capture bold italic face"
+cp "$sign_font" "$T/render-fonts/signs.ttc" || die "cannot stage capture signs"
+cp "$mark_font" "$T/render-fonts/marks.ttf" || die "cannot stage capture marks"
 cat >"$T/render-fonts.conf" <<FONTS
-<?xml version="1.0"?><fontconfig><dir>$T/render-fonts</dir><cachedir>$T/render-font-cache</cachedir></fontconfig>
+<?xml version="1.0"?><fontconfig><dir>$T/render-fonts</dir><cachedir>$T/render-font-cache</cachedir>
+<alias><family>monospace</family><prefer><family>$sign_face</family><family>$mark_face</family></prefer></alias></fontconfig>
 FONTS
 # HOME resolved (/private/tmp on macOS) so the prompt's \w shortens to ~.
 HOME_REAL=$TC/home
@@ -998,10 +1009,25 @@ for scene, marker, name, word in [("focus-single", "", "test", "idle"), ("led
         raise SystemExit(scene + ": grouped terminal missing")
 PYCOLORS
 apollo_sentinel_check >/dev/null || die "screenshot session modified the outer sentinel"
+# A sign that no staged face has would be drawn as a box.
+signs=$("$PYTHON_BIN" -I - "$OUT"/*.svg <<'PYSIGNS'
+import html, pathlib, re, sys
+signs = set()
+for name in sys.argv[1:]:
+    text = pathlib.Path(name).read_text(encoding="utf-8")
+    signs.update(html.unescape(re.sub(r"<[^>]*>", "", text)))
+print("\n".join(f"{ord(sign):x}" for sign in sorted(signs) if not sign.isspace()))
+PYSIGNS
+) || die "cannot list the signs"
+for sign in $signs; do
+    [ -n "$(FONTCONFIG_FILE="$T/render-fonts.conf" "$FC_LIST" ":charset=$sign" family)" ] || die "no capture face has U+$sign"
+done
 mkdir -p "$SHOTS_DIR"
 for svg in "$OUT"/*.svg; do
     name=$(basename "$svg" .svg)
-    FONTCONFIG_FILE="$T/render-fonts.conf" "$RSVG" -w 1600 "$svg" -o "$OUT/$name.png" || die "rsvg-convert $name failed"
+    # Pango on macOS asks CoreText by default, which misses the upright faces of St.Helens
+    # and takes another font without a word.
+    PANGOCAIRO_BACKEND=fc FONTCONFIG_FILE="$T/render-fonts.conf" "$RSVG" -w 1600 "$svg" -o "$OUT/$name.png" || die "rsvg-convert $name failed"
     cp "$OUT/$name.png" "$SHOTS_DIR/$name.png"
     echo "wrote assets/screenshots/$name.png"
 done

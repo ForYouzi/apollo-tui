@@ -390,7 +390,6 @@ esac
     const checks = [
       "check lint just lint",
       "check tests just ci-tests",
-      "check frames just frames",
       "check program program",
       "check installer installer",
       'check acceptance scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$core"',
