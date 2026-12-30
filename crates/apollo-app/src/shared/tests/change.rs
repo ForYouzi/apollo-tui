@@ -1,10 +1,9 @@
-use super::super::sync::LEASE;
 use super::*;
 use crate::detect::{Agent, AgentState};
 
 pub(super) fn two() -> (Arc<Fake>, Process, Process) {
     let fake = Fake::new();
-    let (a, b) = (Process::new(&fake, "a"), Process::new(&fake, "b"));
+    let (a, b) = (Process::new(&fake), Process::new(&fake));
     (fake, a, b)
 }
 
@@ -54,8 +53,8 @@ fn hundred_changes(seed: u64) -> usize {
     let b = Arc::new(Mutex::new((b, 0)));
     for number in 0..50 {
         // B works in the middle of A's change, at another place each time:
-        // before or after A's reads and writes, while A holds the lease.
-        let mut calls = fake.random() % 9;
+        // before or after A's reads and writes.
+        let mut calls = fake.random() % 5;
         let (other, core) = (b.clone(), fake.clone());
         fake.on_call(move |_, _| {
             calls = calls.wrapping_sub(1);
@@ -96,8 +95,8 @@ fn hundred_changes(seed: u64) -> usize {
     for terminal in fake.live() {
         let pane = layout
             .panes()
-            .find(|(_, _, _, pane)| pane.terminal == terminal.id);
-        assert_eq!(terminal.labels["tui.pane"], pane.unwrap().2);
+            .find(|(_, _, _, pane)| pane.terminal.as_ref() == Some(&terminal.id));
+        assert_eq!(terminal.labels["apollo.pane"], pane.unwrap().2);
     }
     for pane in &started {
         assert!(layout.pane_ids().contains(layout.resolve(pane)), "{pane}");
@@ -108,59 +107,6 @@ fn hundred_changes(seed: u64) -> usize {
         process.check();
     }
     layout.moved.len()
-}
-
-#[test]
-fn a_crashed_holder_blocks_nobody_longer_than_its_lease() {
-    let (fake, mut a, _) = two();
-    let start = fake.now_ms();
-    fake.put(
-        LEASE,
-        json!({"holder": "gone", "epoch": 4, "expires_ms": start + 15_000, "later": 1}),
-    );
-    a.new_workspace("one");
-    let waited = fake.now_ms() - start;
-    assert!((15_000..16_000).contains(&waited), "{waited}");
-    let (lease, _) = fake.doc(LEASE);
-    assert_eq!(
-        lease,
-        json!({"holder": "a", "epoch": 5, "expires_ms": 0, "later": 1})
-    );
-
-    // A holder with a clock that runs ahead.
-    let start = fake.now_ms();
-    fake.put(
-        LEASE,
-        json!({"holder": "gone", "epoch": 9, "expires_ms": start + 3_600_000}),
-    );
-    a.new_workspace("two");
-    let waited = fake.now_ms() - start;
-    assert!((15_000..16_000).contains(&waited), "{waited}");
-    assert_eq!(fake.layout().workspaces.len(), 2);
-
-    // The next holder doesn't wait, and the same one keeps its epoch.
-    let start = fake.now_ms();
-    a.new_workspace("three");
-    assert_eq!(fake.now_ms(), start);
-    assert_eq!(fake.doc(LEASE).0["epoch"], 10);
-}
-
-#[test]
-fn a_long_change_renews_its_lease() {
-    let (fake, mut a, _) = two();
-    a.new_workspace("one");
-    let core = fake.clone();
-    a.change(|process| {
-        let at = process.app.state.workspaces[0].test_add_tab(Some("slow"));
-        let pane = process.app.state.workspaces[0].tabs[at].root_pane;
-        core.sleep_ms(8_000);
-        process.fill(0, pane, "slow").unwrap();
-        let (lease, _) = core.doc(LEASE);
-        assert_eq!(lease["expires_ms"], core.now_ms() + 15_000);
-        assert_eq!(lease["holder"], "a");
-    })
-    .unwrap();
-    assert_eq!(fake.layout().workspaces[0].tabs.len(), 2);
 }
 
 #[test]
@@ -204,6 +150,70 @@ fn a_program_is_started_once_even_when_the_change_runs_again() {
     );
 }
 
+/// Both make a workspace, and the other one gets the id. What git said about the folder of the first
+/// try must not stay with it: a worktree would count as open there.
+#[test]
+fn a_workspace_of_another_with_the_same_id_has_nothing_of_the_one_that_was_not_written() {
+    let (fake, mut a, b) = two();
+    let mut other = Some(b);
+    fake.on_call(move |call, name| {
+        if call == "set" && name == DOCUMENT {
+            if let Some(mut b) = other.take() {
+                b.new_workspace("theirs");
+            }
+        }
+    });
+    let mut seen = Vec::new();
+    a.change(|process| {
+        let labels = process.app.state.workspaces.iter();
+        seen.push(labels.map(|ws| ws.cached_auto_label.clone()).collect::<Vec<_>>());
+        let mut workspace = Workspace::test_new("mine");
+        workspace.identity_cwd = "/src".into();
+        workspace.cached_auto_label = "of my folder".into();
+        let pane = workspace.tabs[0].root_pane;
+        process.app.state.workspaces.push(workspace);
+        let at = process.app.state.workspaces.len() - 1;
+        let _ = process.fill(at, pane, "mine");
+    })
+    .unwrap();
+    assert_eq!(seen, [vec![], vec!["src".to_owned()]]);
+    assert_eq!(fake.layout().workspaces.len(), 2);
+    a.check();
+}
+
+/// Two write between the first try, which starts a program, and the one that gets through, which
+/// finds that somebody else made what it wanted.
+#[test]
+fn a_program_that_a_later_try_does_not_need_ends() {
+    let (fake, mut a, _) = two();
+    a.new_workspace("one");
+    let core = fake.clone();
+    let mut left = 2;
+    fake.on_call(move |call, name| {
+        let started = core.started.lock().unwrap().len() == 2;
+        if call == "set" && name == DOCUMENT && started && left > 0 {
+            left -= 1;
+            core.put(DOCUMENT, core.doc(DOCUMENT).0);
+        }
+    });
+    let mut runs = 0;
+    a.change(|process| {
+        runs += 1;
+        if runs == 1 {
+            let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
+            process.fill(0, pane, "x").unwrap();
+        }
+        process.app.state.workspaces[0].set_custom_name(format!("name {runs}"));
+    })
+    .unwrap();
+    assert_eq!(runs, 3);
+    let layout = fake.layout();
+    assert_eq!(layout.terminals().len(), 1);
+    assert_eq!(fake.alive().len(), 1, "nobody has the other one");
+    assert!(layout.pending.is_empty() && layout.closing.is_empty());
+    a.check();
+}
+
 #[test]
 fn eight_conflicts_take_the_change_back() {
     let (fake, mut a, _) = two();
@@ -211,7 +221,7 @@ fn eight_conflicts_take_the_change_back() {
     let before = fake.layout();
     let core = fake.clone();
     fake.on_call(move |call, name| {
-        // Somebody who ignores the lease and writes before every write.
+        // Somebody who writes before every write.
         if call == "set" && name == DOCUMENT && core.started.lock().unwrap().len() > 1 {
             let (value, _) = core.doc(DOCUMENT);
             core.put(DOCUMENT, value);
@@ -232,7 +242,7 @@ fn eight_conflicts_take_the_change_back() {
             .to_string()
     });
     assert_eq!(result, Err(ChangeError::Busy));
-    assert_eq!(runs, 8);
+    assert!(runs > 60, "it goes on for some seconds: {runs}");
     *fake.hook.lock().unwrap() = None;
     assert_eq!(fake.started.lock().unwrap().len(), 2, "started once");
     a.refresh();
@@ -272,7 +282,7 @@ fn a_new_pane_is_pending_before_its_program_starts() {
         .change(|process| {
             let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
             let shared = process.shared.clone();
-            let result = shared.start(&format!("{workspace}:p2"), "x", |_| {
+            let result = shared.start(&format!("{workspace}:p2"), "x", None, |_| {
                 Err(io::Error::other("no such program"))
             });
             process.app.state.workspaces[0].close_pane(pane);
@@ -292,6 +302,92 @@ fn a_new_pane_is_pending_before_its_program_starts() {
     assert_eq!(fake.alive().len(), 1);
     assert!(fake.layout().pending.is_empty());
     assert!(a.start("w1:p9", "z").is_err(), "only inside a change");
+}
+
+/// The one that starts a program dies before the pane is written. The next one makes the pane from
+/// what was noted.
+#[test]
+fn a_start_that_is_cut_off_keeps_what_was_known_of_it() {
+    let (fake, mut a, mut b) = two();
+    let workspace = a.new_workspace("one");
+    b.refresh();
+    let core = fake.clone();
+    fake.on_call(move |call, name| {
+        let runs = core.started.lock().unwrap().len() > 1;
+        assert!(!(call == "set" && name == DOCUMENT && runs), "dead");
+    });
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        a.change(|process| {
+            let tab = process.app.state.workspaces[0].test_add_tab(Some("docs"));
+            let pane = process.app.state.workspaces[0].tabs[tab].root_pane;
+            process.shared.comes(|coming| {
+                coming.to = Some(Spot::NewTab {
+                    workspace: workspace.clone(),
+                    name: None,
+                    automatic: false,
+                    asked_for: None,
+                    at: None,
+                });
+                coming.name = Some("docs".into());
+                coming.content.argv = Some(vec!["npm".into(), "start".into()]);
+                coming.content.label = Some("server".into());
+            });
+            process.fill(0, pane, "x").is_ok()
+        })
+    }));
+    assert!(died.is_err());
+    *fake.hook.lock().unwrap_or_else(|hook| hook.into_inner()) = None;
+    fake.sleep_ms(70_000);
+    b.refresh();
+    b.repair();
+    let layout = fake.layout();
+    assert!(layout.pending.is_empty());
+    let tab = &layout.workspaces[0].tabs[1];
+    assert_eq!(tab.name.as_deref(), Some("docs"));
+    let pane = tab.panes.values().next().unwrap();
+    assert_eq!(pane.label.as_deref(), Some("server"));
+    assert_eq!(pane.argv.as_deref(), Some(&["npm".to_owned(), "start".to_owned()][..]));
+    assert!(fake.alive().contains(pane.terminal.as_ref().unwrap()));
+    b.check();
+}
+
+/// Another client starts a program in a tab that is closed meanwhile.
+#[test]
+fn what_starts_in_a_closed_tab_ends_as_soon_as_it_runs() {
+    use crate::shared::layout::Pending;
+    for (method, by) in [("tab.close", "tab_id"), ("workspace.close", "workspace_id")] {
+        let (fake, mut a, _) = two();
+        a.new_workspace("stays");
+        let workspace = a.new_workspace("goes");
+        a.new_tab(&workspace, "one");
+        let (value, _) = fake.doc(DOCUMENT);
+        let mut layout = Layout::read(value).unwrap();
+        let space = layout.space(&workspace).unwrap().clone();
+        let pending = |to: Spot| Pending {
+            pane: format!("{workspace}:p9"),
+            since_ms: fake.now_ms(),
+            content: None,
+            to: Some(to),
+            by: None,
+            closed: false,
+            extra: Extra::default(),
+        };
+        let beside = |pane: &str| Spot::Beside {
+            pane: pane.into(),
+            split: Split::Right,
+            ratio: 0.5,
+            before: false,
+        };
+        layout.pending.insert("op-in".into(), pending(beside(&space.tabs[1].root)));
+        layout.pending.insert("op-out".into(), pending(beside(&layout.workspaces[0].tabs[0].root.clone())));
+        fake.put(DOCUMENT, serde_json::to_value(&layout).unwrap());
+        a.refresh();
+        let id = if by == "tab_id" { &space.tabs[1].id } else { &workspace };
+        a.call(method, json!({by: id}));
+        let pending = fake.layout().pending;
+        assert!(pending["op-in"].closed, "{method}");
+        assert!(!pending["op-out"].closed, "{method}");
+    }
 }
 
 #[test]
@@ -432,7 +528,7 @@ fn a_moved_pane_has_a_new_id_and_the_old_one_finds_it() {
         process.check();
     }
     assert_eq!(b.pane("w1:p2"), raw, "the pane stays the same here");
-    let label = fake.terminals.lock().unwrap()[terminal.as_str()].labels["tui.pane"].clone();
+    let label = fake.terminals.lock().unwrap()[terminal.as_str()].labels["apollo.pane"].clone();
     assert_eq!(label, "w3:p2");
     assert_eq!(b.focus(&two), "w2:p1");
 
@@ -551,7 +647,7 @@ fn an_agent_is_detached_and_reattached_for_everybody() {
     let labels = fake.terminals.lock().unwrap()[terminal.as_str()]
         .labels
         .clone();
-    assert_eq!(labels["tui.detached"], "1");
+    assert_eq!(labels["apollo.detached"], "1");
 
     a.call(
         "agent.reattach",
@@ -561,7 +657,7 @@ fn an_agent_is_detached_and_reattached_for_everybody() {
     let labels = fake.terminals.lock().unwrap()[terminal.as_str()]
         .labels
         .clone();
-    assert!(!labels.contains_key("tui.detached"));
+    assert!(!labels.contains_key("apollo.detached"));
     for process in [&mut a, &mut b] {
         assert!(process.app.state.detached_terminals.is_empty());
         assert_eq!(process.pane("w1:p2"), process.pane("w1:p3"));
@@ -747,7 +843,7 @@ fn a_program_that_a_repair_placed_meanwhile_is_not_ended_or_started_again() {
         .map(|(_, _, _, pane)| pane.terminal.clone())
         .collect();
     assert_eq!(placed.len(), 2, "one pane for each program");
-    assert_eq!(placed.into_iter().collect::<HashSet<_>>(), fake.alive());
+    assert_eq!(placed.into_iter().flatten().collect::<HashSet<_>>(), fake.alive());
     assert!(fake.log().iter().all(|line| !line.starts_with("kill")));
 }
 
@@ -763,7 +859,8 @@ fn a_program_that_is_being_closed_gets_no_pane_again() {
             .unwrap()
             .3
             .terminal
-            .clone();
+            .clone()
+            .unwrap();
         b.change(|process| {
             process.app.handle_api_request(
                 serde_json::from_value(
@@ -782,7 +879,10 @@ fn a_program_that_is_being_closed_gets_no_pane_again() {
             .unwrap()
             .insert(terminal.clone(), live);
         let mut layout = core.layout();
-        layout.closing.insert(terminal, core.now_ms());
+        layout.closing.insert(
+            terminal,
+            serde_json::from_value(json!({"since_ms": core.now_ms()})).unwrap(),
+        );
         core.put(DOCUMENT, serde_json::to_value(&layout).unwrap());
     });
     let layout = fake.layout();
@@ -799,8 +899,8 @@ fn a_program_that_may_run_is_found_by_its_label() {
         .change(|process| {
             let shared = process.shared.clone();
             let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
-            let result = shared.start(&format!("{workspace}:p2"), "x", |op| {
-                core.run(&format!("{workspace}:p2"), op);
+            let result = shared.start(&format!("{workspace}:p2"), "x", None, |labels| {
+                core.run_with(labels);
                 Err(crate::core::CoreError::unanswered("terminal.run").into())
             });
             process.app.state.workspaces[0].close_pane(pane);
@@ -856,8 +956,8 @@ fn the_id_of_a_pane_whose_start_was_unclear_is_not_used_again() {
         a.change(|process| {
             let pane = next(process);
             let core = process.fake.clone();
-            let started = process.shared.clone().start(&pane, "x", |op| {
-                let terminal = core.run(&pane, op);
+            let started = process.shared.clone().start(&pane, "x", None, |labels| {
+                let terminal = core.run_with(labels);
                 if unclear {
                     return Err(crate::core::CoreError::unanswered("terminal.run").into());
                 }
@@ -865,7 +965,7 @@ fn the_id_of_a_pane_whose_start_was_unclear_is_not_used_again() {
             });
             assert_eq!(started.is_err(), unclear);
             if unclear {
-                let again = process.shared.clone().start(&pane, "y", |_| unreachable!());
+                let again = process.shared.clone().start(&pane, "y", None, |_| unreachable!());
                 assert!(again.is_err(), "in the same change neither");
             }
         })

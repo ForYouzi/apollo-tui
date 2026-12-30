@@ -10,7 +10,6 @@
 - [Keybindings](Keybindings)
 - [Remote](Remote)
 - [Agents](Agents)
-- [Layout](Layout)
 - [Teams](Teams)
 
 **Build and contribute**
@@ -32,7 +31,6 @@
 - [快捷键](Keybindings-zh-CN)
 - [远程](Remote-zh-CN)
 - [智能体](Agents-zh-CN)
-- [布局](Layout-zh-CN)
 - [团队](Teams-zh-CN)
 
 **构建与贡献**

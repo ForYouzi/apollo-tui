@@ -135,9 +135,13 @@ impl App {
 
     /// Whether another process shows this terminal alone.
     pub(super) fn is_held_elsewhere(&self, terminal: &TerminalId) -> bool {
+        let name = document(terminal);
+        if !self.may_have_lease(&name) {
+            return false;
+        }
         let lease = self
             .core()
-            .and_then(|core| core.call("doc.get", json!({"name": document(terminal)})).ok())
+            .and_then(|core| core.call("doc.get", json!({"name": name})).ok())
             .unwrap_or_default();
         is_held(&lease["value"], SystemClock.now_ms())
     }

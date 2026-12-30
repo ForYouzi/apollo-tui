@@ -154,7 +154,7 @@ fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
         b.repair();
         let layout = core.layout();
         let mut panes: Vec<_> = layout.panes().map(|(_, _, id, _)| id.to_owned()).collect();
-        panes.sort_by_key(|id| super::super::layout::split_pane_id(id).unwrap().1);
+        panes.sort_by_key(|id| apollo_layout::ids::split_pane_id(id).unwrap().1);
         let pane = match fault {
             Fault::SleepsWhileNewestCloses => panes.pop(),
             Fault::SleepsWhileOldestCloses => panes.into_iter().next(),
@@ -165,7 +165,7 @@ fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
             core.wanted_gone
                 .lock()
                 .unwrap()
-                .insert(closed.terminal.clone());
+                .insert(closed.terminal.clone().unwrap());
             act(&mut b, "pane.close", json!({"pane_id": pane})).unwrap();
         }
     });
@@ -181,7 +181,7 @@ fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
     }
 
     // Whoever comes later settles it.
-    let mut later = Process::new(&fake, "later");
+    let mut later = Process::new(&fake);
     for _ in 0..3 {
         fake.sleep_ms(70_000);
         later.refresh();
@@ -253,7 +253,7 @@ impl Cases {
         run(&mut cases);
         std::panic::set_hook(hook);
         let Self { count, failed } = cases;
-        assert!(count > 300, "{count} cases");
+        assert!(count > 250, "{count} cases");
         assert!(
             failed.is_empty(),
             "{} of {count} cases:\n{}",

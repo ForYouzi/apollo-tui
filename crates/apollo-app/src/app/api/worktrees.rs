@@ -144,6 +144,13 @@ impl App {
             }
             (ws_idx, created_source_workspace)
         } else {
+            let is_linked =
+                canonical_path != crate::worktree::canonical_or_original(&source.source_repo_root);
+            let membership = worktree_membership(&source, entry.path.clone(), is_linked);
+            crate::engine::comes(|coming| {
+                coming.name.clone_from(&params.label);
+                coming.worktree = Some((&membership).into());
+            });
             match self.create_workspace_with_options(entry.path.clone(), params.focus) {
                 Ok(ws_idx) => (ws_idx, true),
                 Err(err) => return encode_error(id, "worktree_open_failed", err.to_string()),

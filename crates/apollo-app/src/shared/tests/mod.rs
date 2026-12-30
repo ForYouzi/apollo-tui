@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use self::crash::{Dead, Fault};
 use super::apply::{Applied, Channels};
 use super::events::LayoutEvent;
-use super::layout::{Layout, DOCUMENT};
+use super::layout::{Extra, Layout, Split, Spot, DOCUMENT};
 use super::repair::LiveTerminal;
 use super::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store};
 use crate::app::{App, AppPolicy, AppState};
@@ -95,7 +95,6 @@ impl Fake {
         let closing = self.layout().closing.into_keys();
         self.closed_before_restart.lock().unwrap().extend(closing);
         let mut docs = self.docs.lock().unwrap();
-        docs.remove(super::sync::LEASE);
         if let Some(backup) = self.backup.lock().unwrap().take() {
             docs.insert(DOCUMENT.into(), backup);
         }
@@ -171,6 +170,14 @@ impl Fake {
     }
 
     fn run(&self, pane: &str, op: &str) -> TerminalId {
+        self.run_with(BTreeMap::from([
+            ("apollo.pane".into(), pane.into()),
+            ("apollo.op".into(), op.into()),
+        ]))
+    }
+
+    fn run_with(&self, labels: BTreeMap<String, String>) -> TerminalId {
+        let pane = &labels["apollo.pane"].clone();
         let id = format!(
             "t{}",
             self.next_terminal.fetch_add(1, Ordering::Relaxed) + 1
@@ -183,10 +190,7 @@ impl Fake {
                 id: id.clone(),
                 created_ms: self.now_ms(),
                 cwd: "/src".into(),
-                labels: BTreeMap::from([
-                    ("tui.pane".into(), pane.into()),
-                    ("tui.op".into(), op.into()),
-                ]),
+                labels,
             },
         );
         TerminalId::from(id.as_str())
@@ -426,7 +430,7 @@ impl Host for Process {
 }
 
 impl Process {
-    fn new(fake: &Arc<Fake>, holder: &str) -> Self {
+    fn new(fake: &Arc<Fake>) -> Self {
         let (_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let app = App::new(
             &crate::config::Config::default(),
@@ -441,7 +445,7 @@ impl Process {
         };
         let mut process = Self {
             fake: fake.clone(),
-            shared: Shared::new(Arc::new(store), fake.clone(), holder.into()),
+            shared: Shared::new(Arc::new(store), fake.clone()),
             app,
             counter: 1,
             events_seen: 0,
@@ -494,11 +498,11 @@ impl Process {
 
     fn start(&mut self, pane: &str, what: &str) -> io::Result<TerminalId> {
         let fake = self.fake.clone();
-        self.shared.start(pane, what, |op| match fake.step() {
-            None => Ok(fake.run(pane, op)),
+        self.shared.start(pane, what, None, |labels| match fake.step() {
+            None => Ok(fake.run_with(labels)),
             Some(Fault::Fails) => Err(io::Error::other("no such program")),
             Some(fault) => {
-                fake.run(pane, op);
+                fake.run_with(labels);
                 match fault {
                     Fault::DiesAfter => std::panic::panic_any(Dead),
                     Fault::Restarts => fake.restart(),

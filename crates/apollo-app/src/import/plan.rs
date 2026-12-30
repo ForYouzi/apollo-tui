@@ -264,6 +264,8 @@ impl Maker<'_> {
         Tab {
             id,
             name: old.custom_name.clone(),
+            automatic: false,
+            asked_for: None,
             root: find(old.root_pane).unwrap_or_default(),
             layout: tree(&old.layout, &ids),
             panes,
@@ -293,6 +295,7 @@ impl Maker<'_> {
             label: old.pane.label.clone(),
             cwd: Some(text(&old.pane.cwd)),
             argv: None,
+            resume: None,
             extra: Extra::new(),
         });
         self.terminal(
@@ -481,10 +484,11 @@ impl Plan {
         for space in &self.spaces {
             let mut space = space.clone();
             for pane in space.tabs.iter_mut().flat_map(|tab| tab.panes.values_mut()) {
-                if let Some(terminal) = terminals.get(&pane.terminal) {
-                    pane.terminal.clone_from(terminal);
+                if let Some(terminal) = pane.terminal.as_ref().and_then(|key| terminals.get(key)) {
+                    pane.terminal = Some(terminal.clone());
                 }
             }
+            space.number_panes();
             layout.workspaces.push(space);
         }
         for agent in &self.detached {
@@ -584,9 +588,9 @@ mod tests {
                 "layout": {"split": "down", "ratio": 0.3,
                     "first": {"pane": "w1:p2"}, "second": {"pane": "w1:p5"}},
                 "panes": {
-                    "w1:p2": {"terminal": "t1", "label": "left", "right_click": "apollo",
+                    "w1:p2": {"terminal": "t1", "number": 1, "label": "left", "right_click": "apollo",
                               "plugin": null},
-                    "w1:p5": {"terminal": "t2", "label": null, "right_click": "apollo",
+                    "w1:p5": {"terminal": "t2", "number": 2, "label": null, "right_click": "apollo",
                               "plugin": null, "cwd": "/gone"}}})
         );
         assert_eq!(

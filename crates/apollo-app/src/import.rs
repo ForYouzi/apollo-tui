@@ -408,7 +408,10 @@ impl Host for OnCore {
                 theme: Default::default(),
                 appearance: None,
             },
-            labels,
+            labels
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
         )
         .map_err(|error| error.to_string())?;
         let terminal = record["address"].as_str();
