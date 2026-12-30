@@ -1,16 +1,20 @@
+diff --git a/vendor/libghostty-vt/pkg/wuffs/build.zig b/vendor/libghostty-vt/pkg/wuffs/build.zig
+index 82cfec3..2527ecf 100644
 --- a/vendor/libghostty-vt/pkg/wuffs/build.zig
 +++ b/vendor/libghostty-vt/pkg/wuffs/build.zig
-@@ -59,6 +59,7 @@
-             .target = target,
-             .optimize = optimize,
+@@ -88,6 +88,7 @@ pub fn build(b: *std.Build) !void {
+             .include_paths = include_paths,
              .link_libc = windows,
-+            .libc_file = if (b.libc_file) |path| .{ .cwd_relative = path } else null,
+             .extra_args = macro_flags,
++            .libc_file = if (b.libc_file) |path| .{ .direct = .{ .cwd_relative = path } } else .detect_darwin,
          });
  
-         // Wuffs only needs stdlib.h and string.h from libc, and only for
+         wuffs_c.mod.addCSourceFile(.{
+diff --git a/vendor/libghostty-vt/pkg/wuffs/src/main.zig b/vendor/libghostty-vt/pkg/wuffs/src/main.zig
+index a99a35b..482f1f7 100644
 --- a/vendor/libghostty-vt/pkg/wuffs/src/main.zig
 +++ b/vendor/libghostty-vt/pkg/wuffs/src/main.zig
-@@ -19,12 +19,11 @@
+@@ -20,12 +20,11 @@ pub const ImageData = struct {
  // Wuffs' generated `wuffs_foo__bar__alloc()` convenience functions are the
  // only code that references libc's calloc/free. We never call them
  // and linker garbage collection strips them, but that isn't guaranteed.
