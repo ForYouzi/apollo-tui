@@ -329,6 +329,11 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
     if diagnostics.is_empty() {
         return None;
     }
+    if let Some(there) = crate::core::machines::elsewhere()
+        .and_then(|machine| summary_of_a_machine(diagnostics, &machine.name))
+    {
+        return Some(there);
+    }
 
     let target = config_path()
         .file_name()
@@ -366,6 +371,20 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
     };
 
     Some(format!("{target}{impact}; apollo config check"))
+}
+
+/// The first mistake in the settings of another machine, when those here have none: a check of the
+/// file here would not find it.
+fn summary_of_a_machine(diagnostics: &[String], machine: &str) -> Option<String> {
+    let there = format!("{machine}: ");
+    if !diagnostics.iter().all(|one| one.starts_with(&there)) {
+        return None;
+    }
+    let first = diagnostics.first()?.lines().next()?;
+    Some(match diagnostics.len() - 1 {
+        0 => first.to_owned(),
+        more => format!("{first} (and {more} more)"),
+    })
 }
 
 pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
@@ -1174,6 +1193,11 @@ mod tests {
         assert_eq!((shell(&unread), resumes(&unread)), (String::new(), false));
         assert_eq!(unread.config.theme.name, looks);
         assert_eq!(unread.diagnostics, ["box: the settings there can't be read: denied"]);
+        let shown = |all: &[String]| super::summary_of_a_machine(all, "box");
+        assert_eq!(shown(&unread.diagnostics), unread.diagnostics.first().cloned());
+        let two = ["box: one\nmore of it".to_owned(), "box: two".to_owned()];
+        assert_eq!(shown(&two).as_deref(), Some("box: one (and 1 more)"));
+        assert_eq!(shown(&["one here".to_owned(), "box: two".to_owned()]), None);
         // A window that reads them again keeps what it has.
         assert!(unread.invalid_sections.contains(&"terminal".to_owned()));
     }
