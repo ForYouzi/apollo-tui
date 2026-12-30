@@ -800,7 +800,7 @@ impl Core {
             // Its channel can be another terminal's on the next connection.
             let _ = stream
                 .channel
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |channel| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |channel| {
                     (channel != CLOSED).then_some(NOWHERE)
                 });
         }

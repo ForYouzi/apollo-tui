@@ -221,7 +221,7 @@ fn log_mistakes(content: &str, diagnostics: &[String]) {
 
 /// Stock apollo's one-pass startup parse (upstream `Config::load`, unchanged).
 fn load_from_str(content: &str) -> LoadedConfig {
-    match deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content)) {
+    match toml_with_ignored::<Config>(content) {
         Ok((config, ignored_keys)) => {
             let (unknown_sections, mut diagnostics) = unknown_top_level_sections_from_str(content);
             diagnostics.extend(unknown_config_key_diagnostics(
@@ -645,6 +645,12 @@ fn suggest_toast_tables(diagnostics: &mut [String], config: &toml::Table) {
     }
 }
 
+fn toml_with_ignored<'de, T: serde::Deserialize<'de>>(
+    content: &'de str,
+) -> Result<(T, Vec<Vec<ConfigKeyPathSegment>>), toml::de::Error> {
+    deserialize_with_ignored(toml::Deserializer::parse(content)?)
+}
+
 fn deserialize_with_ignored<'de, T, D>(
     deserializer: D,
 ) -> Result<(T, Vec<Vec<ConfigKeyPathSegment>>), D::Error>
@@ -964,7 +970,7 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
             return;
         }
     };
-    match deserialize_with_ignored::<ApolloRoot, _>(toml::Deserializer::new(content)) {
+    match toml_with_ignored::<ApolloRoot>(content) {
         Ok((mut root, ignored_keys)) => {
             if inherit_stock_right {
                 root.apollo.ui.tab_bar_right = None;
