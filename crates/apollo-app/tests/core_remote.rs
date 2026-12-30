@@ -920,6 +920,23 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         });
         (noted.count() == 2).then_some(())
     });
+    // Its terminal says it too, for the hooks there, as soon as one of them told the folder.
+    let terminals = || there("terminal.list", json!({}))["terminals"].take();
+    for terminal in terminals().as_array().unwrap() {
+        let name = format!("tui.agent.{}", terminal["address"].as_str().unwrap());
+        let owner = there("doc.get", json!({"name": name}))["value"]["owner"].take();
+        let labels = json!({"apollo.conversation-pid": owner["pid"].to_string()});
+        there("terminal.label", json!({"terminal": terminal["address"], "labels": labels}));
+    }
+    let argv = ["claude", "--model", "opus", "--resume", "{conversation}"];
+    wait("the terminals there say how both start again", || {
+        let terminals = terminals();
+        let labels = terminals.as_array().unwrap().iter();
+        let labels = labels.filter_map(|terminal| terminal["labels"]["apollo.resume"].as_str());
+        let labels: Vec<Value> = labels.map(|label| serde_json::from_str(label).unwrap()).collect();
+        let is_there = labels.iter().any(|label| label["argv"] == json!(argv));
+        (labels.len() == 2 && is_there).then_some(())
+    });
 
     let status = there("server.status", json!({}));
     let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;

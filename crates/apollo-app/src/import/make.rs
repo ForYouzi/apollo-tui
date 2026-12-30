@@ -39,7 +39,7 @@ const LABEL: &str = "tui.import";
 const RUN_LABEL: &str = "tui.import.run";
 /// In the layout: `{<old session>: {<old id>: <new id>}}`, also of what was closed since.
 const IMPORTED: &str = "imported";
-const NAMES: &str = "tui.names";
+const NAMES: &str = "apollo.names";
 /// One import at a time.
 const LEASE: &str = "import";
 const TRIES: usize = 8;

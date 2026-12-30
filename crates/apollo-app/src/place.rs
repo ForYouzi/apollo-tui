@@ -27,7 +27,7 @@ const ANSWER: Duration = Duration::from_secs(20);
 /// How long something may take that is done with one path.
 const ONE_PATH: Duration = Duration::from_secs(10);
 /// Runs the command that follows, on a machine with Windows.
-const POWERSHELL: [&str; 5] = [
+pub(crate) const POWERSHELL: [&str; 5] = [
     "powershell.exe",
     "-NoLogo",
     "-NoProfile",
@@ -303,6 +303,45 @@ impl Place {
                 Ok(())
             }
         }
+    }
+
+    /// Writes a file that is ours as a whole. With `program`, everybody may run it.
+    pub(crate) fn put(&self, path: &Path, bytes: &[u8], program: bool) -> io::Result<()> {
+        if self.is_here() {
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            std::fs::write(path, bytes)?;
+        } else {
+            self.write(path, bytes)?;
+        }
+        if program {
+            self.make_executable(path)?;
+        }
+        Ok(())
+    }
+
+    /// Whether [`Self::write`] can take the place of this file, which is there. A new file would
+    /// only take the place of one of its names.
+    pub(crate) fn may_replace(&self, path: &Path) -> io::Result<()> {
+        if self.is_here() {
+            return crate::integration::check_config_target(path);
+        }
+        if self.facts().is_windows() {
+            return Ok(());
+        }
+        let ended = self.run(&Run {
+            argv: &["find", "-L", &text(path), "-maxdepth", "0", "-links", "+1"],
+            limit: ONE_PATH,
+            ..Run::default()
+        })?;
+        if !ended.succeeded() {
+            return Err(io::Error::other(ended.failure("find")));
+        }
+        if ended.text().is_empty() {
+            return Ok(());
+        }
+        Err(crate::integration::has_more_names(path))
     }
 
     /// Lets everybody run a file. Windows has no such right.

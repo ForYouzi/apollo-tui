@@ -16,16 +16,7 @@ pub(crate) fn document(terminal: &str) -> String {
     format!("{PREFIX}{}", part(terminal))
 }
 
-/// The process that is the agent. A later one can get the same number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Owner {
-    pub pid: u32,
-    #[serde(default)]
-    pub started_ms: u64,
-    /// Its process group. Windows has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group: Option<u32>,
-}
+pub(crate) use apollo_agents::processes::Owner;
 
 /// The conversation that the agent has open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,331 +1,286 @@
-mod actions;
-mod claude_settings;
-mod command;
-mod config_edit;
+//! The hooks of agents. The crate `apollo-agents` knows what belongs into which file, and this does
+//! it where the panes are.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use apollo_agents::hooks::{self, Files, Machine, Plan, Step};
+use apollo_agents::{Agent, Os};
+
+use crate::api::schema::IntegrationTarget;
+use crate::place::{place, Found, Place};
+
 mod config_file;
 mod env;
-mod file_ops;
-mod opencode_config;
-mod registry;
-mod targets;
-mod types;
-mod version;
+mod programs;
 
-pub(crate) use config_file::write_config;
-pub(crate) use file_ops::make_executable;
-pub(crate) use actions::{
-    install_experimental_letta, install_target, uninstall_experimental_letta, uninstall_target,
-};
+pub(crate) use apollo_agents::hooks::{Hook, HookState as IntegrationStatusKind};
+pub(crate) use config_file::{check_config_target, has_more_names, write_config};
 #[cfg(test)]
 pub(crate) use env::integration_env_lock;
 pub(crate) use env::{
-    apply_pane_base_env, home_dir, APOLLO_PANE_ID_ENV_VAR, APOLLO_TAB_ID_ENV_VAR, APOLLO_WORKSPACE_ID_ENV_VAR,
-};
-pub(crate) use registry::{
-    experimental_letta_integration_status, installed_integration_statuses,
-    integration_recommendations, integration_target_label, print_outdated_update_notice,
-};
-pub(crate) use types::{
-    ExperimentalIntegrationStatus, IntegrationRecommendation, IntegrationStatus,
-    IntegrationStatusKind,
+    apply_pane_base_env, home_dir, APOLLO_PANE_ID_ENV_VAR, APOLLO_TAB_ID_ENV_VAR,
+    APOLLO_WORKSPACE_ID_ENV_VAR,
 };
 
-/// CLI labels for experimental integrations that are intentionally not part of
-/// the frozen client endpoint `IntegrationTarget` enum. Empty this list once the
-/// agent registry provides first-class target registration.
-pub(crate) const EXPERIMENTAL_INTEGRATION_TARGET_LABELS: &[&str] = &["letta"];
+/// How often to plan when somebody else changes a file meanwhile.
+const TRIES: usize = 3;
+/// A file is not any more what the plan was made for.
+const CHANGED: io::ErrorKind = io::ErrorKind::ResourceBusy;
 
-const PI_EXTENSION_INSTALL_NAME: &str = "apollo-agent-state.ts";
-const PI_EXTENSION_ASSET: &str = include_str!("assets/pi/apollo-agent-state.ts");
-const PI_INTEGRATION_VERSION: u32 = 10;
-const OMP_EXTENSION_INSTALL_NAME: &str = "apollo-omp-agent-state.ts";
-const OMP_EXTENSION_ASSET: &str = include_str!("assets/omp/apollo-agent-state.ts");
-const OMP_INTEGRATION_VERSION: u32 = 11;
-const CLAUDE_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const CLAUDE_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/claude/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/claude/apollo-agent-state.sh")
-};
-const CLAUDE_INTEGRATION_VERSION: u32 = 12;
-const CODEX_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const CODEX_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/codex/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/codex/apollo-agent-state.sh")
-};
-const CODEX_INTEGRATION_VERSION: u32 = 11;
-const KIMI_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const KIMI_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/kimi/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/kimi/apollo-agent-state.sh")
-};
-const KIMI_INTEGRATION_VERSION: u32 = 9;
-const KIMI_CONFIG_BLOCK_BEGIN: &str = "# >>> apollo kimi integration";
-const KIMI_CONFIG_BLOCK_END: &str = "# <<< apollo kimi integration";
-const KIMI_MIN_VERSION: &str = "0.14.0";
-const KIMI_ASK_USER_QUESTION_MATCHER: &str = "^AskUserQuestion$";
-const KIMI_OTHER_TOOL_MATCHER: &str = "^(?!AskUserQuestion$).*$";
-const KIMI_HOOK_EVENTS: [(&str, Option<&str>, &str); 12] = [
-    ("SessionStart", None, "session"),
-    ("UserPromptSubmit", None, "working"),
-    ("PreToolUse", Some(KIMI_OTHER_TOOL_MATCHER), "working"),
-    (
-        "PreToolUse",
-        Some(KIMI_ASK_USER_QUESTION_MATCHER),
-        "blocked",
-    ),
-    (
-        "PostToolUse",
-        Some(KIMI_ASK_USER_QUESTION_MATCHER),
-        "working",
-    ),
-    (
-        "PostToolUseFailure",
-        Some(KIMI_ASK_USER_QUESTION_MATCHER),
-        "working",
-    ),
-    ("SubagentStart", None, "working"),
-    ("PreCompact", None, "working"),
-    ("PermissionRequest", None, "blocked"),
-    ("PermissionResult", None, "working"),
-    ("Stop", None, "idle"),
-    ("Interrupt", None, "idle"),
-];
-const COPILOT_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const COPILOT_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/copilot/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/copilot/apollo-agent-state.sh")
-};
-const COPILOT_INTEGRATION_VERSION: u32 = 5;
-const COPILOT_HOOK_EVENTS: [&str; 1] = ["SessionStart"];
-const COPILOT_REMOVED_LIFECYCLE_HOOK_EVENTS: [&str; 9] = [
-    "UserPromptSubmit",
-    "PreToolUse",
-    "PostToolUse",
-    "PostToolUseFailure",
-    "Stop",
-    "agentStop",
-    "SessionEnd",
-    "notification",
-    "sessionStart",
-];
-const DEVIN_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const DEVIN_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/devin/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/devin/apollo-agent-state.sh")
-};
-const DEVIN_INTEGRATION_VERSION: u32 = 4;
-const DEVIN_HOOK_EVENTS: [(&str, &str); 6] = [
-    ("SessionStart", "session"),
-    ("UserPromptSubmit", "session"),
-    ("PreToolUse", "session"),
-    ("PostToolUse", "session"),
-    ("PermissionRequest", "session"),
-    ("Stop", "session"),
-];
-const DEVIN_REMOVED_LIFECYCLE_HOOK_EVENTS: [(&str, &str); 6] = [
-    ("UserPromptSubmit", "working"),
-    ("PreToolUse", "working"),
-    ("PostToolUse", "working"),
-    ("PermissionRequest", "blocked"),
-    ("Stop", "idle"),
-    ("SessionEnd", "release"),
-];
-const DROID_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const DROID_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/droid/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/droid/apollo-agent-state.sh")
-};
-const DROID_INTEGRATION_VERSION: u32 = 5;
-const DROID_HOOK_EVENTS: [(&str, &str); 1] = [("SessionStart", "session")];
-const DROID_REMOVED_LIFECYCLE_HOOK_EVENTS: [(&str, &str); 9] = [
-    ("SessionStart", "idle"),
-    ("UserPromptSubmit", "working"),
-    ("PreToolUse", "working"),
-    ("PostToolUse", "working"),
-    ("Notification", "blocked"),
-    ("Stop", "idle"),
-    ("SubagentStop", "working"),
-    ("PreCompact", "working"),
-    ("SessionEnd", "release"),
-];
-const OPENCODE_PLUGIN_INSTALL_NAME: &str = "apollo-agent-state.js";
-const OPENCODE_PLUGIN_ASSET: &str = include_str!("assets/opencode/apollo-agent-state.js");
-const OPENCODE_TUI_PLUGIN_INSTALL_NAME: &str = "apollo-tui-session.js";
-const OPENCODE_TUI_PLUGIN_SPEC: &str = "./apollo-tui-session.js";
-const OPENCODE_TUI_PLUGIN_ASSET: &str = include_str!("assets/opencode/apollo-tui-session.js");
-const OPENCODE_V2_TUI_PLUGIN_DIR: &str = "apollo-opencode";
-const OPENCODE_V2_TUI_PLUGIN_SPEC: &str = "./apollo-opencode";
-const OPENCODE_V2_TUI_PLUGIN_ASSET: &str = include_str!("assets/opencode/tui.js");
-const OPENCODE_INTEGRATION_VERSION: u32 = 14;
-const KILO_PLUGIN_INSTALL_NAME: &str = "apollo-agent-state.js";
-const KILO_PLUGIN_ASSET: &str = include_str!("assets/kilo/apollo-agent-state.js");
-const KILO_INTEGRATION_VERSION: u32 = 5;
-const HERMES_PLUGIN_INSTALL_NAME: &str = "apollo-agent-state";
-const HERMES_PLUGIN_MANIFEST_INSTALL_NAME: &str = "plugin.yaml";
-const HERMES_PLUGIN_INIT_INSTALL_NAME: &str = "__init__.py";
-const HERMES_PLUGIN_MANIFEST_ASSET: &str = include_str!("assets/hermes/plugin.yaml");
-const HERMES_PLUGIN_INIT_ASSET: &str = include_str!("assets/hermes/__init__.py");
-const HERMES_INTEGRATION_VERSION: u32 = 6;
-const QODERCLI_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const QODERCLI_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/qodercli/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/qodercli/apollo-agent-state.sh")
-};
-const QODERCLI_INTEGRATION_VERSION: u32 = 5;
-const QODERCLI_HOOK_EVENTS: [(&str, &str); 1] = [("SessionStart", "session")];
-const QWEN_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-session.ps1"
-} else {
-    "apollo-agent-session.sh"
-};
-const QWEN_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/qwen/apollo-agent-session.ps1")
-} else {
-    include_str!("assets/qwen/apollo-agent-session.sh")
-};
-const QWEN_INTEGRATION_VERSION: u32 = 3;
-const QWEN_HOOK_EVENTS: [(&str, &str); 1] = [("SessionStart", "session")];
-const LETTA_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-session.ps1"
-} else {
-    "apollo-agent-session.sh"
-};
-const LETTA_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/letta/apollo-agent-session.ps1")
-} else {
-    include_str!("assets/letta/apollo-agent-session.sh")
-};
-const LETTA_INTEGRATION_VERSION: u32 = 3;
-const LETTA_HOOK_TIMEOUT_MS: u64 = 10_000;
-const QODERCLI_REMOVED_LIFECYCLE_HOOK_EVENTS: [(&str, &str); 12] = [
-    ("SessionStart", "idle"),
-    ("UserPromptSubmit", "working"),
-    ("PreToolUse", "working"),
-    ("PostToolUse", "working"),
-    ("PostToolUseFailure", "working"),
-    ("SubagentStart", "working"),
-    ("SubagentStop", "working"),
-    ("PreCompact", "working"),
-    ("Notification", "blocked"),
-    ("PermissionRequest", "blocked"),
-    ("Stop", "idle"),
-    ("SessionEnd", "release"),
-];
-const CURSOR_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const CURSOR_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/cursor/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/cursor/apollo-agent-state.sh")
-};
-const CURSOR_INTEGRATION_VERSION: u32 = 3;
-#[cfg(windows)]
-const ANTIGRAVITY_CLI_HOOK_INSTALL_NAME: &str = "apollo-agent-state.ps1";
-#[cfg(not(windows))]
-const ANTIGRAVITY_CLI_HOOK_INSTALL_NAME: &str = "apollo-agent-state.sh";
-#[cfg(windows)]
-const ANTIGRAVITY_CLI_HOOK_ASSET: &str =
-    include_str!("assets/antigravity_cli/apollo-agent-state.ps1");
-#[cfg(not(windows))]
-const ANTIGRAVITY_CLI_HOOK_ASSET: &str =
-    include_str!("assets/antigravity_cli/apollo-agent-state.sh");
-const ANTIGRAVITY_CLI_INTEGRATION_VERSION: u32 = 5;
-/// Antigravity CLI keys `hooks.json` by hook name, so every Apollo entry lives
-/// under one Apollo-owned block that install rewrites and uninstall removes.
-const ANTIGRAVITY_CLI_HOOK_BLOCK_NAME: &str = "apollo";
-const ANTIGRAVITY_CLI_HOOK_TIMEOUT_SEC: u64 = 10;
-/// `(event, reported action)`. Session-only: `PreInvocation` is the only event
-/// we need because it carries `conversationId`. The others cannot express
-/// lifecycle safely — Antigravity CLI has no blocked event, `PostInvocation` is
-/// skipped on interruption, and `Stop` is end-of-turn rather than process exit.
-/// Screen detection owns agent state instead.
-///
-/// `PreInvocation` takes a flat handler list; only the `PreToolUse`/`PostToolUse`
-/// events accept a `matcher`/`hooks` wrapper, and sending one here would
-/// invalidate the whole file.
-const ANTIGRAVITY_CLI_HOOK_EVENTS: [(&str, &str); 1] = [("PreInvocation", "session")];
-const INTEGRATION_VERSION_MARKER: &str = "APOLLO_INTEGRATION_VERSION=";
-const MASTRACODE_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const MASTRACODE_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/mastracode/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/mastracode/apollo-agent-state.sh")
-};
-const MASTRACODE_INTEGRATION_VERSION: u32 = 4;
-const MASTRACODE_HOOK_TIMEOUT_MS: u64 = 10_000;
-const MASTRACODE_REMOVED_HOOK_EVENTS: [(&str, &str); 2] =
-    [("SessionStart", "idle"), ("SessionEnd", "release")];
-const MASTRACODE_HOOK_EVENTS: [(&str, &str); 11] = [
-    ("SessionStart", "session"),
-    ("UserPromptSubmit", "working"),
-    ("AgentStart", "working"),
-    ("PreToolUse", "working"),
-    ("PermissionRequest", "blocked"),
-    ("PermissionResult", "working"),
-    ("SubagentStart", "working"),
-    ("SubagentEnd", "working"),
-    ("Interrupt", "idle"),
-    ("AgentEnd", "idle"),
-    ("Stop", "idle"),
-];
-const GROK_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "apollo-agent-state.ps1"
-} else {
-    "apollo-agent-state.sh"
-};
-const GROK_HOOK_CONFIG_INSTALL_NAME: &str = "apollo.json";
-const GROK_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/grok/apollo-agent-state.ps1")
-} else {
-    include_str!("assets/grok/apollo-agent-state.sh")
-};
-const GROK_INTEGRATION_VERSION: u32 = 4;
+type Planner = fn(Agent, &Machine, &dyn Files) -> Result<Plan, String>;
 
-pub(crate) const INSTALL_WARNING_PREFIX: &str = "warning:";
+#[derive(Debug, Clone)]
+pub(crate) struct IntegrationRecommendation {
+    pub target: IntegrationTarget,
+    pub label: &'static str,
+    pub command: &'static str,
+    pub available: bool,
+    pub state: IntegrationStatusKind,
+}
 
-#[cfg(test)]
-mod test_support;
+impl IntegrationRecommendation {
+    pub(crate) fn needs_install(&self) -> bool {
+        self.available && self.state != IntegrationStatusKind::Current
+    }
+}
+
+/// The agent of a target of the API. Letta is none of them: only the command line has it.
+fn agent_of(target: IntegrationTarget) -> Agent {
+    match target {
+        IntegrationTarget::Pi => Agent::Pi,
+        IntegrationTarget::Omp => Agent::Omp,
+        IntegrationTarget::Claude => Agent::Claude,
+        IntegrationTarget::Codex => Agent::Codex,
+        IntegrationTarget::Copilot => Agent::GithubCopilot,
+        IntegrationTarget::Devin => Agent::Devin,
+        IntegrationTarget::Droid => Agent::Droid,
+        IntegrationTarget::Kimi => Agent::Kimi,
+        IntegrationTarget::Opencode => Agent::OpenCode,
+        IntegrationTarget::Kilo => Agent::Kilo,
+        IntegrationTarget::Hermes => Agent::Hermes,
+        IntegrationTarget::Qodercli => Agent::Qodercli,
+        IntegrationTarget::Qwen => Agent::Qwen,
+        IntegrationTarget::Cursor => Agent::Cursor,
+        IntegrationTarget::Mastracode => Agent::Mastracode,
+        IntegrationTarget::AntigravityCli => Agent::Antigravity,
+        IntegrationTarget::Grok => Agent::Grok,
+    }
+}
+
+pub(crate) fn integration_target_label(target: IntegrationTarget) -> &'static str {
+    hooks::name(agent_of(target))
+}
+
+/// The agent whose hook has this name on the command line.
+pub(crate) fn agent_with_hook(name: &str) -> Option<Agent> {
+    let name = name.replace('_', "-");
+    let mut agents = hooks::AGENTS.into_iter();
+    agents.find(|agent| hooks::name(*agent) == name)
+}
+
+pub(crate) fn install_target(target: IntegrationTarget) -> io::Result<Vec<String>> {
+    install(agent_of(target))
+}
+
+pub(crate) fn uninstall_target(target: IntegrationTarget) -> io::Result<Vec<String>> {
+    uninstall(agent_of(target))
+}
+
+pub(crate) fn install(agent: Agent) -> io::Result<Vec<String>> {
+    let place = place();
+    let warning = match hooks::needed_version(agent) {
+        Some(needed) => {
+            let answer = programs::ask(place, needed.argv);
+            needed.check(answer.as_deref()).map_err(io::Error::other)?
+        }
+        None => None,
+    };
+    let mut told = change(place, agent, hooks::install)?;
+    told.extend(warning);
+    tracing::info!("installed the hooks of {}", hooks::name(agent));
+    Ok(told)
+}
+
+pub(crate) fn uninstall(agent: Agent) -> io::Result<Vec<String>> {
+    let told = change(place(), agent, hooks::remove)?;
+    tracing::info!("removed the hooks of {}", hooks::name(agent));
+    Ok(told)
+}
+
+fn machine(place: &Place) -> io::Result<Machine> {
+    let facts = place.facts();
+    let home = match place {
+        Place::Here(_) => home_dir()?,
+        Place::There { .. } => facts.home.clone(),
+    };
+    Ok(Machine {
+        os: Os::read(&facts.os),
+        home: home.to_string_lossy().into_owned(),
+        env: place.variables(hooks::VARIABLES)?,
+    })
+}
+
+/// The files that a plan can ask for, read in one trip.
+struct Looked(BTreeMap<String, Result<Found, String>>);
+
+impl Looked {
+    fn at(place: &Place, paths: impl IntoIterator<Item = String>) -> Self {
+        let paths: BTreeSet<String> = paths.into_iter().collect();
+        let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let found = place.look_at(&files).into_iter();
+        let found = found.map(|found| found.map_err(|error| error.to_string()));
+        Self(paths.into_iter().zip(found).collect())
+    }
+
+    fn found(&self, path: &str) -> Result<&Found, String> {
+        match self.0.get(path) {
+            Some(Ok(found)) => Ok(found),
+            Some(Err(why)) => Err(format!("cannot read {path}: {why}")),
+            None => Err(format!("nobody looked at {path}")),
+        }
+    }
+}
+
+impl Files for Looked {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        match self.found(path)? {
+            Found::File(bytes) => Ok(Some(bytes.clone())),
+            Found::Nothing => Ok(None),
+            Found::Folder | Found::Other => Err(format!("cannot read {path}: it is no file")),
+        }
+    }
+
+    fn is_folder(&self, path: &str) -> Result<bool, String> {
+        Ok(*self.found(path)? == Found::Folder)
+    }
+}
+
+/// Plans and does it. When somebody else writes meanwhile, it plans again.
+fn change(place: &Place, agent: Agent, planner: Planner) -> io::Result<Vec<String>> {
+    let machine = machine(place)?;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let files = Looked::at(place, hooks::needs(agent, &machine));
+        let plan = planner(agent, &machine, &files).map_err(io::Error::other)?;
+        match carry_out(place, plan) {
+            Err(error) if error.kind() == CHANGED && tries < TRIES => {}
+            done => return done,
+        }
+    }
+}
+
+/// Writes what a plan says. Nothing is written when a file of the person can't be, or has something
+/// else than the plan was made for.
+fn carry_out(place: &Place, plan: Plan) -> io::Result<Vec<String>> {
+    let (paths, before): (Vec<PathBuf>, Vec<&Option<Vec<u8>>>) = plan
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Change { path, before, .. } => Some((PathBuf::from(path), before)),
+            _ => None,
+        })
+        .unzip();
+    for ((found, before), path) in place.look_at(&paths).into_iter().zip(before).zip(&paths) {
+        let same = match (found?, before) {
+            (Found::File(now), Some(before)) => now == *before,
+            (Found::Nothing, None) => true,
+            _ => false,
+        };
+        if !same {
+            let why = format!("{} was changed meanwhile; try again", path.display());
+            return Err(io::Error::new(CHANGED, why));
+        }
+        // A link that leads nowhere yet is checked when it is written.
+        if place.is_here() || before.is_some() {
+            place.may_replace(path)?;
+        }
+    }
+    for step in plan.steps {
+        match step {
+            Step::Put {
+                path,
+                bytes,
+                program,
+            } => place.put(Path::new(&path), &bytes, program)?,
+            Step::Change { path, after, .. } => place.write(Path::new(&path), &after)?,
+            Step::Remove { path } => place.remove_file(Path::new(&path))?,
+            // Somebody may have put something there.
+            Step::RemoveFolder { path } => place.remove_empty_folder(Path::new(&path)),
+        }
+    }
+    if plan.trouble.is_empty() {
+        Ok(plan.say)
+    } else {
+        Err(io::Error::other(plan.trouble.join("; ")))
+    }
+}
+
+pub(crate) fn make_executable(_path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(_path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+/// The hook of each agent, where the panes are.
+pub(crate) fn hook_states() -> io::Result<Vec<(Agent, Hook)>> {
+    let place = place();
+    let machine = machine(place)?;
+    let paths = hooks::AGENTS.map(|agent| hooks::needs(agent, &machine));
+    let files = Looked::at(place, paths.into_iter().flatten());
+    let state = |agent| Some((agent, hooks::check(agent, &machine, &files).ok()??));
+    Ok(hooks::AGENTS.into_iter().filter_map(state).collect())
+}
+
+/// Takes trips when the panes are on another machine: not for the thread that draws there.
+pub(crate) fn integration_recommendations() -> io::Result<Vec<IntegrationRecommendation>> {
+    let hooks: BTreeMap<_, _> = hook_states()?
+        .into_iter()
+        .map(|(agent, hook)| (agent.label(), hook))
+        .collect();
+    let place = place();
+    let installed = programs::Installed::at(place, &machine(place)?)?;
+    let recommend = |target: &IntegrationTarget| {
+        let agent = agent_of(*target);
+        let hook = hooks.get(agent.label())?;
+        Some(IntegrationRecommendation {
+            target: *target,
+            label: integration_target_label(*target),
+            command: installed.commands_of(agent)[0],
+            available: hook.state != IntegrationStatusKind::NotInstalled || installed.has(agent),
+            state: hook.state,
+        })
+    };
+    Ok(IntegrationTarget::ALL
+        .iter()
+        .filter_map(recommend)
+        .collect())
+}
+
+pub(crate) fn print_outdated_update_notice() -> bool {
+    let commands: Vec<String> = hook_states()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(agent, hook)| {
+            *agent != Agent::Letta && hook.state == IntegrationStatusKind::Outdated
+        })
+        .map(|(agent, _)| format!("apollo integration install {}", hooks::name(agent)))
+        .collect();
+    let commands = match commands.as_slice() {
+        [] => return false,
+        [command] => command.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    eprintln!("installed apollo integrations need updating; run {commands}.");
+    true
+}
+
 #[cfg(test)]
 mod tests;

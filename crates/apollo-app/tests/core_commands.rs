@@ -351,7 +351,7 @@ fn session_delete_leaves_what_other_programs_have_in_it() {
     let other = world.start_other();
     world.call(
         "doc.set",
-        json!({"name": "tui.names", "value": {}, "version": 0}),
+        json!({"name": "apollo.names", "value": {}, "version": 0}),
     );
     assert!(world.run(&["session", "delete", name]).status.success());
     assert_eq!(world.terminal(&other)["state"], "live");

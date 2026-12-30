@@ -417,7 +417,7 @@ fn run(first: (usize, Fault), second: Option<(usize, Fault)>, resumes: bool) -> 
     let detached = &core.terminals[&layout.detached[0].terminal].labels;
     assert_eq!(detached["apollo.detached"], "1");
     let builder = layout.workspaces[0].tabs[0].panes["w1:p2"].terminal.as_deref().unwrap();
-    let names = &core.documents["tui.names"].0;
+    let names = &core.documents["apollo.names"].0;
     assert_eq!(names["dormant"][builder]["name"], "builder");
     let left: HashSet<&str> = core
         .terminals

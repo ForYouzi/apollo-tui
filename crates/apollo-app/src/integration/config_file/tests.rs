@@ -1,5 +1,35 @@
 use super::*;
-use crate::integration::test_support::symlink_file;
+
+/// Windows refuses file symlinks with `ERROR_PRIVILEGE_NOT_HELD` when the
+/// process is neither elevated nor running with Developer Mode enabled.
+#[cfg(windows)]
+const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+
+#[cfg(windows)]
+fn symlink_privilege_denied(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD)
+}
+
+/// Create a file symlink, returning `false` when Windows denied the symlink
+/// privilege. Callers skip symlink-only assertions on `false` instead of
+/// failing an ordinary non-elevated local test run.
+#[cfg(unix)]
+fn symlink_file(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).expect("create symlink");
+    true
+}
+
+#[cfg(windows)]
+fn symlink_file(target: &Path, link: &Path) -> bool {
+    match std::os::windows::fs::symlink_file(target, link) {
+        Ok(()) => true,
+        Err(error) if symlink_privilege_denied(&error) => {
+            eprintln!("skipping symlink test: Windows denied SeCreateSymbolicLinkPrivilege");
+            false
+        }
+        Err(error) => panic!("create symlink {}: {error}", link.display()),
+    }
+}
 
 struct Directory(PathBuf);
 

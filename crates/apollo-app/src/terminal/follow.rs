@@ -115,7 +115,8 @@ impl Facts<'_> {
                         .map(|agent| agent_label(agent).to_owned())
                         .unwrap_or(agent)
                 });
-                (by.to_owned(), agent, status?.state)
+                let source = crate::agent_resume::source_of_hook(by);
+                (source.unwrap_or_else(|| by.to_owned()), agent, status?.state)
             }
         };
         let session_ref = self

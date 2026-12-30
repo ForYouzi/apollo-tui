@@ -70,7 +70,7 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 - 弹出窗口和覆盖窗格只属于一个窗口。它的终端带有标签 `tui.popup` 和 `tui.window`，不在布局中。窗口关闭时会结束它。窗口被强制终止后，由该 core 上的下一个 Apollo 进程结束它。绝不要在 `App::change_layout` 中启动这类程序，或其他只能运行一次的命令：如果其他进程同时修改了布局，这次修改会再运行一遍。
 - 修改恢复或身份逻辑时，测试对抗性的工作区、标签和窗格状态，并使用已有不变量辅助函数。保存的别名不是进程或恢复命令：仅当智能体类型及已有原生会话引用与窗格中的实时证据匹配时才恢复。
 - 检测智能体时捕获检测缓冲区，而不是滚动后的视口。在临时会话中测试真实的空闲、工作和阻塞转换，并测试合成引擎规则。不要覆盖已有清单自定义文件。Apollo 内置清单，不使用托管目录。
-- 智能体钩子（`crates/apollo-app/src/integration/assets/`）运行 `APOLLO_BIN_PATH` 指定的 `apollo` 命令，未设置时从 `PATH` 查找。该命令从 `PATH`、`~/.local/bin` 或 `APOLLO_CORE_PATH` 所在的文件夹中找到 core，每个窗格都有这个变量。它们只需要 `APOLLO_ENV=1` 和 `APOLLO_PANE_ID`，不打开套接字；`apollo` 缺失或卡住时，也绝不让智能体出错、向其输出内容或拖慢它。修改钩子时，要提高该文件和 `src/integration/mod.rs` 中的版本号。`just integration-assets-test` 用 `apollo` 的替身运行每个钩子；输入和预期报告在 `hooks.fixture.json` 中。
+- 关于智能体的一切都在 crate `apollo-agents` 中：智能体列表、如何找到它们、屏幕规则、钩子，以及它们如何恢复。它不读取文件，也不调用任何程序。`src/integration` 在本机上写入钩子，`src/detect` 向它提供进程和屏幕内容。钩子只需要 `apc`，不需要任何 Apollo 程序。见[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)。
 - 保留第三方代码历史、许可证和声明。在 `vendor/libghostty-vt.patches.md` 中记录每个 libghostty-vt 补丁、原因、基线、验证和移除条件。更新第三方代码后，确认保留的补丁仍可反向应用。
 
 ## 目录与 crate 结构
@@ -79,7 +79,7 @@ Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统�
 
 - `crates/apollo-app/` — `apollo` 包（包含 `apollo` 客户端与 `apollo-server` 配套服务两个可执行文件，以及 `src/`、`tests/`、`build.rs`）。操作系统专属代码放在 `crates/apollo-app/src/platform/`，单元测试和集成测试放在所属 crate 内。
 - `crates/apollo-frames/` — 记录某个 `apollo` 构建的日常屏幕，以及窗格收到的按键、鼠标和粘贴字节。`just frames` 把调试构建与 `crates/apollo-frames/v0.5.8/` 中的参考比较，参考来自已发布的 v0.5.8。少数允许的差异列在 `src/allowed.rs` 中，每个都有原因；检查时会打印它们。它需要 Linux 或 macOS。
-- `apollo-layout` 来自 apollo-core 仓库，提交写在 `Cargo.toml` 中。它是 Apollo TUI 和 Apollo 应用共用的布局，见[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)。先在那里修改，再更新这里的提交。
+- `apollo-layout` 和 `apollo-agents` 来自 apollo-core 仓库，提交写在 `Cargo.toml` 中。它们是 Apollo TUI 和 Apollo 应用共用的布局和智能体知识，见[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)和[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)。先在那里修改，再更新这里的提交。
 - `crates/ghostty-vt/` — 绑定内置 `libghostty-vt` 运行时的 `ghostty-vt` crate。
 - `assets/`、`packaging/`、`schema/`、`skills/`、`scripts/`、`vendor/`、`wiki/` — 仓库级资源、打包清单、公共 API 模式、内置技能、维护与验收脚本、第三方源码及补丁、文档。`schema/apollo-methods.tsv` 列出 API 每个方法对应的命令和一个测试；新方法需要在其中加一行。
 - 仅在有明确职责或依赖边界时才在 `crates/` 下新增 crate，不要人为拆分空壳 crate。根目录的 `install.sh` 和 `install.ps1` 继续作为面向用户的安装入口。

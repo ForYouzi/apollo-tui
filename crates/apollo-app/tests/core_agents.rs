@@ -220,10 +220,10 @@ fn a_name_without_its_label_gets_it() {
     let (pane, terminal) = pane(&world);
     run(&world, &pane, "claude");
     // The process that gave the name died before it wrote the label.
-    let names = world.call("doc.get", json!({"name": "tui.names"}));
+    let names = world.call("doc.get", json!({"name": "apollo.names"}));
     world.call(
         "doc.set",
-        json!({"name": "tui.names", "version": names["version"],
+        json!({"name": "apollo.names", "version": names["version"],
                "value": {"live": {"reviewer": {"terminal": terminal, "kind": "claude"}}}}),
     );
     wait_until("the label", || {
@@ -272,62 +272,110 @@ fn a_wrapped_and_a_suspended_agent_stay_the_same() {
     assert!(document(&world, &terminal)["kind"].is_null());
 }
 
+/// The command that the settings of an agent have for its hook, without what it is told.
+fn hook_of(world: &World, name: &str, settings: &str) -> String {
+    let settings = world.root.join("h").join(settings);
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    works(world, &["integration", "install", name]);
+    let text = std::fs::read_to_string(settings).unwrap();
+    let start = text.find("bash '").unwrap();
+    let end = text[start..].find("' ").unwrap() + 1;
+    text[start..start + end].to_owned()
+}
+
+/// Runs its hook as the real agent does: `session one` opens a conversation, and any other word
+/// is a state.
+fn with_hook(world: &World, name: &str, hook: &str) {
+    let body = world.root.join(format!("{name}.body"));
+    let text = format!(
+        "while read -r word id; do
+  [ \"$word\" = quit ] && exit
+  printf '{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"%s\"}}' \"$id\" | {hook} \"$word\"
+done
+"
+    );
+    std::fs::write(&body, text).unwrap();
+    // A shell is no agent for its hook.
+    let start = format!("#!/bin/bash\nexec -a {name} bash '{}' \"$@\"\n", body.display());
+    program(world, name, &start);
+}
+
 #[test]
-fn every_hook_reports_with_no_window_open() {
+fn a_hook_that_only_talks_to_core_is_heard_with_no_window_open() {
     let Some(world) = world("hooks") else { return };
-    let rows: Vec<Value> =
-        serde_json::from_str(include_str!("../src/integration/assets/hooks.fixture.json")).unwrap();
-    let mut done = std::collections::BTreeSet::new();
-    let mut seq = 100;
-    for row in &rows {
-        let reports = row["reports"].as_array().unwrap();
-        let target = row["target"].as_str().unwrap();
-        let Some(first) = reports.first().filter(|_| !done.contains(target)) else {
-            continue;
-        };
-        done.insert(target);
-        let name = first["options"]["agent"].as_str().unwrap();
-        program(&world, name, SILENT_AGENT);
-        if name == "letta" {
-            // A script of this name counts only when it runs in Node: here, a shell with that name.
-            let node = world.root.join("h/bin/node");
-            std::os::unix::fs::symlink("/bin/sh", &node).unwrap();
-            let script = SILENT_AGENT.replacen("/bin/sh", node.to_str().unwrap(), 1);
-            program(&world, name, &script);
-        }
+    let claude = hook_of(&world, "claude", ".claude/settings.json");
+    let kimi = hook_of(&world, "kimi", ".kimi-code/config.toml");
+    for (name, hook) in [("claude", claude), ("kimi", kimi)] {
+        with_hook(&world, name, &hook);
         let (pane, terminal) = pane(&world);
         run(&world, &pane, name);
-        if target == "opencode" {
-            // The part of the hook in its screen says first which conversation is open.
-            let mut open = first.clone();
-            open["options"]["session-start-source"] = json!("select");
-            send(&world, &pane, &open, seq);
+        for id in ["one", "two"] {
+            types(&world, &pane, &format!("session {id}"));
+            wait_until("its conversation is known", || {
+                agent(&world, &pane)["agent_session"]["value"] == id
+            });
         }
-        for report in reports {
-            seq += 1;
-            send(&world, &pane, report, seq);
-            let options = &report["options"];
-            if let Some(state) = options["state"].as_str() {
-                let shown = status(&world, &pane);
-                let shown = if shown == "done" { "idle" } else { &shown };
-                assert_eq!(shown, state, "{report}");
+        let known = document(&world, &terminal);
+        assert_eq!(known["session"]["source"], format!("apollo:{name}"));
+        assert_eq!(known["incarnation"], 2);
+        if name == "kimi" {
+            for state in ["working", "blocked", "working"] {
+                types(&world, &pane, state);
+                wait_for_status(&world, &pane, state);
             }
-            let session = &document(&world, &terminal)["session"]["value"];
-            let told = ["agent-session-path", "agent-session-id"].map(|name| &options[name]);
-            assert!(told.contains(&session), "{report}: {session}");
         }
-
-        // An older report changes nothing. A choice on the screen of OpenCode has no order.
-        if first["options"]["session-start-source"] == "select" {
-            continue;
-        }
-        let before = document(&world, &terminal);
-        let mut old = first.clone();
-        old["options"]["agent-session-id"] = json!("another");
-        send(&world, &pane, &old, 5);
-        assert_eq!(document(&world, &terminal), before, "{target}");
+        // The label stays, but it is about a process that is gone.
+        types(&world, &pane, "quit");
+        wait_until("it ended", || {
+            !world.run(&["agent", "get", &pane]).status.success()
+        });
+        run(&world, &pane, name);
+        assert!(agent(&world, &pane)["agent_session"].is_null());
     }
-    assert_eq!(done.len(), 19, "{done:?}");
+}
+
+/// What the terminal of a pane says about how its agent starts again.
+fn way_back(world: &World, terminal: &str) -> Value {
+    let record = world.call("terminal.get", json!({"terminal": terminal}));
+    let label = record["labels"]["apollo.resume"].as_str().unwrap_or("null");
+    serde_json::from_str(label).unwrap()
+}
+
+/// Nobody has to open a window for it, and no hook has to be there.
+#[test]
+fn a_terminal_says_how_its_agent_starts_again() {
+    let Some(world) = world("back") else { return };
+    let hook = hook_of(&world, "claude", ".claude/settings.json");
+    with_hook(&world, "claude", &hook);
+    let (first, terminal) = pane(&world);
+    run(&world, &first, "claude --model opus --permission-mode plan");
+    // Its hook tells the folder of its settings: not every process shows it.
+    types(&world, &first, "session one");
+    wait_until("its way back is known", || !way_back(&world, &terminal).is_null());
+    let label = way_back(&world, &terminal);
+    let argv = ["claude", "--model", "opus", "--permission-mode", "plan", "--resume"];
+    let argv = [&argv[..], &["{conversation}"]].concat();
+    assert_eq!((&label["agent"], &label["argv"]), (&json!("claude"), &json!(argv)));
+    assert_eq!(label["pid"], document(&world, &terminal)["owner"]["pid"]);
+    // A later one says it again, for itself.
+    types(&world, &first, "quit");
+    wait_until("it ended", || {
+        !world.run(&["agent", "get", &first]).status.success()
+    });
+    run(&world, &first, "claude --model sonnet");
+    types(&world, &first, "session two");
+    wait_until("the way back of the next one is known", || {
+        way_back(&world, &terminal)["argv"][2] == "sonnet"
+    });
+
+    // A person who wants a shell gets one, also from core alone.
+    world.configure("onboarding = false\n[session]\nresume_agents_on_restore = false\n");
+    works(&world, &["server", "stop"]);
+    let (second, terminal) = pane(&world);
+    run(&world, &second, "claude --model opus");
+    wait_until("it says that it does not come back", || {
+        way_back(&world, &terminal)["argv"] == json!([])
+    });
 }
 
 fn send(world: &World, pane: &str, report: &Value, seq: u64) {

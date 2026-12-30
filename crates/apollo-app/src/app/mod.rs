@@ -22,6 +22,7 @@ mod api_helpers;
 pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
 mod creation;
 mod command_places;
+mod conversations;
 mod custom_commands;
 mod dismissed;
 mod background_agents;
@@ -49,6 +50,7 @@ mod terminal_targets;
 mod terminal_titles;
 mod theme_sync;
 pub(crate) mod window_title;
+mod way_back;
 mod windows;
 mod worktrees;
 
@@ -630,7 +632,11 @@ impl App {
             theme_runtime,
             host_terminal_appearance: None,
             host_terminal_appearance_explicit: false,
-            integration_recommendations: crate::integration::integration_recommendations(),
+            integration_recommendations: if crate::place::place().is_here() {
+                crate::integration::integration_recommendations().unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             agent_manifest_summaries,
             agent_manifest_update_status: crate::detect::manifest_update::load_status(),
             installed_plugins: load_plugin_registry(
@@ -773,6 +779,11 @@ impl App {
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_window_title(&config.ui.window_title);
         app.refresh_restored_workspace_git_metadata();
+        if !crate::place::place().is_here()
+            && crate::engine::role() == Some(crate::engine::Role::Window)
+        {
+            app.look_at_hooks_there();
+        }
         Ok(app)
     }
 
@@ -1040,6 +1051,9 @@ impl App {
         }
         if !invalid_section("session") {
             self.set_resumes_agents(config.session.resume_agents_on_restore);
+            if let Some(on) = &mut self.on_core {
+                on.watch.returns = config.session.resume_agents_on_restore;
+            }
         }
 
         let graphics_config_valid = !invalid_section("terminal")
