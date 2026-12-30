@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::typed::{Program, Typing};
 
 /// The protocol generation of core that Apollo speaks.
-pub(crate) const GENERATION: u32 = 1;
+pub(crate) const GENERATION: u32 = 2;
 /// What Apollo calls. A core without one of them is too old.
 const METHODS: [&str; 39] = [
     "doc.get",
@@ -542,6 +542,11 @@ impl Core {
                 crate::logging::known(&error)
             );
         }
+    }
+
+    /// Whether the connection is lost and not back yet.
+    pub(crate) fn is_away(&self) -> bool {
+        lock(&self.shared).lost
     }
 
     /// Which connection this is. The next one can be to a core that started again and has not

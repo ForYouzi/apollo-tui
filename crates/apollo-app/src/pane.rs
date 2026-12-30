@@ -1995,7 +1995,7 @@ impl PaneRuntime {
             // A pane that was there already is shown when it comes on the screen.
             if shows && started && !temporary {
                 // At once with what follows, such as the layout that has the new pane.
-                shown.attach_later()?;
+                shown.attach_later(false)?;
             } else if shows && temporary {
                 shown.attach(false).inspect_err(|_| {
                     const OP: &str = crate::shared::repair::OP_LABEL;

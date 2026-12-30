@@ -224,7 +224,10 @@ fn handle_connection(
     running: &Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     if let Err(err) = stream.set_send_timeout(Some(STREAM_WRITE_TIMEOUT)) {
-        debug!(err = %err, "api connection write timeout unavailable");
+        debug!(
+            "no time limit for a command: {}",
+            crate::logging::known(&err)
+        );
     }
 
     let Some(line) = read_initial_request_line(&mut stream)? else {

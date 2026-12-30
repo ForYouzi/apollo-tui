@@ -6558,10 +6558,13 @@ mod tests {
 
         let backend = ratatui::backend::TestBackend::new(20, 1);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut buffer = ratatui::buffer::Buffer::default();
         terminal
-            .draw(|frame| pane.render(frame, Rect::new(0, 0, 20, 1), false))
+            .draw(|frame| {
+                pane.render(frame, Rect::new(0, 0, 20, 1), false);
+                buffer = frame.buffer_mut().clone();
+            })
             .unwrap();
-        let buffer = terminal.backend().buffer();
 
         assert_eq!(buffer[(0, 0)].symbol(), "ｶ\u{ff9e}");
         assert_eq!(

@@ -37,6 +37,8 @@ pub(super) struct Followed {
     shown: HashSet<TerminalId>,
     /// A person did something in this window since panes were followed last.
     used: bool,
+    /// Panes that another client just made. They are drawn at once, and their picture comes later.
+    fresh: HashSet<TerminalId>,
 }
 
 impl Followed {
@@ -113,7 +115,10 @@ impl App {
                 followed.leaves.remove(id);
                 if !follows && followed.may_attach(id) {
                     let passive = !used && self.is_used_elsewhere(id);
-                    if followed.attach(id, terminal, passive) {
+                    if followed.fresh.remove(id) {
+                        // If it fails, the next turn tries it as every other one.
+                        let _ = terminal.attach_later(passive);
+                    } else if followed.attach(id, terminal, passive) {
                         came.push(terminal);
                     }
                 }
@@ -155,6 +160,11 @@ impl App {
             terminal.wait_for_picture(end.saturating_duration_since(Instant::now()));
         }
         self.followed = followed;
+    }
+
+    /// Another client just made this pane.
+    pub(super) fn follow_fresh(&mut self, terminal: &TerminalId) {
+        self.followed.fresh.insert(terminal.clone());
     }
 
     /// A terminal has a program again: whatever failed before doesn't count.
