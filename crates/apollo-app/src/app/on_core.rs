@@ -20,7 +20,7 @@ use super::App;
 use crate::api::schema::{LayoutSetSplitRatioParams, Method};
 use crate::app::state::AppState;
 use crate::core::sessions::STOP_TOPIC;
-use crate::core::{Asked, Core, CoreError, Viewer};
+use crate::core::{Core, Viewer};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
@@ -35,7 +35,7 @@ use crate::shared::metadata;
 use crate::shared::names;
 use crate::shared::records;
 use crate::shared::repair::{label_changes, missing_labels, Labels, LiveTerminal};
-use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock, Written};
+use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock};
 use crate::terminal::TerminalId;
 
 /// The settings file changed.
@@ -135,25 +135,6 @@ impl Store for Documents {
     }
 
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError> {
-        let asked = self.ask_to_set(name, value, version, emit)?;
-        written(self.core.hear(&asked), version)
-    }
-
-    fn begin_set(&self, name: &str, value: Value, version: u64) -> Written {
-        let asked = self.ask_to_set(name, value, version, &[]);
-        let core = self.core.clone();
-        Box::new(move || written(core.hear(&asked?), version))
-    }
-}
-
-impl Documents {
-    fn ask_to_set(
-        &self,
-        name: &str,
-        value: Value,
-        version: u64,
-        emit: &[Emit],
-    ) -> Result<Asked, SetError> {
         let params = json!({
             "name": name,
             "value": value,
@@ -171,18 +152,11 @@ impl Documents {
         if connection != now {
             return Err(SetError::Conflict);
         }
-        self.core
-            .ask_on(connection, "doc.set", params)
-            .map_err(|error| SetError::Failed(error.to_string()))
-    }
-}
-
-/// What the answer to `doc.set` means.
-fn written(answer: Result<Value, CoreError>, version: u64) -> Result<u64, SetError> {
-    match answer {
-        Ok(answer) => Ok(answer["version"].as_u64().unwrap_or(version + 1)),
-        Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
-        Err(error) => Err(SetError::Failed(error.to_string())),
+        match self.core.call_on(connection, "doc.set", params) {
+            Ok(answer) => Ok(answer["version"].as_u64().unwrap_or(version + 1)),
+            Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
+            Err(error) => Err(SetError::Failed(error.to_string())),
+        }
     }
 }
 
@@ -225,7 +199,11 @@ impl Viewer for News {
             }
             let event = message["params"].take();
             match event["type"].as_str() {
-                Some("doc") if event["data"]["name"] == DOCUMENT => self.tell(CoreNews::Layout),
+                Some("doc") if event["data"]["name"] == DOCUMENT => {
+                    // Without a version it is always read.
+                    let version = event["data"]["version"].as_u64().unwrap_or(u64::MAX);
+                    self.tell(CoreNews::Layout(version));
+                }
                 Some("doc") => {
                     if let Some(name) = event["data"]["name"].as_str() {
                         self.tell(CoreNews::Document(name.to_owned()));
@@ -419,7 +397,12 @@ impl App {
         let window = crate::engine::role() == Some(Role::Window);
         let events = self.event_tx.clone();
         crate::core::machines::when_away(move || {
-            let _ = events.blocking_send(AppEvent::Core(CoreNews::Away));
+            let news = match crate::core::machines::elsewhere() {
+                Some(_) => CoreNews::Away,
+                // Nobody told it: core was stopped by itself.
+                None => CoreNews::Told(STOP_TOPIC.to_owned(), Box::default()),
+            };
+            let _ = events.blocking_send(AppEvent::Core(news));
         });
         // Listen first: what changes after the first read is told.
         let news = News {
@@ -464,27 +447,25 @@ impl App {
         Ok(())
     }
 
-    /// Says it when core could not keep the saved layout.
+    /// Notes what a window says when core could not keep the saved layout.
     fn check_documents(&mut self, core: &Core) -> std::io::Result<()> {
         let status = core.call("server.status", json!({}))?;
         if let Some(id) = status["core"]["id"].as_str() {
             self.agent_server_id = id.to_owned();
         }
         let why = status["documents_why"].as_str().unwrap_or_default();
-        let told = match status["documents"].as_str() {
+        self.layout_diagnostic = match status["documents"].as_str() {
             Some("unreadable") => {
                 return Err(std::io::Error::other(format!(
                     "apollo-core can't read its saved layout: {why}"
                 )));
             }
-            Some("recovered") => format!(
+            Some("recovered") => Some(format!(
                 "the saved layout was damaged; the one before the last change is back: {why}"
-            ),
-            Some("lost") => format!("the saved layout was damaged and is lost: {why}"),
-            _ => return Ok(()),
+            )),
+            Some("lost") => Some(format!("the saved layout was damaged and is lost: {why}")),
+            _ => None,
         };
-        self.state.config_diagnostic =
-            super::with_recovery_diagnostic(self.state.config_diagnostic.take(), Some(&told));
         Ok(())
     }
 
@@ -536,6 +517,12 @@ impl App {
         self.on_core.as_ref().map(|on| on.shared.layout())
     }
 
+    fn has_layout(&self, version: u64) -> bool {
+        self.on_core
+            .as_ref()
+            .is_some_and(|on| on.shared.has(version, on.core.connection()))
+    }
+
     pub(super) fn recovery(&mut self) -> Option<&mut Recovery> {
         self.on_core.as_mut().map(|on| &mut on.recovery)
     }
@@ -555,16 +542,27 @@ impl App {
             return Ok(());
         };
         let (shared, core) = (on.shared.clone(), on.core.clone());
-        let live = live_terminals(&core).map_err(ChangeError::Store)?;
+        let all = list_terminals(&core).map_err(ChangeError::Store)?;
+        let live = live_terminals(&all);
         self.close_ended_panes(&live);
         let (layout, _) = shared.layout();
         self.give_labels(missing_labels(&layout, &live));
-        if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
-            return Ok(());
+        let result = if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
+            Ok(())
+        } else {
+            self.send_events();
+            let list = |_: &mut Self| list_terminals(&core).map(|all| live_terminals(&all));
+            let result = shared.repair(self, list);
+            self.settle(result)
+        };
+        // Like every pane they stay when whoever started them ends.
+        for terminal in crate::shared::repair::not_kept(&shared.layout().0, &all) {
+            core.post(
+                "terminal.keep",
+                json!({"terminal": terminal, "keep": true, "outlive_parent": true}),
+            );
         }
-        self.send_events();
-        let result = shared.repair(self, |_| live_terminals(&core));
-        self.settle(result)
+        result
     }
 
     fn give_labels(&self, changes: Vec<(String, Labels)>) {
@@ -600,10 +598,7 @@ impl App {
         for terminal in ended {
             // The change reads the layout anew: the pane can have another program there.
             if let Some(pane_id) = self.note_ended(&terminal) {
-                self.handle_internal_event(AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Exited,
-                });
+                self.handle_internal_event(AppEvent::PaneDied { pane_id });
             }
         }
     }
@@ -846,7 +841,10 @@ impl App {
         }
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
-        self.answer_as_change(id, |app, _| answer(app, request.clone()))
+        let closes = self.closes(&request.method);
+        self.answer_as_change(id, |app, _| {
+            app.answer_close(closes.as_ref(), request.clone(), &mut answer)
+        })
     }
 
     /// Whether a border moved a moment ago. A window draws every step of it, and writes it with a
@@ -887,13 +885,6 @@ impl App {
         if record["state"] != "live" || !record["labels"][PANE_LABEL].is_null() {
             return;
         }
-        // Like every pane it stays when whoever started it ends.
-        if record["keep"] != true || record["die_with_parent"] == true {
-            core.post(
-                "terminal.keep",
-                json!({"terminal": terminal, "keep": true, "outlive_parent": true}),
-            );
-        }
         if let Err(error) = self.repair_layout() {
             crate::logging::failing!(
                 "layout",
@@ -917,12 +908,14 @@ impl App {
 
     pub(crate) fn handle_core_news(&mut self, news: CoreNews) {
         let result = match news {
-            CoreNews::Layout => self.follow_layout(),
+            // Most news are about what this process wrote itself.
+            CoreNews::Layout(version) if self.has_layout(version) => return,
+            CoreNews::Layout(_) => self.follow_layout(),
             CoreNews::Reconnected => {
                 self.tell_window_again();
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
-                        self.state.config_diagnostic = Some(error.to_string());
+                        self.layout_diagnostic = Some(error.to_string());
                     }
                 }
                 return self.handle_core_news(CoreNews::Missed);
@@ -1089,10 +1082,7 @@ impl App {
         };
         let events = self.event_tx.clone();
         crate::core::kill(&on.core, terminal.as_str(), move |_| {
-            let _ = events.blocking_send(AppEvent::PaneDied {
-                pane_id,
-                exit_reason: crate::platform::ChildExitReason::Exited,
-            });
+            let _ = events.blocking_send(AppEvent::PaneDied { pane_id });
             drop(ended);
         });
     }
@@ -1308,12 +1298,15 @@ fn other(error: ChangeError) -> std::io::Error {
     std::io::Error::other(error.to_string())
 }
 
-fn live_terminals(core: &Core) -> Result<Vec<LiveTerminal>, String> {
-    let answer = core
-        .call("terminal.list", json!({}))
-        .map_err(|error| error.to_string())?;
-    let terminals = answer["terminals"].as_array().into_iter().flatten();
-    Ok(terminals.filter_map(live_terminal).collect())
+fn list_terminals(core: &Core) -> Result<Value, String> {
+    let list = core.call("terminal.list", json!({}));
+    list.map(|mut list| list["terminals"].take())
+        .map_err(|error| error.to_string())
+}
+
+fn live_terminals(all: &Value) -> Vec<LiveTerminal> {
+    let all = all.as_array().into_iter().flatten();
+    all.filter_map(live_terminal).collect()
 }
 
 fn live_terminal(record: &Value) -> Option<LiveTerminal> {
@@ -1437,7 +1430,7 @@ mod tests {
             lines: Lines::default(),
         };
         let layout =
-            json!({"method": "event", "params": {"type": "doc", "data": {"name": DOCUMENT}}});
+            json!({"method": "event", "params": {"type": "doc", "data": {"name": DOCUMENT, "version": 3}}});
         let missed = json!({"method": "missed", "params": {}});
         let text = format!("{layout}\n{missed}\n{layout}\n");
         let (first, rest) = text.as_bytes().split_at(30);
@@ -1449,7 +1442,7 @@ mod tests {
         while let Ok(AppEvent::Core(news)) = told.try_recv() {
             heard.push(format!("{news:?}"));
         }
-        assert_eq!(heard, ["Layout", "Missed", "Layout"]);
+        assert_eq!(heard, ["Layout(3)", "Missed", "Layout(3)"]);
     }
 
     #[test]

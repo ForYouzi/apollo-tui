@@ -71,7 +71,6 @@ impl App {
         self.plugin_installation_cleanup_allowed &= crate::plugin_installations::retain_startup(
             &mut self.plugin_installation_leases,
             &folders,
-            false,
         );
         if crate::engine::role() == Some(Role::Helper) {
             self.free_lease_of_the_dead();

@@ -716,7 +716,7 @@ async fn run_client_loop(
                 &stream,
                 1,
                 !is_remote_client,
-                agent_rename::candidate(),
+                crate::api::socket_path(),
             );
         }
         let transport = start_endpoint_transport(
@@ -1537,7 +1537,7 @@ async fn run_client_loop(
                                 &reader,
                                 generation,
                                 !is_remote_client,
-                                agent_rename::candidate(),
+                                crate::api::socket_path(),
                             );
                         }
                     }

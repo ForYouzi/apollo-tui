@@ -97,12 +97,10 @@ const INSTALL: &str =
 #[cfg(windows)]
 const INSTALL: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex\"";
 
-/// Autostart (here through the remote bridge, which needs no terminal) runs
-/// the sibling `apollo-server`; with no sibling there, apollo fails and never
-/// starts itself as the server.
+/// Here through the remote bridge, which needs no terminal.
 #[test]
-fn apollo_autostart_without_apollo_on_path_fails() {
-    let root = temp_root("no-apollo");
+fn a_start_without_core_says_how_to_install_it() {
+    let root = temp_root("no-core");
     let path = empty_path(&root);
     let client = root.join(format!("apollo{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_apollo"), &client).expect("copy apollo client");
@@ -120,11 +118,6 @@ fn apollo_autostart_without_apollo_on_path_fails() {
         stderr.contains("apollo-core is not installed; install it with: "),
         "{stderr}"
     );
-    assert!(
-        !root.join("config/apollo/apollo-client.sock").exists()
-            && !root.join("config/apollo-dev/apollo-client.sock").exists(),
-        "apollo must not start a server"
-    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -139,7 +132,6 @@ fn about_does_not_take_an_apollo_pane_for_kitty() {
     ] {
         let mut about = command(env!("CARGO_BIN_EXE_apollo"), &root, &["about", "--json"]);
         about
-            .env("APOLLO_SOCKET_PATH", root.join("absent.sock"))
             .env_remove("TMUX")
             .env_remove("WT_SESSION")
             .env_remove("APOLLO_ENV")
@@ -160,12 +152,10 @@ fn about_is_useful_offline_without_exposing_local_data() {
     let root = temp_root("about");
     let bin = env!("CARGO_BIN_EXE_apollo");
     let path = root.join("private-canary.toml");
-    let socket = root.join("absent.sock");
     std::fs::write(&path, "private-canary = [").unwrap();
     for args in [&["about"][..], &["about", "--json"]] {
         let out = command(bin, &root, args)
             .env("APOLLO_CONFIG_PATH", &path)
-            .env("APOLLO_SOCKET_PATH", &socket)
             .env_remove("TMUX")
             .env_remove("WT_SESSION")
             .env("TERM", "dumb")
@@ -217,7 +207,6 @@ fn about_is_useful_offline_without_exposing_local_data() {
                 );
             }
         }
-        assert!(!socket.exists());
     }
     assert!(
         String::from_utf8(run(bin, &root, &["about", "--help"]).stdout)
@@ -333,11 +322,7 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
 /// config change, no new files and no curl call.
 #[test]
 fn apollo_update_and_channel_set_only_print_a_notice() {
-    for args in [
-        &["update"][..],
-        &["update", "--handoff"][..],
-        &["channel", "set", "preview"][..],
-    ] {
+    for args in [&["update"][..], &["channel", "set", "preview"][..]] {
         let root = temp_root("update-notice");
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();

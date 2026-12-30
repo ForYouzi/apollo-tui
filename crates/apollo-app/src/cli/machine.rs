@@ -19,6 +19,7 @@ const HELP: &str = "Usage:
   apollo machine remove <profile-id>
   apollo machine enable <profile-id>
   apollo machine disable <profile-id>
+  apollo machine update <profile-id|local>
 
 Only apollo-core is needed on the other machine. Add asks before it copies apollo-core there.
 Edit connects to a new target, for example with another username. Until that works,
@@ -27,7 +28,8 @@ With --progress json, a program can guide the setup: Apollo prints one JSON obje
 step and reads the lines \"answer <text>\", \"install\" and \"save\". The command palette uses this.
 apollo-core is installed on the other machine only after \"install\".
 Changes apply automatically to open local Apollo clients.
-Removing or disabling a machine leaves what runs there running.
+Removing, disabling or updating a machine leaves what runs there running.
+Update brings a machine to the apollo-core of this computer; local gets the newest release here.
 apollo-core keeps the list, and the Apollo app shows the same one.
 SSH credentials and key material remain owned by OpenSSH.";
 
@@ -52,6 +54,7 @@ pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
         Some("remove") => remove(&args[1..]),
         Some("enable") => set_enabled(&args[1..], true),
         Some("disable") => set_enabled(&args[1..], false),
+        Some("update") => update(&args[1..]),
         Some("help" | "--help" | "-h") => {
             println!("{HELP}");
             Ok(0)
@@ -342,7 +345,10 @@ fn choose_session(core: &Core, new: New<'_>, machine: Machine) -> std::io::Resul
         return Ok(machine);
     }
     let chosen = sessions::choose(&machines::sessions(core, &machine), new.target);
-    if chosen.as_ref().is_ok_and(|session| machine.uses(Some(session))) {
+    if chosen
+        .as_ref()
+        .is_ok_and(|session| machine.uses(Some(session)))
+    {
         return Ok(machine);
     }
     // Core can't change the session of a machine.
@@ -521,6 +527,22 @@ fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
     let done = if enabled { "Enabled" } else { "Disabled" };
     change(id.as_str(), done, |core, machine| {
         machines::turn(core, &machine.name, enabled).map(drop)
+    })
+}
+
+/// Another machine gets the core of this computer. This computer gets the newest release.
+fn update(args: &[String]) -> std::io::Result<i32> {
+    if let [local] = args {
+        if local == "local" {
+            return machines::update_here().map(|updated| if updated { 0 } else { 2 });
+        }
+    }
+    let usage = "usage: apollo machine update <profile-id|local>";
+    let Some(id) = one_profile_id(args, usage)? else {
+        return Ok(2);
+    };
+    change(id.as_str(), "Updated", |core, machine| {
+        machines::update(core, &machine.name)
     })
 }
 

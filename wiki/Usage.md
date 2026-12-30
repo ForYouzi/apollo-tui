@@ -4,7 +4,7 @@
 
 ## Start
 
-Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin`, and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions).
+Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin`, and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions). The Apollo app shows the same workspaces and tabs; the page [Layout](https://github.com/ForYouzi/apollo-core/wiki/Layout) of apollo-core says how they are kept.
 
 ## About Apollo
 
@@ -22,14 +22,14 @@ Use `--json` on any of these lists for the full response. Piping or redirecting 
 
 ## Server commands
 
-- `apollo server` starts core without a window, for example on a computer that you reach only by SSH. On Windows, `apollo server --allow-unelevated-clients` from an elevated terminal starts a core that ordinary programs of your account can use too; it gives them the rights of that core.
+- `apollo server` starts core without a window, for example on a computer that you reach only by SSH. On Windows, `apollo server --allow-unelevated-clients` from an elevated terminal starts a core that ordinary programs of your account can use too; it gives them the rights of that core. It replaces the setting `[server].allow_unelevated_clients` of 0.5.8.
 - `apollo server stop` ends what Apollo runs in core, without a question. Open windows close. Panes that belong to the layout come back at the next start, with new shells in the same folders.
 - Core stops too, unless other programs have terminals in it, such as the Apollo desktop app. Then it goes on, and the command says so.
 - `apollo server stop --all` stops core with everything in it. It lists the terminals of other programs first. In a terminal it asks before it ends them. In a script it doesn't ask.
 - `apollo server reload-config` reads `config.toml` again in every open window. It prints the mistakes in the file; a part with a mistake keeps its old settings.
-- `apollo status` shows this program and core. It does not start core. `apollo status --json` has the same fields for scripts: `protocol` is the protocol generation of core, and `server_binary_stale` means that core was updated on disk and the old one still runs.
+- `apollo status` shows this program and core. It does not start core. `apollo status --json` prints the same for scripts: `protocol` is the protocol generation of core, and `server_binary_stale` means that core was updated on disk and the old one still runs. The fields `detached_server_daemon`, `surface_interest` and `capabilities.live_handoff` of 0.5.8 are gone.
 
-`apollo server live-handoff` is gone. Programs keep running while core restarts or updates.
+Programs keep running while core restarts or updates.
 
 ## Sessions
 
@@ -55,7 +55,7 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 It doesn't matter which window or command made a change: every subscriber hears it once. If a subscriber loses its connection to core, it compares the layout with the one it knew, and prints what changed. A pane that was opened and closed in between is not reported. `workspace.focused`, `tab.focused` and `pane.focused` come from each window for itself. `pane.scroll_changed` needs an open window that shows the pane.
 
-No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. Without a window, `pane.scroll` and `pane.edit_scrollback` answer `no_window`. `pane.list` leaves out `scroll` for a pane whose history it did not read; `pane.get` always has it. The methods `ping`, `server.live_handoff`, `server.ssh_agent.register` and `client_shell.surface.set` are gone; `api call` answers `unknown_method`.
+No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. Without a window, `pane.scroll` and `pane.edit_scrollback` answer `no_window`. `pane.list` leaves out `scroll` for a pane whose history it did not read; `pane.get` always has it. `api call` answers `unknown_method` for any other method.
 
 ## Plugins
 
@@ -80,6 +80,7 @@ A command of a plugin runs in the plugin's folder and gets these variables:
 | `APOLLO_PLUGIN_CONTEXT_JSON` | Where it was started: workspace, tab, pane, folder, selected text |
 | `APOLLO_WORKSPACE_ID`, `APOLLO_TAB_ID`, `APOLLO_PANE_ID` | The place it is about, if there is one |
 | `APOLLO_PLUGIN_ACTION_ID` | For an action |
+| `APOLLO_PLUGIN_ENTRYPOINT_ID` | For a pane of the plugin |
 | `APOLLO_PLUGIN_EVENT`, `APOLLO_PLUGIN_EVENT_JSON` | For a hook: the name of the event, and the event as `apollo api subscribe` prints it |
 | `APOLLO_PLUGIN_CLICKED_URL`, `APOLLO_PLUGIN_LINK_HANDLER_ID` | For a link |
 | `APC_SESSION`, `APC_TERMINAL_ID` | The session of core, and the terminal of the pane |
@@ -111,7 +112,7 @@ There is nothing for workspaces, tabs, splits, focus and notifications.
 
 Right-click an agent or terminal name in the sidebar to open its pane menu without changing focus. Choose `Rename pane` to change the terminal name. On an attached agent, choose `Rename agent` to change its Apollo name instead. The two names are independent. `Swap with focused pane` is available only for another pane in the same tab. Press `Esc` to cancel. For a row on another machine, switch to that machine first.
 
-The desktop sidebar lists **Agents**, then **Terminals**. Each workspace group starts with a header row: a folder icon, then the workspace name in bold, with its original casing. An open folder means the group is expanded; a closed folder means it is folded. Click the folder to fold or unfold the group. A workspace with nothing to fold shows the open folder and has no fold target. The header is a lighter row, and the workspace name sits on it in a pill in the workspace color. The pill is bright for the workspace that holds the focused agent or terminal, dimmed for the others, and gray for a folded group without the focus. When the workspace is listed under both Agents and Terminals, only the pill above the focused entry is bright. Agents and terminals are on a card below their header. The active one is a solid block in the theme's accent color, with one dark or light text color for its icon, name, status, and details. The pills and the active block have slanted ends like the tabs. The ends are straight when `tab_caps` is off or the sidebar is narrow. Other names use the theme's text color. Agent icons use their product's own color, for example orange for Claude Code. Products with a black or white logo, or without a known color, use the text color. Apollo adjusts a color only when it would be hard to read. Adjacent agents and terminals have no blank row between their two-line entries. One plain blank row separates the Agents section from the Terminals heading. There are four workspace colors; more workspaces repeat them. Workspace colors and workspace folds are saved per endpoint so they stay the same across server and computer restarts. An agent in a group has two lines: Apollo name and status, then native session name and age. When the native session name is missing, the second line falls back to the reported title, then the stripped terminal title, then the raw terminal title. It skips a blank name and a name equal to the first line. Background agents fall back to the reported title only. `Session name unavailable` appears when no name is left. An explicitly empty native name says `Unnamed session`. Inspection keeps the native line and adds `· reported: <name>` when a fallback is shown. A plain terminal in a group also has two lines: name and status, then command and duration. Background agents are not grouped, so they keep a third line with their workspace. An agent never appears again as a plain terminal. Workspace colors match across both views; status keeps its own icon and word. `>` and the selection highlight mark keyboard preview without redirecting input. Hover changes the row background only; the active entry stays solid. The active block turns into a normal card while a menu or dialog takes your keys. The title of each section names the machine in a pill and counts its entries, for example `Agents`, `Local`, `2`. `Local` is this computer. With more than one machine, both sections start again for each of them. The title above the list follows the scroll position. Click the icon in the pill to fold the machine; it then keeps one title with `▸`, its agent count, and its most urgent state. Click the name to go to the machine. Right-click the name of another machine to [rename it](Remote#manage-machines); `Local` keeps its name. Machines without entries share the last row with their state, for example `lab ◐`. Words such as `reconnecting` show when all of them fit, and `+2` means two more machines; the `workspaces` view lists every machine. Disconnected machines show connection state, not stale panes. In the spaces list, a repository parent with worktrees shows the same folder before its name; click it to fold its worktree group. 
+The desktop sidebar lists **Agents**, then **Terminals**. Each workspace group starts with a header row: a folder icon, then the workspace name in bold, with its original casing. An open folder means the group is expanded; a closed folder means it is folded. Click the folder to fold or unfold the group. A workspace with nothing to fold shows the open folder and has no fold target. The header is a lighter row, and the workspace name sits on it in a pill in the workspace color. The pill is bright for the workspace that holds the focused agent or terminal, dimmed for the others, and gray for a folded group without the focus. When the workspace is listed under both Agents and Terminals, only the pill above the focused entry is bright. Agents and terminals are on a card below their header. The active one is a solid block in the theme's accent color, with one dark or light text color for its icon, name, status, and details. The pills and the active block have slanted ends like the tabs. The ends are straight when `tab_caps` is off or the sidebar is narrow. Other names use the theme's text color. Agent icons use their product's own color, for example orange for Claude Code. Products with a black or white logo, or without a known color, use the text color. Apollo adjusts a color only when it would be hard to read. Adjacent agents and terminals have no blank row between their two-line entries. One plain blank row separates the Agents section from the Terminals heading. There are four workspace colors; more workspaces repeat them. Workspace colors and workspace folds are saved for each machine and stay the same after a restart. An agent in a group has two lines: Apollo name and status, then native session name and age. When the native session name is missing, the second line falls back to the reported title, then the stripped terminal title, then the raw terminal title. It skips a blank name and a name equal to the first line. Background agents fall back to the reported title only. `Session name unavailable` appears when no name is left. An explicitly empty native name says `Unnamed session`. Inspection keeps the native line and adds `· reported: <name>` when a fallback is shown. A plain terminal in a group also has two lines: name and status, then command and duration. Background agents are not grouped, so they keep a third line with their workspace. An agent never appears again as a plain terminal. Workspace colors match across both views; status keeps its own icon and word. `>` and the selection highlight mark keyboard preview without redirecting input. Hover changes the row background only; the active entry stays solid. The active block turns into a normal card while a menu or dialog takes your keys. The title of each section names the machine in a pill and counts its entries, for example `Agents`, `Local`, `2`. `Local` is this computer. With more than one machine, both sections start again for each of them. The title above the list follows the scroll position. Click the icon in the pill to fold the machine; it then keeps one title with `▸`, its agent count, and its most urgent state. Click the name to go to the machine. Right-click the name of another machine to [rename it](Remote#manage-machines); `Local` keeps its name. Machines without entries share the last row with their state, for example `lab ◐`. Words such as `reconnecting` show when all of them fit, and `+2` means two more machines; the `workspaces` view lists every machine. Disconnected machines show connection state, not stale panes. In the spaces list, a repository parent with worktrees shows the same folder before its name; click it to fold its worktree group.
 
 Terminal commands come from existing process observations and show only a safe executable name, never arguments or shell history. `Running:` is currently observed; `Last:` is the most recently observed completed command, with its frozen duration. `Command unavailable` means no reliable observation. Failed probes never imply completion. Short commands and shell builtins may finish between probes and are not a complete command history. Press `prefix+i`, select `Inspect sidebar entry` in the palette, or press `i` on a management-tree row to inspect full safe values without changing input focus.
 
@@ -119,7 +120,7 @@ To show just one workspace in a window, right-click its workspace label and choo
 
 While focus is pending, Apollo does not send typing or paste to the previous pane. Press `Esc` to cancel, or use your detach binding (default `prefix+d`). If focus cannot be confirmed, the window shows a notice instead of staying locked. Select `All workspaces` before following a notification outside this workspace or opening a worktree that changes focus.
 
-To open two windows on the same local server, run one command in each terminal, using existing workspace IDs or exact, unique names:
+To open two windows on the same session, run one command in each terminal, using existing workspace IDs or exact, unique names:
 
 ```sh
 apollo --workspace 'Build team'
@@ -132,7 +133,7 @@ Both views retain every identity line when height permits. Narrow rows reserve s
 
 ## Agent names
 
-Press `prefix+a` or run `Rename agent` from the palette to name the focused agent. To name a different agent without changing focus, open the tree with `prefix+w`, highlight the agent, and press `r`. Enter a name such as `Agent Hello`, or clear the field and save to restore the agent’s usual label. On rejection the editor keeps your text. Renaming an agent from the keyboard, palette, or sidebar menu requires a verified active Local connection on macOS or Linux. It is unavailable over `--remote`, on a saved SSH endpoint, with client-only or conflicting socket overrides, or on Windows.
+Press `prefix+a` or run `Rename agent` from the palette to name the focused agent. To name a different agent without changing focus, open the tree with `prefix+w`, highlight the agent, and press `r`. Enter a name such as `Agent Hello`, or clear the field and save to restore the agent’s usual label. On rejection the editor keeps your text. Renaming an agent from the keyboard, palette, or sidebar menu requires a verified active Local connection on macOS or Linux. It is unavailable with `--remote`, on another machine, or on Windows.
 
 Names are case-sensitive and keep spaces, punctuation and Unicode exactly as entered. Use one nonblank line of at most 1024 UTF-8 bytes. Control characters, line separators and pane IDs such as `w1:p2` are not names. Names must be unique among live explicitly named agents. Quote a name with spaces in the shell:
 
@@ -160,12 +161,22 @@ The same holds after core or the computer restarts. An empty shell is not an age
 `tab_label` in `[apollo.ui]` is a template for each tab's label. Its tokens:
 
 - `{number}`: the tab's number;
-- `{icon}`: the `tab_icons` entry for the focused pane’s agent, otherwise the `default` entry or nothing. When a legacy server does not report split focus, the icon alone may use the first agent in the tab;
+- `{icon}`: the `tab_icons` entry for the focused pane’s agent, otherwise the `default` entry or nothing;
 - `{name}`: the manual tab name, else the explicit agent name in that tab’s focused pane, else the tab’s folder, then ` #n`, the tab's position in its workspace;
 - `{zoom}`: `tab_zoom_text` on a zoomed tab, else nothing. A template without `{zoom}` gets it appended at the end;
 - `{status}`: `!` when the tab's agent is blocked, `*` while it works, a space otherwise.
 
-The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+` new-tab button. A named agent in another split does not lend its name to a focused shell. On older servers without per-tab focus, an ambiguous split uses a folder instead. When a tab has no usable folder, Apollo uses the workspace’s starting folder, then `Tab`. See [Configuration](Configuration) for every tab key.
+The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+` new-tab button. A named agent in another split does not lend its name to a focused shell. When a tab has no usable folder, Apollo uses the workspace’s starting folder, then `Tab`. See [Configuration](Configuration) for every tab key.
+
+## Interrupt an agent
+
+Choose `Interrupt agent` in the [command palette](Keybindings#command-palette), or run:
+
+```sh
+apollo agent interrupt <target>
+```
+
+An agent that reports its state gets `Esc`, any other `Ctrl+c`. The agent stays open and waits for your next prompt. The command doesn't wait for the agent to stop.
 
 ## Background agents
 
@@ -190,19 +201,19 @@ apollo agent reattach <target> [--workspace <id>] [--tab <id> --split right|down
 apollo agent stop <target>
 ```
 
-In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach` or `Stop`.
+In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. `Send agent to background`, `Bring back agent` and `Stop background agent` are [in the palette](Keybindings#command-palette) too. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach` or `Stop`.
 
 Saved sessions preserve detached agents alongside open workspaces, including when every tab has been closed. Live hooks and status updates continue reaching detached agents until they are reattached or stopped.
 
 ### Agents without a window
 
-Agents run on, and commands about them work, when no window is open. `apollo agent list`, `get`, `read`, `prompt`, `wait`, `start`, `rename`, `detach`, `reattach` and `stop` need no window, and neither do the reports of hooks. Without a window, `apollo agent focus` changes where the next window opens, and the agent counts as seen.
+Agents run on, and commands about them work, when no window is open. The page [Agents](https://github.com/ForYouzi/apollo-core/wiki/Agents) of apollo-core lists the agents that Apollo knows. `apollo agent list`, `get`, `read`, `prompt`, `wait`, `start`, `rename`, `detach`, `reattach` and `stop` need no window, and neither do the reports of hooks. Without a window, `apollo agent focus` changes where the next window opens, and the agent counts as seen.
 
 The first window or command starts a helper: `apollo helper` in a terminal of core named `tui-helper`. It finds out which agents run, and reads the screen of those that do not report their state. Only one process does that at a time. When it ends, a window takes over within 15 seconds, or the next command starts the helper again. The helper is in no list of panes, and `apc ls` shows it.
 
 An agent is `done` when it finished work that nobody saw yet, in any window. It is `idle` as soon as one window with the focus shows its tab. While no window is open, the tab that the next one opens with counts as seen. All windows, commands and the desktop app agree on that. An agent that reports an error is `blocked`, as it needs you, but it still takes a prompt.
 
-When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`.
+When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`, or `disabled` while notifications are off, which is the default.
 
 When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines.
 
@@ -222,7 +233,7 @@ Remote endpoints link URLs only, and so do local panes labelled or titled like `
 
 `Ctrl`-click a link to open it. A plain click does not open links in Apollo; a program that reads the mouse gets it instead. Your terminal can open the links it receives with its own gesture, such as `Cmd`-click on macOS.
 
-Starting with Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, the server can handle the link through an installed plugin. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
+Starting with Apollo 0.1.1, you can open a web link without the mouse in [copy mode](Keybindings#copy-mode). As with Ctrl-click, an installed plugin can handle the link. Otherwise Apollo hands only HTTP or HTTPS links to the local browser; it does not open file paths this way.
 
 Agents that send OSC 7501 can report their status directly. A `state=clear` report or a return to the idle shell ends that status. Repeated identical reports do not wake detection. On macOS and Linux, a recognized agent that is still running or suspended in the pane's background keeps its identity and matching name until its process exits or is replaced. Matching hooks can still supply its state; the foreground screen does not describe a background job. Copilot CLI detection pairs selection prompts with their footer controls and checks the bottom 14 lines for background-agent working status.
 
@@ -246,7 +257,7 @@ Apollo does not show iTerm2 (OSC 1337) or Sixel images from panes.
 
 With `host_cwd = "osc7"`, apollo reports the focused local pane's folder to your terminal as OSC 7 (`ESC ] 7 ; file://...`) when the folder changes or focus moves, so new terminal tabs and splits start there. The folder is the pane's foreground process folder as the operating system reports it.
 
-Before sending, apollo asks the server which programs run in the pane. Nothing is sent while a remote shell runs there, inside an SSH login, for remote endpoints, or for panes labelled as a remote shell. It works on macOS and Linux only. The default is `osc7`; set `host_cwd = "off"` to disable it.
+Before sending, Apollo asks core which programs run in the pane. Nothing is sent while a remote shell runs there, inside an SSH login, for remote endpoints, or for panes labelled as a remote shell. It works on macOS and Linux only. The default is `osc7`; set `host_cwd = "off"` to disable it.
 
 ## Messages
 
@@ -258,13 +269,13 @@ To use another corner, set `position` under `[ui.toast.apollo]` for agent messag
 
 ## Config banner
 
-`apollo-server` reads the shared settings and reports the client-only `[apollo]` table as an unknown section. A local Apollo client hides that one expected warning when Apollo’s own parse of the table is clean. Mixed warnings, different summaries, and remote diagnostics remain visible. `apollo config check` checks both.
+When `config.toml` has a mistake, a banner in the window says so. `apollo config check` prints every mistake, also when no core runs.
 
-A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every stock setting is kept.
+A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo config` warning: at startup apollo uses its defaults, on a live reload it keeps its current settings. Every other setting is kept.
 
 ## Logs
 
-When something goes wrong, look into `apollo.log` in the state folder, `~/.local/state/apollo/`. `apollo --help` prints its path. All windows, commands and sessions write to this one file:
+When something goes wrong, look into `apollo.log` in the state folder, `~/.local/state/apollo/`, or `%LOCALAPPDATA%\apollo` on Windows. `apollo --help` prints its path. All windows, commands and sessions write to this one file:
 
 ```text
 2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default

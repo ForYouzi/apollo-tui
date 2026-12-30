@@ -115,7 +115,7 @@ impl HeadlessServer {
             pane_id: Some(public_pane_id),
             position: None,
         };
-        if self.app.acts_for_all(None) {
+        if self.app.rings_for_all(message.agent.as_deref()) {
             self.send_to_client_shells(ServerMessage::SemanticNotification(message))
         } else {
             self.show_without_alert(message)
@@ -166,10 +166,9 @@ impl HeadlessServer {
         if messages.is_empty() {
             return false;
         }
-        let first = self.app.acts_for_all(None);
         let mut told = false;
         for message in messages {
-            told |= if first {
+            told |= if self.app.rings_for_all(message.agent.as_deref()) {
                 self.send_to_client_shells(ServerMessage::SemanticNotification(message))
             } else {
                 self.show_without_alert(message)
@@ -404,9 +403,6 @@ impl HeadlessServer {
     ///
     /// Returns true if the event changed visual state (requiring a re-render).
     pub(super) fn handle_internal_event_with_forwarding(&mut self, ev: AppEvent) -> bool {
-        if self.host_shutdown_requested() {
-            return false;
-        }
         if let AppEvent::Core(news) = ev {
             return self.handle_core_news(news);
         }
@@ -435,17 +431,6 @@ impl HeadlessServer {
             (original, proxy_rx)
         });
         match &ev {
-            AppEvent::TerminalBell { count } => {
-                self.send_to_foreground_client(ServerMessage::TerminalBell { count: *count });
-                false
-            }
-            AppEvent::ClipboardWrite { content } => {
-                // Clipboard writes are client-local side effects. Forward them only to
-                // the foreground client instead of broadcasting to every attached client.
-                let data = base64::engine::general_purpose::STANDARD.encode(content.as_slice());
-                self.send_to_foreground_client(ServerMessage::Clipboard { data });
-                false
-            }
             AppEvent::StateChanged { pane_id, agent, .. } => {
                 // Capture toast before handling.
                 let toast_before = self.app.state.toast.clone();
@@ -536,15 +521,6 @@ impl HeadlessServer {
                 }
 
                 true
-            }
-            AppEvent::ProgramStatusChanged { .. } => {
-                self.sync_foreground_client_state();
-                let pane_updates = self.app.handle_internal_event_with_pane_updates(ev);
-                for update in &pane_updates {
-                    self.forward_semantic_agent_notification(update);
-                    self.forward_pane_state_update_notifications_to_clients(update);
-                }
-                !pane_updates.is_empty()
             }
             AppEvent::HookStateReported {
                 pane_id,
@@ -852,9 +828,6 @@ impl HeadlessServer {
         let mut had_event = false;
         let mut changed = false;
         for _ in 0..limit {
-            if self.host_shutdown_requested() {
-                break;
-            }
             let Ok(ev) = self.app.event_rx.try_recv() else {
                 break;
             };

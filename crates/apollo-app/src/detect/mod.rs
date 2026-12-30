@@ -47,11 +47,6 @@ pub fn identify_agent_in_job(job: &ForegroundJob) -> Option<(Agent, String)> {
     apollo_agents::identify_agent_in_job(job, &Here)
 }
 
-/// Like [`identify_agent_in_job`], plus the pid of the process that matched.
-pub fn identify_agent_process_in_job(job: &ForegroundJob) -> Option<(Agent, String, u32)> {
-    apollo_agents::identify_agent_process_in_job(job, &Here)
-}
-
 /// The root agent status a program reported through OSC 7501.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramStatus {
@@ -63,13 +58,7 @@ pub struct ProgramStatus {
 /// If `agent` is `None`, returns `Unknown`.
 #[cfg(test)]
 pub fn detect_state(agent: Option<Agent>, screen_content: &str) -> AgentState {
-    detect_agent(agent, screen_content).state
-}
-
-/// Detect state and whether a visible blocker is present on the current screen.
-#[allow(dead_code)] // shim for existing callers; detect_agent_with_osc is the real path
-pub fn detect_agent(agent: Option<Agent>, screen_content: &str) -> AgentDetection {
-    detect_agent_with_osc(agent, screen_content, "", "")
+    detect_agent_with_osc(agent, screen_content, "", "").state
 }
 
 /// Detect state using screen content plus OSC title/progress strings.
@@ -92,16 +81,10 @@ pub fn detect_agent_with_osc(
     )
 }
 
+/// Whether this is the hook of an agent that tells its state too.
 pub(crate) fn full_lifecycle_hook_authority(source: &str, agent_label: &str) -> bool {
-    matches!(
-        (source, agent_label),
-        ("apollo:pi", "pi")
-            | ("apollo:omp", "omp")
-            | ("apollo:mastracode", "mastracode")
-            | ("apollo:opencode", "opencode")
-            | ("apollo:kilo", "kilo")
-            | ("apollo:kimi", "kimi")
-    )
+    parse_canonical_agent_label(agent_label).is_some_and(apollo_agents::hooks::tells_state)
+        && crate::agent_resume::is_official_agent_source(source, agent_label)
 }
 
 pub(crate) fn session_identity_only_integration(source: &str, agent_label: &str) -> bool {
@@ -122,25 +105,6 @@ pub(crate) fn session_identity_only_integration(source: &str, agent_label: &str)
 /// Delegates to platform-specific implementation.
 pub fn foreground_job(child_pid: u32) -> Option<crate::platform::ForegroundJob> {
     crate::platform::foreground_job(child_pid)
-}
-
-/// Get the foreground process group leader as a one-process job.
-/// This is cheaper than collecting every process in the foreground job.
-pub fn foreground_group_leader_job(
-    process_group_id: u32,
-) -> Option<crate::platform::ForegroundJob> {
-    crate::platform::foreground_group_leader_job(process_group_id)
-}
-
-/// Get the foreground process group for a pane shell PID.
-/// This is cheaper than collecting every process in the foreground job.
-pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
-    crate::platform::foreground_process_group_id(child_pid)
-}
-
-/// True when the pane's own shell is at its prompt with nothing running in it.
-pub fn pane_shell_is_idle(child_pid: u32) -> bool {
-    crate::platform::available_pane_shell(child_pid).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -302,55 +266,6 @@ mod tests {
             identify_agent_in_job(&job),
             Some((Agent::Codex, "codex".to_string()))
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn pane_shell_is_idle_tracks_foreground_command() {
-        use portable_pty::CommandBuilder;
-        use std::io::Write;
-
-        fn wait_for(expected: bool, pid: u32) -> bool {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while std::time::Instant::now() < deadline {
-                if pane_shell_is_idle(pid) == expected {
-                    return true;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            false
-        }
-
-        let pair = open_test_pty();
-        let mut cmd = CommandBuilder::new("sh");
-        cmd.arg("-i");
-        cmd.env("ENV", "/dev/null");
-        let mut child = pair.slave.spawn_command(cmd).expect("failed to spawn");
-        let pid = child.process_id().expect("no pid");
-        let mut reader = pair.master.try_clone_reader().expect("no reader");
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 1024];
-            while matches!(std::io::Read::read(&mut reader, &mut buf), Ok(n) if n > 0) {}
-        });
-        let mut writer = pair.master.take_writer().expect("no writer");
-
-        assert!(wait_for(true, pid), "interactive shell should start idle");
-        // End the foreground command with EOF rather than SIGINT. An interrupt
-        // sent while the shell is still moving the command into its own
-        // foreground process group can be delivered before the command resets
-        // its signal dispositions, leaving it running in a stale foreground
-        // group while the shell shows a prompt. `cat` blocks until stdin hits
-        // EOF, so it stays reliably busy until we end it.
-        writer.write_all(b"cat\n").unwrap();
-        assert!(wait_for(false, pid), "shell running a command is not idle");
-        writer.write_all(&[4]).unwrap();
-        assert!(
-            wait_for(true, pid),
-            "shell should be idle after the command ends"
-        );
-
-        child.kill().ok();
-        child.wait().ok();
     }
 
     #[cfg(target_os = "linux")]

@@ -5,6 +5,8 @@ pub(crate) use apollo_layout::{
     is_old, label_changes, missing_labels, start_labels, Labels, LiveTerminal, BY_LABEL, DETACHED_LABEL, FOR_SPACE_LABEL, LIMIT_MS, OP_LABEL, PANE_LABEL,
 };
 
+use serde_json::Value;
+
 use super::layout::Layout;
 use crate::terminal::TerminalId;
 
@@ -53,4 +55,16 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
 pub(crate) fn fits(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> bool {
     let repaired = repair(layout, live, now_ms);
     repaired.layout == *layout && repaired.kill.is_empty()
+}
+
+/// Those of `all`, as core lists them, that have a place and would end with whoever started them,
+/// or not come back with core: whoever gave them the place died before it kept them.
+pub(crate) fn not_kept<'a>(layout: &Layout, all: &'a Value) -> Vec<&'a str> {
+    let named = layout.terminals();
+    let all = all.as_array().into_iter().flatten();
+    all.filter(|record| record["state"] == "live")
+        .filter(|record| record["keep"] != true || record["die_with_parent"] == true)
+        .filter_map(|record| record["address"].as_str())
+        .filter(|terminal| named.contains(terminal))
+        .collect()
 }

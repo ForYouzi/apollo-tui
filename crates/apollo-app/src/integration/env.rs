@@ -10,11 +10,7 @@ pub(crate) const APOLLO_TAB_ID_ENV_VAR: &str = "APOLLO_TAB_ID";
 pub(crate) const APOLLO_WORKSPACE_ID_ENV_VAR: &str = "APOLLO_WORKSPACE_ID";
 
 pub(crate) fn apply_pane_base_env(cmd: &mut CommandBuilder) {
-    if crate::engine::role().is_some() {
-        cmd.env_remove(crate::api::SOCKET_PATH_ENV_VAR);
-    } else {
-        cmd.env(crate::api::SOCKET_PATH_ENV_VAR, crate::api::socket_path());
-    }
+    cmd.env_remove(crate::api::SOCKET_PATH_ENV_VAR);
     if let Ok(executable) = crate::platform::launch_executable() {
         cmd.env("APOLLO_BIN_PATH", executable);
     }

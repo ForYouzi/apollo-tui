@@ -391,7 +391,7 @@ fn launch(run: Run) -> io::Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    crate::platform::detach_server_daemon_command(&mut command);
+    crate::platform::detach_command(&mut command);
     let mut child = command.start()?;
     if let Some(mut input) = child.stdin.take() {
         input.write_all(&serde_json::to_vec(&run)?)?;
@@ -734,8 +734,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_command_that_leaves_a_program_behind_keeps_no_place() {
-        // The program keeps the output open for ever.
-        let mut child = sh("echo said; cat <&0 >&2 &", Stdio::piped());
+        // The program keeps the output open for ever. `dash` gives what runs behind it another
+        // input, so that it needs one with a number of its own.
+        let mut child = sh("echo said; exec 3<&0; cat <&3 >&2 &", Stdio::piped());
         let stdin = child.stdin.take().unwrap();
         let mut log = log();
         let outputs = finish(&mut log, child);
@@ -756,7 +757,7 @@ mod tests {
     fn a_run_ends_when_its_command_does() {
         // The background `cat` keeps both output pipes open after `sh` exits,
         // until the test closes its stdin.
-        let mut child = sh("cat <&0 >/dev/null &", Stdio::piped());
+        let mut child = sh("exec 3<&0; cat <&3 >/dev/null &", Stdio::piped());
         let stdin = child.stdin.take().unwrap();
         let pid = child.id().to_string();
         let releaser = std::thread::spawn(move || {

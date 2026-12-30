@@ -1,4 +1,4 @@
-//! Stock JSON mutation lane. The pathname only nominates a candidate. Authority comes
+//! JSON mutation lane. The pathname only nominates a candidate. Authority comes
 //! from the kernel peer of the attached TUI stream and the very stream we write to.
 use crate::api::schema::{AgentRenameParams, Method, Request, ResponseResult};
 use crate::ipc::LocalStream;
@@ -12,21 +12,6 @@ use std::time::{Duration, Instant};
 pub(super) const UNAVAILABLE: &str = "Requires an active, verified Local agent";
 pub(super) const STALE: &str = "Agent or endpoint changed; reopen to rename";
 const TIMED_OUT: &str = "Rename timed out; check the current agent name";
-
-pub(super) fn candidate() -> Option<PathBuf> {
-    let api = super::host_cwd::paired_api_socket()?;
-    if let Some(client) = std::env::var_os(crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR)
-    {
-        let explicit_api = PathBuf::from(std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR)?);
-        if explicit_api != api
-            || std::path::Path::new(&client)
-                != crate::server::socket_paths::derive_client_socket_from_api_socket(&api)
-        {
-            return None;
-        }
-    }
-    Some(api)
-}
 
 #[derive(Default, Debug)]
 struct Gate {

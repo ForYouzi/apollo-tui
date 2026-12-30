@@ -262,7 +262,6 @@ impl App {
         let mut env = Vec::new();
         // Apollo is not on another machine.
         if place().is_here() {
-            env.extend(crate::api::socket_env());
             if let Ok(current_exe) = std::env::current_exe() {
                 env.push((
                     "APOLLO_BIN_PATH".to_string(),

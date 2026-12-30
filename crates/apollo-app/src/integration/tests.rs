@@ -1,3 +1,4 @@
+use std::fs;
 use super::*;
 
 /// A home folder of its own, for as long as it lives.
@@ -73,7 +74,7 @@ fn a_hook_is_written_updated_and_removed() {
 
     let program = home.write("bin/claude", "");
     make_executable(&program).unwrap();
-    assert_eq!(claude(NotInstalled), (cfg!(unix), cfg!(unix)));
+    assert_eq!(claude(NotInstalled), (true, true));
 
     let settings = home.write(".claude/settings.json", "{\"theme\": \"dark\"}\n");
     let told = install_target(IntegrationTarget::Claude).unwrap();
@@ -109,7 +110,7 @@ fn a_hook_is_written_updated_and_removed() {
     assert_eq!(home.state(Agent::Claude), NotInstalled);
     assert_eq!(
         fs::read_to_string(&settings).unwrap(),
-        "{\"theme\": \"dark\",\"hooks\": {}}\n"
+        "{\"theme\": \"dark\"}\n"
     );
 }
 
@@ -137,6 +138,27 @@ fn a_file_that_cannot_be_changed_safely_stops_all() {
     };
     let error = carry_out(place(), plan).unwrap_err().to_string();
     assert!(error.contains("changed meanwhile"), "{error}");
+    let mine = home.folder.join("mine");
+    let remove = |before: &[u8]| {
+        let step = Step::Remove {
+            path: mine.to_string_lossy().into_owned(),
+            before: before.to_vec(),
+        };
+        let steps = vec![step];
+        carry_out(
+            place(),
+            Plan {
+                steps,
+                ..Plan::default()
+            },
+        )
+    };
+    assert_eq!(remove(b"old").unwrap_err().kind(), CHANGED);
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "new");
+    remove(b"new").unwrap();
+    // It is gone already.
+    remove(b"new").unwrap();
+    assert!(!mine.exists());
 }
 
 #[cfg(unix)]
@@ -210,6 +232,14 @@ fn hooks_are_put_on_another_machine_through_its_core() {
     let text = fs::read_to_string(&real).unwrap();
     assert!(!text.contains("apollo-agent-session"), "{text}");
 
+    let mine = write("mine", "new");
+    let error = place().remove_same(&mine, b"old").unwrap_err();
+    assert_eq!(error.kind(), CHANGED);
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "new");
+    place().remove_same(&mine, b"new").unwrap();
+    place().remove_same(&mine, b"new").unwrap();
+    assert!(!mine.exists());
+
     // The variable of a login shell there moves the folder of Claude Code, and it is missing.
     let error = install(Agent::Claude).unwrap_err().to_string();
     assert!(error.contains("/moved = there"), "{error}");
@@ -232,4 +262,53 @@ fn hooks_are_put_on_another_machine_through_its_core() {
     program("bin/kimi", "#!/bin/sh\necho kimi-code 0.1.0\n");
     let error = install(Agent::Kimi).unwrap_err().to_string();
     assert!(error.contains("too old"), "{error}");
+}
+
+/// Somebody else writes the settings on the other machine between the look and the write.
+#[cfg(unix)]
+#[test]
+fn what_somebody_else_writes_there_meanwhile_stays() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::place::there_tests::Machine;
+
+    /// How often it wrote, and until when it does.
+    static WROTE: AtomicUsize = AtomicUsize::new(0);
+    static UNTIL: AtomicUsize = AtomicUsize::new(1);
+
+    fn busy(agent: Agent, machine: &hooks::Machine, files: &dyn Files) -> Result<Plan, String> {
+        let plan = hooks::install(agent, machine, files);
+        let round = WROTE.load(Ordering::Relaxed);
+        if round < UNTIL.load(Ordering::Relaxed) {
+            WROTE.store(round + 1, Ordering::Relaxed);
+            let settings = Path::new(&machine.home).join(".qwen/settings.json");
+            fs::write(settings, format!("{{\"round\": {round}}}\n")).unwrap();
+        }
+        plan
+    }
+
+    let Some(there) = Machine::work_there("meanwhile") else {
+        return;
+    };
+    let folder = there.root.join("h/.qwen");
+    fs::create_dir_all(&folder).unwrap();
+    let settings = || fs::read_to_string(folder.join("settings.json")).unwrap();
+    // Nothing was there at the first look, and the second plan has what came.
+    change(place(), Agent::Qwen, busy).unwrap();
+    let text = settings();
+    assert!(
+        text.contains("\"round\": 0") && text.contains("apollo-agent-session"),
+        "{text}"
+    );
+
+    // Without a hook in the settings, each plan has to change them.
+    fs::write(folder.join("settings.json"), "{}\n").unwrap();
+    UNTIL.store(usize::MAX, Ordering::Relaxed);
+    let error = change(place(), Agent::Qwen, busy).unwrap_err().to_string();
+    assert!(
+        error.contains("settings.json was changed meanwhile"),
+        "{error}"
+    );
+    assert_eq!(WROTE.load(Ordering::Relaxed), 1 + TRIES);
+    assert_eq!(settings(), format!("{{\"round\": {TRIES}}}\n"));
 }

@@ -31,7 +31,6 @@ impl App {
                 .map_err(|err| ("plugin_user_dir_create_failed", err.to_string()))?;
             super::env::plugin_path_env(plugin)
         };
-        env.extend(crate::api::socket_env());
         env.extend([
             ("APOLLO_ENV".to_string(), "1".to_string()),
             ("APOLLO_PLUGIN_ID".to_string(), plugin.plugin_id.clone()),

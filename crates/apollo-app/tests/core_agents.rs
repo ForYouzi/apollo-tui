@@ -77,9 +77,7 @@ fn run(world: &World, pane: &str, line: &str) {
         if Instant::now() > until {
             let terminal = world.result(&["pane", "get", pane])["pane"]["terminal_id"].take();
             let terminal = terminal.as_str().unwrap();
-            let screen = world.core(&["read", terminal]);
-            let processes = world.call("terminal.processes", json!({"terminal": terminal}));
-            panic!("{line} is no agent. Its screen: {screen}\nIts processes: {processes}");
+            panic!("{line} is no agent. {}", world.about_terminal(terminal));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -283,6 +281,10 @@ fn hook_of(world: &World, name: &str, settings: &str) -> String {
     let settings = world.root.join("h").join(settings);
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     works(world, &["integration", "install", name]);
+    // The hooks call core by its short name, which its installers make and a plain build has not.
+    let short = world.root.join("h/bin/apc");
+    std::fs::create_dir_all(short.parent().unwrap()).unwrap();
+    let _ = std::os::unix::fs::symlink(world.core.join("apollo-core"), short);
     let text = std::fs::read_to_string(settings).unwrap();
     let start = text.find("bash '").unwrap();
     let end = text[start..].find("' ").unwrap() + 1;
@@ -320,9 +322,12 @@ fn a_hook_that_only_talks_to_core_is_heard_with_no_window_open() {
         run(&world, &pane, name);
         for id in ["one", "two"] {
             types(&world, &pane, &format!("session {id}"));
-            wait_until("its conversation is known", || {
-                agent(&world, &pane)["agent_session"]["value"] == id
-            });
+            let until = Instant::now() + Duration::from_secs(20);
+            while agent(&world, &pane)["agent_session"]["value"] != id {
+                let about = || world.about_terminal(&terminal);
+                assert!(Instant::now() < until, "{name} {id}: {}", about());
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
         let known = document(&world, &terminal);
         assert_eq!(conversation(&world, &terminal), format!("{name}/two"));
@@ -577,6 +582,65 @@ fn an_agent_in_the_background_goes_on_and_comes_back() {
     world.json(&["agent", "detach", "worker"]);
     world.json(&["agent", "stop", "worker"]);
     assert!(detached().is_null());
+}
+
+#[test]
+fn an_agent_is_interrupted_with_the_key_it_knows() {
+    let Some(world) = world("stop") else { return };
+    let (reports, _) = pane(&world);
+    let (silent, _) = pane(&world);
+    run(&world, &reports, "claude bytes");
+    program(
+        &world,
+        "pi",
+        "#!/bin/sh\ntrap 'echo ctrl+c >> \"$HOME/pi\"' INT\n: >\"$HOME/listens\"\n\
+         while :; do sleep 0.1; done\n",
+    );
+    run(&world, &silent, "pi");
+    // It is known by its name before it listens.
+    wait_until("it listens", || world.root.join("h/listens").exists());
+    world.json(&["agent", "rename", &reports, "worker"]);
+
+    works(&world, &["agent", "interrupt", "worker"]);
+    works(&world, &["agent", "interrupt", &silent]);
+    let has = |file: &str, text: &str| {
+        let file = world.root.join("h").join(file);
+        std::fs::read_to_string(file).is_ok_and(|typed| typed.starts_with(text))
+    };
+    wait_until("an agent that reports gets Esc", || has("bytes", "\u{1b}"));
+    wait_until("another one gets Ctrl+C", || has("pi", "ctrl+c"));
+
+    let nobody = pane(&world).0;
+    assert_eq!(
+        refused(&world, &["agent", "interrupt", &nobody]),
+        "agent_not_found"
+    );
+}
+
+#[test]
+fn a_pin_of_another_app_stays_with_its_agent() {
+    let Some(world) = world("pin") else { return };
+    let (pane, terminal) = pane(&world);
+    run(&world, &pane, "claude");
+    let label = json!({"terminal": terminal, "labels": {"apollo.pinned": "1"}});
+    world.call("terminal.label", label);
+    let pinned = |world: &World| {
+        let agents = world.call("terminal.list", json!({"all": true}));
+        let agents = agents["terminals"].as_array().unwrap().iter();
+        agents
+            .filter(|one| one["labels"]["apollo.pinned"] == "1")
+            .count()
+    };
+
+    world.json(&["agent", "rename", &pane, "worker"]);
+    assert_eq!(pinned(&world), 1);
+    world.json(&["agent", "detach", "worker"]);
+    world.json(&["agent", "reattach", "worker"]);
+    assert_eq!(pinned(&world), 1);
+    world.json(&["agent", "rename", "worker", "--clear"]);
+    works(&world, &["server", "stop"]);
+    world.json(&["workspace", "list"]);
+    assert_eq!(pinned(&world), 1, "a stop and a start");
 }
 
 #[test]
@@ -1000,6 +1064,65 @@ fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
     assert_eq!(one_more("asks again"), asks);
     types(&world, &hidden, "idle 1");
     assert_eq!(one_more("is done again"), done);
+}
+
+/// The other window says that it does nothing for this agent, so it can't be the one that rings.
+#[test]
+fn a_window_that_is_silent_for_an_agent_leaves_it_to_the_other_one() {
+    let Some(world) = world("silent") else { return };
+    let sounds = |claude: &str| {
+        world.configure(&format!(
+            "onboarding = false\n[ui.toast]\ndelivery = \"apollo\"\ndelay_seconds = 0\n\
+             [ui.sound]\nenabled = true\n[ui.sound.agents]\nclaude = \"{claude}\"\n"
+        ));
+    };
+    let rang = || {
+        let mut asked = world::own_folders::asked_of_the_desktop();
+        asked.retain(|line| line.starts_with("afplay") || line.starts_with("paplay"));
+        asked.len()
+    };
+    sounds("off");
+    let (hidden, _) = pane(&world);
+    pane(&world);
+    run(&world, &hidden, "claude");
+    let silent = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    silent.wait_for("$");
+    let off_for = |window: &Window| {
+        let start = format!("apollo.window.{}-", window.child.process_id().unwrap());
+        let list = world.call("doc.list", json!({"prefix": start}));
+        let name = &list["docs"][0]["name"];
+        world.call("doc.get", json!({"name": name}))["value"]["off_for"].take()
+    };
+    let is_off = |window: &Window| {
+        let kinds = off_for(window);
+        kinds
+            .as_array()
+            .is_some_and(|kinds| kinds.contains(&json!("claude")))
+    };
+    assert!(is_off(&silent), "{}", off_for(&silent));
+
+    // Alone, it stays silent.
+    types(&world, &hidden, "blocked 1");
+    wait_for_status(&world, &hidden, "blocked");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rang(), 0);
+    types(&world, &hidden, "idle 1");
+
+    sounds("on");
+    let rings = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    rings.wait_for("$");
+    assert!(!is_off(&rings), "{}", off_for(&rings));
+    // The silent one has the focus, so it would be the one that acts.
+    rings.types("\x1b[O");
+    silent.types("\x1b[I");
+    std::thread::sleep(Duration::from_secs(2));
+    let before = rang();
+    types(&world, &hidden, "blocked 1");
+    wait_until("the other one rings", || rang() > before);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(rang(), before + 1);
 }
 
 #[test]

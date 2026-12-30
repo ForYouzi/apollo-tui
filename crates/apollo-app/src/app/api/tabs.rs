@@ -227,12 +227,6 @@ impl App {
             .unwrap_or_default();
 
         if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            ) {
-                return response;
-            }
             if self.state.confirm_implicit_worktree_group_close(ws_idx) {
                 return encode_error(
                     id,
@@ -322,17 +316,15 @@ impl App {
             Vec::new()
         };
 
-        if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(&id, &close_indices) {
-                return response;
-            }
-            if !params.close_group && self.state.confirm_implicit_worktree_group_close(ws_idx) {
-                return encode_error(
-                    id,
-                    "confirmation_required",
-                    "closing this tab would close a worktree group",
-                );
-            }
+        if closes_workspace
+            && !params.close_group
+            && self.state.confirm_implicit_worktree_group_close(ws_idx)
+        {
+            return encode_error(
+                id,
+                "confirmation_required",
+                "closing this tab would close a worktree group",
+            );
         }
 
         let candidate_panes: Vec<(usize, Option<String>, crate::layout::PaneId)> =
@@ -383,6 +375,7 @@ impl App {
             };
             let terminal_id = pane_state.attached_terminal_id.clone();
             let seen = pane_state.seen;
+            let was = self.state.kind_of_pane(pane_id, pane_state);
             let should_detach = params.all_panes || self.has_to_go_on(&terminal_id, until);
             if should_detach {
                 let origin_public_pane_id = self.public_pane_id(target_ws_idx, pane_id);
@@ -408,6 +401,7 @@ impl App {
                     origin_tab_label,
                     seen,
                     detached_at_unix_ms,
+                    was,
                 };
                 newly_detached.push(detached);
             }

@@ -6,7 +6,7 @@
 //! `{status}` (one cell: `!` blocked, `*` working, else blank). A zoomed tab
 //! whose template has no `{zoom}` gets the zoom text at the end.
 //!
-//! A companion can supply per-tab focus. Older servers still work, without guessing split focus.
+//! The server can supply per-tab focus. Older servers still work, without guessing split focus.
 
 use std::collections::BTreeMap;
 

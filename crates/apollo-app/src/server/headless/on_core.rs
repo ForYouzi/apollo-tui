@@ -15,14 +15,12 @@ impl HeadlessServer {
                 .is_some_and(|message| self.answer_public_request(message)),
             CoreNews::Told(topic, data) => self.do_as_told(&topic, &data),
             CoreNews::Ended(terminal) => self.app.note_ended(&terminal).is_some_and(|pane_id| {
-                self.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Exited,
-                })
+                self.handle_internal_event_with_forwarding(AppEvent::PaneDied { pane_id })
             }),
             CoreNews::Away => {
                 let machine = crate::core::machines::elsewhere();
-                self.away = machine.map(|machine| format!("{} is out of reach; reconnecting", machine.name));
+                self.away = machine
+                    .map(|machine| format!("{} is out of reach; reconnecting", machine.name));
                 self.away.is_some()
             }
             CoreNews::Reply(_)
@@ -55,7 +53,7 @@ impl HeadlessServer {
                 self.handle_core_news(news);
                 true
             }
-            CoreNews::Layout
+            CoreNews::Layout(_)
             | CoreNews::Missed
             | CoreNews::Reconnected
             | CoreNews::Lost(_)

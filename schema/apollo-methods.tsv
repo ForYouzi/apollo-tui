@@ -1,9 +1,8 @@
-# Every method of apollo-api.schema.json: the command that runs it, what becomes of it in v1.0.0,
-# and a test that covers it. "-" means none. Test files are relative to crates/apollo-app.
+# Every method of apollo-api.schema.json: the command that runs it, whether it stays in v1.0.0 or is
+# only for Apollo itself (inner), and a test that covers it. "-" means none. Test files are relative to crates/apollo-app.
 method	command	v1.0.0	test
-ping	status	gone: answered by the socket of apollo-server, which goes	-
+ping	-	inner: the import asks the server of v0.5.8	tests/core_import.rs::a_window_says_once_what_runs_in_the_old_server
 server.stop	server stop	stays	tests/core_commands.rs::server_stop_ends_what_apollo_runs_and_leaves_the_rest
-server.live_handoff	-	gone: core keeps programs over its own restart (B2)	tests/cli/surface.rs::server_live_handoff_is_refused_and_starts_nothing
 server.reload_config	server reload-config	stays	tests/core_commands.rs::a_window_reads_the_settings_again_and_leaves_a_session_that_stops
 server.agent_manifests	server agent-manifests	stays	src/app/api.rs::server_agent_manifests_reports_status_without_resetting_runtimes
 server.reload_agent_manifests	server reload-agent-manifests	stays	tests/cli/api.rs::server_reload_agent_manifests_reports_runtime_override
@@ -13,7 +12,7 @@ release_notes.dismiss	api call	stays	tests/core_own_window.rs::what_one_window_d
 command.invoke	api call	stays	tests/core_own_window.rs::a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile
 client.window_title.set	terminal title set	stays	tests/core_own_window.rs::a_title_reaches_every_window_also_a_later_one
 client.window_title.clear	terminal title clear	stays	tests/core_own_window.rs::a_title_reaches_every_window_also_a_later_one
-client_shell.surface.set	-	gone: each window draws by itself (C4)	src/server/headless/tests/surface_interest.rs::metadata_only_shell_is_isolated_until_surface_activation
+client_shell.surface.set	-	inner: a window tells its own state	src/server/headless/tests/surface_interest.rs::metadata_only_shell_is_isolated_until_surface_activation
 session.snapshot	api snapshot	stays	src/app/api/session.rs::session_snapshot_bootstraps_runtime_resources
 workspace.create	workspace create	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 workspace.list	workspace list	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
@@ -48,6 +47,7 @@ agent.focus	agent focus	stays	tests/core_agents.rs::a_command_that_goes_to_an_ag
 agent.start	agent start	stays	tests/core_agents.rs::an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_ready
 agent.prompt	agent prompt	stays	tests/core_agents.rs::a_prompt_is_typed_as_each_agent_needs_it_and_waits_for_its_turn
 agent.wait	agent wait	stays	tests/core_agents.rs::a_command_waits_for_an_agent_that_only_shows_how_it_is
+agent.interrupt	agent interrupt	stays	tests/core_agents.rs::an_agent_is_interrupted_with_the_key_it_knows
 agent.detach	agent detach	stays	tests/core_agents.rs::an_agent_in_the_background_goes_on_and_comes_back
 agent.reattach	agent reattach	stays	tests/core_agents.rs::an_agent_in_the_background_goes_on_and_comes_back
 agent.stop	agent stop	stays	tests/core_agents.rs::a_late_stop_ends_no_other_agent

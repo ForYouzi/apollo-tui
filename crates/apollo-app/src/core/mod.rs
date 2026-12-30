@@ -51,12 +51,6 @@ pub(crate) fn connect_apart() -> Result<Arc<Core>, CoreError> {
     Core::connect(machines::command()?)
 }
 
-/// Whether this process runs on core. The server of before stays behind a variable until nothing
-/// needs it any more.
-pub(crate) fn in_use() -> bool {
-    std::env::var_os("APOLLO_OLD_SERVER").is_none()
-}
-
 /// The core this process runs on, once [`connect`] succeeded.
 pub(crate) fn active() -> Option<&'static Arc<Core>> {
     CORE.get()

@@ -2,11 +2,21 @@
 
 [简体中文](Install-zh-CN)
 
-## Choose a runtime
+## What you need
 
-Apollo is a client, `apollo`, and its runtime, `apollo-server`. Both come from the same release and live in the same directory. `apollo` attaches to a compatible listener first, even if its build is older than the installed pair. If no listener runs, it starts the `apollo-server` next to its own executable. A missing sibling is an error that shows the install command; an invalid or mismatched sibling is an error too. Installing a new pair does not migrate a running session, and an incompatible listener is not taken over.
+Apollo TUI is one program, `apollo`. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program of its own that you install once. When core is missing or too old, Apollo says so in one line with the command that helps. On macOS and Linux, install core with:
 
-Apollo keeps its config, sockets and sessions in `~/.config/apollo` and its state in `~/.local/state/apollo`. [Remote](Remote) needs only `apollo-core` on the other machine, and [installs it there](Remote#add-a-machine) only after you confirm the command it shows.
+```sh
+curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+```
+
+On Windows, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
+```
+
+Apollo keeps its settings and plugins in `~/.config/apollo`, and its state, such as logs, in `~/.local/state/apollo`. On Windows these are `%APPDATA%\apollo` and `%LOCALAPPDATA%\apollo`. Workspaces and their layout are in apollo-core. [Remote](Remote) needs only `apollo-core` on the other machine, and [installs it there](Remote#add-a-machine) only after you confirm the command it shows.
 
 ## One-line install
 
@@ -16,18 +26,18 @@ On a Mac with Apple silicon or on Linux, run:
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-It requires Python 3.7 or newer and curl. A Mac needs macOS 11 or newer. Linux also needs glibc 2.28 or newer, as in Ubuntu 20.04, Debian 10 and RHEL 8; releases before 0.5.7 need glibc 2.39. The installer checks the glibc before it downloads. It selects the latest published release, verifies the checksum for this OS and architecture before extraction, installs both binaries under `~/.local/opt/apollo-<version>-<build>`, and links `apollo` and `apollo-server` into `~/.local/bin`. A link is replaced only when it already points into an Apollo install; any other file there is left alone and reported. If `~/.local/bin` is not on `PATH`, the installer prints the line to add to your shell profile.
+It requires Python 3.7 or newer and curl. A Mac needs macOS 11 or newer. Linux also needs glibc 2.28 or newer, as in Ubuntu 20.04, Debian 10 and RHEL 8; releases before 0.5.7 need glibc 2.39. The installer checks the glibc before it downloads. It selects the latest published release, verifies the checksum for this OS and architecture before extraction, installs `apollo` under `~/.local/opt/apollo-<version>-<build>`, and links it into `~/.local/bin`. A link is replaced only when it already points into an Apollo install; any other file there is left alone and reported. If `~/.local/bin` is not on `PATH`, the installer prints the line to add to your shell profile.
 
-Version 0.5.8 is the last one for Intel Macs. On an Intel Mac, the installer says so and changes nothing. It still installs 0.5.8 there with `--version 0.5.8`.
+Version 0.5.8 is the last one for Intel Macs. On an Intel Mac, the installer says so and changes nothing. It still installs 0.5.8 there with `--version 0.5.8`. That version needs no apollo-core.
 
-Pass options after `-s --`, for example `curl -fsSL … | sh -s -- --version 0.2.0`:
+Pass options after `-s --`, for example `curl -fsSL … | sh -s -- --version 1.0.0`:
 
 - `--version <x.y.z>` selects a published version.
-- `--no-link` skips the `~/.local/bin` links; run the printed command instead.
+- `--no-link` skips the link in `~/.local/bin`; run the printed command instead.
 - `--install-root <directory>` changes the parent of the versioned directory.
 - `--from-dir <directory>` uses an already downloaded zip and its trusted `SHA256SUMS`; it requires `--version`.
 
-The same script runs from a checkout as `sh ./install.sh`. Reinstalling identical files leaves them untouched; a conflicting installation is never overwritten. Neither the script nor Apollo starts or stops a service.
+The same script runs from a checkout as `sh ./install.sh`. Reinstalling identical files leaves them untouched; a conflicting installation is never overwritten. The script starts and stops no program. If apollo-core is missing, it ends with the command that installs it.
 
 ## Install on Windows
 
@@ -37,22 +47,30 @@ On Windows x64 (Windows 10 October 2018 or newer), run this in PowerShell or Com
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
 ```
 
-It selects the latest published release, verifies the checksum before extraction, and installs both programs under `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`. It prints the command to start Apollo and a line that adds it to `PATH` for the current shell. To keep it on `PATH`, add that directory to your user `Path` in Windows Settings. The programs are not code-signed, so Windows may show a warning.
+It selects the latest published release, verifies the checksum before extraction, and installs `apollo.exe` under `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`. It prints the command to start Apollo and a line that adds it to `PATH` for the current shell. If apollo-core is missing, it also prints the command that installs it. To keep it on `PATH`, add that directory to your user `Path` in Windows Settings. The program is not code-signed, so Windows may show a warning.
 
 To pass options, run this in PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 0.5.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 1.0.0
 ```
 
-- `-Version <x.y.z>` selects a published version. Windows downloads start with 0.5.0.
+- `-Version <x.y.z>` selects a published version, from 0.5.0 on.
 - `-InstallRoot <directory>` changes the parent of the versioned directory.
 - `-FromDir <directory>` uses an already downloaded zip and its trusted `SHA256SUMS`; it requires `-Version`.
-- `-BinaryDir <directory>` installs a trusted matching pair that you built.
+- `-BinaryDir <directory>` installs a trusted `apollo.exe` that you built.
 
 ### Build on Windows
 
-From a trusted Git checkout, run `.\install.ps1` without options in PowerShell to build and install the pair. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.101.0), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. The script uses Cargo and installs to the same place as a download.
+From a trusted Git checkout, run `.\install.ps1` without options in PowerShell to build and install Apollo. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.101.0), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. The script uses Cargo and installs to the same place as a download.
+
+## Agent hooks
+
+Apollo sees by itself which agents run. A hook tells more: the conversation, so that the agent can go on with it after a restart, and for some agents the state. The page [Agents](https://github.com/ForYouzi/apollo-core/wiki/Agents) of apollo-core lists the agents.
+
+- `apollo integration install <agent>` adds the hook, for example `apollo integration install claude`.
+- `apollo integration uninstall <agent>` removes it.
+- `apollo integration status` shows every hook. With `--outdated-only` it shows only those that are out of date.
 
 Agent hooks report to apollo-core with `apc`; they need no program of Apollo. After any upgrade, `apollo integration status` lists the hooks that are out of date. Run `apollo integration install <agent>` again for each of them.
 
@@ -81,33 +99,31 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 Continue only if the command succeeds and the zip you chose is listed as `OK`. Use a new directory, never an old installation. For example, on Apple silicon:
 
 ```sh
-mkdir apollo-0.2.0 && unzip apollo-0.2.0-macos-aarch64.zip -d apollo-0.2.0
-./apollo-0.2.0/apollo --version
-./apollo-0.2.0/apollo-server --version
+mkdir apollo-1.0.0 && unzip apollo-1.0.0-macos-aarch64.zip -d apollo-1.0.0
+./apollo-1.0.0/apollo --version
 ```
 
 On Windows, compare the hash with the line for your zip in `SHA256SUMS`, then extract it:
 
 ```powershell
-(Get-FileHash .\apollo-0.5.0-windows-x86_64.zip).Hash
-Expand-Archive .\apollo-0.5.0-windows-x86_64.zip -DestinationPath apollo-0.5.0
-.\apollo-0.5.0\apollo.exe --version
-.\apollo-0.5.0\apollo-server.exe --version
+(Get-FileHash .\apollo-1.0.0-windows-x86_64.zip).Hash
+Expand-Archive .\apollo-1.0.0-windows-x86_64.zip -DestinationPath apollo-1.0.0
+.\apollo-1.0.0\apollo.exe --version
 ```
 
-The zip contains exactly two top-level executables. Expect `apollo 0.2.0 (<commit>)` and `apollo-server 0.2.0 (<commit>)` with the same commit. Put the verified directory on `PATH`; keep the files together and do not mix builds. Neither program updates itself. `apollo update` prints the one-line installer without running it. On an Intel Mac, 0.5.8 prints it too, and the installer then says that there is no newer version. The legacy `apollo channel set stable` and `apollo channel set preview` commands print the same installer and do not change the config or restart the server. Keep the old directory for rollback.
+The zip contains `apollo` (`apollo.exe` on Windows), `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, the licenses of everything built in. Expect `apollo 1.0.0 (<commit>)`. Put the verified directory on `PATH`. Apollo does not update itself. `apollo update` prints the one-line installer without running it. On an Intel Mac, 0.5.8 prints it too, and the installer then says that there is no newer version. The legacy `apollo channel set stable` and `apollo channel set preview` commands print the same installer and do not change the config or stop anything. Keep the old directory for rollback.
 
 ## Start a separate session
 
-Choose an unused session name in place of `NAME`. Run `apollo-server --session NAME server` in one terminal and `apollo --session NAME` in another. This starts a separate listener without disturbing other sessions. Without an explicit start, `apollo --session NAME` follows the local selection rules above.
+Choose an unused session name in place of `NAME` and run `apollo --session NAME`. This starts a core of its own, with its own workspaces, and disturbs no other session. See [Sessions](Usage#sessions).
 
 ## Restart and recovery
 
 ### What returns
 
-Your programs run in apollo-core, not in Apollo. They go on when every window closes. After a stop or crash of apollo-core, or a restart of the computer, run `apollo` again, with `--session NAME` for a named session. The window brings back that session's workspaces, tabs, splits, folders, names and background agents, one pane after the other. Only a window does this: a command such as `apollo pane list` shows everything and starts nothing. A command that types into a pane or reads it brings that one pane back.
+Your programs run in apollo-core, not in Apollo. They go on when every window closes. After a stop or crash of apollo-core, or a restart of the computer, run `apollo` again, with `--session NAME` for a named session. A command such as `apollo pane list` starts apollo-core too. As soon as it runs, it brings back that session's workspaces, tabs, splits, folders, names and background agents. No window has to be open for that. One case is different: when `apollo server stop` ended your panes but apollo-core went on for other programs, they wait for the next window. A command that types into a pane or reads it brings that one pane back.
 
-Every pane gets a new shell or its agent again. Process memory and unsaved work are gone. `[session].resume_agents_on_restore` is `true` by default: an agent whose conversation is known goes on with it, for example with `claude --resume <id>`. Its program and its saved conversation must still be there. If the folder of a pane is gone, the pane says so and waits; Apollo never starts it in another folder. See [After a restart](Configuration#after-a-restart) for the settings.
+Every pane gets a new shell or its agent again. Process memory and unsaved work are gone. `[session].resume_agents_on_restore` is `true` by default: an agent whose conversation is known goes on with it, for example with `claude --resume <id>`. Its program and its saved conversation must still be there. If the folder of a pane is gone, the pane says so and waits, and starts by itself when the folder is there again. It never starts in another folder. See [After a restart](Configuration#after-a-restart) for the settings.
 
 The name of an agent stays hidden until the same kind of agent runs in that pane again, with the same conversation if it is known.
 
@@ -141,9 +157,16 @@ To go back, install the last version with `apollo-server`; its saved session is 
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh -s -- --version 0.5.8
 ```
 
+On Windows, run this in PowerShell, then start it with the command that it prints:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 0.5.8
+```
+
 ## Switch or roll back
 
-- Save work inside every pane. From a separate terminal, use `apollo session list --json` to check the exact name, `running` flag and `session_dir`. Back up `session.json` and `session-history.json` if present from that directory to a private directory outside the session. Keep a copy of the active config and the previous release. Do not copy sockets. A snapshot is not a backup of live processes or conversations.
-- When everyone using that session is ready, run `apollo --session NAME server stop`. This ends the named session’s panes and live processes, including agents. Wait for `running: false` in the session list; don’t remove sockets or overwrite running executables. Back up the final snapshot and history separately before another server opens them.
-- Switch `PATH` to the pristine, verified pair and start `apollo-server --session NAME server`. In another terminal, attach with `apollo --session NAME`. Other sessions need not be stopped.
-- To roll back, save work, stop the same named listener again and keep its final files. Start the previous matching pair. Both pairs read the v3 snapshot format. If you need the earlier state, restore the matching backed-up snapshot and history while the listener is stopped; doing so replaces changes made since the backup.
+- Every version has a directory of its own, so an old one stays until you delete it. Don’t overwrite running executables.
+- Programs keep running in apollo-core while you change the version of Apollo. An open window keeps its version. To use the new one, close the window and run `apollo` again.
+- To go back to an earlier version from 1.0.0 on, run the installer with its `--version`, or put its directory on `PATH` again. If the core you have is too new for it, Apollo says so and changes nothing. To go back to 0.5.8, see [Move from apollo-server](#move-from-apollo-server).
+- `apollo-core update` gets the newest apollo-core. `apollo machine update local` does the same. Your programs keep running.
+- You need not stop a session for this. `apollo --session NAME server stop` ends the named session’s panes and live processes, including agents, so save your work first.
