@@ -21,6 +21,7 @@ use tracing::{error, info, warn};
 use crate::detect::{Agent, AgentState};
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
+use crate::place::{place, Facts, Place};
 use crate::pty::actor::{PtyIoActor, PtyIoActorConfig, PtyIoActorHandle, PtyReadResult};
 use crate::render_signal::RenderSignal;
 use crate::shared::sync::{Clock as _, SystemClock};
@@ -1959,6 +1960,12 @@ async fn run_terminal_compression_task(
     }
 }
 
+#[derive(Debug, Default, Clone)]
+struct ToldFolders {
+    shell: Option<std::path::PathBuf>,
+    front: Option<std::path::PathBuf>,
+}
+
 /// PTY runtime for a pane. Owns the terminal, I/O channels, and background tasks.
 /// Dropping this aborts async tasks and closes the PTY. An already-running bounded
 /// compression step may finish before releasing its terminal reference.
@@ -1970,6 +1977,8 @@ pub struct PaneRuntime {
     child_pid: Arc<AtomicU32>,
     reported_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
     persistence_cwd: Mutex<Option<std::path::PathBuf>>,
+    /// What core says about folders on another machine, whose processes nobody can look at here.
+    told_folders: Mutex<ToldFolders>,
     cwd_process_exited: Arc<AtomicBool>,
     child_wait_completed: Option<Arc<AtomicBool>>,
     kitty_keyboard_flags: Arc<AtomicU16>,
@@ -2186,6 +2195,12 @@ pub enum WheelRouting {
     AlternateScroll,
 }
 
+/// The process of a terminal, if it runs on this computer.
+fn pid_here(record: &serde_json::Value) -> Option<u32> {
+    let pid = record["pid"].as_u64()?.try_into().ok()?;
+    place().is_here().then_some(pid)
+}
+
 /// The shell of a pane, with the variables that every pane has.
 fn shell_command(
     cwd: &std::path::Path,
@@ -2193,7 +2208,7 @@ fn shell_command(
     launch_env: &PaneLaunchEnv,
 ) -> std::io::Result<CommandBuilder> {
     let mut cmd = pane_shell_command_builder(shell_config)?;
-    cmd.cwd(crate::platform::normalize_cwd_for_launch(cwd));
+    cmd.cwd(place().launch_folder(cwd));
     apply_pane_terminal_env(&mut cmd);
     apply_pane_launch_env(&mut cmd, launch_env);
     Ok(cmd)
@@ -2566,7 +2581,18 @@ fn truncate_handoff_history(history: String, max_bytes: usize) -> String {
 }
 
 fn pane_shell(configured_shell: &str) -> String {
-    pane_shell_from(configured_shell, std::env::var("SHELL").ok())
+    match place() {
+        Place::Here(_) => pane_shell_from(configured_shell, std::env::var("SHELL").ok()),
+        Place::There { facts, .. } => pane_shell_there(configured_shell, facts),
+    }
+}
+
+/// The shell of another machine, where nobody looks for one.
+fn pane_shell_there(configured_shell: &str, facts: &Facts) -> String {
+    let shells = [configured_shell, facts.shell.as_str()];
+    let found = shells.into_iter().map(str::trim).find(|shell| !shell.is_empty());
+    let default = if facts.is_windows() { "powershell.exe" } else { "/bin/sh" };
+    found.unwrap_or(default).to_owned()
 }
 
 fn pane_shell_from(configured_shell: &str, env_shell: Option<String>) -> String {
@@ -2752,12 +2778,10 @@ enum ShellLaunchTarget {
 
 impl ShellLaunchTarget {
     fn current() -> Self {
-        if cfg!(windows) {
-            Self::Windows
-        } else if cfg!(target_os = "macos") {
-            Self::Macos
-        } else {
-            Self::OtherUnix
+        match place().facts().os.as_str() {
+            "windows" => Self::Windows,
+            "macos" => Self::Macos,
+            _ => Self::OtherUnix,
         }
     }
 }
@@ -2792,6 +2816,10 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn resolve_shell_for_login_mode(shell: &str) -> io::Result<String> {
+    if !place().is_here() {
+        // Core says it when the program isn't there.
+        return Ok(shell.to_owned());
+    }
     if shell.contains(std::path::MAIN_SEPARATOR) {
         let path = Path::new(shell);
         return is_executable_file(path)
@@ -2948,7 +2976,7 @@ fn is_powershell_shell(shell: &str) -> bool {
 }
 
 fn usable_reported_cwd(cwd: std::path::PathBuf) -> Option<std::path::PathBuf> {
-    (cwd.is_absolute() && cwd.is_dir()).then_some(cwd)
+    place().may_be_folder(&cwd).then_some(cwd)
 }
 
 fn publish_terminal_bells(pane_id: PaneId, count: u16, events: &mpsc::Sender<AppEvent>) {
@@ -3237,7 +3265,7 @@ impl PaneRuntime {
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
         let mut cmd = crate::platform::pane_custom_command_pty_builder(command);
-        cmd.cwd(crate::platform::normalize_cwd_for_launch(&cwd));
+        cmd.cwd(place().launch_folder(&cwd));
         apply_pane_terminal_env(&mut cmd);
         apply_pane_launch_env(&mut cmd, launch_env);
         Self::spawn_command_builder(
@@ -3284,7 +3312,7 @@ impl PaneRuntime {
         for arg in args {
             cmd.arg(arg);
         }
-        cmd.cwd(crate::platform::normalize_cwd_for_launch(&cwd));
+        cmd.cwd(place().launch_folder(&cwd));
         apply_pane_terminal_env(&mut cmd);
         apply_pane_launch_env(&mut cmd, launch_env);
         Self::spawn_command_builder(
@@ -3509,6 +3537,7 @@ impl PaneRuntime {
             child_pid,
             reported_cwd,
             persistence_cwd: Mutex::new(None),
+            told_folders: Mutex::default(),
             cwd_process_exited,
             child_wait_completed: None,
             kitty_keyboard_flags,
@@ -3604,10 +3633,15 @@ impl PaneRuntime {
         // --- Child watcher task ---
         let child_pid = Arc::new(AtomicU32::new(0));
         let reported_cwd = Arc::new(Mutex::new(None));
-        if let Some(pid) = record["pid"].as_u64().and_then(|pid| pid.try_into().ok()) {
+        if let Some(pid) = pid_here(&record) {
             child_pid.store(pid, Ordering::Release);
             crate::logging::pane_spawned(pane_id.raw(), pid);
         }
+        let folder = |record: &serde_json::Value| Some(record["cwd"].as_str()?.into());
+        let told_folders = ToldFolders {
+            shell: folder(&record),
+            front: folder(&record["foreground"]),
+        };
         let child_wait_completed = Arc::new(AtomicBool::new(false));
         let content_seq = Arc::new(AtomicU64::new(0));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
@@ -4298,6 +4332,7 @@ impl PaneRuntime {
             child_pid,
             reported_cwd,
             persistence_cwd: Mutex::new(None),
+            told_folders: Mutex::new(told_folders),
             cwd_process_exited: child_wait_completed.clone(),
             child_wait_completed: Some(child_wait_completed),
             kitty_keyboard_flags,
@@ -4968,12 +5003,18 @@ impl PaneRuntime {
         {
             return Some(cwd);
         }
+        if !place().is_here() {
+            return self.told_folders().shell.clone();
+        }
 
         let pid = self.child_pid.load(Ordering::Relaxed);
         crate::platform::pane_process_cwd(pid)
     }
 
     pub fn cwd_for_persistence(&self) -> Option<std::path::PathBuf> {
+        if !place().is_here() {
+            return self.cwd();
+        }
         let pid = self.child_pid.load(Ordering::Acquire);
         let exited = self.cwd_process_exited.load(Ordering::Acquire);
         if let Some(cwd) = (!exited)
@@ -5019,6 +5060,23 @@ impl PaneRuntime {
         }
     }
 
+    /// Takes over where the programs of a terminal are, by its record.
+    pub(crate) fn take_folders(&self, record: &crate::shared::records::Record) {
+        let front = record.front.as_ref().filter(|front| !front.cwd.is_empty());
+        let front: Option<std::path::PathBuf> = front.map(|front| front.cwd.clone().into());
+        let mut told = self.told_folders();
+        if record.shell_in_front() && front.is_some() {
+            told.shell.clone_from(&front);
+        }
+        told.front = front;
+    }
+
+    fn told_folders(&self) -> std::sync::MutexGuard<'_, ToldFolders> {
+        self.told_folders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Takes over what core says about a terminal that isn't followed: its record, or a part.
     /// Gives the pane if it has another title now.
     pub(crate) fn take_record(&self, record: &serde_json::Value) -> Option<PaneId> {
@@ -5028,7 +5086,7 @@ impl PaneRuntime {
         if let Some(title) = title {
             self.terminal.ghostty.show_title(title);
         }
-        if let Some(pid) = record["pid"].as_u64().and_then(|pid| pid.try_into().ok()) {
+        if let Some(pid) = pid_here(record) {
             self.child_pid.store(pid, Ordering::Release);
         }
         let size = |name: &str| record[name].as_u64().and_then(|size| size.try_into().ok());
@@ -5101,6 +5159,10 @@ impl PaneRuntime {
     }
 
     pub fn follow_cwd(&self) -> Option<std::path::PathBuf> {
+        if !place().is_here() {
+            let front = self.told_folders().front.clone();
+            return front.or_else(|| self.cwd());
+        }
         #[cfg(unix)]
         {
             let leader_cwd = self
@@ -5121,6 +5183,9 @@ impl PaneRuntime {
 
     /// Get the current working directory of the process group controlling the pane PTY.
     pub fn foreground_cwd(&self) -> Option<std::path::PathBuf> {
+        if !place().is_here() {
+            return self.told_folders().front.clone();
+        }
         #[cfg(unix)]
         {
             let pid = self.child_pid.load(Ordering::Acquire);
@@ -5333,6 +5398,7 @@ impl PaneRuntime {
                 child_pid: Arc::new(AtomicU32::new(0)),
                 reported_cwd: Arc::new(Mutex::new(None)),
                 persistence_cwd: Mutex::new(None),
+                told_folders: Mutex::default(),
                 cwd_process_exited: Arc::new(AtomicBool::new(false)),
                 child_wait_completed: None,
                 kitty_keyboard_flags: Arc::new(AtomicU16::new(0)),
@@ -6733,6 +6799,7 @@ mod tests {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
+            told_folders: Mutex::default(),
             pane_id,
             terminal,
             io: PaneRuntimeIo::TestChannel {
@@ -6775,6 +6842,7 @@ mod tests {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
+            told_folders: Mutex::default(),
             pane_id,
             terminal,
             io: PaneRuntimeIo::TestChannel {

@@ -13,6 +13,7 @@ use super::App;
 use crate::core::{Core, CoreError, Viewer};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
+use crate::place::place;
 use crate::shared::conversation::{decide, Candidate, Conversation, PREFIX};
 use crate::terminal::TerminalId;
 
@@ -279,6 +280,10 @@ impl App {
 
     /// Keeps the folder of a terminal for the next time it is brought back.
     fn follow_folder(&mut self, terminal: &TerminalId) {
+        let record = self.on_core.as_ref().and_then(|on| on.agents.record(terminal.as_str()));
+        if let (Some(record), Some(runtime)) = (record, self.terminal_runtimes.get(terminal)) {
+            runtime.take_folders(record);
+        }
         if crate::engine::role() == Some(Role::Command) {
             return;
         }
@@ -293,7 +298,7 @@ impl App {
         };
         let cwd = std::path::PathBuf::from(cwd);
         // The shell may have told the same folder by another path.
-        if state.cwd != cwd && std::fs::canonicalize(&state.cwd).ok().as_ref() != Some(&cwd) {
+        if state.cwd != cwd && place().real_path(&state.cwd) != cwd {
             state.cwd = cwd;
             self.note_state_change();
         }
@@ -460,7 +465,7 @@ fn forget(core: &Core, terminal: &str) {
 /// runs the agent and stays when it ends; else the login shell does.
 fn resume_params(terminal: &str, conversation: &Conversation, shell: Option<&[String]>) -> Value {
     let argv = &conversation.plan.argv;
-    match shell.filter(|_| cfg!(unix)) {
+    match shell.filter(|_| !place().facts().is_windows()) {
         Some(shell) => {
             let quoted = super::agent_resume::shell_command_from_argv;
             // Without the trap, zsh and newer bash give up the whole line when Ctrl+C ends the

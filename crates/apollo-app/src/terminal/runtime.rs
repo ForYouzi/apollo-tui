@@ -679,6 +679,10 @@ impl TerminalRuntime {
         self.0.has_screen()
     }
 
+    pub(crate) fn take_folders(&self, record: &crate::shared::records::Record) {
+        self.0.take_folders(record);
+    }
+
     pub(crate) fn take_record(&self, record: &serde_json::Value) -> Option<PaneId> {
         self.0.take_record(record)
     }

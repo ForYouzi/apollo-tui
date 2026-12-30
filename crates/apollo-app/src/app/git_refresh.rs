@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use tracing::warn;
 
-use super::{App, GIT_REMOTE_STATUS_REFRESH_INTERVAL, GIT_REPO_DISCOVERY_REFRESH_INTERVAL};
+use super::{App, GIT_REPO_DISCOVERY_REFRESH_INTERVAL};
 use crate::events::AppEvent;
 use crate::workspace::{GitStatusCacheEntry, GitStatusRefreshDemand, WorkspaceGitStatus};
 
@@ -102,7 +102,7 @@ impl App {
         // stay unvalidated (worktree actions keep waiting) and we retry later.
         if worker_count > 0 && started == 0 {
             self.restored_worktree_validation_retry_at =
-                Some(now + GIT_REMOTE_STATUS_REFRESH_INTERVAL);
+                Some(now + crate::workspace::git_refresh_every());
         }
     }
 
@@ -134,6 +134,13 @@ impl App {
             demand.branch = true;
         }
         let spawned = crate::thread_spawn::spawn_named("apollo-git-refresh", move || {
+            let folders: Vec<_> = workspaces
+                .iter()
+                .map(|item| item.resolved_identity_cwd.clone())
+                .collect();
+            if let Err(error) = crate::workspace::ask_git(&folders, crate::git_process::QUESTION) {
+                tracing::debug!(%error, "git did not answer about every workspace");
+            }
             let output =
                 refresh_workspace_git_statuses_with_cache_and_demand(workspaces, &cache, demand);
             let _ = event_tx.blocking_send(AppEvent::GitStatusRefreshed {
@@ -169,7 +176,7 @@ impl App {
             return;
         }
         self.last_git_remote_status_refresh = now
-            .checked_sub(GIT_REMOTE_STATUS_REFRESH_INTERVAL)
+            .checked_sub(crate::workspace::git_refresh_every())
             .unwrap_or(now);
         self.git_refresh_due_after_in_flight = false;
     }
@@ -178,7 +185,7 @@ impl App {
         (!self.git_refresh_in_flight
             && !self.state.workspaces.is_empty()
             && (self.git_identity_refresh_requested || !self.git_refresh_demand().is_empty()))
-        .then_some(self.last_git_remote_status_refresh + GIT_REMOTE_STATUS_REFRESH_INTERVAL)
+        .then_some(self.last_git_remote_status_refresh + crate::workspace::git_refresh_every())
     }
 
     fn git_refresh_demand(&self) -> GitStatusRefreshDemand {
@@ -457,10 +464,10 @@ mod tests {
         assert!(app.git_identity_refresh_requested);
         assert_eq!(
             app.git_refresh_deadline(),
-            Some(now + GIT_REMOTE_STATUS_REFRESH_INTERVAL)
+            Some(now + crate::workspace::git_refresh_every())
         );
 
-        let retry_at = now + GIT_REMOTE_STATUS_REFRESH_INTERVAL;
+        let retry_at = now + crate::workspace::git_refresh_every();
         app.start_git_status_refresh_if_due(retry_at);
         assert!(app.git_refresh_in_flight);
         assert!(!app.git_identity_refresh_requested);
@@ -487,7 +494,7 @@ mod tests {
         app.start_restored_worktree_validation(now);
 
         assert_eq!(app.pending_restored_worktree_spaces.len(), 1);
-        let retry_at = now + GIT_REMOTE_STATUS_REFRESH_INTERVAL;
+        let retry_at = now + crate::workspace::git_refresh_every();
         assert_eq!(app.restored_worktree_validation_retry_at, Some(retry_at));
         assert!(app
             .next_headless_loop_deadline_with_git_refresh(now, false, false)
@@ -591,7 +598,7 @@ mod tests {
         let mut app = test_app(&config);
         app.state.workspaces.push(Workspace::test_new("test"));
         let now = Instant::now();
-        app.last_git_remote_status_refresh = now - GIT_REMOTE_STATUS_REFRESH_INTERVAL;
+        app.last_git_remote_status_refresh = now - crate::workspace::git_refresh_every();
 
         app.start_git_status_refresh_if_due(now);
 
@@ -733,7 +740,7 @@ mod tests {
         let mut app = test_app(&config);
         app.state.workspaces.push(Workspace::test_new("test"));
         let now = Instant::now();
-        app.last_git_remote_status_refresh = now - GIT_REMOTE_STATUS_REFRESH_INTERVAL;
+        app.last_git_remote_status_refresh = now - crate::workspace::git_refresh_every();
 
         assert_eq!(
             app.next_headless_loop_deadline_with_git_refresh(now, false, false),

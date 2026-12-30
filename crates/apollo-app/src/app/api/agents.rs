@@ -826,7 +826,7 @@ impl App {
                             .get(&detached.terminal_id)
                             .map(|terminal| terminal.cwd.clone())
                     })
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+                    .unwrap_or_else(|| crate::place::place().start_folder());
                 let label = params.tab_label.or_else(|| detached.origin_tab_label.clone());
                 let workspace = crate::workspace::Workspace::from_existing_pane(
                     None,
