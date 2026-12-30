@@ -237,11 +237,11 @@ pub(super) fn prompt_agent(
         return Ok(Some(prompt_response));
     };
 
+    // One that failed is blocked already, and what counts is what it does with the prompt.
     let prompt_activity_observed = prompt_started_working
-        || matches!(
-            prompted.agent_status,
-            crate::api::schema::AgentStatus::Working | crate::api::schema::AgentStatus::Blocked
-        );
+        || prompted.agent_status == crate::api::schema::AgentStatus::Working
+        || (prompted.agent_status == crate::api::schema::AgentStatus::Blocked
+            && before_prompt.agent_status != crate::api::schema::AgentStatus::Blocked);
     let prompt_state_change_seq = prompted.state_change_seq;
     let until = agent_wait_statuses(wait.until);
     let mut initial = prompted;
