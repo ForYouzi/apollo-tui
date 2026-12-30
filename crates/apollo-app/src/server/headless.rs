@@ -3114,7 +3114,7 @@ impl HeadlessServer {
                 .handle_api_request_after_internal_events_drained(msg.request)
         };
         if let Some(topic) = topic {
-            self.app.tell_others(topic);
+            self.app.tell_others(topic, serde_json::Value::Null);
         }
         if let Some(snapshot) = frozen_alt_screen_read {
             if let Ok(mut success) = serde_json::from_str::<api::schema::SuccessResponse>(&response)

@@ -14,7 +14,7 @@ use crate::terminal::TerminalId;
 mod follow;
 #[path = "metadata.rs"]
 mod metadata;
-pub(crate) use follow::{Facts, HookMemory};
+pub(crate) use follow::{Facts, HookMemory, Launch};
 pub(crate) use metadata::MetadataLimit;
 pub use metadata::{AgentMetadata, AgentMetadataReport, EffectivePresentation};
 
@@ -73,10 +73,13 @@ struct StaleFullLifecycleHookSession {
     session_ref: crate::agent_resume::AgentSessionRef,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum ManagedAgentPhase {
     Pending {
+        #[serde(with = "crate::shared::clock::serde_ms")]
         ready_after: Option<Instant>,
+        #[serde(with = "crate::shared::clock::serde_ms")]
         deadline: Instant,
         observed_expected: bool,
     },

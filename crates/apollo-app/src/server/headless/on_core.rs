@@ -17,6 +17,10 @@ impl HeadlessServer {
                 self.app.handle_core_news(news);
                 false
             }
+            CoreNews::Terminal(terminal, kind, effect) if kind == "effect" => {
+                self.act_on_effect(&terminal, &effect);
+                false
+            }
             CoreNews::Document(_)
             | CoreNews::Terminal(..)
             | CoreNews::Terminals(_)

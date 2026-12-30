@@ -189,38 +189,53 @@ impl CoreTerminal {
         enter: bytes::Bytes,
         pause: std::time::Duration,
     ) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
-        use base64::Engine as _;
-        let data = |bytes: &[u8]| {
-            json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)})
-        };
-        let mut steps = Vec::new();
-        if !text.is_empty() {
-            steps.push(data(&text));
-        }
-        if !pause.is_zero() {
-            steps.push(json!({"pause_ms": pause.as_millis() as u64}));
-        }
-        if !enter.is_empty() {
-            steps.push(data(&enter));
-        }
-        let params = json!({"terminal": self.id, "steps": steps});
-        let core = self.core.clone();
-        let (done, answer) = std::sync::mpsc::channel();
-        let failed = done.clone();
-        let typing = crate::thread_spawn::spawn_named("apollo-core-type", move || {
-            let written = core.call("terminal.write", params);
-            let _ = done.send(written.map(drop).map_err(Into::into));
-        });
-        if let Err(error) = typing {
-            let _ = failed.send(Err(error));
-        }
-        answer
+        type_steps(&self.core, &self.id, &text, &enter, pause, json!({}))
     }
 
     /// Ends the program and forgets the terminal.
     pub(crate) fn kill(&self) {
         kill(&self.core, &self.id, || {});
     }
+}
+
+/// Types text, a pause and Enter as one input. `conditions` are those of `terminal.write`. The
+/// answer comes when all of it went in.
+pub(crate) fn type_steps(
+    core: &Arc<Core>,
+    id: &str,
+    text: &[u8],
+    enter: &[u8],
+    pause: std::time::Duration,
+    conditions: Value,
+) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
+    use base64::Engine as _;
+    let data = |bytes: &[u8]| {
+        json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)})
+    };
+    let mut steps = Vec::new();
+    if !text.is_empty() {
+        steps.push(data(text));
+    }
+    if !pause.is_zero() {
+        steps.push(json!({"pause_ms": pause.as_millis() as u64}));
+    }
+    if !enter.is_empty() {
+        steps.push(data(enter));
+    }
+    let mut params = conditions;
+    params["terminal"] = json!(id);
+    params["steps"] = json!(steps);
+    let core = core.clone();
+    let (done, answer) = std::sync::mpsc::channel();
+    let failed = done.clone();
+    let typing = crate::thread_spawn::spawn_named("apollo-core-type", move || {
+        let written = core.call("terminal.write", params);
+        let _ = done.send(written.map(drop).map_err(Into::into));
+    });
+    if let Err(error) = typing {
+        let _ = failed.send(Err(error));
+    }
+    answer
 }
 
 /// Ends the program of a terminal, forgets the terminal, and then calls `ended`.

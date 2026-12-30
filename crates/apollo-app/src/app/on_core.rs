@@ -36,6 +36,8 @@ use crate::terminal::TerminalId;
 const EVENT_TOPIC: &str = "tui.event";
 /// The settings file changed.
 pub(crate) const CONFIG_TOPIC: &str = "tui.config";
+/// A message that somebody wants on every screen.
+pub(crate) const NOTIFY_TOPIC: &str = "tui.notify";
 /// The rules that find agents on a screen changed.
 pub(crate) const MANIFESTS_TOPIC: &str = "tui.manifests";
 
@@ -277,12 +279,17 @@ impl App {
                 ],
                 "topics": [
                     EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
+                    NOTIFY_TOPIC,
                 ],
             }),
             |_, _| Box::new(news),
         )?;
         let news = TerminalNews(News(self.event_tx.clone()));
-        let (terminals, _) = core.open("events.subscribe", json!({}), |_, _| Box::new(news))?;
+        let (terminals, _) = core.open(
+            "events.subscribe",
+            json!({"effects": crate::engine::has_window()}),
+            |_, _| Box::new(news),
+        )?;
         self.load_agents(&terminals["terminals"]);
         self.follow_layout().map_err(other)?;
         self.repair_layout().map_err(other)?;
@@ -520,11 +527,11 @@ impl App {
     }
 
     /// Tells all other processes that something which has no document changed.
-    pub(crate) fn tell_others(&self, topic: &str) {
+    pub(crate) fn tell_others(&self, topic: &str, about: Value) {
         let Some(on) = &self.on_core else {
             return;
         };
-        let message = json!({"topic": topic, "data": {"from": on.me}});
+        let message = json!({"topic": topic, "data": {"from": on.me, "about": about}});
         // A command ends right after its answer, so this has to be out before.
         if let Err(error) = on.core.call("events.emit", message) {
             tracing::warn!(%error, topic, "could not tell the other windows");
