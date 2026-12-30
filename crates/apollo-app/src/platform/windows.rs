@@ -2547,6 +2547,14 @@ fn process_runtime_marker_from_handle(process: HANDLE) -> Option<Option<String>>
     ))
 }
 
+/// A variable that a process was started with, empty without one. `None`: it can't be read.
+pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
+    let process = ProcessHandle::open(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+    let parameters = read_process_parameters(process.0)?;
+    let environment = read_process_environment(process.0, parameters.environment)?;
+    Some(environment_variable_from_utf16(&environment, name).unwrap_or_default())
+}
+
 fn read_process_environment(process: HANDLE, address: *const c_void) -> Option<Vec<u16>> {
     if address.is_null() {
         return None;

@@ -69,6 +69,9 @@ pub(crate) struct Ended {
     pub session: Option<Session>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
+    /// Its process, which tells whether the noted options were its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
 }
 
 impl Ended {
@@ -164,6 +167,7 @@ mod tests {
             at_ms: 5,
             session: None,
             resume: None,
+            owner: None,
         };
         assert!(!ended.is_over(20_000));
         ended.resume = Some(Resume {

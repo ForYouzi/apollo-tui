@@ -28,6 +28,8 @@ pub(crate) struct Status {
     /// The program's name for machines, such as `claude`.
     pub app: Option<String>,
     pub message: Option<String>,
+    /// It says `error`: a person has to look, but it takes the next message.
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -67,13 +69,12 @@ fn front(value: &Value) -> Option<Front> {
     })
 }
 
-/// The words of a report as the screens know them. An error waits for the next message, as after
-/// the end of a turn.
+/// The words of a report as the screens know them. After an error, a person has to look.
 fn state(word: &str) -> Option<AgentState> {
     match word {
         "working" => Some(AgentState::Working),
-        "blocked" => Some(AgentState::Blocked),
-        "idle" | "done" | "error" => Some(AgentState::Idle),
+        "blocked" | "error" => Some(AgentState::Blocked),
+        "idle" | "done" => Some(AgentState::Idle),
         _ => None,
     }
 }
@@ -103,6 +104,7 @@ impl Record {
             state,
             app: text(&status["app"]),
             message: text(&status["msg"]),
+            failed: status["state"] == "error",
         });
         self.status_by = self
             .status

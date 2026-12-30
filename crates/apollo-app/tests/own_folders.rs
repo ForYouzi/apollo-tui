@@ -24,7 +24,9 @@ fn every_test_file_gives_its_programs_folders_of_their_own() {
     assert!(read(&tests.join("support/mod.rs")).contains("\npub mod own_folders;"));
     assert!(read(&tests.join("support/world.rs"))
         .contains("\n#[path = \"own_folders.rs\"]\npub mod own_folders;"));
-    assert!(read(&tests.join("support/desk.rs")).contains("\n#[path = \"world.rs\"]\nmod world;"));
+    assert!(
+        read(&tests.join("support/desk.rs")).contains("\n#[path = \"world.rs\"]\npub mod world;")
+    );
     let mut without = Vec::new();
     for entry in std::fs::read_dir(&tests).unwrap() {
         let path = entry.unwrap().path();

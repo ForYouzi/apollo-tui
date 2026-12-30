@@ -405,6 +405,11 @@ fn not_brought(saved: &OldSession, old: &OldServer, plan: &Plan) -> String {
             "  the programs: the old server does not answer, so they may still run there. Every pane here gets a new shell\n"
         }
     });
+    if plan.terminals.iter().any(|new| new.session.is_some()) {
+        text.push_str(
+            "  options that a person typed to start an agent: the old server did not save them\n",
+        );
+    }
     for line in &plan.missing {
         text.push_str(&format!("  {line}\n"));
     }
@@ -424,15 +429,7 @@ fn report(old: &OldServer, made: &Plan) -> String {
         .terminals
         .iter()
         .filter_map(|new| {
-            let plan = match (&new.resume, &new.session) {
-                (Some(resume), _) => resume.plan(&new.cwd),
-                (None, Some(session)) => crate::agent_resume::plan(
-                    &session.source,
-                    &session.agent,
-                    &session.session_ref,
-                )?,
-                (None, None) => return None,
-            };
+            let plan = new.agent()?;
             Some(format!("  {}  {}\n", new.pane, plan.argv.join(" ")))
         })
         .collect();

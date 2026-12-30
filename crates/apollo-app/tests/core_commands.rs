@@ -541,73 +541,88 @@ fn a_window_without_a_terminal_or_inside_a_pane_starts_nothing() {
     assert_eq!(world.core(&["server", "ls"])["sessions"], json!([]));
 }
 
-#[test]
-fn a_repository_that_does_not_answer_holds_up_nobody_else() {
-    use std::os::unix::fs::OpenOptionsExt;
+/// Two repositories with a worktree each, of which one doesn't answer any more: whoever reads its
+/// config waits, as for a disk of the network that is gone.
+struct Stuck {
+    world: World,
+    stuck: String,
+    healthy: String,
+    config: std::path::PathBuf,
+    held: Option<std::fs::File>,
+}
 
-    let Some(world) = World::new("stuck") else {
-        return;
-    };
-    let repository = |name: &str| {
-        let folder = world.root.join(name);
-        std::fs::create_dir(&folder).unwrap();
-        for args in [
-            &["init", "--quiet", "--initial-branch=main"][..],
-            &["config", "user.email", "apollo@example.invalid"],
-            &["config", "user.name", "Apollo Test"],
-            &["commit", "--quiet", "--allow-empty", "-m", "initial"],
-        ] {
-            let mut git = world.command("git", args);
-            assert!(git.current_dir(&folder).status().unwrap().success());
-        }
-        let main = folder.to_str().unwrap().to_owned();
-        world.json(&[
-            "worktree",
-            "create",
-            "--cwd",
-            &main,
-            "--branch",
-            "side",
-            "--path",
-            &format!("{main}-side"),
-        ]);
-        let listed = world.result(&["workspace", "list"]);
-        let workspaces = listed["workspaces"].as_array().unwrap();
-        let found = workspaces.iter().find(|one| {
-            let tree = &one["worktree"];
-            tree["is_linked_worktree"] == false
-                && tree["checkout_path"].as_str().unwrap().ends_with(name)
-        });
-        found.unwrap_or_else(|| panic!("no {name} in {listed}"))["workspace_id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let (stuck, healthy) = (repository("stuck"), repository("healthy"));
+impl Stuck {
+    fn new(name: &str) -> Option<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
 
-    // Whoever reads this waits, as for a disk of the network that is gone.
-    let config = world.root.join("stuck/.git/config");
-    std::fs::remove_file(&config).unwrap();
-    let made = world
-        .command("mkfifo", &[config.to_str().unwrap()])
-        .status();
-    assert!(made.unwrap().success());
-    let held = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&config)
-        .unwrap();
+        let world = World::new(name)?;
+        let repository = |name: &str| {
+            let folder = world.root.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            for args in [
+                &["init", "--quiet", "--initial-branch=main"][..],
+                &["config", "user.email", "apollo@example.invalid"],
+                &["config", "user.name", "Apollo Test"],
+                &["commit", "--quiet", "--allow-empty", "-m", "initial"],
+            ] {
+                let mut git = world.command("git", args);
+                assert!(git.current_dir(&folder).status().unwrap().success());
+            }
+            let main = folder.to_str().unwrap().to_owned();
+            world.json(&[
+                "worktree",
+                "create",
+                "--cwd",
+                &main,
+                "--branch",
+                "side",
+                "--path",
+                &format!("{main}-side"),
+            ]);
+            let listed = world.result(&["workspace", "list"]);
+            let workspaces = listed["workspaces"].as_array().unwrap();
+            let found = workspaces.iter().find(|one| {
+                let tree = &one["worktree"];
+                tree["is_linked_worktree"] == false
+                    && tree["checkout_path"].as_str().unwrap().ends_with(name)
+            });
+            found.unwrap_or_else(|| panic!("no {name} in {listed}"))["workspace_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let (stuck, healthy) = (repository("stuck"), repository("healthy"));
+        let config = world.root.join("stuck/.git/config");
+        std::fs::remove_file(&config).unwrap();
+        let made = world
+            .command("mkfifo", &[config.to_str().unwrap()])
+            .status();
+        assert!(made.unwrap().success());
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&config)
+            .unwrap();
+        Some(Self {
+            world,
+            stuck,
+            healthy,
+            config,
+            held: Some(held),
+        })
+    }
 
-    let answers = |args: &[&str]| {
-        let mut command = world.apollo(args).stdout(Stdio::piped()).spawn().unwrap();
-        let mut text = String::new();
-        let mut output = command.stdout.take().unwrap();
-        let read = std::thread::spawn(move || {
-            output.read_to_string(&mut text).unwrap();
-            text
-        });
-        let deadline = std::time::Instant::now() + world::PATIENCE;
+    /// What a command says within `patience`, also when it says no.
+    fn answers(&self, args: &[&str], patience: Duration) -> Value {
+        let mut command = self
+            .world
+            .apollo(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + patience;
         while command.try_wait().unwrap().is_none() {
             if std::time::Instant::now() > deadline {
                 command.kill().unwrap();
@@ -616,19 +631,80 @@ fn a_repository_that_does_not_answer_holds_up_nobody_else() {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        serde_json::from_str::<Value>(&read.join().unwrap()).unwrap()
+        let output = command.wait_with_output().unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        serde_json::from_slice(&text).unwrap_or_else(|_| panic!("{args:?}: {text:?}"))
+    }
+}
+
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        // Every git that still waits goes on and ends.
+        let _ = std::fs::remove_file(&self.config);
+        let _ = std::fs::write(&self.config, "");
+        self.held.take();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn a_repository_that_does_not_answer_holds_up_nobody_else() {
+    let Some(all) = Stuck::new("stuck") else {
+        return;
     };
-    let listed = answers(&["workspace", "list"]);
-    let workspaces = listed["result"]["workspaces"].as_array().unwrap();
-    assert!(workspaces.iter().any(|one| one["workspace_id"] == *stuck));
-    answers(&["api", "snapshot"]);
-    let trees = answers(&["worktree", "list", "--workspace", &healthy, "--json"]);
-    let trees = trees["result"]["worktrees"].as_array().unwrap();
-    assert_eq!(trees.len(), 2, "{trees:?}");
-    let window = Window::open(&world, &[]);
+    let world = &all.world;
+    let answers = |args: &[&str]| all.answers(args, world::PATIENCE);
+    let workspaces = |list: &Value| -> Vec<Value> {
+        let all = list["result"]["workspaces"].as_array().unwrap();
+        all.iter()
+            .map(|one| json!([one["workspace_id"], one["label"], one["worktree"]]))
+            .collect()
+    };
+    let before = workspaces(&answers(&["workspace", "list"]));
+    assert!(before.iter().any(|one| one[0] == *all.stuck));
+    // The second time the session starts again, and the repository still doesn't answer.
+    for _ in 0..2 {
+        let window = Window::open(world, &[]);
+        window.wait_for("$");
+        window.types("echo he''llo\r");
+        window.wait_for("hello");
+        assert_eq!(workspaces(&answers(&["workspace", "list"])), before);
+        answers(&["api", "snapshot"]);
+        let trees = answers(&["worktree", "list", "--workspace", &all.healthy, "--json"]);
+        let trees = trees["result"]["worktrees"].as_array().unwrap();
+        assert_eq!(trees.len(), 2, "{trees:?}");
+        assert!(world.run(&["server", "stop"]).status.success());
+    }
+}
+
+#[test]
+#[ignore = "worktree commands wait without end for a repository that doesn't answer"]
+fn worktree_commands_say_soon_that_their_repository_does_not_answer() {
+    let Some(all) = Stuck::new("mute") else {
+        return;
+    };
+    // The session starts again: nobody knows yet whether the worktrees are as they were.
+    assert!(all.world.run(&["server", "stop"]).status.success());
+    let window = Window::open(&all.world, &[]);
     window.wait_for("$");
-    assert!(world.run(&["server", "stop"]).status.success());
-    drop(held);
+    let waiting: Vec<_> = [
+        &["list"][..],
+        &["create", "--branch", "more"],
+        &["open", "--branch", "side"],
+        &["remove", "--force"],
+    ]
+    .into_iter()
+    .filter(|args| {
+        let args = [
+            &["worktree", args[0], "--workspace", &all.stuck],
+            &args[1..],
+        ]
+        .concat();
+        let answer = std::panic::catch_unwind(|| all.answers(&args, Duration::from_secs(60)));
+        !answer.is_ok_and(|answer| answer["error"]["code"].is_string())
+    })
+    .collect();
+    assert!(waiting.is_empty(), "these wait: {waiting:?}");
 }
 
 #[test]

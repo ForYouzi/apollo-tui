@@ -420,7 +420,10 @@ impl App {
             .cwd
             .as_ref()
             .map(PathBuf::from)
-            .or_else(|| self.launch_cwd_for_pane_in_workspace(ws_idx, target_pane_id));
+            .or_else(|| {
+                self.launch_cwd_for_pane_in_workspace(ws_idx, target_pane_id)
+                    .map(crate::app::creation::there_or_home)
+            });
         let extra_env = super::env::normalize_launch_env(pane.env.clone())
             .map_err(|(_, message)| message.to_string())?;
         let command = layout_command(pane)?;
