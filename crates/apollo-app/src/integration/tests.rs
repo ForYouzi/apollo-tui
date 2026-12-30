@@ -204,17 +204,18 @@ fn hooks_are_put_on_another_machine_through_its_core() {
     assert_eq!(qwen(), (true, Current));
     assert_eq!(fs::read_link(&link).unwrap(), real);
     let text = fs::read_to_string(&real).unwrap();
-    assert!(text.contains("\"theme\": \"dark\"") && text.contains("apollo-agent-state"));
+    assert!(text.contains("\"theme\": \"dark\"") && text.contains("apollo-agent-session"));
     uninstall(Agent::Qwen).unwrap();
     assert_eq!(qwen(), (true, NotInstalled));
     let text = fs::read_to_string(&real).unwrap();
-    assert!(!text.contains("apollo-agent-state"), "{text}");
+    assert!(!text.contains("apollo-agent-session"), "{text}");
 
     // The variable of a login shell there moves the folder of Claude Code, and it is missing.
     let error = install(Agent::Claude).unwrap_err().to_string();
     assert!(error.contains("/moved = there"), "{error}");
 
-    let settings = write(".config/opencode/tui.jsonc", "{}");
+    // Its login shell also says where settings are.
+    let settings = write("../c/opencode/tui.jsonc", "{}");
     fs::hard_link(&settings, home.join("linked")).unwrap();
     let error = install(Agent::OpenCode).unwrap_err().to_string();
     assert!(error.contains("multiple hard links"), "{error}");
