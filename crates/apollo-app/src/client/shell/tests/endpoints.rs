@@ -2073,7 +2073,7 @@ fn unselected_endpoint_completion_projects_done_client_side() {
     remote.agents = vec![agent("background agent", AgentStatus::Working, 2)];
     state.set_endpoint_snapshot(&endpoint_id, Box::new(remote.clone()));
     remote.revision = 2;
-    remote.agents = vec![agent("background agent", AgentStatus::Idle, 3)];
+    remote.agents = vec![agent("background agent", AgentStatus::Done, 3)];
 
     state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
 

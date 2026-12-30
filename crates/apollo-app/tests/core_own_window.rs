@@ -1,0 +1,778 @@
+//! What a window has for itself: popups, overlays, images, its title, its tab bar and what a
+//! person dismissed. The real program in a terminal, on a real core.
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ghostty_vt::Terminal;
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use serde_json::{json, Value};
+
+#[path = "support/world.rs"]
+mod world;
+use world::{wait_until, World, PATIENCE};
+
+const CONFIG: &str = r#"onboarding = false
+[update]
+version_check = false
+manifest_check = false
+[terminal]
+shell_mode = "non_login"
+[[keys.command]]
+key = "prefix+alt+g"
+type = "popup"
+command = "echo g >>~/started; echo in the popup; exec cat"
+[[keys.command]]
+key = "prefix+alt+t"
+type = "pane"
+command = "echo t >>~/started; echo in the overlay; exec cat"
+[[keys.command]]
+key = "prefix+alt+s"
+type = "shell"
+command = "echo s >>~/started"
+"#;
+/// 2 by 2 pixels over 12 by 6 cells.
+const PICTURE: &str = r"printf '\033_Ga=T,f=24,s=2,v=2,c=12,r=6,i=7,q=2;/wAAAP8AAAD///8A\033\\'";
+
+/// A core of its own, with the keys of `CONFIG`.
+fn new_world(name: &str) -> Option<World> {
+    let world = World::new(name)?;
+    world.configure(CONFIG);
+    Some(world)
+}
+
+/// Runs a command that must fail, and gives the error it prints.
+fn error(world: &World, args: &[&str]) -> Value {
+    let (code, said) = world.fails(args);
+    assert_eq!(code, 1, "{args:?}: {said}");
+    let mut said: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said}"));
+    said["error"].take()
+}
+
+fn connect(world: &World) -> Line {
+    let mut child = world
+        .command(world.core.join("apollo-core"), &["connect"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    Line {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+    }
+}
+
+/// What runs in panes, popups and overlays, of every window.
+fn terminals(world: &World) -> Vec<Value> {
+    let list = world.call("terminal.list", json!({"all": true}));
+    let mut terminals = list["terminals"].as_array().unwrap().clone();
+    terminals.retain(|terminal| terminal["labels"]["tui.helper"].is_null());
+    terminals
+}
+
+/// Popups and overlays, of every window.
+fn private(world: &World) -> Vec<Value> {
+    let mut private = terminals(world);
+    private.retain(|terminal| terminal["labels"]["tui.popup"] == "1");
+    private
+}
+
+fn windows_told(world: &World) -> usize {
+    let list = world.call("doc.list", json!({"prefix": "tui.window."}));
+    list["docs"].as_array().unwrap().len()
+}
+
+/// Kills core. The programs run on in its holder, and the window starts core again.
+fn lose_core(world: &World) {
+    let pid = || {
+        world.call("server.status", json!({}))["pid"]
+            .as_i64()
+            .unwrap()
+    };
+    let old = pid();
+    // SAFETY: core of this test only.
+    unsafe { libc::kill(old as i32, libc::SIGKILL) };
+    wait_until("core is back", || pid() != old);
+}
+
+/// How often each program of a key started.
+fn started(world: &World) -> String {
+    let mut started: Vec<char> = std::fs::read_to_string(world.root.join("h/started"))
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    started.sort_unstable();
+    started.into_iter().collect()
+}
+
+/// One connection to core.
+struct Line {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl Line {
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(self.input, "{request}").unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A window in a terminal of 120 by 30 cells, which are 10 by 20 pixels.
+struct Window {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    screen: Arc<Mutex<Terminal>>,
+    /// Everything the window wrote.
+    output: Arc<Mutex<Vec<u8>>>,
+    input: Arc<Mutex<Box<dyn Write + Send>>>,
+    _master: Box<dyn MasterPty + Send>,
+}
+
+impl Window {
+    fn open(world: &World, images: bool) -> Self {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 30,
+                cols: 120,
+                pixel_width: 1200,
+                pixel_height: 600,
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+        command.env_clear();
+        for (name, value) in world.environment() {
+            command.env(name, value);
+        }
+        command.env("TMPDIR", world.root.join("t"));
+        command.env(
+            "EDITOR",
+            "f() { echo the editor has:; cat \"$1\"; cat; }; f",
+        );
+        command.cwd(&world.root);
+        let child = pair.slave.spawn_command(command).unwrap();
+        let input = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
+        let mut screen = Terminal::new(120, 30, 0).unwrap();
+        screen.resize(120, 30, 10, 20).unwrap();
+        if images {
+            screen.enable_kitty_graphics().unwrap();
+        }
+        let answers = input.clone();
+        screen
+            .set_write_pty_callback(move |bytes| {
+                let _ = answers.lock().unwrap().write_all(bytes);
+            })
+            .unwrap();
+        let screen = Arc::new(Mutex::new(screen));
+        let output = Arc::<Mutex<Vec<u8>>>::default();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let (seen, all) = (screen.clone(), output.clone());
+        std::thread::spawn(move || {
+            let mut bytes = [0; 16 * 1024];
+            while let Ok(count @ 1..) = reader.read(&mut bytes) {
+                all.lock().unwrap().extend_from_slice(&bytes[..count]);
+                seen.lock().unwrap().write(&bytes[..count]);
+            }
+        });
+        let window = Self {
+            child,
+            screen,
+            output,
+            input,
+            _master: pair.master,
+        };
+        window.waits_for("$");
+        window
+    }
+
+    fn text(&self) -> String {
+        let screen = self.screen.lock().unwrap();
+        screen.read_text_viewport((0, 0), (119, 29), false).unwrap()
+    }
+
+    fn waits_for(&self, text: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        while !self.text().contains(text) {
+            assert!(
+                Instant::now() < deadline,
+                "no {text:?} on:\n{}",
+                self.text()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// What a person typed, and the program that gives it back.
+    fn echoes(&self, text: &str) {
+        self.types(&format!("{text}\r"));
+        let deadline = Instant::now() + PATIENCE;
+        while self.text().matches(text).count() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "no {text:?} on:\n{}",
+                self.text()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn loses(&self, text: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        while self.text().contains(text) {
+            assert!(
+                Instant::now() < deadline,
+                "still {text:?} on:\n{}",
+                self.text()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn types(&self, text: &str) {
+        self.input
+            .lock()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+
+    /// Ctrl+q, then the key.
+    fn command(&self, key: &str) {
+        self.types("\x11");
+        std::thread::sleep(Duration::from_millis(200));
+        self.types(key);
+    }
+
+    fn popup(&self) {
+        self.command("\x1bg");
+        self.waits_for("in the popup");
+    }
+
+    fn overlay(&self) {
+        self.command("\x1bt");
+        self.waits_for("in the overlay");
+        // The keys go to the program again.
+        self.types("\x1b");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    /// The colors of the pictures on the screen.
+    fn pictures(&self) -> Vec<u64> {
+        let screen = self.screen.lock().unwrap();
+        let pictures = screen.kitty_image_placements().unwrap();
+        pictures
+            .iter()
+            .map(|picture| picture.data_fingerprint)
+            .collect()
+    }
+
+    fn signal(&self, signal: i32) {
+        let pid = self.child.process_id().unwrap() as i32;
+        // SAFETY: the process is the one that was just started, and nobody waited for it yet.
+        unsafe { libc::kill(pid, signal) };
+    }
+
+    fn ends(&mut self) {
+        wait_until("the window ends", || {
+            self.child.try_wait().unwrap().is_some()
+        });
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_popup_and_an_overlay_end_with_their_window() {
+    let Some(world) = new_world("end") else {
+        return;
+    };
+    for (round, close) in [None, Some(libc::SIGTERM), Some(libc::SIGHUP)]
+        .iter()
+        .enumerate()
+    {
+        let mut window = Window::open(&world, false);
+        window.overlay();
+        window.popup();
+        assert_eq!(private(&world).len(), 2);
+        for terminal in private(&world) {
+            assert_eq!(
+                (&terminal["rm"], &terminal["keep"]),
+                (&json!(true), &json!(false))
+            );
+        }
+        let layout = world.call("doc.get", json!({"name": "tui.layout"}));
+        let panes = &layout["value"]["workspaces"][0]["tabs"][0]["panes"];
+        assert_eq!(panes.as_object().unwrap().len(), 1, "{layout}");
+        assert_eq!(windows_told(&world), 1);
+
+        window.echoes("only here");
+        match close {
+            Some(signal) => window.signal(*signal),
+            None => {
+                // The keys of Apollo work over a popup only after it closed.
+                window.types("\x04");
+                window.loses("in the popup");
+                assert_eq!(private(&world).len(), 1);
+                window.command("d");
+            }
+        }
+        window.ends();
+        wait_until("its programs ended", || private(&world).is_empty());
+        wait_until("nobody takes it for open", || windows_told(&world) == 0);
+        let panes = terminals(&world);
+        assert_eq!(panes.len(), 1, "{panes:?}");
+        let pane = panes[0]["address"].as_str().unwrap();
+        let read = world.call("terminal.read", json!({"terminal": pane}));
+        assert!(
+            !read["text"].as_str().unwrap().contains("only here"),
+            "{read}"
+        );
+        assert_eq!(started(&world).len(), 2 * (round + 1));
+    }
+}
+
+#[test]
+fn a_killed_window_leaves_nothing_for_long() {
+    let Some(world) = new_world("kill") else {
+        return;
+    };
+    let mut window = Window::open(&world, false);
+    let other = Window::open(&world, false);
+    other.popup();
+    window.overlay();
+    window.popup();
+    assert_eq!(private(&world).len(), 3);
+    window.signal(libc::SIGKILL);
+    window.ends();
+    let panes = world.json(&["pane", "list"]);
+    assert_eq!(
+        panes["result"]["panes"].as_array().unwrap().len(),
+        1,
+        "{panes}"
+    );
+    wait_until("the next process ends its programs", || {
+        private(&world).len() == 1
+    });
+    // The popup of the window that is open stays.
+    other.echoes("still here");
+    assert_eq!(private(&world).len(), 1);
+}
+
+#[test]
+fn a_popup_lives_through_a_lost_core_and_ends_with_its_window() {
+    let Some(world) = new_world("lost") else {
+        return;
+    };
+    let mut window = Window::open(&world, false);
+    window.popup();
+    lose_core(&world);
+    // A command that comes first must not take the window for gone.
+    world.json(&["pane", "list"]);
+    window.echoes("after the loss");
+    wait_until("the window tells about itself again", || {
+        windows_told(&world) == 1
+    });
+    window.signal(libc::SIGTERM);
+    window.ends();
+    wait_until("nothing is left", || private(&world).is_empty());
+}
+
+/// Writes the layout again and again without asking for the lease, so that changes of others
+/// meet a conflict and run again.
+struct Rogue {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<usize>>,
+}
+
+impl Rogue {
+    fn start(world: &World) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stopped, mut line) = (stop.clone(), connect(world));
+        let thread = std::thread::spawn(move || {
+            let mut written = 0;
+            while !stopped.load(Ordering::Relaxed) {
+                let mut doc = line.call("doc.get", json!({"name": "tui.layout"}))["result"].take();
+                doc["value"]["rogue"] = json!(written);
+                let write =
+                    json!({"name": "tui.layout", "value": doc["value"], "version": doc["version"]});
+                if line.call("doc.set", write)["error"].is_null() {
+                    written += 1;
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            written
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn stop(&mut self) -> usize {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.take().unwrap().join().unwrap()
+    }
+}
+
+#[test]
+fn a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile() {
+    let Some(world) = new_world("once") else {
+        return;
+    };
+    let window = Window::open(&world, false);
+    let mut rogue = Rogue::start(&world);
+    for opened in 1..=6 {
+        window.overlay();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(private(&world).len(), 1, "overlay {opened}");
+        window.types("\x04");
+        window.loses("in the overlay");
+        window.command("\x1bs");
+        window.types("\x1b");
+        wait_until("the program ran", || started(&world).len() == 2 * opened);
+    }
+    window.popup();
+    window.types("\x04");
+    window.loses("in the popup");
+    assert!(rogue.stop() > 50);
+    assert_eq!(started(&world), "gsssssstttttt");
+    wait_until("nothing is left", || private(&world).is_empty());
+    let layout = world.call("doc.get", json!({"name": "tui.layout"}))["value"].take();
+    let workspace = &layout["workspaces"][0];
+    assert_eq!(
+        workspace["tabs"][0]["panes"].as_object().unwrap().len(),
+        1,
+        "{layout}"
+    );
+    assert_eq!(
+        workspace["next_pane"], 8,
+        "each overlay had an id of its own"
+    );
+}
+
+#[test]
+fn the_history_in_an_editor_leaves_no_file() {
+    let Some(world) = new_world("edit") else {
+        return;
+    };
+    std::fs::create_dir(world.root.join("t")).unwrap();
+    let files = || std::fs::read_dir(world.root.join("t")).unwrap().count();
+    let mut window = Window::open(&world, false);
+    window.types("echo a line of history\r");
+    window.waits_for("\na line of history");
+    window.command("e");
+    window.waits_for("the editor has:");
+    assert_eq!((private(&world).len(), files()), (1, 1));
+    let told = world.call("doc.list", json!({"prefix": "tui.window."}));
+    let told = world.call("doc.get", json!({"name": told["docs"][0]["name"]}));
+    world.json(&[
+        "pane",
+        "close",
+        told["value"]["private"][0].as_str().unwrap(),
+    ]);
+    wait_until("closing it leaves nothing", || {
+        private(&world).is_empty() && files() == 0
+    });
+
+    window.command("e");
+    window.waits_for("the editor has:");
+    assert_eq!((private(&world).len(), files()), (1, 1));
+    window.signal(libc::SIGKILL);
+    window.ends();
+    world.json(&["pane", "list"]);
+    wait_until("nothing is left", || {
+        private(&world).is_empty() && files() == 0
+    });
+}
+
+fn link_plugin(world: &World) {
+    let folder = world.root.join("plugin");
+    std::fs::create_dir_all(&folder).unwrap();
+    let pane = |id: &str, placement: &str| {
+        format!(
+            "[[panes]]\nid = \"{id}\"\ntitle = \"The {id}\"\nplacement = \"{placement}\"\n\
+             command = [\"sh\", \"-c\", \"echo this is {id}; exec cat\"]\n"
+        )
+    };
+    let manifest = format!(
+        "id = \"example.panes\"\nname = \"Panes\"\nversion = \"0.1.0\"\n\
+         min_apollo_version = \"0.2.0\"\n{}{}{}{}",
+        pane("small", "popup"),
+        pane("over", "overlay"),
+        pane("beside", "split"),
+        pane("front", "zoomed"),
+    );
+    std::fs::write(folder.join("apollo-plugin.toml"), manifest).unwrap();
+    world.json(&["plugin", "link", folder.to_str().unwrap()]);
+}
+
+#[test]
+fn panes_of_plugins_are_in_the_layout_or_in_one_window() {
+    let Some(world) = new_world("plug") else {
+        return;
+    };
+    let folder = world.root.to_str().unwrap();
+    world.json(&["workspace", "create", "--cwd", folder]);
+    link_plugin(&world);
+    let open = |entry: &str| {
+        let params = json!({"plugin_id": "example.panes", "entrypoint": entry});
+        [
+            "api".to_owned(),
+            "call".into(),
+            "plugin.pane.open".into(),
+            params.to_string(),
+        ]
+    };
+    let run = |args: &[String]| world.json(&args.iter().map(String::as_str).collect::<Vec<_>>());
+
+    for entry in ["small", "over"] {
+        let args = open(entry);
+        let error = error(&world, &args.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(error["code"], "plugin_pane_open_failed", "{error}");
+        assert_eq!(error["message"], "no apollo window is open");
+    }
+    assert_eq!(private(&world).len(), 0);
+
+    let mut window = Window::open(&world, false);
+    run(&open("small"));
+    window.waits_for("this is small");
+    world.json(&["api", "call", "popup.close"]);
+    window.loses("this is small");
+    assert_eq!(
+        error(&world, &["api", "call", "popup.close"])["code"],
+        "popup_not_open"
+    );
+
+    let opened = run(&open("over"));
+    window.waits_for("this is over");
+    let overlay = opened["result"]["plugin_pane"]["pane"]["pane_id"]
+        .as_str()
+        .unwrap();
+    // The window answers about a pane that only it has.
+    world.json(&["pane", "get", overlay]);
+    let target = json!({"pane_id": overlay}).to_string();
+    let focused = world.json(&["api", "call", "plugin.pane.focus", &target]);
+    assert_eq!(focused["result"]["plugin_pane"]["entrypoint"], "over");
+    world.json(&["api", "call", "plugin.pane.close", &target]);
+    window.loses("this is over");
+    wait_until("both programs ended", || private(&world).is_empty());
+
+    for entry in ["beside", "front"] {
+        run(&open(entry));
+        window.waits_for(&format!("this is {entry}"));
+    }
+    assert_eq!(private(&world).len(), 0);
+    window.command("d");
+    window.ends();
+    let layout = world.call("doc.get", json!({"name": "tui.layout"}))["value"].take();
+    let panes = layout["workspaces"][0]["tabs"][0]["panes"]
+        .as_object()
+        .unwrap()
+        .clone();
+    let entries: Vec<_> = panes
+        .values()
+        .map(|pane| pane["plugin"]["entrypoint"].clone())
+        .collect();
+    assert_eq!(panes.len(), 3, "{layout}");
+    assert!(entries.contains(&json!("beside")) && entries.contains(&json!("front")));
+    assert_eq!(terminals(&world).len(), 3);
+}
+
+#[test]
+fn an_image_is_there_after_a_new_window_and_a_lost_core() {
+    let Some(world) = new_world("image") else {
+        return;
+    };
+    let mut window = Window::open(&world, true);
+    window.types(&format!("{PICTURE}; echo; echo below\r"));
+    wait_until("the picture shows", || window.pictures().len() == 1);
+    let picture = window.pictures();
+    window.command("d");
+    window.ends();
+
+    let window = Window::open(&world, true);
+    window.waits_for("\nbelow");
+    wait_until("the picture is back", || window.pictures() == picture);
+
+    lose_core(&world);
+    wait_until("the window is back too", || windows_told(&world) == 1);
+    window.types("echo after the loss\r");
+    window.waits_for("\nafter the loss");
+    wait_until("the picture stays", || window.pictures() == picture);
+
+    window.types("printf '\\033_Ga=d,d=A\\033\\\\'\r");
+    wait_until("the program took it away", || window.pictures().is_empty());
+}
+
+#[test]
+fn a_terminal_without_images_gets_none() {
+    let Some(world) = new_world("plain") else {
+        return;
+    };
+    let window = Window::open(&world, false);
+    let before = window.output.lock().unwrap().len();
+    window.types(&format!("{PICTURE}; echo; echo below\r"));
+    window.waits_for("\nbelow");
+    std::thread::sleep(Duration::from_millis(500));
+    let output = window.output.lock().unwrap()[before..].to_vec();
+    assert!(!output.windows(3).any(|bytes| bytes == b"\x1b_G"));
+    drop(window);
+
+    let window = Window::open(&world, true);
+    wait_until("a window that can shows it", || {
+        window.pictures().len() == 1
+    });
+}
+
+#[test]
+fn a_title_reaches_every_window_also_a_later_one() {
+    let Some(world) = new_world("title") else {
+        return;
+    };
+    let title = |window: &Window, title: &str| {
+        let title = format!("\x1b]0;{title}\x07");
+        let output = window.output.lock().unwrap();
+        String::from_utf8_lossy(&output).contains(&title)
+    };
+    let set = world.json(&["terminal", "title", "set", "early"]);
+    assert_eq!(set["result"]["reason"], "no_foreground_client", "{set}");
+    let mut first = Window::open(&world, false);
+    wait_until("it takes the title of before", || title(&first, "early"));
+    let second = Window::open(&world, false);
+    let set = world.json(&["terminal", "title", "set", "deploying"]);
+    assert_eq!(set["result"]["changed"], true, "{set}");
+    wait_until("both show it", || {
+        title(&first, "deploying") && title(&second, "deploying")
+    });
+    first.command("d");
+    first.ends();
+    let third = Window::open(&world, false);
+    wait_until("a new one shows it", || title(&third, "deploying"));
+    let output = second.output.lock().unwrap().len();
+    let cleared = world.json(&["terminal", "title", "clear"]);
+    assert_eq!(cleared["result"]["reason"], "cleared", "{cleared}");
+    wait_until("the configured title is back", || {
+        let output = second.output.lock().unwrap()[output..].to_vec();
+        String::from_utf8_lossy(&output).contains("\x1b]0;")
+    });
+}
+
+#[test]
+fn only_a_window_runs_the_commands_of_its_tab_bar() {
+    let Some(world) = new_world("bar") else {
+        return;
+    };
+    world.configure(&format!(
+        "{CONFIG}[ui]\ntab_bar_right = [\n\
+         {{ type = \"command\", command = \"echo x >>{0}/ran; echo old; echo pane $APOLLO_ACTIVE_PANE_ID\", interval_seconds = 3600 }},\n\
+         {{ type = \"command\", command = \"echo wrong; exit 3\", interval_seconds = 3600 }},\n]\n",
+        world.root.display()
+    ));
+    let folder = world.root.to_str().unwrap();
+    let made = world.json(&["workspace", "create", "--cwd", folder]);
+    let pane = made["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    assert!(!world.root.join("ran").exists());
+    let window = Window::open(&world, false);
+    window.waits_for(&format!("pane {pane}"));
+    assert!(!window.text().contains("wrong"));
+    world.json(&["pane", "list"]);
+    let ran = std::fs::read_to_string(world.root.join("ran")).unwrap();
+    assert_eq!(ran, "x\n");
+}
+
+#[test]
+fn what_one_window_dismissed_no_other_shows() {
+    let Some(world) = new_world("seen") else {
+        return;
+    };
+    let version = String::from_utf8(world.run(&["--version"]).stdout).unwrap();
+    let version = version
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .trim_start_matches('v')
+        .to_owned();
+    let announcement = json!({"latest": {
+        "version": version, "id": "keys", "title": "New keys", "body": "Look at the new keys",
+    }});
+    for folder in ["apollo", "apollo-dev"] {
+        let folder = world.root.join("s").join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("product-announcements.json"),
+            announcement.to_string(),
+        )
+        .unwrap();
+        let notes = json!({"version": version, "body": "- One"}).to_string();
+        for folder in ["apollo", "apollo-dev"] {
+            std::fs::write(
+                world.root.join("c").join(folder).join("release-notes.json"),
+                &notes,
+            )
+            .unwrap();
+        }
+    }
+    let dismiss =
+        |method: &str, params: Value| world.run(&["api", "call", method, &params.to_string()]);
+    for (method, params, code) in [
+        (
+            "release_notes.dismiss",
+            json!({"version": "0.0.1"}),
+            "stale_release_notes",
+        ),
+        (
+            "product_announcement.dismiss",
+            json!({"version": version, "id": "old"}),
+            "stale_announcement",
+        ),
+    ] {
+        let said = dismiss(method, params);
+        assert_eq!(said.status.code(), Some(1));
+        let said: Value = serde_json::from_slice(&said.stderr).unwrap();
+        assert_eq!(said["error"]["code"], code);
+    }
+    let seen = || world.call("doc.get", json!({"name": "tui.seen"}))["value"].take();
+    assert_eq!(seen(), Value::Null);
+
+    let window = Window::open(&world, false);
+    window.waits_for("Look at the new keys");
+    window.types("\r");
+    window.loses("Look at the new keys");
+    let announcements = json!([format!("{version}/keys")]);
+    wait_until("it is noted", || seen()["announcements"] == announcements);
+    drop(window);
+    let window = Window::open(&world, false);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!window.text().contains("new keys"), "{}", window.text());
+
+    assert!(
+        dismiss("release_notes.dismiss", json!({"version": version}))
+            .status
+            .success()
+    );
+    assert_eq!(
+        seen(),
+        json!({"announcements": announcements, "release_notes": [version]})
+    );
+}

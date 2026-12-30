@@ -64,10 +64,7 @@ impl App {
             Ok(result) => result,
             Err(err) => return encode_error(id, "plugin_pane_open_failed", err.to_string()),
         };
-        let layout_tab_idx = self
-            .overlay_panes
-            .get(&new_pane.pane_id)
-            .map(|overlay| overlay.tab_idx);
+        let layout_tab_idx = self.state.workspaces[ws_idx].find_tab_index_for_pane(new_pane.pane_id);
         self.finish_plugin_pane_open(
             id,
             ws_idx,

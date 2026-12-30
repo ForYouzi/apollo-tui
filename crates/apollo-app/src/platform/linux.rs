@@ -16,12 +16,12 @@ use super::{
 mod clipboard;
 
 pub(crate) use super::unix_common::{
-    configure_status_command, create_remote_ssh_config_dir,
+    create_remote_ssh_config_dir,
     create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
     remote_reattach_argument, remote_reattach_program,
     remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
     status_commands_supported, wait_client_stream_readable, write_client_stream,
-    ClientStreamReader, PinnedSshControlSocket, StatusCommandGuard,
+    ClientStreamReader, PinnedSshControlSocket,
 };
 
 #[cfg(test)]
@@ -321,7 +321,7 @@ pub(crate) fn pane_custom_command_pty_builder_platform(
 pub(crate) fn scrollback_editor_argv(path: &std::path::Path) -> std::io::Result<Vec<String>> {
     let quoted_path = shell_quote(&path.display().to_string());
     let command = format!(
-        r#"scrollback_file={quoted_path}; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
+        r#"scrollback_file={quoted_path}; trap 'rm -f "$scrollback_file"; exit 129' HUP TERM; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
     );
     Ok(vec!["/bin/sh".to_string(), "-c".to_string(), command])
 }

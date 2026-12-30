@@ -179,10 +179,12 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, detached)| {
-                self.state
-                    .terminals
-                    .get(&detached.terminal_id)
-                    .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
+                !super::terminal_targets::is_id(target)
+                    && self
+                        .state
+                        .terminals
+                        .get(&detached.terminal_id)
+                        .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -218,6 +220,37 @@ impl App {
             code: "agent_not_found".into(),
             message: format!("detached agent target {target} not found"),
         })
+    }
+
+    /// Puts the id of the agent that a request means now in the place of its name: a change can
+    /// run again after others gave the name to another agent. An error is the answer.
+    pub(super) fn bind_target(
+        &self,
+        mut request: crate::api::schema::Request,
+    ) -> Result<crate::api::schema::Request, String> {
+        use crate::api::schema::Method;
+
+        let detached = |target: &str| {
+            self.resolve_detached_agent_index(target)
+                .map(|at| self.state.detached_terminals[at].terminal_id.to_string())
+        };
+        let bound = match &mut request.method {
+            Method::AgentStop(params) => detached(&params.target).map(|id| params.target = id),
+            Method::AgentReattach(params) => detached(&params.target).map(|id| params.target = id),
+            Method::AgentDetach(params) => self
+                .resolve_agent_target(&params.target)
+                .map(|target| {
+                    if let Some(id) = self.public_pane_id(target.ws_idx, target.pane_id) {
+                        params.target = id;
+                    }
+                })
+                .map_err(|error| self.agent_target_error_body(error)),
+            _ => Ok(()),
+        };
+        match bound {
+            Ok(()) => Ok(request),
+            Err(error) => Err(super::api::responses::encode_error_body(request.id, error)),
+        }
     }
 
     fn detached_target_ambiguous_error(
@@ -258,6 +291,9 @@ impl App {
             else {
                 return;
             };
+            if self.on_core.is_some() {
+                return self.settle_launch(&terminal_id);
+            }
             let changed = self
                 .state
                 .terminals
@@ -274,6 +310,9 @@ impl App {
             let terminal_id = self.state.detached_terminals[detached_idx]
                 .terminal_id
                 .clone();
+            if self.on_core.is_some() {
+                return self.settle_launch(&terminal_id);
+            }
             let changed = self
                 .state
                 .terminals
@@ -410,7 +449,8 @@ impl App {
             .terminal_runtimes
             .get(&terminal_id)
             .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
-        let shell_name = available_shell_name(runtime)
+        let shell_name = self
+            .idle_shell(&terminal_id, runtime)
             .ok_or_else(|| AgentStartError::TargetBusy(params.pane_id.clone()))?;
 
         let mut argv = vec![crate::detect::interactive_agent_executable(kind).to_string()];
@@ -432,11 +472,6 @@ impl App {
             .map_err(|err| AgentStartError::InputFailed(err.to_string()))?;
 
         let now = Instant::now();
-        let terminal = self
-            .state
-            .terminals
-            .get_mut(&terminal_id)
-            .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
         let begin = |terminal: &mut crate::terminal::TerminalState| {
             terminal.begin_managed_agent(
                 name.clone(),
@@ -446,6 +481,37 @@ impl App {
                 timeout,
             );
         };
+        if self.on_core.is_some() {
+            self.reserve_name(&terminal_id, &name, begin)?;
+            self.change_agent(&terminal_id, |terminal| {
+                begin(terminal);
+                if let Some(session) = &persisted_agent_session {
+                    terminal.set_managed_agent_launch_session(session.clone());
+                }
+            });
+            let typed = self
+                .terminal_runtimes
+                .get(&terminal_id)
+                .ok_or_else(|| "the terminal is gone".to_owned())
+                .and_then(|runtime| {
+                    let bytes = Bytes::from(bytes);
+                    runtime.try_send_bytes(bytes).map_err(|error| error.to_string())
+                });
+            if let Err(error) = typed {
+                self.change_agent(&terminal_id, crate::terminal::TerminalState::end_agent);
+                self.free_name(&terminal_id);
+                return Err(AgentStartError::InputFailed(error));
+            }
+            let agent = self
+                .agent_info(ws_idx, pane_id)
+                .ok_or(AgentStartError::TargetUnavailable(params.pane_id))?;
+            return Ok((agent, argv));
+        }
+        let terminal = self
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
         if !crate::brand::IS_APOLLO_SERVER {
             begin(terminal);
         }
@@ -469,6 +535,61 @@ impl App {
             .agent_info(ws_idx, pane_id)
             .ok_or(AgentStartError::TargetUnavailable(params.pane_id))?;
         Ok((agent, argv))
+    }
+
+    /// Gives an agent its name before it starts, so that nobody else takes it.
+    fn reserve_name(
+        &mut self,
+        id: &crate::terminal::TerminalId,
+        name: &str,
+        begin: impl Fn(&mut crate::terminal::TerminalState),
+    ) -> Result<(), AgentStartError> {
+        let candidates = self.change_names(|app| {
+            let candidates = app.agent_name_conflicts(name, id.as_str());
+            if let Some(terminal) = app.state.terminals.get_mut(id) {
+                if candidates.is_empty() {
+                    begin(terminal);
+                }
+            }
+            candidates
+        });
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        Err(AgentStartError::DuplicateName {
+            name: name.to_owned(),
+            candidates,
+        })
+    }
+
+    /// The name of the shell in a terminal, when it waits for a command.
+    fn idle_shell(
+        &self,
+        id: &crate::terminal::TerminalId,
+        runtime: &crate::terminal::TerminalRuntime,
+    ) -> Option<String> {
+        let Some(core) = self.core() else {
+            return available_shell_name(runtime);
+        };
+        let shell = self.on_core.as_ref()?.agents.record(id.as_str())?.pid?;
+        super::agent_watch::processes(&core, id.as_str())?.idle_shell(shell)
+    }
+
+    /// Whether this agent has the terminal now.
+    pub(super) fn hosts_agent(
+        &self,
+        id: &crate::terminal::TerminalId,
+        runtime: &crate::terminal::TerminalRuntime,
+        expected: crate::detect::Agent,
+    ) -> bool {
+        use crate::detect::processes::Sight;
+
+        let Some(core) = self.core() else {
+            return runtime_hosts_agent(runtime, expected);
+        };
+        super::agent_watch::processes(&core, id.as_str()).is_some_and(|processes| {
+            matches!(processes.look_for(None), Sight::InFront(agent, _) if agent == expected)
+        })
     }
 
     pub(super) fn agent_start_error_body(

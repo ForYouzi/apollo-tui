@@ -112,6 +112,13 @@ impl App {
         true
     }
 
+    /// The terminal around Apollo answers only after the panes are there.
+    pub(crate) fn apply_host_graphics_to_panes(&self) {
+        for runtime in self.terminal_runtimes.values() {
+            runtime.apply_host_graphics();
+        }
+    }
+
     fn apply_host_terminal_appearance_to_panes(&mut self) {
         self.pane_host_appearance = self.state.host_terminal_appearance;
         for runtime in self.terminal_runtimes.values() {

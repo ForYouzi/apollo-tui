@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::agent_watch::AgentWatch;
+use super::dismissed::DISMISSED;
 use super::followed_agents::Agents;
 use super::followed_seen::Seen;
 use super::recovery::Recovery;
 use super::shared_events::{of_write, SharedEvents, TOPIC as EVENT_TOPIC};
+use super::window_title::TITLE;
 use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC};
 use super::App;
 use crate::api::schema::Method;
@@ -37,6 +39,8 @@ use crate::terminal::TerminalId;
 
 /// The settings file changed.
 pub(crate) const CONFIG_TOPIC: &str = "tui.config";
+/// A message that somebody wants on every screen.
+pub(crate) const NOTIFY_TOPIC: &str = "tui.notify";
 /// The rules that find agents on a screen changed.
 pub(crate) const MANIFESTS_TOPIC: &str = "tui.manifests";
 
@@ -236,12 +240,13 @@ impl Viewer for TerminalNews {
     }
 }
 
-/// Requests that change workspaces, tabs, panes or detached agents.
+/// Requests that change workspaces, tabs, panes or detached agents. The answer to one can run
+/// again, so none of them starts a program that isn't in the layout: `plugin.pane.open` decides
+/// itself, and the commands of keys and plugins run once.
 fn changes_layout(method: &Method) -> bool {
     matches!(
         method.operation().name,
-        "command.invoke"
-            | "workspace.create"
+        "workspace.create"
             | "workspace.rename"
             | "workspace.move"
             | "workspace.move_block"
@@ -262,10 +267,9 @@ fn changes_layout(method: &Method) -> bool {
             | "pane.swap"
             | "pane.move"
             | "pane.resize"
-            | "pane.edit_scrollback"
             | "pane.rename"
+            | "pane.input.set"
             | "pane.close"
-            | "plugin.pane.open"
             | "plugin.pane.close"
     )
 }
@@ -277,10 +281,7 @@ impl App {
         core: &Arc<Core>,
         resumes_agents: bool,
     ) -> std::io::Result<()> {
-        let status = self.check_documents(core)?;
-        if let Some(id) = status["core"]["id"].as_str() {
-            self.agent_server_id = id.to_owned();
-        }
+        self.check_documents(core)?;
         let me = format!("{}-{:x}", std::process::id(), SystemClock.random());
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
         let shared = Shared::new(store.clone(), Arc::new(SystemClock), me.clone());
@@ -317,12 +318,15 @@ impl App {
                     plugin_registry::DOCUMENT,
                     given_names::DOCUMENT,
                     super::api::AGENT_VIEW,
+                    DISMISSED,
                     format!("{}*", agents::PREFIX),
                     format!("{}*", metadata::PREFIX),
                     lease::document(super::agent_watch::LEASE),
                 ],
                 "topics": [
                     EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
+                    NOTIFY_TOPIC,
+                    TITLE,
                 ],
             }),
             |_, _| Box::new(news),
@@ -331,11 +335,16 @@ impl App {
             events: self.event_tx.clone(),
             lines: Lines::default(),
         });
-        let (terminals, _) = core.open("events.subscribe", json!({}), |_, _| Box::new(news))?;
+        let (terminals, _) = core.open(
+            "events.subscribe",
+            json!({"effects": crate::engine::has_window()}),
+            |_, _| Box::new(news),
+        )?;
         self.load_agents(&terminals["terminals"]);
         self.follow_layout().map_err(other)?;
         self.all_heard();
         self.repair_layout().map_err(other)?;
+        self.follow_dismissed();
         self.follow_folders();
         self.follow_conversations(core)?;
         self.find_place();
@@ -345,8 +354,11 @@ impl App {
     }
 
     /// Says it when core could not keep the saved layout.
-    fn check_documents(&mut self, core: &Core) -> std::io::Result<Value> {
+    fn check_documents(&mut self, core: &Core) -> std::io::Result<()> {
         let status = core.call("server.status", json!({}))?;
+        if let Some(id) = status["core"]["id"].as_str() {
+            self.agent_server_id = id.to_owned();
+        }
         let why = status["documents_why"].as_str().unwrap_or_default();
         let told = match status["documents"].as_str() {
             Some("unreadable") => {
@@ -358,11 +370,11 @@ impl App {
                 "the saved layout was damaged; the one before the last change is back: {why}"
             ),
             Some("lost") => format!("the saved layout was damaged and is lost: {why}"),
-            _ => return Ok(status),
+            _ => return Ok(()),
         };
         self.state.config_diagnostic =
             super::with_recovery_diagnostic(self.state.config_diagnostic.take(), Some(&told));
-        Ok(status)
+        Ok(())
     }
 
     pub(super) fn core(&self) -> Option<Arc<Core>> {
@@ -417,7 +429,7 @@ impl App {
         self.on_core.as_mut().map(|on| &mut on.recovery)
     }
 
-    fn follow_layout(&mut self) -> Result<(), ChangeError> {
+    pub(super) fn follow_layout(&mut self) -> Result<(), ChangeError> {
         let Some(shared) = self.on_core.as_ref().map(|on| on.shared.clone()) else {
             return Ok(());
         };
@@ -469,18 +481,27 @@ impl App {
     /// changed the layout meanwhile, and then only its last answer counts.
     pub(crate) fn change_layout<R>(
         &mut self,
-        mut intent: impl FnMut(&mut Self) -> R,
+        intent: impl FnMut(&mut Self) -> R,
     ) -> Result<R, ChangeError> {
-        let Some(on) = &self.on_core else {
-            return Ok(intent(self));
+        self.change_layout_then(intent, |_, _| {})
+    }
+
+    /// The same, and `then` runs once after the last write, before anybody else can change the
+    /// layout.
+    pub(super) fn change_layout_then<R>(
+        &mut self,
+        mut intent: impl FnMut(&mut Self) -> R,
+        then: impl FnOnce(&mut Self, &R),
+    ) -> Result<R, ChangeError> {
+        let shared = self.on_core.as_ref().map(|on| on.shared.clone());
+        let Some(shared) = shared.filter(|shared| !shared.is_changing()) else {
+            let result = intent(self);
+            then(self, &result);
+            return Ok(result);
         };
-        let shared = on.shared.clone();
-        if shared.is_changing() {
-            return Ok(intent(self));
-        }
         self.send_events();
         let begun = std::time::Instant::now();
-        let result = shared.change(self, intent);
+        let result = shared.change_then(self, intent, then);
         tracing::debug!(
             ms = begun.elapsed().as_millis() as u64,
             "changed the shared layout"
@@ -626,9 +647,22 @@ impl App {
         if self.on_core.is_none() || !changes_layout(&request.method) {
             return answer(self, request);
         }
+        let request = match self.bind_target(request) {
+            Ok(request) => request,
+            Err(answer) => return answer,
+        };
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
-        self.change_layout(|app| answer(app, request.clone()))
+        self.answer_as_change(id, |app, _| answer(app, request.clone()))
+    }
+
+    /// The answer to a request, as one change of the layout.
+    pub(crate) fn answer_as_change(
+        &mut self,
+        id: String,
+        mut answer: impl FnMut(&mut Self, String) -> String,
+    ) -> String {
+        self.change_layout(|app| answer(app, id.clone()))
             .unwrap_or_else(|error| {
                 super::api::responses::encode_error(id, "layout_not_changed", error.to_string())
             })
@@ -638,6 +672,7 @@ impl App {
         let result = match news {
             CoreNews::Layout => self.follow_layout(),
             CoreNews::Reconnected => {
+                self.tell_window_again();
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
                         self.state.config_diagnostic = Some(error.to_string());
@@ -652,12 +687,14 @@ impl App {
             }
             CoreNews::Processes(terminal, list) => return self.hear_processes(&terminal, list),
             CoreNews::Terminals(terminals) => return self.hear_terminals(&terminals),
-            CoreNews::Missed => self
-                .follow_layout()
-                .map(|()| self.catch_up())
-                .map(|()| self.hear_plugins())
-                .and_then(|()| self.repair_layout())
-                .map(|()| self.show_missing_terminals()),
+            CoreNews::Missed => {
+                self.follow_dismissed();
+                self.follow_layout()
+                    .map(|()| self.catch_up())
+                    .map(|()| self.hear_plugins())
+                    .and_then(|()| self.repair_layout())
+                    .map(|()| self.show_missing_terminals())
+            }
             CoreNews::Event(message) => {
                 self.hear_event(*message);
                 Ok(())
@@ -689,11 +726,11 @@ impl App {
     }
 
     /// Tells all other processes that something which has no document changed.
-    pub(crate) fn tell_others(&self, topic: &str) {
+    pub(crate) fn tell_others(&self, topic: &str, about: Value) {
         let Some(on) = &self.on_core else {
             return;
         };
-        let message = json!({"topic": topic, "data": {"from": on.me}});
+        let message = json!({"topic": topic, "data": {"from": on.me, "about": about}});
         // A command ends right after its answer, so this has to be out before.
         if let Err(error) = on.core.call("events.emit", message) {
             tracing::warn!(%error, topic, "could not tell the other windows");
@@ -729,14 +766,47 @@ impl App {
         }
     }
 
-    /// Ends the program of a pane that stays in the layout.
+    /// Tells the other processes that the programs of these panes end and the panes stay.
+    pub(super) fn hold_panes(&self, panes: &[String]) {
+        if let Some(on) = &self.on_core {
+            on.shared.hold(panes);
+        }
+    }
+
+    /// Whether a process gives this pane another program.
+    pub(crate) fn is_pane_held(&self, pane_id: PaneId) -> bool {
+        let Some(on) = &self.on_core else {
+            return false;
+        };
+        self.find_pane(pane_id)
+            .and_then(|(ws_idx, _)| self.public_pane_id(ws_idx, pane_id))
+            .is_some_and(|pane| on.shared.is_held(&pane))
+    }
+
+    /// Stops showing the program of a pane that stays.
+    pub(super) fn look_away(&mut self, pane_id: PaneId) {
+        let terminal = self
+            .find_pane(pane_id)
+            .map(|(_, pane)| pane.attached_terminal_id.clone());
+        if let Some(terminal) = terminal {
+            self.terminal_runtimes.remove(&terminal);
+        }
+    }
+
+    /// Ends the program of a pane that stays in the layout. `ended` goes when it is gone.
     pub(super) fn end_terminal_for_worktree_remove(
         &mut self,
         terminal: TerminalId,
         pane_id: PaneId,
+        ended: std::sync::mpsc::Sender<()>,
     ) {
+        // Look away first, so that its end is told once.
+        let runtime = self.terminal_runtimes.remove(&terminal);
         let Some(on) = &self.on_core else {
-            return self.shutdown_terminal_runtime(terminal);
+            if let Some(runtime) = runtime {
+                runtime.shutdown();
+            }
+            return;
         };
         let events = self.event_tx.clone();
         crate::core::kill(&on.core, terminal.as_str(), move |_| {
@@ -744,8 +814,8 @@ impl App {
                 pane_id,
                 exit_reason: crate::platform::ChildExitReason::Exited,
             });
+            drop(ended);
         });
-        self.terminal_runtimes.remove(&terminal);
     }
 
     fn tell_ended(&self, terminal: &TerminalId) {
@@ -891,10 +961,11 @@ impl Host for App {
     }
 
     fn applied(&mut self, applied: Applied) {
-        for terminal in &applied.ended {
-            // Dropping it only looks away.
-            self.terminal_runtimes.remove(terminal);
+        for terminal in applied.ended {
+            // One of the layout only looks away. An overlay in a tab that somebody closed ends.
+            self.shutdown_terminal_runtime(terminal);
         }
+        self.forget_closed_overlays();
         let added: Vec<_> = applied
             .added
             .iter()

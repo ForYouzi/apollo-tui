@@ -509,15 +509,17 @@ fn wait_for_named_agent(
                 "agent_kind_mismatch",
                 format!("expected {expected_kind}, detected {actual}"),
             )))
+        } else if agent["agent_status"].as_str() == Some("blocked") {
+            // Its name is free again by now.
+            Some(Err(cli_agent_error(
+                "cli:agent:start",
+                "agent_not_ready",
+                format!("agent {name} is blocked during startup and is not ready for prompts"),
+            )))
         } else if agent["name"].as_str() != Some(name) {
             Some(Err(agent_name_lost_error("cli:agent:start", name)))
         } else {
             match agent["agent_status"].as_str() {
-                Some("blocked") => Some(Err(cli_agent_error(
-                    "cli:agent:start",
-                    "agent_not_ready",
-                    format!("agent {name} is blocked during startup and is not ready for prompts"),
-                ))),
                 Some("unknown")
                     if expected_kind == "codex"
                         && agent["interactive_ready"].as_bool() == Some(true) =>

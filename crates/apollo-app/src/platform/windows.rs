@@ -1324,11 +1324,7 @@ pub(crate) struct StatusCommandGuard {
 }
 
 impl StatusCommandGuard {
-    pub(crate) fn new(child: &tokio::process::Child) -> std::io::Result<Self> {
-        Self::for_process(child.raw_handle(), child.id())
-    }
-
-    /// For a child from [`configure_status_command`] outside the async runtime.
+    /// For a child from [`configure_status_command`].
     pub(crate) fn for_child(child: &std::process::Child) -> std::io::Result<Self> {
         use std::os::windows::io::AsRawHandle;
 

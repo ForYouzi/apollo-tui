@@ -1538,11 +1538,8 @@ impl HeadlessServer {
             None => None,
         };
         let set_title = title.is_some();
-        // An explicit title suppresses `ui.window_title` until it is cleared,
-        // and clearing restores the configured title rather than only "apollo".
-        self.api_window_title = title.clone();
-        let title = title.or_else(|| self.configured_window_title());
-        let changed = self.send_window_title(title);
+        self.app.tell_title(title.as_deref());
+        let changed = self.set_api_window_title(title);
         let reason = match (changed, set_title) {
             (true, true) => ClientWindowTitleReason::Set,
             (true, false) => ClientWindowTitleReason::Cleared,
@@ -1553,6 +1550,14 @@ impl HeadlessServer {
             result: ResponseResult::ClientWindowTitle { changed, reason },
         })
         .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// An explicit title suppresses `ui.window_title` until it is cleared, and clearing restores
+    /// the configured title rather than only "apollo".
+    fn set_api_window_title(&mut self, title: Option<String>) -> bool {
+        self.api_window_title = title.clone();
+        let title = title.or_else(|| self.configured_window_title());
+        self.send_window_title(title)
     }
 
     fn drain_client_config_reload_request(&mut self) {
@@ -1935,6 +1940,9 @@ impl HeadlessServer {
                     render_encoding = ?protocol::RenderEncoding::SemanticFrame,
                     "client connected"
                 );
+                if crate::kitty_graphics::is_enabled() && !crate::kitty_graphics::are_shown() {
+                    self.app.apply_host_graphics_to_panes();
+                }
                 self.app.ensure_default_workspace();
                 let first_app_client = self.app_client_count() == 0;
                 let last_activity = self.allocate_activity_stamp();
@@ -3090,7 +3098,7 @@ impl HeadlessServer {
                 .handle_api_request_after_internal_events_drained(msg.request)
         };
         if let Some(topic) = topic {
-            self.app.tell_others(topic);
+            self.app.tell_others(topic, serde_json::Value::Null);
         }
         if let Some(snapshot) = frozen_alt_screen_read {
             if let Ok(mut success) = serde_json::from_str::<api::schema::SuccessResponse>(&response)

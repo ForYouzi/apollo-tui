@@ -307,7 +307,17 @@ fn a_hook_runs_once_however_many_processes_hear_the_event() {
         Subscriber::start(&world, &[]),
         Subscriber::start(&world, &[]),
     ];
-    let _windows = [Window::open_known(&world), Window::open_known(&world)];
+    let windows = [Window::open_known(&world), Window::open_known(&world)];
+    wait_until("the helper takes the hooks", || {
+        let terminals = world.call("terminal.list", json!({}));
+        let terminals = terminals["terminals"].as_array().unwrap();
+        let helper = terminals
+            .iter()
+            .find(|one| one["labels"]["tui.helper"] == "1");
+        let lease = world.call("doc.get", json!({"name": "tui.lease.hooks"}));
+        let holder = lease["value"]["holder"].as_str().unwrap_or_default();
+        helper.is_some_and(|helper| holder.starts_with(&format!("{}-", helper["pid"])))
+    });
     world.api("workspace.create", json!({"cwd": world.root}));
     wait_until("both hear it", || {
         subscribers
@@ -317,6 +327,16 @@ fn a_hook_runs_once_however_many_processes_hear_the_event() {
     wait_until("the hook runs", || count("workspace.created") >= 2);
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(count("workspace.created"), 2);
+
+    // The windows are gone, and the helper goes on.
+    drop(windows);
+    drop(subscribers);
+    world.api("workspace.create", json!({"cwd": world.root}));
+    wait_until("the helper runs the hook", || {
+        count("workspace.created") >= 3
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(count("workspace.created"), 3);
     assert_eq!(count("startup"), 1, "once for each start of core");
 }
 

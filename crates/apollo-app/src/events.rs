@@ -5,6 +5,7 @@
 
 use std::time::Instant;
 
+use crate::app::RepositoryLease;
 use crate::detect::{Agent, AgentState, ProgramStatus};
 use crate::layout::PaneId;
 use crate::workspace::{GitStatusCacheEntry, WorkspaceGitStatus};
@@ -23,6 +24,7 @@ pub struct ApiWorktreeAddRequest {
     pub label: Option<String>,
     pub focus: bool,
     pub respond_to: std::sync::mpsc::Sender<String>,
+    pub(crate) lease: Option<RepositoryLease>,
 }
 
 #[derive(Debug)]
@@ -37,8 +39,20 @@ pub struct ApiWorktreeRemoveRequest {
     pub id: String,
     pub operation_id: u64,
     pub checkout_key: std::path::PathBuf,
+    /// The panes that go with the checkout.
+    pub panes: Vec<crate::layout::PaneId>,
+    /// Those of them whose programs ended before.
     pub shutdown_panes: Vec<crate::layout::PaneId>,
     pub respond_to: std::sync::mpsc::Sender<String>,
+    pub(crate) lease: Option<RepositoryLease>,
+}
+
+/// A request to add or remove a worktree, whose turn it is.
+#[derive(Debug)]
+pub struct WorktreeTurn {
+    pub request: crate::api::schema::Request,
+    pub respond_to: std::sync::mpsc::Sender<String>,
+    pub(crate) lease: RepositoryLease,
 }
 
 #[derive(Debug)]
@@ -256,6 +270,8 @@ pub enum AppEvent {
         segment_index: usize,
         result: Result<Option<String>, String>,
     },
+    /// No other process works on the repository now.
+    WorktreeTurn(Box<WorktreeTurn>),
     /// Background `git worktree add` completed.
     WorktreeAddFinished(Box<WorktreeAddResult>),
     /// Background `git worktree remove` completed.
