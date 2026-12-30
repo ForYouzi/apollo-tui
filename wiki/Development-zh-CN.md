@@ -33,7 +33,7 @@ cargo build --release --locked --features apollo --bin apollo --bin apollo-serve
 | `macos lint` | Linux | 针对 Apple 芯片和 Intel 检查 macOS 代码。 |
 | `windows installer` | Windows | 测试安装脚本，包含一次完整的发布构建。 |
 
-macOS 运行器数量有限，因此 CI 只使用一个。CI 不在 Intel Mac 上运行测试。发布工作流在一个 Intel 运行器上构建两个 macOS 目标，并在其上运行 Intel 版本的两个程序。
+macOS 运行器数量有限，因此 CI 只使用一个。没有任何作业需要 Intel Mac。发布工作流在一个 Apple 芯片运行器上构建两个 macOS 目标，并在其上运行 Apple 芯片版本的两个程序。Intel 版本只构建并检查其标识。
 
 `check` 任务在 macOS 和 Windows 上限时 45 分钟，在 Linux 上限时 20 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。测试套件之后，即使前面的步骤失败，版本、安装脚本、验收和冒烟步骤仍会报告结果。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在构建或测试前通过 Bash 验证它。
 
