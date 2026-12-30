@@ -220,6 +220,7 @@ impl App {
             action.command.clone(),
             &context,
             None,
+            None,
         ) {
             Ok(log) => log,
             Err((code, message)) => return encode_error(id, code, message),
@@ -261,6 +262,7 @@ impl App {
             None,
             action.command,
             &context,
+            None,
             None,
         )
         .map(|_| ())
@@ -412,6 +414,7 @@ impl App {
             None,
             action.command,
             &context,
+            None,
             None,
         )
         .map(|_| true)
@@ -2752,6 +2755,7 @@ command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
             None,
             command,
             &app.current_plugin_context("lease-test"),
+            None,
             None,
         )
         .unwrap();

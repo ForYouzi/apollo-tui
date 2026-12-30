@@ -29,6 +29,11 @@ const START_TIME: Duration = Duration::from_secs(10);
 /// open for ever.
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
+/// The folder of the marks of [`Command::once`].
+const MARKS: &str = ".once";
+/// So long can somebody want to start a command again, once nobody waits for it.
+const MARK_STAYS: Duration = Duration::from_secs(60 * 60);
+
 /// The runs of one session.
 #[derive(Clone)]
 pub(crate) struct Runs {
@@ -52,6 +57,9 @@ pub(crate) struct Command<'a> {
     pub event: Option<String>,
     pub argv: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// What it is for, if it must not start twice for that. The same words as in the script on
+    /// another machine; they can be in a file name.
+    pub once: Option<String>,
 }
 
 /// What the process around a run has to know.
@@ -63,6 +71,9 @@ struct Run {
     env: Vec<(String, String)>,
     /// Keeps the files of the plugin while the command runs.
     installation: Option<PathBuf>,
+    /// The file that whoever runs the command makes first.
+    #[serde(default)]
+    mark: Option<PathBuf>,
     log: PluginCommandLogInfo,
 }
 
@@ -134,9 +145,16 @@ impl Runs {
                 event,
                 argv,
                 env,
+                once,
             } = command;
+            let once = once.unwrap_or_else(|| format!("{}-only", crate::engine::name(&nanos())));
             let log = crate::plugin_there::log_of(&plugin.plugin_id, action_id, event, argv);
-            return there.start(crate::plugin_there::Start { plugin, log, env });
+            return there.start(crate::plugin_there::Start {
+                plugin,
+                log,
+                env,
+                once,
+            });
         }
         let unwritable = |error: io::Error| ("plugin_log_unwritable", error.to_string());
         let plugin = command.plugin;
@@ -153,6 +171,13 @@ impl Runs {
             .open(self.folder.join(".next"))
             .map_err(unwritable)?;
         counter.lock().map_err(unwritable)?;
+        let mark = command.once.map(|once| self.folder.join(MARKS).join(once));
+        if let Some(mark) = &mark {
+            std::fs::create_dir_all(self.folder.join(MARKS)).map_err(unwritable)?;
+            if let Ok(log) = std::fs::read(mark) {
+                return serde_json::from_slice(&log).map_err(|error| unwritable(error.into()));
+            }
+        }
         let number = self.take_number(&mut counter).map_err(unwritable)?;
         let mut log = PluginCommandLogInfo {
             log_id: format!("plugin-log-{number}"),
@@ -183,6 +208,7 @@ impl Runs {
             cwd: PathBuf::from(&plugin.plugin_root),
             env: command.env,
             installation: crate::plugin_installations::lease_file(plugin),
+            mark,
             log: log.clone(),
         };
         if let Err(error) = launch(run) {
@@ -195,6 +221,17 @@ impl Runs {
             let _ = std::fs::remove_file(&file);
         }
         Ok(log)
+    }
+
+    /// Forgets the marks of commands that nobody starts again.
+    pub(crate) fn forget_marks(&self) {
+        let marks = std::fs::read_dir(self.folder.join(MARKS));
+        for mark in marks.into_iter().flatten().flatten() {
+            let made = mark.metadata().and_then(|data| data.modified());
+            if made.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= MARK_STAYS)) {
+                let _ = std::fs::remove_file(mark.path());
+            }
+        }
     }
 
     fn take_number(&self, counter: &mut File) -> io::Result<u64> {
@@ -382,10 +419,24 @@ fn carry_out(run: Run) -> io::Result<()> {
         cwd,
         env,
         installation,
+        mark,
         mut log,
     } = run;
     let going_on = File::open(&file)?;
     going_on.lock_shared()?;
+    // Whoever makes the file runs the command. If this process dies before, somebody else does; if
+    // it dies after, the command has begun.
+    if let Some(mark) = mark {
+        if let Err(error) = make_mark(&mark, &log) {
+            drop(going_on);
+            std::fs::remove_file(&file)?;
+            return if error.kind() == io::ErrorKind::AlreadyExists {
+                Ok(())
+            } else {
+                Err(error)
+            };
+        }
+    }
     let _installation = installation.and_then(|path| {
         let lease = File::open(path).ok()?;
         lease.lock_shared().ok()?;
@@ -406,6 +457,27 @@ fn carry_out(run: Run) -> io::Result<()> {
         let _ = output.reader.join();
     }
     written
+}
+
+/// Makes the file with the log in it in one step, or fails when it is there.
+fn make_mark(mark: &Path, log: &PluginCommandLogInfo) -> io::Result<()> {
+    let new = mark.with_file_name(format!("{}.new", log.log_id));
+    write(&new, log)?;
+    let made = std::fs::hard_link(&new, mark).or_else(|error| {
+        // Not every file system has such links.
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+        let mut file = OpenOptions::new().create_new(true).write(true).open(mark)?;
+        file.write_all(&serde_json::to_vec(log)?)
+    });
+    let _ = std::fs::remove_file(&new);
+    made
+}
+
+fn nanos() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap_or_default().as_nanos().to_string()
 }
 
 fn spawn(argv: &[String], cwd: &Path, env: Vec<(String, String)>) -> io::Result<Child> {
@@ -605,6 +677,29 @@ mod tests {
         assert_eq!((left[0], left[KEPT - 1]), (2, KEPT as u64 + 1));
         drop(runs);
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_mark_is_made_once() {
+        let runs = Runs::private();
+        let marks = runs.folder.join(MARKS);
+        std::fs::create_dir_all(&marks).unwrap();
+        let log = |number: u32| {
+            let mut log = crate::plugin_there::log_of("a.b", None, None, vec!["x".to_owned()]);
+            log.log_id = format!("plugin-log-{number}");
+            log
+        };
+        let mark = marks.join("e1-a.b-0");
+        make_mark(&mark, &log(1)).unwrap();
+        let again = make_mark(&mark, &log(2)).unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        let kept: PluginCommandLogInfo =
+            serde_json::from_slice(&std::fs::read(&mark).unwrap()).unwrap();
+        assert_eq!(kept.log_id, "plugin-log-1");
+        assert_eq!(std::fs::read_dir(&marks).unwrap().count(), 1);
+        assert!(runs.list(None, 9).is_empty(), "a mark is no run");
+        runs.forget_marks();
+        assert!(mark.exists(), "somebody can still ask");
     }
 
     #[cfg(unix)]

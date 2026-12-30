@@ -19,13 +19,11 @@ use crate::core::Core;
 use crate::place::{Facts, Place};
 
 mod runner;
-pub(crate) use runner::{Done as Built, Manifest};
-use runner::{Command, End, Machine, Names, Refused, Run, Runner};
+pub(crate) use runner::{once, Done as Built, Manifest};
+use runner::{Command, End, Folders, Hook, Machine, Names, NotStarted, Refused, Run, Runner};
 
-/// What a terminal that follows has as `tui.helper`.
-pub(crate) const FOLLOWS: &str = "plugins";
-/// Which hooks and which script the follower has.
-pub(crate) const HOOKS_LABEL: &str = "tui.plugin-hooks";
+/// The code of an error after which nobody knows whether a command started.
+pub(crate) const UNKNOWN: &str = "plugin_start_unknown";
 /// The event of hooks that run when core starts.
 const STARTUP: &str = "startup";
 
@@ -36,8 +34,7 @@ pub(crate) struct There {
     facts: Facts,
 }
 
-/// The folder of the state there, which only that machine knows.
-static STATE: OnceLock<String> = OnceLock::new();
+static FOLDERS: OnceLock<Folders> = OnceLock::new();
 
 /// The machine whose plugins this process works with, unless it is this computer.
 pub(crate) fn there() -> Option<There> {
@@ -54,7 +51,7 @@ pub(crate) fn there() -> Option<There> {
 }
 
 impl Machine for Arc<Core> {
-    fn call(&self, method: &str, params: Value, limit: Duration) -> Result<Value, Refused> {
+    fn ask(&self, method: &str, params: Value, limit: Duration) -> Result<Value, Refused> {
         self.call_for(method, params, limit)
             .map_err(|error| Refused {
                 kind: error.kind.to_string(),
@@ -68,6 +65,8 @@ pub(crate) struct Start<'a> {
     pub(crate) plugin: &'a InstalledPluginInfo,
     pub(crate) log: PluginCommandLogInfo,
     pub(crate) env: Vec<(String, String)>,
+    /// What it is for. The same words never start it twice.
+    pub(crate) once: String,
 }
 
 fn text(path: &Path) -> String {
@@ -96,9 +95,7 @@ impl There {
             windows: self.facts.is_windows(),
             names: Names {
                 app: crate::config::app_dir_name(),
-                follower: "tui-plugin-hooks",
-                helps: (crate::shared::repair::HELPER_LABEL, FOLLOWS),
-                hooks: HOOKS_LABEL,
+                hidden: (crate::shared::repair::HELPER_LABEL, "plugins"),
             },
         }
     }
@@ -127,42 +124,44 @@ impl There {
         self.place().join(&self.facts.config_home, app)
     }
 
+    /// Where things are there. Asks for it once.
+    fn folders(&self) -> io::Result<&'static Folders> {
+        if FOLDERS.get().is_none() {
+            self.manifests(&[])?;
+        }
+        FOLDERS.get().ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
     /// The folder of Apollo's state.
     pub(crate) fn state_dir(&self) -> PathBuf {
-        match STATE.get() {
-            Some(state) => PathBuf::from(state),
-            None => {
-                if let Err(error) = self.manifests(&[]) {
-                    tracing::debug!(
-                        "the state folder is a guess: {}",
-                        crate::logging::known(&error)
-                    );
-                }
-                STATE.get().map_or_else(
-                    || {
-                        let app = format!(".local/state/{}", crate::config::app_dir_name());
-                        self.place().join(&self.facts.home, &app)
-                    },
-                    PathBuf::from,
-                )
+        match self.folders() {
+            Ok(folders) => PathBuf::from(&folders.state),
+            Err(error) => {
+                tracing::debug!(
+                    "the state folder is a guess: {}",
+                    crate::logging::known(&error)
+                );
+                let app = format!(".local/state/{}", crate::config::app_dir_name());
+                self.place().join(&self.facts.home, &app)
             }
         }
     }
 
     /// What plugins there get as `APOLLO_BIN_PATH`: it only says that Apollo isn't there.
-    pub(crate) fn stand_in(&self) -> PathBuf {
+    pub(crate) fn stand_in(&self) -> io::Result<PathBuf> {
         let name = if self.facts.is_windows() {
-            "plugin-bin/apollo.cmd"
+            "apollo.cmd"
         } else {
-            "plugin-bin/apollo"
+            "apollo"
         };
-        self.place().join(&self.state_dir(), name)
+        let base = Path::new(&self.folders()?.base);
+        Ok(self.place().join(base, name))
     }
 
     /// Reads manifests, each given by its path or its folder.
     pub(crate) fn manifests(&self, paths: &[&str]) -> io::Result<Vec<Manifest>> {
-        let (state, manifests) = self.runner().manifests(paths)?;
-        let _ = STATE.set(state);
+        let (folders, manifests) = self.runner().manifests(paths)?;
+        let _ = FOLDERS.set(folders);
         Ok(manifests)
     }
 
@@ -178,10 +177,20 @@ impl There {
         self.place().read_text(path)
     }
 
-    pub(crate) fn write(&self, path: &Path, content: &str) -> io::Result<()> {
-        let data = BASE64.encode(content);
-        self.core
-            .call("file.write", json!({"path": text(path), "data": data}))?;
+    /// Writes a file that still is `before`; `None` is one that isn't there. Core says `conflict`
+    /// when it is not.
+    pub(crate) fn replace(
+        &self,
+        path: &Path,
+        before: Option<&str>,
+        content: &str,
+    ) -> io::Result<()> {
+        let mut write = json!({"path": text(path), "data": BASE64.encode(content)});
+        match before {
+            Some(before) => write["replaces"] = json!(BASE64.encode(before)),
+            None => write["create"] = json!(true),
+        }
+        self.core.call("file.write", write)?;
         Ok(())
     }
 
@@ -194,11 +203,16 @@ impl There {
             plugin,
             mut log,
             env,
+            once,
         } = start;
         let started = self
             .command(plugin, &log, &log.command)
-            .and_then(|command| self.runner().start(&command, &env))
-            .map_err(|error| ("plugin_log_unwritable", error.to_string()))?;
+            .map_err(NotStarted::Failed)
+            .and_then(|command| self.runner().start(&once, &command, &env))
+            .map_err(|error| match error {
+                NotStarted::Failed(error) => ("plugin_log_unwritable", error.to_string()),
+                NotStarted::Unknown(error) => (UNKNOWN, error.to_string()),
+            })?;
         if started.refused {
             return Err(("plugin_command_limit_reached", too_many()));
         }
@@ -263,49 +277,47 @@ impl There {
     }
 
     /// Lets the script run the hooks of these plugins while no helper does, or ends it when there
-    /// are none. `running` is the terminal where it does so, with the label [`HOOKS_LABEL`].
-    pub(crate) fn follow<'a>(
-        &self,
-        plugins: impl Iterator<Item = &'a InstalledPluginInfo>,
-        running: Option<(String, String)>,
-    ) -> io::Result<()> {
-        let mut plugins: Vec<_> = plugins.filter(|plugin| plugin.enabled).collect();
-        plugins.sort_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
-        let hooks = self.hooks_of(&plugins)?;
-        self.runner().follow(&hooks, running)
+    /// are none.
+    pub(crate) fn follow(&self, plugins: &[InstalledPluginInfo]) -> io::Result<()> {
+        let table = |plugins: &[InstalledPluginInfo]| {
+            self.hooks_of(plugins)
+                .map(|hooks| self.runner().table(&hooks))
+        };
+        self.runner().follow(self.folders()?, table(plugins)?, || {
+            let plugins = crate::persist::plugin_registry::try_load_anew()?;
+            table(&crate::app::reload_plugin_manifests(plugins))
+        })
     }
 
-    /// The same in a process that doesn't know the terminals.
+    /// The same in a process that doesn't know the plugins.
     pub(crate) fn follow_all(&self) -> io::Result<()> {
         let plugins = crate::persist::plugin_registry::try_load()?;
-        let plugins = crate::app::reload_plugin_manifests(plugins);
-        self.follow(plugins.iter(), self.runner().follower()?)
+        self.follow(&crate::app::reload_plugin_manifests(plugins))
     }
 
-    /// The hooks that the script runs, each with its event.
-    fn hooks_of<'a>(
-        &self,
-        plugins: &[&'a InstalledPluginInfo],
-    ) -> io::Result<Vec<(&'static str, Command<'a>)>> {
+    /// The hooks that the script runs.
+    fn hooks_of<'a>(&self, plugins: &'a [InstalledPluginInfo]) -> io::Result<Vec<Hook<'a>>> {
+        let mut plugins: Vec<_> = plugins.iter().filter(|plugin| plugin.enabled).collect();
+        plugins.sort_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
         let supported = |platforms: &Option<Vec<PluginPlatform>>| {
             platforms
                 .as_ref()
                 .is_none_or(|platforms| platforms.contains(&self.platform()))
         };
         let mut hooks = Vec::new();
-        for plugin in plugins {
-            let wanted = plugin.startup.iter().filter(|hook| {
+        for plugin in &plugins {
+            let wanted = plugin.startup.iter().enumerate().filter(|(_, hook)| {
                 let platforms = hook.platforms.as_ref();
                 supported(platforms.map_or(&plugin.platforms, |_| &hook.platforms))
             });
-            hooks.extend(wanted.map(|hook| (STARTUP, *plugin, &hook.command)));
+            hooks.extend(wanted.map(|(place, hook)| (STARTUP, *plugin, place, &hook.command)));
         }
         // The script finds out some events itself, and runs the hooks for others when the process
         // that made them died.
         let events = crate::api::schema::PLUGIN_HOOK_EVENT_KINDS;
         for event in events.iter().map(|kind| kind.dot_name()) {
-            for plugin in plugins {
-                let wanted = plugin.events.iter().filter(|hook| {
+            for plugin in &plugins {
+                let wanted = plugin.events.iter().enumerate().filter(|(_, hook)| {
                     let platforms = if hook.platforms.is_some() {
                         &hook.platforms
                     } else {
@@ -313,13 +325,16 @@ impl There {
                     };
                     hook.on == event && supported(platforms)
                 });
-                hooks.extend(wanted.map(|hook| (event, *plugin, &hook.command)));
+                hooks.extend(wanted.map(|(place, hook)| (event, *plugin, place, &hook.command)));
             }
         }
-        let hooks = hooks.into_iter().map(|(event, plugin, command)| {
-            let event_name = Some(event.to_owned());
-            let log = log_of(&plugin.plugin_id, None, event_name, command.clone());
-            Ok((event, self.command(plugin, &log, command)?))
+        let hooks = hooks.into_iter().map(|(event, plugin, place, argv)| {
+            let log = log_of(&plugin.plugin_id, None, Some(event.to_owned()), argv.clone());
+            Ok(Hook {
+                event,
+                place,
+                command: self.command(plugin, &log, argv)?,
+            })
         });
         hooks.collect()
     }

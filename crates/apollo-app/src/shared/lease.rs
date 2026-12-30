@@ -44,8 +44,13 @@ pub(crate) struct Holder {
 
 impl Holder {
     pub(crate) fn new(what: &str, me: &str) -> Self {
+        Self::of(document(what), me)
+    }
+
+    /// The same for a document that other clients know too.
+    pub(crate) fn of(document: String, me: &str) -> Self {
         Self {
-            document: document(what),
+            document,
             me: me.to_owned(),
             held: None,
             seen: None,

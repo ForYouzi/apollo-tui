@@ -1,6 +1,7 @@
 # What plugins.sh does, on a computer with Windows: the same jobs with the same answers.
 # The name of the folders of Apollo, the job and its arguments come as arguments, or as JSON in
-# APOLLO_ARGS, where every text is safe.
+# APOLLO_ARGS, where every text is safe. The number is that of plugins.sh.
+$VERSION = 1
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -13,13 +14,13 @@ $script = $env:APOLLO_SCRIPT
 Remove-Item Env:APOLLO_SCRIPT, Env:APOLLO_ARGS -ErrorAction SilentlyContinue
 $local = if ($env:XDG_STATE_HOME) { $env:XDG_STATE_HOME } else { $env:LOCALAPPDATA }
 $state = Join-Path $local $app
-$here = $state
-if ($env:APC_SESSION -and $env:APC_SESSION -ne 'default') {
-    $here = Join-Path (Join-Path $state 'sessions') $env:APC_SESSION
-}
-$runs = Join-Path $here 'plugin-runs'
-$table = Join-Path $here 'plugin-hooks'
-$bin = Join-Path $state 'plugin-bin'
+$base = Join-Path $local 'apollo.plugins'
+$session = if ($env:APC_SESSION) { $env:APC_SESSION } else { 'default' }
+$here = Join-Path (Join-Path $base 'sessions') $session
+$runs = Join-Path $here 'runs'
+# A file for each hook that began, with the number of its run: so none begins twice.
+$marks = Join-Path $here 'once'
+$table = Join-Path $here 'hooks'
 $MOST = 32
 $KEPT = 200
 $OUTPUT = 65537
@@ -58,27 +59,33 @@ function Bytes($path, [switch]$last) {
     } finally { $file.Dispose() }
 }
 
+# The version of the newest script that a client put here.
+function Newest {
+    if (-not [System.IO.Directory]::Exists($base)) { return 0 }
+    $all = Get-ChildItem $base -File | ForEach-Object { if ($_.Name -match '^plugins-(\d+)\.ps1$') { [int]$Matches[1] } }
+    [int](@($all) + 0 | Measure-Object -Maximum).Maximum
+}
+function Script-File { Join-Path $base "plugins-$(Newest).ps1" }
 function Settle {
-    if (-not $script) { return }
-    Folder $bin
-    $file = Join-Path $bin 'plugins.ps1'
-    if (-not [System.IO.File]::Exists($file) -or [System.IO.File]::ReadAllText($file, $utf8) -ne $script) {
-        Put "$file.new" $script
-        Move-Item -Force "$file.new" $file
+    if (-not $script -or (Newest) -ge $VERSION) { return }
+    Folder $base
+    $stand = "@echo apollo is not on this computer: plugins here use apc (wiki: Plugins) 1>&2`r`n@exit /b 127`r`n"
+    foreach ($file in @("plugins-$VERSION.ps1", $script), @('apollo.cmd', $stand)) {
+        Put "$base\new.$PID" $file[1]
+        Move-Item -Force "$base\new.$PID" (Join-Path $base $file[0])
     }
-    $stand = Join-Path $bin 'apollo.cmd'
-    if (-not [System.IO.File]::Exists($stand)) {
-        Put $stand ("@echo apollo is not on this computer: plugins here use apc (wiki: Plugins) 1>&2`r`n" +
-            "@exit /b 127`r`n")
-    }
+    Get-ChildItem $base -File | Where-Object Name -Match '^plugins-(\d+)\.ps1$' |
+        Where-Object { [int]($_.BaseName -replace '\D') -lt $VERSION } |
+        Remove-Item -ErrorAction SilentlyContinue
 }
 
+function Began-At($process) { "$($process.StartTime.ToUniversalTime().Ticks)" }
 function GoesOn($run) {
     if ([System.IO.File]::Exists("$run\code")) { return $false }
     if ([System.IO.File]::Exists("$run\pid")) {
         $id, $since = [System.IO.File]::ReadAllLines("$run\pid")
         $process = Get-Process -Id $id -ErrorAction SilentlyContinue
-        return $process -and "$($process.StartTime.Ticks)" -eq $since
+        return $process -and (Began-At $process) -eq $since
     }
     $since = Line "$run\started"
     $since -ne '-' -and (Now) - [long]$since -lt 10
@@ -94,8 +101,15 @@ function Quoted($word) {
     if ($word -and $word -notmatch '[\s"]') { return $word }
     '"' + (($word -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
 }
-# Runs a program of a plugin. Gives its exit code.
-function Run($root, [string[]]$argv, $out, $err) {
+# The same for a script of cmd, which reads its line as code: every word is in quotes, and a
+# percent sign can't begin a variable.
+function Quoted-For-Cmd($word) {
+    if ($word -match '[\r\n\0]') { throw 'a script can not get an argument with several lines' }
+    $word = ($word -replace '(\\*)"', '$1$1""') -replace '(\\+)$', '$1$1'
+    '"' + $word.Replace('%', '%%cd:~,%') + '"'
+}
+# Starts a program of a plugin, with what it prints until `Drain`.
+function Begin($root, [string[]]$argv) {
     $program = $argv[0]
     if ($program -match '[\\/]' -and -not [System.IO.Path]::IsPathRooted($program)) {
         $program = [System.IO.Path]::GetFullPath((Join-Path $root $program))
@@ -106,43 +120,71 @@ function Run($root, [string[]]$argv, $out, $err) {
             Select-Object -First 1
         if ($found) { $program = $found.Source }
     }
-    $words = @($argv | Select-Object -Skip 1 | ForEach-Object { Quoted $_ })
+    $words = @($argv | Select-Object -Skip 1)
     $info = New-Object System.Diagnostics.ProcessStartInfo
     if ($program -match '\.(cmd|bat)$') {
         $info.FileName = $env:ComSpec
-        $words = @('/d', '/c', (Quoted $program)) + $words
-    } else { $info.FileName = $program }
-    $info.Arguments = $words -join ' '
+        $line = @($program) + $words | ForEach-Object { Quoted-For-Cmd $_ }
+        $info.Arguments = '/e:ON /v:OFF /d /c "' + ($line -join ' ') + '"'
+    } else {
+        $info.FileName = $program
+        $info.Arguments = ($words | ForEach-Object { Quoted $_ }) -join ' '
+    }
     $info.WorkingDirectory = $root
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $info.RedirectStandardOutput = $info.RedirectStandardError = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    $process.StandardInput.Close()
+    foreach ($from in $process.StandardOutput.BaseStream, $process.StandardError.BaseStream) {
+        $buffer = New-Object byte[] 8192
+        @{ from = $from; buffer = $buffer; task = $from.ReadAsync($buffer, 0, 8192) }
+    }
+    $process
+}
+# Reads both outputs until the program ended, and up to a second longer. The first bytes go to the
+# files. Without a program it reads on until all is closed, and keeps nothing.
+function Drain($outputs, $process, $files) {
+    $left = $OUTPUT, $OUTPUT; $until = $null
+    while ($true) {
+        $open = @(0, 1 | Where-Object { $outputs[$_].task })
+        if (-not $open.Count) { if ($process) { $process.WaitForExit() }; return }
+        if ($process -and $process.HasExited) {
+            if (-not $until) { $until = (Get-Date).AddSeconds(1) }
+            if ((Get-Date) -ge $until) { return }
+        }
+        $tasks = [System.Threading.Tasks.Task[]]@($open | ForEach-Object { $outputs[$_].task })
+        $at = [System.Threading.Tasks.Task]::WaitAny($tasks, 100)
+        if ($at -lt 0) { continue }
+        $at = $open[$at]; $one = $outputs[$at]
+        $read = if ($one.task.IsFaulted) { 0 } else { $one.task.Result }
+        if ($read -le 0) { $one.task = $null; continue }
+        $keep = [Math]::Min($read, $left[$at])
+        if ($process -and $keep) { $files[$at].Write($one.buffer, 0, $keep); $left[$at] -= $keep }
+        $one.task = $one.from.ReadAsync($one.buffer, 0, 8192)
+    }
+}
+# Runs a program of a plugin. Gives its exit code and its outputs, which can still be open.
+function Run($root, [string[]]$argv, $out, $err) {
     $files = @($out, $err) | ForEach-Object {
         New-Object System.IO.FileStream $_, 'Create', 'Write', 'ReadWrite, Delete', 1
     }
     try {
-        $process = [System.Diagnostics.Process]::Start($info)
-    } catch {
-        $why = $utf8.GetBytes("$($_.Exception.Message)`n")
-        $files[1].Write($why, 0, $why.Length)
-        $files | ForEach-Object Dispose
-        return 127
-    }
-    $process.StandardInput.Close()
-    $copies = @($process.StandardOutput.BaseStream.CopyToAsync($files[0]),
-        $process.StandardError.BaseStream.CopyToAsync($files[1]))
-    $process.WaitForExit()
-    # What it left behind can keep them open.
-    [void][System.Threading.Tasks.Task]::WaitAll($copies, 1000)
-    $files | ForEach-Object Flush
-    $process.ExitCode
+        try { $begun = @(Begin $root $argv) } catch {
+            $why = $utf8.GetBytes("$($_.Exception.Message)`n")
+            $files[1].Write($why, 0, $why.Length)
+            return @{ code = 127; outputs = @() }
+        }
+        Drain $begun[0, 1] $begun[2] $files
+        @{ code = $begun[2].ExitCode; outputs = $begun[0, 1] }
+    } finally { $files | ForEach-Object Dispose }
 }
 
 # This file as a process that goes on alone, with these arguments and more variables.
 function Apart($arguments, $variables) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = 'powershell.exe'
-    $file = Quoted (Join-Path $bin 'plugins.ps1')
+    $file = Quoted (Script-File)
     $info.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file"
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -151,57 +193,81 @@ function Apart($arguments, $variables) {
     [System.Diagnostics.Process]::Start($info)
 }
 
-function Start-Run($plugin, $root, $config, $about, [string[]]$argv, $more = @{}) {
+function Began($once, $since) {
+    $first = Line (Join-Path $marks $once)
+    if ($first -eq '-') { return }
+    $at = Line "$runs\$first\started"
+    if ($at -eq '-') { $at = $since }
+    "started $first $at"
+}
+function Start-Run($once, $plugin, $root, $config, $about, [string[]]$argv, $more = @{}) {
+    $since = Now
+    $began = Began $once $since
+    if ($began) { return $began }
     $own = Join-Path (Join-Path $state 'plugins') $plugin
-    foreach ($folder in $runs, $config, $own) { Folder $folder }
+    foreach ($folder in $runs, $marks, $config, $own) { Folder $folder }
     $variables = @{
         APOLLO_PLUGIN_ROOT = $root; APOLLO_PLUGIN_CONFIG_DIR = $config
-        APOLLO_PLUGIN_STATE_DIR = $own; APOLLO_BIN_PATH = Join-Path $bin 'apollo.cmd'
+        APOLLO_PLUGIN_STATE_DIR = $own; APOLLO_BIN_PATH = Join-Path $base 'apollo.cmd'
         APOLLO_ENV = '1'
     }
     foreach ($name in $more.Keys) { $variables[$name] = $more[$name] }
-    $count = 0; $same = 1
-    foreach ($number in Numbers) {
-        $run = Join-Path $runs $number
-        if (GoesOn $run) { $count++ }
-        elseif ((Line "$run\plugin") -eq $plugin -and ++$same -gt $KEPT) {
-            Remove-Item -Recurse -Force $run -ErrorAction SilentlyContinue
-        }
-    }
     $next = Line (Join-Path $runs '.next')
     $number = if ($next -match '^\d+$') { [long]$next } else { 1 }
+    $last = Numbers | Select-Object -First 1
+    if ($last -ge $number) { $number = $last + 1 }
     # Who makes the folder has the number.
     while ($true) {
         $run = Join-Path $runs $number
         try { [void](New-Item -ItemType Directory $run); break } catch {
-            if (-not [System.IO.Directory]::Exists($run)) { Fail "cannot write to $runs" }
+            if (-not [System.IO.Directory]::Exists($run)) { throw "cannot write to $runs" }
             $number++
         }
     }
     Put (Join-Path $runs '.next') "$($number + 1)`n"
-    $since = Now
     Put "$run\started" "$since`n"
     Put "$run\plugin" "$plugin`n"
     Put "$run\root" "$root`n"
     Put "$run\about" "$about`n"
+    # Those that begin at the same moment see each other by their numbers.
+    $count = 0; $same = 1
+    foreach ($other in Numbers) {
+        if ($other -ge $number) { continue }
+        $old = Join-Path $runs $other
+        if (GoesOn $old) { $count++ }
+        elseif ((Line "$old\plugin") -eq $plugin -and ++$same -gt $KEPT) {
+            Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue
+        }
+    }
     if ($count -ge $MOST) {
         Put "$run\code" "limit`n"
         return "limit $number $since"
     }
-    $process = Apart (@($app, 'carry', $run, $root) + $argv) $variables
-    Put "$run\pid" "$($process.Id)`n$($process.StartTime.Ticks)`n"
-    "started $number $since"
+    $process = Apart (@($app, 'carry', $once, $run, $root) + $argv) $variables
+    # It says with `begun` that it runs the command, or ends.
+    while (-not $process.HasExited -and -not [System.IO.File]::Exists("$run\begun")) { Start-Sleep -Milliseconds 20 }
+    if ([System.IO.File]::Exists("$run\begun")) { return "started $number $since" }
+    Remove-Item -Recurse -Force $run -ErrorAction SilentlyContinue
+    $began = Began $once $since
+    if (-not $began) { throw "cannot write to $marks" }
+    $began
 }
 
-function Carry($run, $root, [string[]]$argv) {
-    $code = Run $root $argv "$run\writing-out" "$run\writing-err"
+function Carry($once, $run, $root, [string[]]$argv) {
+    $me = Get-Process -Id $PID
+    Put "$run\pid" "$PID`n$(Began-At $me)`n"
+    # Whoever makes the file is the one that runs it. If this process dies before, somebody else
+    # does; if it dies after, the command has begun.
+    Put "$run\mark" "$(Split-Path -Leaf $run)`n"
+    try { [System.IO.File]::Move("$run\mark", (Join-Path $marks $once)) } catch { return }
+    Put "$run\begun" ''
+    $ran = Run $root $argv "$run\writing-out" "$run\writing-err"
     Put "$run\ended" "$(Now)`n"
-    foreach ($file in 'out', 'err') {
-        [System.IO.File]::WriteAllBytes("$run\$file", (Bytes "$run\writing-$file"))
-        Remove-Item "$run\writing-$file" -ErrorAction SilentlyContinue
-    }
-    Put "$run\code.new" "$code`n"
+    foreach ($file in 'out', 'err') { Move-Item "$run\writing-$file" "$run\$file" }
+    Put "$run\code.new" "$($ran.code)`n"
     Move-Item "$run\code.new" "$run\code"
+    # What it left behind can still print.
+    if ($ran.outputs.Count) { Drain $ran.outputs }
 }
 
 function Logs($before, $most, $plugin) {
@@ -222,7 +288,7 @@ function Logs($before, $most, $plugin) {
 }
 
 function Manifests($paths) {
-    Say $state
+    Say $state; Say $base; Say $here; Say (Script-File); Say (Newest)
     foreach ($path in $paths) {
         $file = if ([System.IO.Directory]::Exists($path)) { Join-Path $path 'apollo-plugin.toml' } else { $path }
         try {
@@ -258,12 +324,40 @@ function Get-Repository($plugins, $url, $reference) {
 function Within($folder, $parent) {
     $folder -and "$([System.IO.Path]::GetFullPath($folder))\".StartsWith("$parent\", 'OrdinalIgnoreCase')
 }
+# What any session uses: the list of plugins, and the lists and folders of the cores that run.
+function In-Use($plugins) {
+    $registry = Join-Path $plugins 'registry.json'
+    if ([System.IO.File]::Exists($registry)) {
+        (ConvertFrom-Json ([System.IO.File]::ReadAllText($registry, $utf8))).plugins.plugin_root
+    }
+    $sessions = & $core --json server ls | ConvertFrom-Json
+    if (-not $sessions) { throw 'core does not say which sessions run' }
+    $mine = $env:APC_SESSION, $env:APC_SOCKET
+    try {
+        $env:APC_SOCKET = $null
+        foreach ($one in $sessions.sessions | Where-Object running) {
+            $env:APC_SESSION = $one.session
+            $list, $known = Ask @((Question 1 'terminal.list' @{}), (Question 2 'doc.get' @{ name = 'tui.plugins' }))
+            if (-not $list.result -or -not $known.result) { throw "session $($one.session) does not answer" }
+            $list.result.terminals.cwd
+            $list.result.terminals.foreground.cwd
+            $known.result.value.plugins.plugin_root
+        }
+    } finally { $env:APC_SESSION, $env:APC_SOCKET = $mine }
+}
 function Clean($plugins, $folders) {
-    $all = Join-Path $plugins 'installations'
-    if (-not [System.IO.Directory]::Exists($all)) { return }
-    $used = @($folders) + @(Numbers | ForEach-Object { Join-Path $runs $_ } |
-            Where-Object { GoesOn $_ } | ForEach-Object { Line "$_\root" })
-    foreach ($old in Get-ChildItem $all -Directory | Get-ChildItem -Directory) {
+    $every = Join-Path $base 'sessions'
+    if ([System.IO.Directory]::Exists($every)) {
+        $all = @(Get-ChildItem $every -Directory | ForEach-Object { Join-Path $_.FullName 'runs' } |
+                Where-Object { [System.IO.Directory]::Exists($_) } | Get-ChildItem -Directory)
+    } else { $all = @() }
+    $all | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) -and -not (GoesOn $_.FullName) } |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    $installed = Join-Path $plugins 'installations'
+    if (-not [System.IO.Directory]::Exists($installed)) { return }
+    try { $used = @($folders) + @(In-Use $plugins) } catch { return }
+    $used += @($all | Where-Object { GoesOn $_.FullName } | ForEach-Object { Line "$($_.FullName)\root" })
+    foreach ($old in Get-ChildItem $installed -Directory | Get-ChildItem -Directory) {
         $building = Get-Item (Join-Path $old.FullName '.building') -ErrorAction SilentlyContinue
         if ($building -and $building.LastWriteTime -gt (Get-Date).AddDays(-1)) { continue }
         if (-not [System.IO.Directory]::Exists((Join-Path $old.FullName 'checkout'))) { continue }
@@ -280,33 +374,39 @@ function Question($id, $method, $params) {
 function Label($terminal, $name) {
     if ($terminal.labels -and $terminal.labels.PSObject.Properties[$name]) { $terminal.labels.$name } else { '' }
 }
-$held = $null; $since = 0; $known = @{}; $quiet = $true; $waits = @{}; $over = @()
+$held = $null; $since = 0; $known = @{}; $quiet = $true; $waits = @{}; $over = @(); $counted = 0
 
-# The same as LOOK in plugins.sh.
+# An object of JSON as a table that keeps its order.
+function As-Table($value) {
+    $all = [ordered]@{}
+    if ($value) { foreach ($entry in $value.PSObject.Properties) { $all[$entry.Name] = $entry.Value } }
+    , $all
+}
+
+# The same as `look` in plugins.sh. False when it has to be done again.
 function Look($event) {
     for ($try = 0; $try -lt 10; $try++) {
-        $list, $heard, $lease, $layout = Ask @(
-            (Question 1 'terminal.list' @{}), (Question 2 'doc.get' @{ name = 'tui.hooks.agents' }),
-            (Question 3 'doc.get' @{ name = 'tui.lease.hooks' }), (Question 4 'doc.get' @{ name = 'apollo.layout' }))
-        if (-not $layout.result) { return }
+        if ($try) { Start-Sleep -Milliseconds 100 }
+        $list, $noted, $lease, $layout = Ask @(
+            (Question 1 'terminal.list' @{}), (Question 2 'doc.get' @{ name = 'apollo.hooks' }),
+            (Question 3 'doc.get' @{ name = 'apollo.lease.hooks' }), (Question 4 'doc.get' @{ name = 'apollo.layout' }))
+        if (-not $layout.result) { return $false }
         $before = $script:known
         $live = @{}
         foreach ($one in $list.result.terminals) {
             if ($one.address -notmatch '/') { $live[$one.address] = $one }
         }
-        $script:known = $live
         $lease = $lease.result
         if ($lease.version -ne $script:held) { $script:held = $lease.version; $script:since = $lease.now_ms }
         $script:quiet = $lease.value.expires_ms -gt 0 -and $lease.now_ms - $script:since -lt 20000
-        if ($script:quiet) { return }
-        $agents = @{}
-        if ($heard.result.value) {
-            foreach ($entry in $heard.result.value.PSObject.Properties) { $agents[$entry.Name] = $entry.Value }
-        }
+        if ($script:quiet) { $script:known = $live; return $true }
+        $document = As-Table $noted.result.value
+        $first = -not $document.agents
+        $agents = As-Table $document.agents; $exits = As-Table $document.exits
         $hooks = @(); $labels = @(); $changed = $false
         $of = $event.params
         foreach ($id in @($agents.Keys)) {
-            if ($id -notlike 'exit *' -and -not $live[$id]) { $agents.Remove($id); $changed = $true }
+            if (-not $live[$id]) { $agents.Remove($id); $changed = $true }
         }
         foreach ($id in $live.Keys) {
             $one = $live[$id]
@@ -340,24 +440,50 @@ function Look($event) {
             $agents[$id] = @{ agent = $agent; status = $word; by = 'script' }
             $changed = $true
         }
-        $ended = if ($of.type -eq 'finished' -and $of.data.reason -ne 'killed') { $before[$of.terminal] }
-        $pane = if ($ended) { Label $ended 'apollo.pane' }
-        if ($pane -and -not $agents["exit $pane"]) {
-            $hooks += , @('pane.exited', $ended, @{}, $null)
-            $agents["exit $pane"] = @{ by = 'script' }; $changed = $true
+        # Nobody told anything about agents yet: this is how it begins, and no news.
+        if ($first) { $hooks = @(); $changed = $true }
+        $panes = @{}
+        foreach ($one in $layout.result.value.workspaces.tabs) {
+            foreach ($pane in $one.panes.PSObject.Properties) { $panes[$pane.Name] = $pane.Value.terminal }
         }
-        if (-not $heard.result.value) { $hooks = @(); $changed = $true }
-        if (-not $changed) { return }
-        $write = @{ name = 'tui.hooks.agents'; ephemeral = $true; version = $heard.result.version; value = $agents }
+        # A pane whose program runs again can end again.
+        $running = @($live.Values | ForEach-Object { Label $_ 'apollo.pane' })
+        foreach ($pane in @($exits.Keys)) {
+            if ($pane -in $running -or -not $panes.ContainsKey($pane)) { $exits.Remove($pane); $changed = $true }
+        }
+        if ($of.type -eq 'finished' -and $of.data.reason -ne 'killed' -and -not $live[$of.terminal]) {
+            $ended = $before[$of.terminal]
+            $pane = if ($ended) { Label $ended 'apollo.pane' }
+            # It ended before it was seen with this pane.
+            if (-not $pane) { $pane = $panes.Keys | Where-Object { $panes[$_] -eq $of.terminal } | Select-Object -First 1 }
+            if ($pane -and -not $exits.Contains($pane)) {
+                if (-not $ended) { $ended = @{ address = $of.terminal } }
+                $hooks += , @('pane.exited', $ended, @{}, $null, $pane)
+                $exits[$pane] = $true; $changed = $true
+            }
+        }
+        if (-not $changed) { $script:known = $live; return $true }
+        $waiting = As-Table $document.waiting
+        $all = @(foreach ($hook in $hooks) {
+                $told = Told $hook[0] $hook[1] $hook[2] $hook[3] $layout.result.value $hook[4]
+                $told.id = '{0:D13}-{1:D6}-script' -f [long]$lease.now_ms, (++$script:counted)
+                $waiting[$told.id] = @{ owner = 'script'; teller = 'script'; since_ms = $lease.now_ms; event = $told.event }
+                $told
+            })
+        $document.waiting = $waiting; $document.agents = $agents; $document.exits = $exits
+        $write = @{ name = 'apollo.hooks'; ephemeral = $true; version = $noted.result.version; value = $document }
         if (-not (Ask (Question 1 'doc.set' $write))[0].result) { continue }
+        $script:known = $live
         foreach ($label in $labels) { & $core label $label[0] $label[1] | Out-Null }
-        foreach ($hook in $hooks) { Tell $hook[0] $hook[1] $hook[2] $hook[3] $layout.result.value }
-        return
+        foreach ($told in $all) { Run-Hooks $told.id $told.name $told.more; $script:over += $told.id }
+        return $true
     }
+    $false
 }
 
-function Tell($name, $terminal, $data, $told, $layout) {
-    $pane = Label $terminal 'apollo.pane'
+# What a hook gets to hear about a terminal.
+function Told($name, $terminal, $data, $told, $layout, $pane) {
+    if (-not $pane) { $pane = Label $terminal 'apollo.pane' }
     $space = $pane -replace ':.*'
     $kind = $name -replace '\.', '_'
     $data.type = $kind; $data.pane_id = $pane; $data.workspace_id = $space
@@ -379,38 +505,64 @@ function Tell($name, $terminal, $data, $told, $layout) {
     $context.focused_pane_id = $pane; $context.focused_pane_cwd = $cwd
     if ($told) { $context.focused_pane_agent = $told.agent; $context.focused_pane_status = $told.status }
     $context.invocation_source = 'api'; $context.correlation_id = $name
+    $event = [ordered]@{ event = $kind; data = $data }
     $more = @{
         APOLLO_PLUGIN_EVENT = $name; APC_TERMINAL_ID = $terminal.address
         APOLLO_WORKSPACE_ID = $space; APOLLO_PANE_ID = $pane
-        APOLLO_PLUGIN_EVENT_JSON = ConvertTo-Json -Compress -Depth 20 ([ordered]@{ event = $kind; data = $data })
+        APOLLO_PLUGIN_EVENT_JSON = ConvertTo-Json -Compress -Depth 20 $event
         APOLLO_PLUGIN_CONTEXT_JSON = ConvertTo-Json -Compress -Depth 20 $context
     }
     if ($tab) { $more.APOLLO_TAB_ID = $tab.id }
-    Run-Hooks $name $more
+    @{ name = $name; more = $more; event = $event }
 }
 
-function Run-Hooks($name, $more) {
+function Run-Hooks($once, $name, $more) {
     if (-not [System.IO.File]::Exists($table)) { return }
-    $hooks = ConvertFrom-Json ([System.IO.File]::ReadAllText($table, $utf8))
-    foreach ($hook in @($hooks.$name)) {
+    $text = [System.IO.File]::ReadAllText($table, $utf8)
+    if (-not $text) { return }
+    foreach ($hook in @((ConvertFrom-Json $text).$name)) {
         if (-not $hook) { continue }
         $more.APOLLO_PLUGIN_ID = $hook.id
-        [void](Start-Run $hook.plugin $hook.root $hook.config $hook.about $hook.argv $more)
+        # One that can not start does not keep the others from it.
+        try {
+            [void](Start-Run "$once-$($hook.name)" $hook.plugin $hook.root $hook.config $hook.about $hook.argv $more)
+        } catch { [Console]::Error.WriteLine($_) }
     }
+}
+
+# Whether a session begins: no terminal has a program that ran before this core did. $null: core
+# does not say.
+function Begins {
+    $status, $list, $clock = Ask @((Question 1 'server.status' @{}), (Question 2 'terminal.list' @{}),
+        (Question 3 'doc.get' @{ name = 'apollo.hooks' }))
+    if (-not $clock.result -or -not $status.result) { return $null }
+    $start = $clock.result.now_ms - $status.result.uptime_ms
+    foreach ($one in $list.result.terminals) {
+        if (-not $one.pid -or $one.address -match '/' -or $one.created_ms -ge $start) { continue }
+        $all = (Ask (Question 1 'terminal.processes' @{ terminal = $one.address }))[0].result.processes
+        if ($all | Where-Object { $_.pid -eq $one.pid -and
+                ($_.started_ms + 1000 -lt $start -or $_.started_ms -lt $one.created_ms + 1000) }) { return $false }
+    }
+    $true
 }
 
 # The same as LEFT in plugins.sh: runs the hooks that wait for nobody.
 function Left {
     for ($try = 0; $try -lt 10; $try++) {
         $hooks, $layout = Ask @(
-            (Question 1 'doc.get' @{ name = 'tui.hooks' }), (Question 2 'doc.get' @{ name = 'apollo.layout' }))
+            (Question 1 'doc.get' @{ name = 'apollo.hooks' }), (Question 2 'doc.get' @{ name = 'apollo.layout' }))
         if (-not $hooks.result -or -not $layout.result) { return }
+        $document = As-Table $hooks.result.value
         $now = $hooks.result.now_ms
         $waiting = [ordered]@{}; $mine = [ordered]@{}; $waits = @{}; $changed = $false
-        if (-not $hooks.result.value.started) {
-            $id = '{0:D13}-000001-script' -f [long]$now
-            $mine[$id] = $waiting[$id] = @{ owner = 'script'; teller = 'script'; since_ms = $now }
-            $changed = $true
+        if (-not $document.started) {
+            $begins = Begins
+            if ($null -eq $begins) { return }
+            if ($begins) {
+                $id = '{0:D13}-000000-script' -f [long]$now
+                $mine[$id] = $waiting[$id] = @{ owner = 'script'; teller = 'script'; since_ms = $now }
+            }
+            $document.started = $true; $changed = $true
         }
         $all = if ($hooks.result.value.waiting) { @($hooks.result.value.waiting.PSObject.Properties) } else { @() }
         foreach ($entry in $all) {
@@ -426,26 +578,34 @@ function Left {
         }
         $script:waits = $waits
         if ($changed) {
-            $value = @{ started = $true; waiting = $waiting }
-            $write = @{ name = 'tui.hooks'; ephemeral = $true; version = $hooks.result.version; value = $value }
+            $document.waiting = $waiting
+            $write = @{ name = 'apollo.hooks'; ephemeral = $true; version = $hooks.result.version; value = $document }
             if (-not (Ask (Question 1 'doc.set' $write))[0].result) { continue }
         }
         # They are noted as over next time, which has to work before they are looked at again.
         $script:over = @($mine.Keys)
-        foreach ($hook in $mine.Values) {
+        foreach ($id in $mine.Keys) {
+            $hook = $mine[$id]
             if (-not $hook.event) {
                 $context = '{"invocation_source":"startup","correlation_id":"plugin.startup"}'
-                Run-Hooks 'startup' @{ APOLLO_PLUGIN_EVENT = 'startup'; APOLLO_PLUGIN_CONTEXT_JSON = $context }
+                Run-Hooks $id 'startup' @{ APOLLO_PLUGIN_EVENT = 'startup'; APOLLO_PLUGIN_CONTEXT_JSON = $context }
             # Without its change of the layout, nothing happened.
             } elseif (-not $hook.layout -or $hook.layout -le $layout.result.version) {
-                Tell-Left $hook.event $layout.result.value
+                Tell-Left $id $hook.event $layout.result.value
             }
         }
-        if (-not $script:over.Count) { return }
+        if (-not $script:over.Count) {
+            # Nobody can begin these again.
+            if (-not $waiting.Count -and [System.IO.Directory]::Exists($marks)) {
+                Get-ChildItem $marks -File | Where-Object LastWriteTime -lt (Get-Date).AddHours(-1) |
+                    Remove-Item -ErrorAction SilentlyContinue
+            }
+            return
+        }
     }
 }
 
-function Tell-Left($event, $layout) {
+function Tell-Left($once, $event, $layout) {
     $name = ([regex]'_').Replace($event.event, '.', 1)
     $ids = @{}
     foreach ($what in 'workspace', 'tab', 'pane') {
@@ -466,27 +626,43 @@ function Tell-Left($event, $layout) {
     if ($ids.pane) { $more.APOLLO_PANE_ID = $context.focused_pane_id = $ids.pane }
     $context.invocation_source = 'api'; $context.correlation_id = $name
     $more.APOLLO_PLUGIN_CONTEXT_JSON = ConvertTo-Json -Compress -Depth 20 $context
-    Run-Hooks $name $more
+    Run-Hooks $once $name $more
 }
 
+# Looks after an event, and first after those that it could not yet.
+$later = New-Object System.Collections.Generic.Queue[object]
+$failed = 0
+function Hear($event) {
+    $later.Enqueue($event)
+    while ($later.Count) {
+        $done = try { Look $later.Peek() } catch { [Console]::Error.WriteLine($_); $false }
+        if (-not $done -and ++$script:failed -lt 20) { return }
+        $script:failed = 0
+        $event = $later.Dequeue()
+        try { if (-not $script:quiet -and (-not $event -or $event.terminals -or $script:over.Count)) { Left } }
+        catch { [Console]::Error.WriteLine($_) }
+    }
+}
+function Has-Hooks { [System.IO.File]::Exists($table) -and (Get-Item $table).Length }
+
+# Runs hooks while no helper of a client does. It ends when no plugin has any.
 function Follow {
-    while ([System.IO.File]::Exists($table)) {
+    while (Has-Hooks) {
         $info = New-Object System.Diagnostics.ProcessStartInfo $core, 'events'
         $info.UseShellExecute = $false
         $info.RedirectStandardOutput = $true
         $info.StandardOutputEncoding = $utf8
         $events = [System.Diagnostics.Process]::Start($info)
         $line = $events.StandardOutput.ReadLineAsync()
-        while ([System.IO.File]::Exists($table)) {
+        while (Has-Hooks) {
             # From time to time, as nobody tells when a lease runs out.
-            if (-not $line.Wait(5000)) { Look $null; if (-not $script:quiet) { Left }; continue }
+            if (-not $line.Wait(5000)) { Hear $null; continue }
             if ($null -eq $line.Result) { break }
             $event = ConvertFrom-Json $line.Result
             $line = $events.StandardOutput.ReadLineAsync()
             $of = $event.params
             if ($event.terminals -or $of.terminals -or $of.type -in 'status', 'finished', 'labels' -or
-                $of.data.name -eq 'tui.lease.hooks') { Look $event }
-            if ($event.terminals -and -not $script:quiet) { Left }
+                $of.data.name -eq 'apollo.lease.hooks') { Hear $event }
         }
         if (-not $events.HasExited) { $events.Kill() }
         Start-Sleep 1
@@ -495,8 +671,11 @@ function Follow {
 
 Settle
 switch ($job) {
-    'start' { Say (Start-Run $rest[0] $rest[1] $rest[2] $rest[3] @($rest | Select-Object -Skip 4)) }
-    'carry' { Carry $rest[0] $rest[1] @($rest | Select-Object -Skip 2) }
+    'start' {
+        try { Say (Start-Run $rest[0] $rest[1] $rest[2] $rest[3] $rest[4] @($rest | Select-Object -Skip 5)) }
+        catch { Fail $_ }
+    }
+    'carry' { Carry $rest[0] $rest[1] $rest[2] @($rest | Select-Object -Skip 3) }
     'logs' { Logs $rest[0] $rest[1] $rest[2] }
     'manifests' { Manifests $rest }
     'get' { Get-Repository $rest[0] $rest[1] $rest[2] }
@@ -504,7 +683,7 @@ switch ($job) {
         $said = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
         Folder $said
         Remove-Item Env:APC_SESSION, Env:APC_SOCKET, Env:APC_TERMINAL_ID -ErrorAction SilentlyContinue
-        $code = Run $rest[0] @($rest | Select-Object -Skip 1) "$said\out" "$said\err"
+        $code = (Run $rest[0] @($rest | Select-Object -Skip 1) "$said\out" "$said\err").code
         Raw (Bytes "$said\out" -last)
         $bytes = Bytes "$said\err" -last
         [Console]::OpenStandardError().Write($bytes, 0, $bytes.Length)
@@ -527,14 +706,6 @@ switch ($job) {
         }
     }
     'clean' { Clean $rest[0] @($rest | Select-Object -Skip 1) }
-    'hooks' {
-        Folder $here
-        $input = New-Object System.IO.StreamReader ([Console]::OpenStandardInput()), $utf8
-        Put "$table.new" $input.ReadToEnd()
-        Move-Item -Force "$table.new" $table
-        Say (Join-Path $bin 'plugins.ps1')
-    }
-    'no-hooks' { Remove-Item $table -ErrorAction SilentlyContinue }
     'follow' { Follow }
     default { Fail "no job $job" }
 }
