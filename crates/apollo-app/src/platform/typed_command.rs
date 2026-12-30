@@ -230,7 +230,10 @@ mod tests {
                 continue;
             };
             let said = String::from_utf8(ended.stdout).unwrap();
-            assert_eq!(said.lines().collect::<Vec<_>>(), ARGUMENTS, "{shell}");
+            // PowerShell keeps this one for itself, in any quotes.
+            let its_own = |word: &&&str| shell != "pwsh" || **word != "--%";
+            let asked: Vec<_> = ARGUMENTS.iter().filter(its_own).copied().collect();
+            assert_eq!(said.lines().collect::<Vec<_>>(), asked, "{shell}");
             ran += 1;
         }
         assert!(ran > 0);

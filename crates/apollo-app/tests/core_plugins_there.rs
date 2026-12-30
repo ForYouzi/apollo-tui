@@ -70,8 +70,19 @@ impl World {
 
     /// Runs a command of core on the other machine.
     fn core_there(&self, args: &[&str]) -> Value {
-        let mut core = self.command("there", "apollo-core");
-        let output = core.arg("--json").args(args).output().unwrap();
+        let ask = || {
+            let mut core = self.command("there", "apollo-core");
+            core.arg("--json").args(args).output().unwrap()
+        };
+        let mut output = ask();
+        // Core restarts in some tests, and asks for the same command again then.
+        for _ in 0..20 {
+            if output.status.code() != Some(5) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            output = ask();
+        }
         assert!(output.status.success(), "{args:?}: {output:?}");
         serde_json::from_slice(&output.stdout).unwrap_or_default()
     }
