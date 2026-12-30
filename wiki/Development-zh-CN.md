@@ -30,16 +30,19 @@ cargo build --release --locked --features apollo --bin apollo
 | 任务 | 运行器 | 内容 |
 |---|---|---|
 | `check` | Linux、Windows | 代码检查、完整测试套件一次、脚本测试，以及程序的版本检查。 |
+| `mac-tests` | Apple 芯片的 macOS | `check` 的步骤（不含代码检查），以及本机和通过 SSH 的验收。 |
 | `macos lint` | Linux | 针对 Apple 芯片检查 macOS 代码。 |
 | `windows installer` | Windows | 测试安装脚本，包含一次完整的发布构建。 |
 
-每个作业都在 GitHub 提供的最新系统上运行：`ubuntu-latest`、`macos-latest`（Apple 芯片）和 `windows-latest`。arm64 Linux 没有这样的名称，因此发布使用 `ubuntu-26.04-arm`。CI 不使用 Mac。只有发布使用一台，用来构建并试用 Mac 安装包。没有任何作业需要 Intel Mac；v0.5.8 是支持 Intel Mac 的最后一个发行版。
+每个作业都在 GitHub 提供的最新系统上运行：`ubuntu-latest`、`macos-latest`（Apple 芯片）和 `windows-latest`。arm64 Linux 没有这样的名称，因此发布使用 `ubuntu-26.04-arm`。GitHub 的 Mac 很少，因此 CI 和发布各只使用一台。没有任何作业需要 Intel Mac；v0.5.8 是支持 Intel Mac 的最后一个发行版。
 
 发布的文件仍可在较旧的系统上运行。如果 Mac 程序需要高于 macOS 11.0 的系统，或 Linux 程序需要高于 2.28 的 glibc，发布就会停止。
 
 `check` 任务限时 45 分钟。时间预算包含冒烟测试和缓存上传。所有测试及失败门禁仍然有效。测试套件之后，即使前面的步骤失败，版本、安装脚本和冒烟步骤仍会报告结果。两个 Windows 任务都会安装固定版本 `6.0.0.20250209` 的 Chocolatey `unzip`，并在构建或测试前通过 Bash 验证它。
 
-拉取请求的 Mac 结果来自维护者的 Mac。`just mac-proof` 检查当前检出的提交；有文件被修改或新增时，它会拒绝运行。它运行代码检查、完整测试套件和脚本测试、屏幕比较、版本检查、安装脚本测试，以及本机和通过 SSH 的验收。某项检查失败不会掩盖后面的检查。最后它会输出提交和各项数字，供拉取请求使用。新的提交需要新的证明。
+`mac-tests` 在 GitHub 有可用机器时报告结果。没有任何任务、门禁或发布等待它，它失败也不会使整次运行失败，因此请查看该任务本身。它下载官方 tmux 3.8a，核对固定的 SHA-256，在私有 socket 上试用，最后将其删除。没有这个 tmux，验收不会运行，任务会失败。
+
+拉取请求的证明来自维护者的 Mac。`just mac-proof` 检查当前检出的提交；有文件被修改或新增时，它会拒绝运行。它运行代码检查、完整测试套件和脚本测试、屏幕比较、版本检查、安装脚本测试，以及本机和通过 SSH 的验收。某项检查失败不会掩盖后面的检查。最后它会输出提交和各项数字，供拉取请求使用。新的提交需要新的证明。
 
 `mac-proof` 需要 `just`、`cargo-nextest`、Zig 0.16.0 和 tmux，并需要把 `APOLLO_TEST_CORE` 设为 `ci.yml` 所指定的 apollo-core 提交所在的文件夹；`scripts/build-test-core.sh` 可以构建它。它只在私有 socket 上使用已安装的 tmux，从不使用你的 tmux 服务。所有检查的输出都在 `target/mac-proof.log` 中。
 
