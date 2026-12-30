@@ -175,6 +175,8 @@ struct Core {
     behind: bool,
     /// The connection on which the change that is going on started programs.
     started_on: Option<u64>,
+    /// Terminals whose program ended by itself.
+    ended: BTreeSet<String>,
 }
 
 /// The shared layout as this process sees it. Clones are the same thing.
@@ -208,12 +210,19 @@ impl Shared {
                 trouble: None,
                 behind: false,
                 started_on: None,
+                ended: BTreeSet::new(),
             })),
         }
     }
 
     fn core(&self) -> MutexGuard<'_, Core> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The program of this terminal ended by itself. The change that takes its pane away notes
+    /// where it was, and core keeps the terminal for a while: it can come back.
+    pub(crate) fn saw_end(&self, terminal: &TerminalId) {
+        self.core().ended.insert(terminal.to_string());
     }
 
     /// Whether a change is going on, so that `start` can be used.
@@ -272,22 +281,38 @@ impl Shared {
             then(host, &result);
             return Ok(result);
         }
-        self.cycle(host, |shared, host| {
-            let result = intent(host);
-            let hidden = host.hidden_panes();
-            let (last, now_ms) = {
-                let core = shared.core();
-                (core.layout.clone(), core.clock.now_ms())
-            };
-            let next = capture(host.state(), &last, &hidden, now_ms);
-            let kill = next
-                .closing
-                .keys()
-                .filter(|terminal| !last.closing.contains_key(*terminal))
-                .map(|terminal| TerminalId::from(terminal.as_str()))
-                .collect();
-            Ok(Step { result, next, kill })
-        }, then)
+        self.cycle(
+            host,
+            |shared, host| {
+                let result = intent(host);
+                let hidden = host.hidden_panes();
+                let (last, now_ms, mut ended) = {
+                    let mut core = shared.core();
+                    let last = core.layout.clone();
+                    let named = last.terminals();
+                    core.ended
+                        .retain(|terminal| named.contains(terminal.as_str()));
+                    (last.clone(), core.clock.now_ms(), core.ended.clone())
+                };
+                let mut next = capture(host.state(), &last, &hidden, now_ms);
+                // Core keeps these for a while, so they are not to be forgotten there now.
+                ended.retain(|terminal| {
+                    next.closing.contains_key(terminal) && !last.closing.contains_key(terminal)
+                });
+                for terminal in ended {
+                    next.closing.remove(&terminal);
+                    next.note_ended(&last, &terminal, now_ms);
+                }
+                let kill = next
+                    .closing
+                    .keys()
+                    .filter(|terminal| !last.closing.contains_key(*terminal))
+                    .map(|terminal| TerminalId::from(terminal.as_str()))
+                    .collect();
+                Ok(Step { result, next, kill })
+            },
+            then,
+        )
     }
 
     /// Bring the layout and the terminals together: on connect, after
@@ -301,23 +326,27 @@ impl Shared {
         if self.core().changing {
             return Ok(());
         }
-        self.cycle(host, |shared, host| {
-            let live = live(host).map_err(ChangeError::Store)?;
-            let (last, now_ms) = {
-                let core = shared.core();
-                (core.layout.clone(), core.clock.now_ms())
-            };
-            let repaired = repair(&last, &live, now_ms);
-            let applied = bring(host, Some(&last), &repaired.layout);
-            let events = applied.events.clone();
-            host.applied(applied);
-            host.publish(&events);
-            Ok(Step {
-                result: (),
-                next: repaired.layout,
-                kill: repaired.kill,
-            })
-        }, |_, _| {})
+        self.cycle(
+            host,
+            |shared, host| {
+                let live = live(host).map_err(ChangeError::Store)?;
+                let (last, now_ms) = {
+                    let core = shared.core();
+                    (core.layout.clone(), core.clock.now_ms())
+                };
+                let repaired = repair(&last, &live, now_ms);
+                let applied = bring(host, Some(&last), &repaired.layout);
+                let events = applied.events.clone();
+                host.applied(applied);
+                host.publish(&events);
+                Ok(Step {
+                    result: (),
+                    next: repaired.layout,
+                    kill: repaired.kill,
+                })
+            },
+            |_, _| {},
+        )
     }
 
     /// From inside `change`: the programs of `panes` end, but the panes stay. `start` gives them
@@ -360,17 +389,21 @@ impl Shared {
         if self.core().changing {
             return Ok(());
         }
-        self.cycle(host, |shared, _| {
-            let mut next = shared.core().layout.clone();
-            for terminal in terminals {
-                next.closing.remove(terminal.as_str());
-            }
-            Ok(Step {
-                result: (),
-                next,
-                kill: Vec::new(),
-            })
-        }, |_, _| {})
+        self.cycle(
+            host,
+            |shared, _| {
+                let mut next = shared.core().layout.clone();
+                for terminal in terminals {
+                    next.closing.remove(terminal.as_str());
+                }
+                Ok(Step {
+                    result: (),
+                    next,
+                    kill: Vec::new(),
+                })
+            },
+            |_, _| {},
+        )
     }
 
     /// Start the program of a new pane, from inside `change`: note `pane` in
@@ -529,7 +562,10 @@ impl Shared {
             {
                 let before = core.layout.pane_ids();
                 let after = next.pane_ids();
-                let new = core.started.iter().filter_map(|started| started.pane.as_ref());
+                let new = core
+                    .started
+                    .iter()
+                    .filter_map(|started| started.pane.as_ref());
                 // A held pane has a new program, or it was closed.
                 let settled: BTreeSet<String> = new
                     .cloned()
@@ -689,16 +725,17 @@ impl Shared {
     pub(crate) fn unsettled_since(&self) -> Option<u64> {
         let core = self.core();
         let pending = core.layout.pending.values().map(|entry| entry.since_ms);
-        pending.chain(core.layout.closing.values().copied()).min()
+        let ended = core.layout.ended.iter().map(|entry| entry.since_ms);
+        pending
+            .chain(core.layout.closing.values().copied())
+            .chain(ended)
+            .min()
     }
 }
 
-/// Whether a program that was to start certainly doesn't run. Core itself can be unsure.
+/// Whether a program that was to start certainly doesn't run.
 fn surely_failed(error: &io::Error) -> bool {
-    crate::core::CoreError::inside(error).is_none_or(|error| {
-        !matches!(error.kind.as_str(), "timeout" | "lost" | "unavailable")
-            && error.data["started"].is_null()
-    })
+    crate::core::CoreError::inside(error).is_none_or(|error| !error.may_have_started())
 }
 
 /// The entry of `pending` for a pane whose program ends while the pane stays.

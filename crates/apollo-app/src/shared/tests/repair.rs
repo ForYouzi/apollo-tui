@@ -280,9 +280,108 @@ fn a_popup_ends_when_its_window_is_gone() {
     let mut living = all();
     let here = crate::engine::mark();
     living.push(live("t50", 0, &[("tui.popup", "1"), ("tui.window", &here)]));
-    living.push(live("t51", 0, &[("tui.popup", "1"), ("tui.window", "4000000-1")]));
+    living.push(live(
+        "t51",
+        0,
+        &[("tui.popup", "1"), ("tui.window", "4000000-1")],
+    ));
     living.push(live("t52", 0, &[("tui.window", "4000000-1")]));
     let repaired = repair(&layout(), &living, NOW);
     assert_eq!(repaired.layout, layout());
     assert_eq!(repaired.kill, [TerminalId::from("t51")]);
+}
+
+/// w1 with p1 beside p2 over p3 in one tab, and a second tab with p4; then w2.
+fn two_workspaces() -> Layout {
+    let pane = |terminal: &str| json!({"terminal": terminal});
+    Layout::read(json!({
+        "schema": 1, "next_ws": 3,
+        "workspaces": [
+            {"id": "w1", "name": "shop", "cwd": "/src", "next_tab": 3, "next_pane": 5, "tabs": [
+                {"id": "w1:t1", "name": "main", "root": "w1:p1", "layout": {"split": "right", "ratio": 0.3,
+                    "first": {"pane": "w1:p1"},
+                    "second": {"split": "down", "ratio": 0.6, "first": {"pane": "w1:p2"}, "second": {"pane": "w1:p3"}}},
+                 "panes": {"w1:p1": pane("t1"), "w1:p2": pane("t2"), "w1:p3": pane("t3")}},
+                {"id": "w1:t2", "root": "w1:p4", "layout": {"pane": "w1:p4"}, "panes": {"w1:p4": pane("t4")}}]},
+            {"id": "w2", "cwd": "/two", "next_tab": 2, "next_pane": 2, "tabs": [
+                {"id": "w2:t1", "root": "w2:p1", "layout": {"pane": "w2:p1"}, "panes": {"w2:p1": pane("t5")}}]}],
+        "detached": [{"terminal": "t6", "pane": "w1:p9", "workspace": "w1", "since_ms": 1}],
+    }))
+    .unwrap()
+}
+
+#[test]
+fn all_panes_come_back_as_they_were_when_the_shells_ended_before_core() {
+    let living = |ids: &[&str]| -> Vec<LiveTerminal> {
+        ids.iter()
+            .map(|id| live(id, 100_000, &[("tui.pane", "w1:p1")]))
+            .collect()
+    };
+    let every = ["t1", "t2", "t3", "t4", "t5", "t6"];
+    for order in [
+        every,
+        ["t6", "t5", "t4", "t3", "t2", "t1"],
+        ["t3", "t1", "t5", "t2", "t6", "t4"],
+    ] {
+        let begun = two_workspaces();
+        let mut layout = begun.clone();
+        let mut left = every.to_vec();
+        for (step, ended) in order.iter().enumerate() {
+            left.retain(|terminal| terminal != ended);
+            layout = repair(&layout, &living(&left), NOW + step as u64).layout;
+        }
+        assert!(layout.workspaces.is_empty() && layout.detached.is_empty());
+        assert_eq!(layout.ended.len(), 6);
+        // It goes through the document, and the computer is off for a week.
+        let layout = Layout::read(serde_json::to_value(&layout).unwrap()).unwrap();
+        let back = repair(&layout, &living(&every), NOW + 7 * 86_400_000);
+        assert_eq!(back.layout, begun, "{order:?}");
+        assert_eq!(back.kill, []);
+    }
+}
+
+#[test]
+fn a_program_that_ended_is_forgotten_after_a_while() {
+    let left = [live("t2", 100_000, &[("tui.pane", "w1:p2")])];
+    let begun = repair(&two_workspaces(), &left, NOW).layout;
+    assert_eq!(begun.ended.len(), 5);
+    let soon = repair(&begun, &left, NOW + 9_999);
+    assert_eq!((soon.layout, soon.kill), (begun.clone(), vec![]));
+    let later = repair(&begun, &left, NOW + 10_000);
+    assert!(later.layout.ended.is_empty());
+    assert_eq!(later.kill.len(), 5, "core can forget them");
+    assert_eq!(later.layout.closing.len(), 5);
+}
+
+#[test]
+fn a_pane_comes_back_beside_what_changed_since() {
+    let every = |ids: &[&str]| -> Vec<LiveTerminal> {
+        ids.iter()
+            .map(|id| live(id, 100_000, &[("tui.pane", "w1:p1")]))
+            .collect()
+    };
+    let begun = two_workspaces();
+    let mut layout = repair(&begun, &every(&["t1", "t2", "t4", "t5", "t6"]), NOW).layout;
+    // Somebody opens a pane where the one was that ended.
+    let tab = &mut layout.workspaces[0].tabs[0];
+    tab.panes
+        .insert("w1:p5".into(), super::super::layout::Pane::new("t7".into()));
+    let tree = std::mem::replace(
+        &mut tab.layout,
+        super::super::layout::Tree::leaf(String::new()),
+    );
+    tab.layout = serde_json::from_value(json!({"split": "down", "ratio": 0.5,
+        "first": serde_json::to_value(&tree).unwrap(), "second": {"pane": "w1:p5"}}))
+    .unwrap();
+    layout.reserve("w1:p5");
+    let back = repair(
+        &layout,
+        &every(&["t1", "t2", "t3", "t4", "t5", "t6", "t7"]),
+        NOW + 5,
+    )
+    .layout;
+    let mut panes = back.workspaces[0].tabs[0].layout.panes();
+    panes.sort_unstable();
+    assert_eq!(panes, ["w1:p1", "w1:p2", "w1:p3", "w1:p5"]);
+    assert_eq!(Layout::read(serde_json::to_value(&back).unwrap()), Ok(back));
 }

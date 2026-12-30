@@ -312,11 +312,11 @@ esac
     }
   });
 
-  test("each workflow asks for one macOS runner: Apple silicon in CI, Intel for releases", () => {
-    for (const [name, runner] of [["ci", "macos-15"], ["apollo-release", "macos-15-intel"]]) {
+  test("each workflow asks for one macOS runner, on Apple silicon", () => {
+    for (const name of ["ci", "apollo-release"]) {
       const runners = Object.values<any>(load(name).jobs).flatMap((job) =>
         String(job["runs-on"]).includes("matrix.os") ? job.strategy.matrix.include.map((row: any) => row.os) : [job["runs-on"]]);
-      expect(runners.filter((os: string) => os.startsWith("macos")), name).toEqual([runner]);
+      expect(runners.filter((os: string) => os.startsWith("macos")), name).toEqual(["macos-15"]);
     }
   });
 
@@ -399,10 +399,9 @@ esac
   });
 
   test("build covers exactly four Unix targets and Windows x64", () => {
-    // macOS arm64 cross-compiles on Intel: arm64 runners are often never acquired.
     expect(jobs.build.strategy.matrix.include.map((row: any) => [row.os, row.name, row.target])).toEqual([
       // One scarce macOS runner builds both; names and targets pair up by position.
-      ["macos-15-intel", "macos-aarch64 macos-x86_64", "aarch64-apple-darwin x86_64-apple-darwin"],
+      ["macos-15", "macos-aarch64 macos-x86_64", "aarch64-apple-darwin x86_64-apple-darwin"],
       ["ubuntu-latest", "linux-x86_64", "x86_64-unknown-linux-gnu"],
       ["ubuntu-24.04-arm", "linux-aarch64", "aarch64-unknown-linux-gnu"],
       ["windows-2022", "windows-x86_64", "x86_64-pc-windows-msvc"],
@@ -448,8 +447,8 @@ esac
       // Build runners already receive the canonical version from the checks job.
       // Do not require another TOML parser or depend on the runner's default Python.
       writeFileSync(join(dir, "python3"), "#!/bin/sh\nexit 86\n", { mode: 0o755 });
-      writeFileSync(join(dir, "uname"), "#!/bin/sh\necho x86_64\n", { mode: 0o755 });
-      const attempt = (role: string, stdout: string, status = 0, commit = sha, version = "0.2.0", target = "x86_64-apple-darwin", built = target) => {
+      writeFileSync(join(dir, "uname"), "#!/bin/sh\necho arm64\n", { mode: 0o755 });
+      const attempt = (role: string, stdout: string, status = 0, commit = sha, version = "0.2.0", target = "aarch64-apple-darwin", built = target) => {
         mkdirSync(join(dir, "target", built, "release"), { recursive: true });
         for (const name of roles) writeFileSync(join(dir, "target", built, "release", name),
           `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s' '${name === role ? stdout : packageLine(name) + "\n"}'\nexit ${name === role ? status : 0}\n`, { mode: 0o755 });
@@ -460,11 +459,11 @@ esac
         expect(attempt(role, good)).toBe(0);
         expect(attempt(role, good, 0, sha, "0.2.0-dryrun")).toBe(0);
         expect(attempt(role, good, 0, sha, "0.2.1")).not.toBe(0);
-        // The macOS job runs the Intel pair and skips only the arm64 one.
+        // The macOS job runs the Apple silicon pair and skips only the Intel one.
         const both = "aarch64-apple-darwin x86_64-apple-darwin";
-        expect(attempt(role, good, 0, sha, "0.2.0", both, "x86_64-apple-darwin")).toBe(0);
-        expect(attempt(role, "wrong\n", 0, sha, "0.2.0", both, "x86_64-apple-darwin")).not.toBe(0);
-        expect(attempt(role, good, 0, sha, "0.2.0", "aarch64-apple-darwin")).not.toBe(0);
+        expect(attempt(role, good, 0, sha, "0.2.0", both, "aarch64-apple-darwin")).toBe(0);
+        expect(attempt(role, "wrong\n", 0, sha, "0.2.0", both, "aarch64-apple-darwin")).not.toBe(0);
+        expect(attempt(role, good, 0, sha, "0.2.0", "x86_64-apple-darwin")).not.toBe(0);
         for (const bad of [packageLine(roles.find(r => r !== role)!) + "\n", good.replace("0.2.0", "0.1.3"), `${role} 0.1.3 (apollo 0.9.5 ${sha.slice(0, 12)})\n`, good.replace(sha.slice(0, 12), "deadbeefdead"), good + "\n", "apollo 0.9.5\n"])
           expect(attempt(role, bad), role + ": " + bad).not.toBe(0);
         expect(attempt(role, good, 1)).not.toBe(0);

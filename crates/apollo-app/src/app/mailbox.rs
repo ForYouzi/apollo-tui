@@ -26,8 +26,9 @@ pub(crate) use agents::Agents;
 const PREFIX: &str = "tui.team.";
 /// Leaves room for the prefix and a member in the 128 characters of a document's name.
 const MAX_NAME_PART: usize = 90;
-/// What core takes as one document.
-const MAX_DOCUMENT_BYTES: usize = 1 << 20;
+/// Core takes 1 MiB as one document. A member with a full mailbox still has to write the keys of
+/// what it sends.
+const MAX_MAIL_BYTES: usize = (1 << 20) - (1 << 16);
 const TRIES: usize = 8;
 const MAX_TEAMS: usize = 8;
 const MAX_MEMBERS: usize = 16;
@@ -193,6 +194,19 @@ struct Mail {
     messages: Vec<Message>,
     #[serde(default)]
     receipts: Vec<Receipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sending: Vec<Sending>,
+    #[serde(flatten)]
+    extra: Extra,
+}
+
+/// A key that this member uses for a message, written before its recipient gets that. So of two
+/// sends with one key only one goes on, also to different recipients.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Sending {
+    key: String,
+    body_sha256: String,
+    expires_ms: u64,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -237,6 +251,7 @@ impl Mail {
             identity: member.identity.clone(),
             messages: Vec::new(),
             receipts: Vec::new(),
+            sending: Vec::new(),
             extra: Extra::new(),
         }
     }
@@ -245,6 +260,7 @@ impl Mail {
     /// body.
     fn tidy(&mut self, team: &Team, now: u64) {
         let gone = !team.has(&self.member);
+        self.sending.retain(|sending| now < sending.expires_ms);
         let messages = &mut self.messages;
         self.receipts.retain_mut(|receipt| {
             if !team.has(&receipt.from) || now >= receipt.expires_ms {
@@ -278,6 +294,13 @@ impl Mail {
             status: receipt.state,
         }
     }
+}
+
+/// The document with the mail of a member. It may not be there yet.
+struct Place {
+    document: String,
+    mail: Option<Mail>,
+    version: u64,
 }
 
 /// A team as one round of an operation sees it.
@@ -423,9 +446,9 @@ impl Teams<'_> {
         self.attempt(|| {
             let (mut open, sender) = self.authenticate(credential)?;
             validate_key(key)?;
-            let mails = self.all_mail(&open)?;
+            let places = self.all_mail(&open, &sender)?;
             let (mail, receipt) =
-                find_receipt(&mails, &sender.id, key).ok_or(MailboxError::NotFound)?;
+                find_receipt(&places, &sender.id, key).ok_or(MailboxError::NotFound)?;
             self.receipt_now(&mut open, mail, receipt)
         })
     }
@@ -445,12 +468,18 @@ impl Teams<'_> {
                     .map_err(|_| MailboxError::InvalidParams)?;
             let digest = sha256(&digest);
 
-            let mut mails = self.all_mail(&open)?;
-            if let Some((mail, receipt)) = find_receipt(&mails, &sender.id, &request.key) {
+            let places = self.all_mail(&open, &sender)?;
+            if let Some((mail, receipt)) = find_receipt(&places, &sender.id, &request.key) {
                 if receipt.body_sha256 != digest {
                     return Err(MailboxError::IdempotencyConflict.into());
                 }
                 return self.receipt_now(&mut open, mail, receipt);
+            }
+            let own = &places[0];
+            let mut sending = own.mail.iter().flat_map(|mail| &mail.sending);
+            let sending = sending.find(|sending| sending.key == request.key);
+            if sending.is_some_and(|sending| sending.body_sha256 != digest) {
+                return Err(MailboxError::IdempotencyConflict.into());
             }
             // A retry must not become a new message when its receipt is gone.
             let alias = request.to.as_ref().ok_or(MailboxError::NotFound)?;
@@ -463,18 +492,12 @@ impl Teams<'_> {
             if open.aliases.get(&recipient.id) != Some(&Some(alias.clone())) {
                 return Err(MailboxError::RecipientUnavailable.into());
             }
-            let place = open.mail_document(&recipient.id);
-            let at = mails
-                .iter()
-                .position(|(mail, _)| mail.member == recipient.id);
-            let (mut mail, version) = match at {
-                Some(at) => mails.swap_remove(at),
-                None => {
-                    let (mail, version) = self.read_mail(&open, &place)?;
-                    self.confirm(&open)?;
-                    (mail.unwrap_or_else(|| Mail::new(&recipient)), version)
-                }
-            };
+            let document = open.mail_document(&recipient.id);
+            let mut all = places.iter();
+            let place = all
+                .find(|place| place.document == document)
+                .ok_or(Trouble::Conflict)?;
+            let mut mail = place.mail.clone().unwrap_or_else(|| Mail::new(&recipient));
             if mail.messages.len() >= MAX_MESSAGES || mail.receipts.len() >= MAX_RECEIPTS {
                 return Err(MailboxError::CapacityExceeded.into());
             }
@@ -489,10 +512,10 @@ impl Teams<'_> {
                 extra: Extra::new(),
             };
             let receipt = Receipt {
-                from: sender.id,
+                from: sender.id.clone(),
                 key: request.key.clone(),
                 message: message.id.clone(),
-                body_sha256: digest,
+                body_sha256: digest.clone(),
                 state: MessageStatus::Queued,
                 expires_ms: now + DAY_MS,
                 extra: Extra::new(),
@@ -500,11 +523,24 @@ impl Teams<'_> {
             let answer = mail.receipt(&receipt);
             mail.messages.push(message);
             mail.receipts.push(receipt);
-            // Core takes no more in one document. JSON writes six bytes for some characters.
-            if serde_json::to_vec(&mail).map_or(true, |bytes| bytes.len() > MAX_DOCUMENT_BYTES) {
+            // JSON writes six bytes for some characters.
+            if serde_json::to_vec(&mail).map_or(true, |bytes| bytes.len() > MAX_MAIL_BYTES) {
                 return Err(MailboxError::CapacityExceeded.into());
             }
-            self.write(&place, &mail, version)?;
+            if sending.is_none() && place.document != own.document {
+                let mut mail = own.mail.clone().unwrap_or_else(|| Mail::new(&sender));
+                // The receipts say it for what has arrived.
+                mail.sending
+                    .retain(|one| find_receipt(&places, &sender.id, &one.key).is_none());
+                mail.sending.push(Sending {
+                    key: request.key.clone(),
+                    body_sha256: digest,
+                    expires_ms: now + DAY_MS,
+                    extra: Extra::new(),
+                });
+                self.write(&own.document, &mail, own.version)?;
+            }
+            self.write(&place.document, &mail, place.version)?;
             Ok(answer)
         })
     }
@@ -718,16 +754,28 @@ impl Teams<'_> {
         Ok(())
     }
 
-    /// Everything that waits in a team, tidy.
-    fn all_mail(&self, open: &Open) -> Result<Vec<(Mail, u64)>, Trouble> {
-        let mut mails = Vec::new();
-        for document in self.documents(&format!("{}.", open.document))? {
-            if let (Some(mail), version) = self.read_mail(open, &document)? {
-                mails.push((mail, version));
+    /// Everything that waits in a team, tidy, with the mail of `first` first: a send that is
+    /// finished later than that is read has changed it. Every member is there, also without mail.
+    fn all_mail(&self, open: &Open, first: &Member) -> Result<Vec<Place>, Trouble> {
+        let mut documents = vec![open.mail_document(&first.id)];
+        let members = open.team.members.iter();
+        documents.extend(members.map(|member| open.mail_document(&member.id)));
+        // Those who left have receipts.
+        documents.extend(self.documents(&format!("{}.", open.document))?);
+        let mut places: Vec<Place> = Vec::new();
+        for document in documents {
+            if places.iter().any(|place| place.document == document) {
+                continue;
             }
+            let (mail, version) = self.read_mail(open, &document)?;
+            places.push(Place {
+                document,
+                mail,
+                version,
+            });
         }
         self.confirm(open)?;
-        Ok(mails)
+        Ok(places)
     }
 
     /// The mail of one member, tidy. What was dropped goes from the document too.
@@ -796,11 +844,12 @@ impl Open {
 }
 
 fn find_receipt<'a>(
-    mails: &'a [(Mail, u64)],
+    places: &'a [Place],
     sender: &str,
     key: &str,
 ) -> Option<(&'a Mail, &'a Receipt)> {
-    mails.iter().find_map(|(mail, _)| {
+    let mut mails = places.iter().filter_map(|place| place.mail.as_ref());
+    mails.find_map(|mail| {
         let mut receipts = mail.receipts.iter();
         let receipt = receipts.find(|receipt| receipt.from == sender && receipt.key == key)?;
         Some((mail, receipt))
