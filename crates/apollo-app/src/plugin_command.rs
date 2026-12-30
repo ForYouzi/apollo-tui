@@ -6,6 +6,10 @@ pub(crate) fn command_for_argv_in_dir(program: &str, args: &[String], cwd: &Path
     let program = program_for_cwd(program, cwd);
     let mut command = command_for_program(program.as_os_str());
     command.args(args).current_dir(cwd);
+    if cfg!(windows) {
+        let (name, value) = crate::platform::ONLY_IN_PATH;
+        command.env(name, value);
+    }
     command
 }
 
@@ -31,25 +35,13 @@ fn command_for_program(program: &OsStr) -> Command {
     crate::noninteractive_process::command(program)
 }
 
+/// The standard library starts the full path of a `.cmd` or `.bat` with `cmd`, and quotes the
+/// arguments as `cmd` reads them.
 #[cfg(windows)]
 fn command_for_program(program: &OsStr) -> Command {
-    let resolved = resolve_windows_program(program);
-    let command_program = resolved.as_ref().map_or_else(
-        || program.to_os_string(),
-        |path| path.as_os_str().to_os_string(),
-    );
-    if is_windows_batch_file_name(program)
-        || resolved
-            .as_ref()
-            .is_some_and(|path| is_windows_batch_path(path))
-    {
-        let shell =
-            std::env::var_os("ComSpec").unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into());
-        let mut command = crate::noninteractive_process::command(shell);
-        command.arg("/d").arg("/c").arg(command_program);
-        command
-    } else {
-        crate::noninteractive_process::command(command_program)
+    match resolve_windows_program(program) {
+        Some(path) => crate::noninteractive_process::command(path),
+        None => crate::noninteractive_process::command(program),
     }
 }
 
@@ -115,13 +107,6 @@ fn has_path_separator(program: &OsStr) -> bool {
     program.to_string_lossy().contains(['/', '\\'])
 }
 
-#[cfg(windows)]
-fn is_windows_batch_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(OsStr::to_str)
-        .is_some_and(is_windows_batch_extension)
-}
-
 #[cfg(any(windows, test))]
 fn is_windows_batch_file_name(program: &OsStr) -> bool {
     Path::new(program)
@@ -181,6 +166,24 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(root).expect("remove batch fixture directory");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_batch_command_gets_every_argument_whole() {
+        let root = std::env::temp_dir().join(format!("apollo-batch-args-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let lines = "@echo off\r\nset \"one=%~1\"\r\nset one\r\nset \"two=%~2\"\r\nset two\r\n";
+        std::fs::write(root.join("show.cmd"), lines).unwrap();
+        for argument in ["two words", "a&b|c", "<in>", "^x", "%PATH%", "100%", "wow!"] {
+            let args = [argument.to_owned(), "last".to_owned()];
+            let output = command_for_argv_in_dir("show.cmd", &args, &root)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout).replace('\r', "");
+            assert_eq!(said, format!("one={argument}\ntwo=last\n"), "{output:?}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]
