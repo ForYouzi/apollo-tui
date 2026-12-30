@@ -1091,7 +1091,9 @@ fn a_window_that_is_silent_for_an_agent_leaves_it_to_the_other_one() {
     };
     let is_off = |window: &Window| {
         let kinds = off_for(window);
-        kinds.as_array().is_some_and(|kinds| kinds.contains(&json!("claude")))
+        kinds
+            .as_array()
+            .is_some_and(|kinds| kinds.contains(&json!("claude")))
     };
     assert!(is_off(&silent), "{}", off_for(&silent));
 

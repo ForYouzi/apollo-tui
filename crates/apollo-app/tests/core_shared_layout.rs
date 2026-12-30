@@ -610,7 +610,10 @@ fn a_program_with_a_pane_stays_when_its_starter_ends() {
         found.is_some()
     });
     let found = found.unwrap();
-    assert_eq!((&found["keep"], &found["die_with_parent"]), (&json!(false), &json!(true)));
+    assert_eq!(
+        (&found["keep"], &found["die_with_parent"]),
+        (&json!(false), &json!(true))
+    );
     let terminal = found["address"].as_str().unwrap();
 
     let adopt = Intent::Adopt {
@@ -627,7 +630,10 @@ fn a_program_with_a_pane_stays_when_its_starter_ends() {
         },
     };
     let given = Layout::default().apply(&adopt).unwrap().layout;
-    world.call("doc.set", json!({"name": DOCUMENT, "value": given, "version": 0}));
+    world.call(
+        "doc.set",
+        json!({"name": DOCUMENT, "value": given, "version": 0}),
+    );
 
     let _window = Window::open_known(&world);
     let is = || world.terminal(terminal);
