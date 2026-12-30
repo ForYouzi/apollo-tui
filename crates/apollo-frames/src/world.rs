@@ -203,7 +203,10 @@ impl World {
         let version = version.split(' ').nth(1).unwrap_or("no version");
         let core = core_folder().map(|folder| {
             let program = Path::new(&folder).join("apollo-core");
-            (program.to_string_lossy().into_owned(), "/core/apollo-core".to_owned())
+            (
+                program.to_string_lossy().into_owned(),
+                "/core/apollo-core".to_owned(),
+            )
         });
         [
             (folder.to_string_lossy().into_owned(), "/apollo".to_owned()),

@@ -73,7 +73,10 @@ pub fn apply(frame: &str, want: &str, got: &str) -> (String, Vec<String>) {
     let mut lines: Vec<_> = want.split('\n').collect();
     let seen: Vec<_> = got.split('\n').collect();
     for new in NEW.iter().filter(|new| new.frame == frame) {
-        let at = lines.iter().position(|line| *line == new.after).map(|at| at + 1);
+        let at = lines
+            .iter()
+            .position(|line| *line == new.after)
+            .map(|at| at + 1);
         if let Some(at) = at.filter(|at| seen.get(*at) == Some(&new.now)) {
             lines.insert(at, new.now);
             notes.push(format!(
@@ -134,7 +137,8 @@ mod tests {
         assert!(notes[0].contains("APOLLO_CORE_PATH=/core/apollo-core is new: allowed by"));
         for got in [
             "APOLLO_BIN_PATH=/apollo/apollo-server\nAPOLLO_OTHER=1\nTERM=x\n".to_owned(),
-            "APOLLO_BIN_PATH=/apollo/apollo-server\nAPOLLO_CORE_PATH=/elsewhere\nTERM=x\n".to_owned(),
+            "APOLLO_BIN_PATH=/apollo/apollo-server\nAPOLLO_CORE_PATH=/elsewhere\nTERM=x\n"
+                .to_owned(),
             format!("APOLLO_BIN_PATH=/apollo/apollo-server\nTERM=x\n{core}\n"),
         ] {
             assert_eq!(apply(FRAME, want, &got), (want.to_owned(), Vec::new()));
