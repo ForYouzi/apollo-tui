@@ -263,7 +263,7 @@ impl CommandLines {
                 return None;
             }
             let pid = process["pid"].as_u64()?.try_into().ok()?;
-            let folder = crate::platform::process_variable(pid, options::folder_variable(agent)?)?;
+            let folder = crate::platform::process_variable(pid, options::folder_variable(agent)?);
             Some((argv, folder))
         })
     }

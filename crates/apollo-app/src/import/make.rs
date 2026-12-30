@@ -212,7 +212,7 @@ impl<'a, H: Host> Maker<'a, H> {
                     });
                 }
                 // Without them no agent comes back.
-                conversation::note_options(value, new.start.clone());
+                conversation::note_options(value, new.start.clone(), false);
             })?;
         }
         if let Some(name) = &new.name {

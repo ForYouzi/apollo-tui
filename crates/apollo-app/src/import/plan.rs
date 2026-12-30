@@ -45,8 +45,9 @@ pub(super) struct NewTerminal {
     pub name: Option<AgentName>,
 }
 
-/// The words and the moved folder of an agent that runs in a pane of the old server.
-pub(super) type CommandLine = (Vec<String>, String);
+/// The words of an agent that runs in a pane of the old server, and its moved folder if that can
+/// be read.
+pub(super) type CommandLine = (Vec<String>, Option<String>);
 
 impl NewTerminal {
     /// How its agent goes on as it was started, with no other rights.
@@ -359,7 +360,9 @@ impl Maker<'_> {
             .or_else(|| new.name.as_ref().map(|name| name.kind.clone()));
         match plan {
             Some(plan) if self.conversations.insert(plan.dedupe_key.clone()) => {
-                let runs = old.and_then(|pane| (self.command_line)(&plan.agent, pane));
+                let runs = old
+                    .filter(|_| resume.is_none())
+                    .and_then(|pane| (self.command_line)(&plan.agent, pane));
                 new.start = started_as(&plan.agent, saved, runs);
                 new.session = session;
                 new.resume = resume;
@@ -384,10 +387,10 @@ impl Maker<'_> {
 fn started_as(agent: &str, saved: &PaneSnapshot, runs: Option<CommandLine>) -> Option<Vec<String>> {
     let saved = || {
         let argv = saved.launch_argv.clone()?;
-        options::runs(agent, &argv).then(|| (argv, String::new()))
+        options::runs(agent, &argv).then_some((argv, None))
     };
     let (argv, folder) = runs.or_else(saved)?;
-    options::start_again(agent, &argv, &folder)
+    options::start_again(agent, &argv, folder.as_deref())
 }
 
 fn name(saved: &PaneSnapshot) -> Option<AgentName> {
@@ -637,7 +640,7 @@ mod tests {
             let command_line = |agent: &str, pane: &str| {
                 assert_eq!(agent, "claude");
                 let line = runs.filter(|_| pane == "w1:p2")?;
-                Some((words(line), String::new()))
+                Some((words(line), None))
             };
             let plan = super::plan(
                 &old,
