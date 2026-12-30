@@ -24,8 +24,8 @@ fn choose(window: &Window, search: &str, line: &str) {
     window.wait_for("Command palette");
     window.types(search);
     window.wait_for(line);
-    // A line that changed since it was drawn is not taken, and the palette says so and stays: a
-    // status can arrive at any moment. Then a person presses Enter again.
+    // A line that is not drawn yet, or changed since, is not taken: the palette says so and stays.
+    // Then a person presses Enter again.
     let is_open = || window.screen().contains("Command palette");
     let asked = Instant::now();
     while is_open() {
@@ -72,6 +72,10 @@ fn an_agent_gets_a_name_stops_its_work_leaves_and_comes_back_from_the_palette() 
         agents.len() == 1 && agents[0]["agent_status"] == "working"
     };
     wait_until("the agent works", works);
+    // The next lines are about the agent in front, whose tab the window shows a moment later.
+    wait_until("the agent is in front", || {
+        agents(&world, "agents")[0]["focused"] == true
+    });
 
     choose(&window, "rename agent", "Rename agent");
     window.wait_for("Empty name clears the label");
