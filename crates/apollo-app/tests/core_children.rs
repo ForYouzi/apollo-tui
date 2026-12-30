@@ -253,6 +253,24 @@ fn a_person_writes_to_a_child_without_leaving_the_tab() {
     window.wait_for("for later");
 }
 
+/// Its own program is in front all the time, and is no agent at first. A report without a name is
+/// about the agent that was seen there.
+#[test]
+fn a_child_that_becomes_an_agent_late_is_known_by_its_kind() {
+    let Some((world, window, _, terminal)) = desk("child-late") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["sh", "-c", "sleep 3; exec codex"]);
+    window.wait_for("↳");
+    look_at(&world, &window, &child);
+    window.wait_for("codex · idle");
+    world.call(
+        "terminal.report",
+        json!({"terminal": child, "state": "blocked"}),
+    );
+    window.wait_for("codex · blocked");
+}
+
 #[test]
 fn a_child_can_be_kept_as_a_tab_and_sent_back() {
     let Some((world, window, _, terminal)) = desk("child-keep") else {
