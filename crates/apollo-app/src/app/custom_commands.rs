@@ -371,9 +371,16 @@ impl App {
             Place::Here(_) => write_scrollback_temp_file(&scrollback)?,
             there => write_scrollback_there(there, &scrollback)?,
         };
-        // There the editor's own command removes it.
+        // Once the editor runs there, its own command removes the file.
         let mine = place().is_here().then(|| path.clone());
-        let forget = || mine.iter().for_each(|path| drop(fs::remove_file(path)));
+        let forget = || {
+            if let Err(error) = place().remove_file(&path) {
+                tracing::error!(
+                    "a file with scrollback stays: {}",
+                    crate::logging::known(&error)
+                );
+            }
+        };
         let argv = match crate::platform::scrollback_editor_argv(&path, place().facts().is_windows()) {
             Ok(argv) => argv,
             Err(err) => {
@@ -625,7 +632,8 @@ fn write_scrollback_there(place: &Place, content: &str) -> io::Result<std::path:
         argv: &[
             "/bin/sh",
             "-c",
-            r#"umask 077; file=$(mktemp) && cat >"$file" && echo "$file""#,
+            r#"umask 077; file=$(mktemp) || exit; trap 'rm -f "$file"; exit 1' HUP TERM
+cat >"$file" && echo "$file" || { rm -f "$file"; exit 1; }"#,
         ],
         input: Some(content.as_bytes()),
         limit: WRITE_THERE,

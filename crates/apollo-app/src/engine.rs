@@ -34,6 +34,11 @@ pub(crate) fn role() -> Option<Role> {
     ROLE.get().copied()
 }
 
+#[cfg(test)]
+pub(crate) fn test_role(role: Role) {
+    assert!(ROLE.set(role).is_ok());
+}
+
 pub(crate) fn share(shared: Shared) {
     let _ = SHARED.set(shared);
 }

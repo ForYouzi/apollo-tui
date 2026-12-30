@@ -342,3 +342,19 @@ fn core_runs_a_line_as_it_is_written() {
     }
     assert_eq!(std::fs::read_to_string(file).unwrap(), "a  b c\n");
 }
+
+#[test]
+fn a_plugin_pane_there_does_not_look_for_its_program_here() {
+    let Some(machine) = Machine::work_on_system("prog", "windows") else {
+        return;
+    };
+    let root = machine.root.join("plugin");
+    let program = |program: &str| place().program(program, &root).display().to_string();
+    assert_eq!(program("node"), "node");
+    assert_eq!(program(r"C:\tools\a.exe"), r"C:\tools\a.exe");
+    for relative in [r".\bin\tool.exe", r"bin\tool.exe"] {
+        let found = program(relative);
+        assert!(found.starts_with(root.to_str().unwrap()), "{found}");
+        assert!(found.ends_with(r"bin\tool.exe") && !found.contains(r".\"), "{found}");
+    }
+}

@@ -487,10 +487,8 @@ impl App {
         ) {
             return encode_error(id, code, message);
         }
-        pane.command[0] = crate::plugin_command::program_for_cwd(
-            &pane.command[0],
-            std::path::Path::new(&plugin.plugin_root),
-        )
+        pane.command[0] = crate::place::place()
+            .program(&pane.command[0], std::path::Path::new(&plugin.plugin_root))
         .display()
         .to_string();
         let placement = params.placement.unwrap_or(pane.placement);

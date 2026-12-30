@@ -3015,6 +3015,31 @@ mod tests {
         assert!(response.contains("stale_content"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scrollback_does_not_stay_on_another_machine_when_no_editor_opens() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let Some(there) = crate::place::there_tests::Machine::work_there("edit") else {
+            return;
+        };
+        let home = there.root.join("h");
+        let program = home.join("bin/mktemp");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\n: >\"$HOME/asked\"\n: >\"$HOME/text\"\necho \"$HOME/text\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // An overlay needs a window, which a command does not have.
+        crate::engine::test_role(crate::engine::Role::Command);
+        let (mut app, ..) = app_with_scrollback_runtime();
+        let error = app.open_focused_scrollback_in_editor().unwrap_err();
+        assert_eq!(error.to_string(), "no apollo window is open");
+        assert!(home.join("asked").exists());
+        assert!(!home.join("text").exists());
+    }
+
     #[tokio::test]
     async fn api_edit_scrollback_rejects_a_pane_that_is_no_longer_focused() {
         let (mut app, public_pane_id, _pane_id) = app_with_scrollback_runtime();

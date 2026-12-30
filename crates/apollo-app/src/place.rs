@@ -585,6 +585,21 @@ impl Place {
         }
     }
 
+    /// The program of a command, whose path can start at `folder`. A bare name stays: the system
+    /// there looks for it.
+    pub(crate) fn program(&self, program: &str, folder: &Path) -> PathBuf {
+        let Self::There { facts, .. } = self else {
+            return crate::plugin_command::program_for_cwd(program, folder);
+        };
+        let windows = facts.is_windows();
+        if !program.contains(|c| is_separator(c, windows)) {
+            return program.into();
+        }
+        let rest = program.strip_prefix('.');
+        let rest = rest.and_then(|rest| rest.strip_prefix(|c| is_separator(c, windows)));
+        self.join(folder, rest.unwrap_or(program))
+    }
+
     /// The folder that a path is in.
     pub(crate) fn parent(&self, path: &Path) -> Option<PathBuf> {
         match self {
