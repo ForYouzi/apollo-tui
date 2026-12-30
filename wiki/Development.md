@@ -30,16 +30,19 @@ Each hosted CI run has these build jobs:
 | Job | Runner | What it does |
 |---|---|---|
 | `check` | Linux, Windows | Lint, the full test suite once, the script suites, and the version of the program. |
+| `mac-tests` | macOS on Apple silicon | The steps of `check` without lint, and the acceptance here and over SSH. |
 | `macos lint` | Linux | Lints the macOS code for Apple silicon. |
 | `windows installer` | Windows | Tests the installer, with a full release build. |
 
-Every job runs on the newest system that GitHub has: `ubuntu-latest`, `macos-latest` (Apple silicon) and `windows-latest`. Linux on arm64 has no such name, so the release uses `ubuntu-26.04-arm`. CI uses no Mac. Only the release does, one, to build and try the Mac package. No job needs an Intel Mac; v0.5.8 was the last release for Intel Macs.
+Every job runs on the newest system that GitHub has: `ubuntu-latest`, `macos-latest` (Apple silicon) and `windows-latest`. Linux on arm64 has no such name, so the release uses `ubuntu-26.04-arm`. GitHub has few Macs, so CI and the release use only one each. No job needs an Intel Mac; v0.5.8 was the last release for Intel Macs.
 
 The files of a release still run on older systems. The release stops if a Mac program needs more than macOS 11.0, or a Linux program more than glibc 2.28.
 
 The `check` job has 45 minutes. The budget includes smoke tests and cache uploads. All test and failure gates still apply. After the test suite, the version, installer and smoke steps still report when an earlier step failed. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before they build or test.
 
-The Mac result of a pull request comes from a Mac of the maintainer. `just mac-proof` checks the commit that is checked out, and refuses when a file is changed or new. It runs the lint, the full test suite with the script suites, the frames, the version check, the installer test, and the acceptance here and over SSH. A check that fails hides no later one. At the end it prints the commit and the numbers for the pull request. A new commit needs a new proof.
+`mac-tests` reports when GitHub has a machine. No job, gate or release waits for it, and its failure does not fail the run, so look at the job itself. It downloads the official tmux 3.8a, checks its pinned SHA-256, tries it on a private socket, and removes it at the end. Without that tmux the acceptance does not run and the job fails.
+
+The proof for a pull request comes from a Mac of the maintainer. `just mac-proof` checks the commit that is checked out, and refuses when a file is changed or new. It runs the lint, the full test suite with the script suites, the frames, the version check, the installer test, and the acceptance here and over SSH. A check that fails hides no later one. At the end it prints the commit and the numbers for the pull request. A new commit needs a new proof.
 
 `mac-proof` needs `just`, `cargo-nextest`, Zig 0.16.0 and tmux, and `APOLLO_TEST_CORE` with the folder of the apollo-core commit that `ci.yml` names; `scripts/build-test-core.sh` builds it. It uses the installed tmux only on a private socket, never your tmux server. The output of all checks is in `target/mac-proof.log`.
 
