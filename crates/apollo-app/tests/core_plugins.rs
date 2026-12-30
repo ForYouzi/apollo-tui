@@ -401,10 +401,11 @@ command = ["sh", "call.sh"]
     std::fs::write(
         folder.join("call.sh"),
         r#"set -e
+by=${APOLLO_PLUGIN_ACTION_ID:-hook}
 "$APOLLO_BIN_PATH" workspace list
-"$APOLLO_BIN_PATH" pane send-text "$APOLLO_PANE_ID" "echo typed-$((40 + 2))
+"$APOLLO_BIN_PATH" pane send-text "$APOLLO_PANE_ID" "echo $by-\$((40 + 2))
 "
-"$APOLLO_BIN_PATH" workspace report-metadata "$APOLLO_WORKSPACE_ID" --source test --token "from=$APOLLO_PLUGIN_ID"
+"$APOLLO_BIN_PATH" workspace report-metadata "$APOLLO_WORKSPACE_ID" --source test --token "by=$by"
 "#,
     )
     .unwrap();
@@ -412,13 +413,11 @@ command = ["sh", "call.sh"]
     let workspace = made["workspace"]["workspace_id"].as_str().unwrap();
     let pane = made["root_pane"]["pane_id"].as_str().unwrap().to_owned();
     let _window = Window::open_known(&world);
-    let tokens = [json!({"type": "workspace.metadata_updated"})];
-    let tokens = Subscriber::start(&world, &tokens);
-    let typed = |pane: &str| {
+    let typed = |pane: &str, text: &str| {
         world.api("pane.read", json!({"pane_id": pane, "source": "recent"}))["read"]["text"]
             .as_str()
             .unwrap()
-            .contains("\ntyped-42")
+            .contains(&format!("\n{text}"))
     };
     let worked = |log: &Value| {
         assert_eq!(log["status"], "succeeded", "{log}");
@@ -426,18 +425,24 @@ command = ["sh", "call.sh"]
         let list: Value = serde_json::from_str(list).unwrap();
         assert_eq!(list["result"]["type"], "workspace_list");
     };
-    world.json(&["plugin", "action", "invoke", "call"]);
+    let reported = |by: &str| {
+        let workspace = world.api("workspace.get", json!({"workspace_id": workspace}));
+        workspace["workspace"]["tokens"]["by"] == by
+    };
+    // The workspace came with a tab. Every run has to end before the test does: a call of
+    // `apollo` that comes later starts core again.
     worked(&finished(&world, 1)[0]);
-    wait_until("the action typed", || typed(&pane));
-    wait_until("the action reported", || !tokens.names().is_empty());
-    let reported = &tokens.take()[0]["data"]["workspace"];
-    assert_eq!(reported["workspace_id"], workspace);
-    assert_eq!(reported["tokens"]["from"], "example.bin", "{reported}");
+    wait_until("the hook typed", || typed(&pane, "hook-42"));
+    wait_until("the hook reported", || reported("hook"));
+    world.json(&["plugin", "action", "invoke", "call"]);
+    worked(&finished(&world, 2)[1]);
+    wait_until("the action typed", || typed(&pane, "call-42"));
+    wait_until("the action reported", || reported("call"));
 
     let made = world.api("tab.create", json!({"workspace_id": workspace}));
     let pane = made["root_pane"]["pane_id"].as_str().unwrap().to_owned();
-    worked(&finished(&world, 2)[1]);
-    wait_until("the hook typed", || typed(&pane));
+    worked(&finished(&world, 3)[2]);
+    wait_until("the hook typed", || typed(&pane, "hook-42"));
 }
 
 #[test]
@@ -801,7 +806,7 @@ touch "$APOLLO_PLUGIN_ROOT/ready-$kind"
 while [ ! -e "$APOLLO_PLUGIN_ROOT/release" ]; do sleep 0.05; done
 printf '%s:%s' "$(cat version)" "$(cat "$APOLLO_PLUGIN_ROOT/version")" > "$APOLLO_PLUGIN_ROOT/result-$kind.tmp"
 mv "$APOLLO_PLUGIN_ROOT/result-$kind.tmp" "$APOLLO_PLUGIN_ROOT/result-$kind"
-sleep 60
+[ "$kind" = action ] || sleep 60
 "#,
     );
     commit(&world, &source);
