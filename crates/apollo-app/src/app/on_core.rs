@@ -1149,6 +1149,7 @@ impl App {
         });
         if let Some(known) = known.collect::<Option<Vec<_>>>() {
             for (terminal, pane_id, record) in known {
+                self.follow_fresh(&terminal);
                 self.give_terminal(&terminal, pane_id, record);
             }
             return;

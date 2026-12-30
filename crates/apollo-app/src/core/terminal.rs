@@ -442,8 +442,8 @@ impl CoreTerminal {
     }
 
     /// The same without waiting for core: when that fails, the viewer hears that it is closed.
-    pub(crate) fn attach_later(&self) -> Result<bool, CoreError> {
-        self.open(false, false)
+    pub(crate) fn attach_later(&self, passive: bool) -> Result<bool, CoreError> {
+        self.open(passive, false)
     }
 
     fn open(&self, passive: bool, waits: bool) -> Result<bool, CoreError> {
