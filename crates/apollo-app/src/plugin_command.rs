@@ -35,8 +35,10 @@ fn command_for_program(program: &OsStr) -> Command {
     crate::noninteractive_process::command(program)
 }
 
-/// The standard library starts the full path of a `.cmd` or `.bat` with `cmd`, and quotes the
-/// arguments as `cmd` reads them.
+/// The standard library starts the full path of a `.cmd` or `.bat` with `cmd /e:ON /v:OFF /d /c` and
+/// quotes the arguments as `cmd` reads them. Read in Rust 1.101.0, `std/src/sys/args/windows.rs`:
+/// `%` stays a letter, and backslashes before a quote or at the end of a quoted argument are
+/// doubled. Starting it fails when an argument has `\r`, `\n` or NUL, or the path has `"`, `^` or `%`.
 #[cfg(windows)]
 fn command_for_program(program: &OsStr) -> Command {
     match resolve_windows_program(program) {
@@ -182,6 +184,11 @@ mod tests {
                 .unwrap();
             let said = String::from_utf8_lossy(&output.stdout).replace('\r', "");
             assert_eq!(said, format!("one={argument}\ntwo=last\n"), "{output:?}");
+        }
+        for argument in ["two\nlines", "two\rlines", "two\0lines"] {
+            let started =
+                command_for_argv_in_dir("show.cmd", &[argument.to_owned()], &root).output();
+            assert!(started.is_err(), "{argument:?}");
         }
         std::fs::remove_dir_all(root).unwrap();
     }
