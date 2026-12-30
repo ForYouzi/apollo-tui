@@ -301,11 +301,6 @@ impl ClientShellState {
             _ if !id.current(self) => {
                 self.receive_endpoint_unavailable("Tree target is no longer available".into());
             }
-            _ if id.detached => {
-                self.receive_endpoint_unavailable(
-                    "Reattach this agent before renaming it".into(),
-                );
-            }
             ClientNavigatorTarget::Pane {
                 endpoint_id,
                 pane_id,

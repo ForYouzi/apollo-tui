@@ -120,6 +120,7 @@ impl App {
         let window = goes_on().then(|| self.messages.put(id.clone(), params.text));
         let failed = respond_to.clone();
         let failed_request = request.clone();
+        let asked_terminal = id.clone();
         let waiting = respond_to.clone();
         let asked = request.clone();
         let started = crate::thread_spawn::spawn_named("apollo-core-ask", move || {
@@ -143,6 +144,7 @@ impl App {
             }
             Ok(_) => {}
             Err(error) => {
+                self.messages.list.remove(&asked_terminal);
                 let error = encode_error(failed_request, "agent_not_reached", error.to_string());
                 let _ = failed.send(error);
             }

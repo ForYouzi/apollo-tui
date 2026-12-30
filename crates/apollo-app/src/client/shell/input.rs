@@ -664,7 +664,8 @@ impl ClientShellState {
         if let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_ref() {
             return view.takes_text();
         }
-        if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) {
+        if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) || self.types_into_peek()
+        {
             return true;
         }
         if self.popup_pending
@@ -721,6 +722,10 @@ impl ClientShellState {
             return false;
         }
         if let Some(text) = read_clipboard_text() {
+            if self.types_into_peek() {
+                self.take_peek_text(ClientPaneInputEvent::Paste(text), outcome);
+                return true;
+            }
             let inserted = self.insert_copy_search_text(&text) || self.insert_overlay_text(&text);
             outcome.repaint |= inserted;
         }

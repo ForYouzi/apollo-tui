@@ -2,9 +2,7 @@
 //! person dismissed. The real program in a terminal, on a real core.
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,8 +10,11 @@ use ghostty_vt::Terminal;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde_json::{json, Value};
 
+#[path = "support/rogue.rs"]
+mod rogue;
 #[path = "support/world.rs"]
 mod world;
+use rogue::{connect, Rogue};
 use world::{wait_until, World, PATIENCE};
 
 const CONFIG: &str = r#"onboarding = false
@@ -51,20 +52,6 @@ fn error(world: &World, args: &[&str]) -> Value {
     assert_eq!(code, 1, "{args:?}: {said}");
     let mut said: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said}"));
     said["error"].take()
-}
-
-fn connect(world: &World) -> Line {
-    let mut child = world
-        .command(world.core.join("apollo-core"), &["connect"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    Line {
-        input: child.stdin.take().unwrap(),
-        output: BufReader::new(child.stdout.take().unwrap()),
-        child,
-    }
 }
 
 /// What runs in panes, popups and overlays, of every window.
@@ -141,30 +128,6 @@ fn signal_gate(world: &World, window: &Window, part: &str, signal: i32) {
     // SAFETY: a process of the script above.
     let sent = unsafe { libc::kill(pid.trim().parse().unwrap(), signal) };
     assert_eq!(sent, 0, "no {part} of the window");
-}
-
-/// One connection to core.
-struct Line {
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-}
-
-impl Line {
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        writeln!(self.input, "{request}").unwrap();
-        let mut line = String::new();
-        self.output.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
-    }
-}
-
-impl Drop for Line {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 /// A window in a terminal of 120 by 30 cells, which are 10 by 20 pixels.
@@ -430,43 +393,6 @@ fn a_popup_lives_through_a_lost_core_and_ends_with_its_window() {
     wait_until("nothing is left", || private(&world).is_empty());
 }
 
-/// Writes the layout again and again without asking for the lease, so that changes of others
-/// meet a conflict and run again.
-struct Rogue {
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<usize>>,
-}
-
-impl Rogue {
-    fn start(world: &World) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (stopped, mut line) = (stop.clone(), connect(world));
-        let thread = std::thread::spawn(move || {
-            let mut written = 0;
-            while !stopped.load(Ordering::Relaxed) {
-                let mut doc =
-                    line.call("doc.get", json!({"name": "apollo.layout"}))["result"].take();
-                doc["value"]["rogue"] = json!(written);
-                let write = json!({"name": "apollo.layout", "value": doc["value"], "version": doc["version"]});
-                if line.call("doc.set", write)["error"].is_null() {
-                    written += 1;
-                }
-                std::thread::sleep(Duration::from_millis(4));
-            }
-            written
-        });
-        Self {
-            stop,
-            thread: Some(thread),
-        }
-    }
-
-    fn stop(&mut self) -> usize {
-        self.stop.store(true, Ordering::Relaxed);
-        self.thread.take().unwrap().join().unwrap()
-    }
-}
-
 /// Opens a popup whose program starts while core's answer to that stays behind the gate.
 fn popup_without_an_answer(world: &World, window: &Window) {
     window.types("\x11");
@@ -549,6 +475,57 @@ fn a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile() {
         workspace["next_pane"], 8,
         "each overlay had an id of its own"
     );
+}
+
+/// The change of the layout runs again then, but the shell must not get the command again.
+#[test]
+fn an_agent_starts_once_in_an_overlay_when_the_layout_changes_meanwhile() {
+    let Some(world) = World::new("start-over") else {
+        return;
+    };
+    let key = "[[keys.command]]\nkey = \"prefix+alt+o\"\ntype = \"pane\"\n\
+               command = \"echo in the overlay; exec /bin/sh\"\n";
+    world.configure(&format!("{CONFIG}{key}"));
+    let file = world.root.join("h/bin/claude");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let agent = "#!/bin/sh\nprintf '\\033]7501;state=idle:app=claude-code\\007'\nexec cat\n";
+    std::fs::write(&file, agent).unwrap();
+    let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&file, runs).unwrap();
+
+    let window = Window::open(&world, false);
+    // Its folder changes all the time, which the window writes only when nobody starts a program.
+    window.types(
+        "exec perl -e 'while (1) { for (qw(/usr /etc /var /bin)) \
+         { chdir $_; select undef, undef, undef, 0.4 } }'\r",
+    );
+    let mut layout = world.call("doc.get", json!({"name": "apollo.layout"}));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    layout["value"]["pending"]["another"] = json!({
+        "pane": "w1:p90", "since_ms": now.unwrap().as_millis() as u64,
+        "content": {"argv": ["true"]},
+    });
+    layout["name"] = json!("apollo.layout");
+    world.call("doc.set", layout);
+    let mut rogue = Rogue::start(&world);
+    for at in 0..4 {
+        window.command("\x1bo");
+        window.waits_for("in the overlay");
+        window.types("\x1b");
+        std::thread::sleep(Duration::from_millis(1200));
+        let docs = world.call("doc.list", json!({"prefix": "apollo.window."}));
+        let told = world.call("doc.get", json!({"name": docs["docs"][0]["name"]}));
+        let pane = told["value"]["private"][0].as_str().unwrap();
+        let name = format!("agent-{at}");
+        let start = json!({"name": name, "kind": "claude", "pane_id": pane});
+        let started = world.api("agent.start", start);
+        assert_eq!(started["agent"]["name"], name.as_str(), "{started}");
+        window.types("\x04");
+        std::thread::sleep(Duration::from_millis(300));
+        window.types("\x04");
+        window.loses("in the overlay");
+    }
+    rogue.stop();
 }
 
 #[test]

@@ -185,6 +185,20 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                let on_panes = matches!(
+                    action,
+                    crate::input::KeybindAction::EnterResizeMode
+                        | crate::input::KeybindAction::CopyMode
+                );
+                if on_panes && self.peeked().is_some() {
+                    outcome.repaint |= self.push_endpoint_notice(
+                        ClientEndpointNoticeKind::Unavailable,
+                        "covered_pane",
+                        "Not for the box over the tab",
+                        "Close it first, or keep its agent as a tab.",
+                    );
+                    return;
+                }
                 if action == crate::input::KeybindAction::EnterResizeMode {
                     self.mode = ClientShellMode::Resize;
                     outcome.repaint = true;

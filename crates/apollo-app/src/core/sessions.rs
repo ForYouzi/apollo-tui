@@ -14,7 +14,11 @@ use super::{find, Core, CoreError};
 pub(crate) const STOP_TOPIC: &str = "tui.stop";
 const OURS: &str = "tui.";
 /// The terminals of the layout, whichever client started them.
-const IN_LAYOUT: &str = crate::shared::repair::PANE_LABEL;
+/// A terminal in the layout has one of these. An agent in the background can be without a pane.
+const IN_LAYOUT: [&str; 2] = [
+    crate::shared::repair::PANE_LABEL,
+    crate::shared::repair::DETACHED_LABEL,
+];
 const HELPER_LABEL: &str = "tui.helper";
 /// Time for windows to leave, so that none takes the end of its programs for a closed pane.
 const LEAVE_TIME: Duration = Duration::from_millis(300);
@@ -168,7 +172,7 @@ fn split(all: Vec<Value>) -> Terminals {
         (0..all.len()).any(|_| {
             let Some(terminal) = next else { return false };
             next = by_address.get(text(terminal, "parent")).copied();
-            has_label(terminal, OURS) || terminal["labels"][IN_LAYOUT].is_string()
+            has_label(terminal, OURS) || IN_LAYOUT.iter().any(|label| terminal["labels"][label].is_string())
         })
     };
     let ours: Vec<bool> = all.iter().map(is_ours).collect();

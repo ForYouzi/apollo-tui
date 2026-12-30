@@ -1031,11 +1031,12 @@ impl ClientShellState {
                 self.accept_close_confirmation(outcome);
             } else if key.code == KeyCode::Esc {
                 let from_tree = matches!(&self.overlay,Some(ClientShellOverlay::ConfirmClose(p)) if matches!(p.origin.as_ref(),Some(ActionOrigin::Tree(_))));
+                let ends_agent = matches!(&self.overlay, Some(ClientShellOverlay::ConfirmClose(p)) if p.end_agent.is_some());
                 self.overlay = None;
                 if from_tree {
                     self.mode = self.copy_or_terminal_mode();
                     self.navigate_workspace_id = None;
-                } else if self.mode != ClientShellMode::Prefix {
+                } else if !ends_agent && self.mode != ClientShellMode::Prefix {
                     self.mode = ClientShellMode::Navigate;
                     self.navigate_workspace_id = self.focused_navigation_target();
                     self.reveal_navigation_workspace = true;
