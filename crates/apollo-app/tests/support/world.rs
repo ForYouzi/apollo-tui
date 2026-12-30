@@ -40,8 +40,7 @@ impl World {
     }
 
     pub fn with_core(name: &str, core: PathBuf) -> Self {
-        // Short: a path of a socket has at most 104 bytes on macOS.
-        let root = PathBuf::from(format!("/tmp/acc-{}-{name}", std::process::id()));
+        let root = own_folders::world(name);
         for folder in ["h", "c/apollo", "c/apollo-dev", "s", "r"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
@@ -237,9 +236,7 @@ impl Drop for World {
                 )
                 .output();
         }
-        if !std::thread::panicking() {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
+        own_folders::remove_world(&self.root);
     }
 }
 
