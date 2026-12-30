@@ -97,8 +97,11 @@ impl Harness {
     }
 
     fn observe(&self) -> Observation {
-        let (_, cols, text_rows) = self.pane.screen_text_snapshot().unwrap();
-        assert_eq!(cols, self.width);
+        let text_rows = {
+            let core = self.pane.ghostty.core.lock().unwrap();
+            assert_eq!(core.terminal.cols().unwrap(), self.width);
+            core.terminal.screen_text_rows().unwrap()
+        };
         Observation {
             geometry: (self.width, self.height),
             cells: self.full_cells(),

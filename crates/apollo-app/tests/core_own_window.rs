@@ -862,13 +862,40 @@ fn a_command_that_core_refuses_is_tried_again_at_its_next_time() {
     window.waits_for("at last");
 }
 
-/// What a program in the pane hears when it asks whether images are shown.
+/// What a program in the pane hears when `ask` asks the terminal something.
 fn asks_about_images(world: &World, window: &Window) -> String {
     let said = world.root.join("h/said");
     let _ = std::fs::remove_file(&said);
     window.types("sh ~/ask\r");
     wait_until("the program was answered", || said.exists());
     String::from_utf8_lossy(&std::fs::read(said).unwrap()).into_owned()
+}
+
+/// The name is that of its variables, which can't change any more.
+#[test]
+fn a_pane_keeps_the_name_that_it_started_with() {
+    let Some(world) = new_world("name") else {
+        return;
+    };
+    std::fs::write(
+        world.root.join("h/ask"),
+        r"stty raw -echo min 0 time 15
+printf '\033[>q'
+dd bs=1 count=200 of=$HOME/new 2>/dev/null
+stty sane
+mv $HOME/new $HOME/said
+",
+    )
+    .unwrap();
+    let off = CONFIG.replace("[terminal]\n", "[terminal]\nkitty_graphics = false\n");
+    for config in [off.as_str(), CONFIG] {
+        world.configure(config);
+        let mut window = Window::open(&world, true);
+        let said = asks_about_images(&world, &window);
+        assert!(said.starts_with("\x1bP>|apollo "), "{said:?}");
+        window.command("d");
+        window.ends();
+    }
 }
 
 #[test]

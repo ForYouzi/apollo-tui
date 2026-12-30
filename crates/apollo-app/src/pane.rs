@@ -2125,16 +2125,9 @@ impl PaneRuntime {
         self.terminal.wheel_routing()
     }
 
-    pub(crate) fn screen_text_snapshot(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        u16,
-        Vec<crate::ghostty::ScreenTextRow>,
-    )> {
-        let result = self.terminal.screen_text_snapshot();
-        self.compression.wake();
-        result
+    pub(crate) fn alternate_screen_rows(&self) -> Option<usize> {
+        let (_, rows) = self.terminal.dimensions()?;
+        self.terminal.alternate_screen_active().then_some(usize::from(rows))
     }
 
     pub fn encode_mouse_button(

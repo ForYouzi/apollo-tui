@@ -378,35 +378,9 @@ impl TerminalRuntime {
         self.0.wheel_routing()
     }
 
-    pub(crate) fn screen_text_snapshot(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        crate::terminal::ScreenSnapshot,
-    )> {
-        let (screen, cols, rows) = self.0.screen_text_snapshot()?;
-        Some((screen, crate::terminal::ScreenSnapshot { cols, rows }))
-    }
-
-    pub(crate) fn screen_text_snapshot_with_seq(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        crate::terminal::ScreenSnapshot,
-        u64,
-    )> {
-        for _ in 0..3 {
-            let before = self.content_seq();
-            if !before.is_multiple_of(2) {
-                continue;
-            }
-            let (screen, snapshot) = self.screen_text_snapshot()?;
-            let after = self.content_seq();
-            if before == after {
-                return Some((screen, snapshot, after));
-            }
-        }
-        None
+    /// How many rows the screen has, when the program shows the alternate one.
+    pub(crate) fn alternate_screen_rows(&self) -> Option<usize> {
+        self.0.alternate_screen_rows()
     }
 
     pub fn encode_mouse_button(

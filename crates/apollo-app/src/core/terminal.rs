@@ -19,6 +19,8 @@ use crate::terminal_theme::{HostAppearance, RgbColor, TerminalTheme};
 /// Lines of history in a paint of escape sequences. A snapshot has all of it.
 const HISTORY_LINES: usize = 10_000;
 const BYTES_PER_MB: f64 = 1024.0 * 1024.0;
+/// Core refuses to keep more history than this.
+const MOST_HISTORY_MB: f64 = 1024.0;
 /// The most that core types at once.
 const WRITE_PIECE: usize = 1024 * 1024;
 /// The most that core takes of a file at once.
@@ -220,7 +222,7 @@ pub(crate) fn run(
         "unset_env": unset,
         "size": {"cols": view.cols, "rows": view.rows},
         "display": view.display(),
-        "history_mb": launch.scrollback_bytes as f64 / BYTES_PER_MB,
+        "history_mb": (launch.scrollback_bytes as f64 / BYTES_PER_MB).min(MOST_HISTORY_MB),
         "labels": launch.labels,
         "no_parent": true,
         "no_notify": true,

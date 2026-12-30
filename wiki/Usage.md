@@ -244,6 +244,8 @@ When the program of a new pane ends with an error within two seconds, the pane i
 
 `apollo agent start` types its command into a pane whose shell waits. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
 
+`apollo agent read <agent> --lines 200` also reads what an agent on the full screen, such as Claude Code, has above its screen. Core scrolls the agent for that and puts its view back; two readers take turns. The agent must be idle, else the command fails with `agent_not_idle`. While somebody is attached to it with `apollo agent attach`, it is not scrolled: a script gets only the lines on the screen, and no error. When core can't scroll as far as you asked, you get what it found, and the API says `truncated: true`.
+
 ## Links
 
 `link_detect` makes plain text in panes clickable:
@@ -268,7 +270,7 @@ Agents that send OSC 7501 can report their status directly. A `state=clear` repo
 
 Programs in a pane can show images with the Kitty graphics protocol. Apollo draws them in your terminal, so your terminal must draw Kitty graphics too. When the client starts, it asks your terminal whether it draws Kitty graphics. If the terminal answers without accepting, Apollo sends it no images. An answer that arrives together with the terminal's device attributes reply still counts, even after it. At the level `debug`, the [log](#logs) says whether images are on, and whether they go as data or as files. This is on by default. Set `kitty_graphics = false` under `[terminal]` to turn it off; the change needs an Apollo restart.
 
-While it is on, a pane answers the XTVERSION query (`CSI > q`) with `kitty apollo <version>`. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`, and with `ghostty` it also opens links on a plain click. Claude Code draws thumbnails only in its fullscreen renderer (`/tui fullscreen`). From 2.1.353 they are on by default, except with a third-party provider or a gateway. Set `CLAUDE_CODE_IMAGE_THUMBNAILS=1` to turn them on there, or in 2.1.346 to 2.1.352. Apollo sends each thumbnail as one cropped placement per row; SonicTerm before 1.6.1 ignores the crop and draws every row as the whole image, squashed. Without thumbnails a pasted image shows as the text `[Image #1]`. With images off, the pane answers `libghostty`.
+While it is on, a pane answers the XTVERSION query (`CSI > q`) with `kitty apollo <version>`. Claude Code shows image thumbnails only when this name starts with `ghostty` or `kitty`, and with `ghostty` it also opens links on a plain click. Claude Code draws thumbnails only in its fullscreen renderer (`/tui fullscreen`). From 2.1.353 they are on by default, except with a third-party provider or a gateway. Set `CLAUDE_CODE_IMAGE_THUMBNAILS=1` to turn them on there, or in 2.1.346 to 2.1.352. Apollo sends each thumbnail as one cropped placement per row; SonicTerm before 1.6.1 ignores the crop and draws every row as the whole image, squashed. Without thumbnails a pasted image shows as the text `[Image #1]`. With images off, a new pane answers `apollo <version>`. A pane keeps the name it started with.
 
 A pane also sets `TERM_PROGRAM=kitty` and `TERM_PROGRAM_VERSION=apollo <version>`, because some programs read only these variables. With images off, they are `apollo` and `<version>`, so that no program sends images that are not drawn. To find out whether a program runs in Apollo, look for `APOLLO_PANE_ID`, not for `TERM_PROGRAM`.
 

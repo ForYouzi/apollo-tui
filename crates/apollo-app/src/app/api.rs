@@ -11,6 +11,8 @@ mod panes;
 mod paths;
 pub(crate) mod plugins;
 pub(super) mod responses;
+mod scrolled;
+pub(crate) use scrolled::ScrolledRead;
 mod session;
 mod tabs;
 mod workspaces;

@@ -1344,6 +1344,108 @@ fn a_person_is_told_about_what_has_no_pane() {
     assert_eq!(told().len(), told_before, "{:#?}", told());
 }
 
+#[test]
+fn a_program_that_fails_at_once_says_why_although_notifications_are_off() {
+    let Some(world) = world("fails") else { return };
+    pane(&world);
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    let root = json!({"type": "pane", "command": ["sh", "-c", "echo no such port; exit 3"]});
+    world.api("layout.apply", json!({"tab_label": "job", "root": root}));
+    window.wait_for("failed: exit code 3");
+    window.wait_for("no such port");
+    assert_eq!(told(), [""; 0]);
+}
+
+/// Shows 300 lines on the full screen, scrolls them with the mouse wheel, and notes that it did.
+const FULL_SCREEN: &str = r#"#!/usr/bin/env python3
+import os, re, signal, sys, tty
+rows = below = 0
+def draw(*_):
+    global rows
+    rows = os.get_terminal_size().lines
+    last = 300 - below
+    lines = "\r\n".join("line %03d" % n for n in range(last - rows + 1, last + 1))
+    os.write(1, ("\x1b[2J\x1b[H" + lines).encode())
+tty.setraw(0)
+if "claude" in sys.argv[0]:
+    os.write(1, b"\x1b]7501;state=idle:app=claude-code\x07")
+os.write(1, b"\x1b[?1049h\x1b[?1000h\x1b[?1006h")
+signal.signal(signal.SIGWINCH, draw)
+draw()
+while True:
+    wheel = re.findall(rb"\x1b\[<(6[45]);", os.read(0, 4096))
+    for way in wheel:
+        below = max(0, min(300 - rows, below + (3 if way == b"64" else -3)))
+    if wheel:
+        open(os.environ["HOME"] + "/scrolled", "a").write("x")
+    draw()
+"#;
+
+#[test]
+fn a_full_screen_agent_is_read_by_one_after_the_other() {
+    let Some(world) = world("scroll") else { return };
+    reads_a_full_screen(&world, "claude");
+}
+
+/// Only its screen says how it is.
+#[test]
+fn a_full_screen_agent_that_tells_nothing_is_read_too() {
+    let Some(world) = world("quiet") else { return };
+    reads_a_full_screen(&world, "gemini");
+}
+
+fn reads_a_full_screen(world: &World, name: &str) {
+    program(world, name, FULL_SCREEN);
+    let (id, terminal) = pane(world);
+    run(world, &id, name);
+    wait_for_status(world, &id, "idle");
+    let shows = |line: &str| {
+        let read = world.call("terminal.read", json!({"terminal": terminal, "scroll": "never"}));
+        read["text"].as_str().unwrap().contains(line)
+    };
+    wait_until("it draws", || shows("line 300"));
+    let want: String = (181..=300).map(|line| format!("line {line:03}\n")).collect();
+    let read = |source: &str| {
+        world.says(&["agent", "read", &id, "--lines", "120", "--source", source])
+    };
+    for source in ["recent", "recent_unwrapped", "recent"] {
+        let both = std::thread::scope(|scope| {
+            let readers = [(); 2].map(|()| scope.spawn(|| read(source)));
+            readers.map(|reader| reader.join().unwrap())
+        });
+        for text in both {
+            assert_eq!(text.trim_end(), want.trim_end(), "{source}");
+        }
+        assert!(shows("line 300"), "its view is back");
+        // So that core reads it again.
+        world.call("terminal.send", json!({"terminal": terminal, "text": "x", "force": true}));
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    let whole = |lines: u32| {
+        let asked = json!({"target": id, "source": "recent", "lines": lines, "format": "text"});
+        let read = world.api("agent.read", asked)["read"].take();
+        let count = read["text"].as_str().unwrap().lines().count();
+        (count, read["truncated"] == true)
+    };
+    assert_eq!(whole(299), (299, true));
+    assert_eq!(whole(300), (300, false));
+    assert_eq!(whole(1000), (300, false));
+
+    // Whoever is attached to it keeps his view.
+    let mut attached = Window::open(world, &["agent", "attach", &id]);
+    attached.wait_for("line 300");
+    let scrolled = world.root.join("h/scrolled");
+    std::fs::remove_file(&scrolled).unwrap();
+    let text = read("recent");
+    assert!(text.contains("line 300") && !text.contains("line 200"), "{text}");
+    assert!(!scrolled.exists());
+    attached.types("\x02");
+    attached.types("q");
+    assert!(attached.end().success());
+}
+
 /// Tells its conversation as the hook of a real one does, right at its start.
 const QUICK_AGENT: &str = r#"#!/bin/sh
 printf '\033]7501;state=idle:app=claude-code\007'

@@ -1,5 +1,8 @@
 use super::*;
 
+/// A failure has more to read than a refusal.
+const FAILURE_SHOWN: std::time::Duration = std::time::Duration::from_secs(8);
+
 impl ClientShellState {
     pub(super) fn record_binding(
         &mut self,
@@ -549,7 +552,17 @@ impl ClientShellState {
         true
     }
 
+    /// Shows an error whatever the notifications are set to. When the message has a first line of
+    /// its own, that says what failed.
     pub(crate) fn receive_endpoint_error(&mut self, message: String) -> bool {
+        if let Some((title, body)) = message.split_once('\n') {
+            let is_new =
+                self.push_endpoint_notice(ClientEndpointNoticeKind::Rejected, title, title, body);
+            if let Some(notice) = self.visible_endpoint_notice.as_mut().filter(|_| is_new) {
+                notice.deadline = std::time::Instant::now() + FAILURE_SHOWN;
+            }
+            return is_new;
+        }
         self.push_endpoint_notice(
             ClientEndpointNoticeKind::Rejected,
             "paste_rejected",
