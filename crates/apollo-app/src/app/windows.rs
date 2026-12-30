@@ -389,13 +389,36 @@ impl App {
             && self.terminals_in_front().contains(id)
     }
 
-    /// Whether a person sees this terminal in any window.
+    /// Whether a person sees this terminal in any window, or, when none is open, will see it
+    /// first in the next one.
     pub(super) fn is_looked_at(&self, id: &TerminalId) -> bool {
-        self.looks_at(id)
-            || self.open_windows().iter().any(|(_, window)| {
-                window.focused != Some(false)
-                    && window.shows.iter().any(|shown| shown == id.as_str())
-            })
+        if self.looks_at(id) {
+            return true;
+        }
+        let windows = self.open_windows();
+        if windows.is_empty() {
+            return self.opens_with(id);
+        }
+        windows.iter().any(|(_, window)| {
+            window.focused != Some(false) && window.shows.iter().any(|shown| shown == id.as_str())
+        })
+    }
+
+    /// Whether this terminal is in the tab that the next window opens with.
+    fn opens_with(&self, id: &TerminalId) -> bool {
+        let View { workspace, tabs, .. } = saved_view();
+        let in_front = |place: &&crate::workspace::Workspace| Some(&place.id) == workspace.as_ref();
+        let Some(place) = self.state.workspaces.iter().find(in_front) else {
+            return self.terminals_in_front().contains(id);
+        };
+        let tab = place.tabs.iter().find(|tab| {
+            tabs.contains(&crate::workspace::public_tab_id_for_number(&place.id, tab.number))
+        });
+        let tab = tab.or_else(|| place.active_tab());
+        tab.is_some_and(|tab| {
+            let mut panes = tab.panes.values();
+            panes.any(|pane| pane.attached_terminal_id == *id)
+        })
     }
 
     /// Whether this is the window that acts for all: the one with the focus, else the one used
