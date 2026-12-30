@@ -401,10 +401,11 @@ command = ["sh", "call.sh"]
     std::fs::write(
         folder.join("call.sh"),
         r#"set -e
+by=${APOLLO_PLUGIN_ACTION_ID:-hook}
 "$APOLLO_BIN_PATH" workspace list
-"$APOLLO_BIN_PATH" pane send-text "$APOLLO_PANE_ID" "echo typed-$((40 + 2))
+"$APOLLO_BIN_PATH" pane send-text "$APOLLO_PANE_ID" "echo $by-\$((40 + 2))
 "
-"$APOLLO_BIN_PATH" workspace report-metadata "$APOLLO_WORKSPACE_ID" --source test --token "from=$APOLLO_PLUGIN_ID"
+"$APOLLO_BIN_PATH" workspace report-metadata "$APOLLO_WORKSPACE_ID" --source test --token "by=$by"
 "#,
     )
     .unwrap();
@@ -412,13 +413,11 @@ command = ["sh", "call.sh"]
     let workspace = made["workspace"]["workspace_id"].as_str().unwrap();
     let pane = made["root_pane"]["pane_id"].as_str().unwrap().to_owned();
     let _window = Window::open_known(&world);
-    let tokens = [json!({"type": "workspace.metadata_updated"})];
-    let tokens = Subscriber::start(&world, &tokens);
-    let typed = |pane: &str| {
+    let typed = |pane: &str, text: &str| {
         world.api("pane.read", json!({"pane_id": pane, "source": "recent"}))["read"]["text"]
             .as_str()
             .unwrap()
-            .contains("\ntyped-42")
+            .contains(&format!("\n{text}"))
     };
     let worked = |log: &Value| {
         assert_eq!(log["status"], "succeeded", "{log}");
@@ -426,18 +425,24 @@ command = ["sh", "call.sh"]
         let list: Value = serde_json::from_str(list).unwrap();
         assert_eq!(list["result"]["type"], "workspace_list");
     };
-    world.json(&["plugin", "action", "invoke", "call"]);
+    let reported = |by: &str| {
+        let workspace = world.api("workspace.get", json!({"workspace_id": workspace}));
+        workspace["workspace"]["tokens"]["by"] == by
+    };
+    // The workspace came with a tab. Every run has to end before the test does: a call of
+    // `apollo` that comes later starts core again.
     worked(&finished(&world, 1)[0]);
-    wait_until("the action typed", || typed(&pane));
-    wait_until("the action reported", || !tokens.names().is_empty());
-    let reported = &tokens.take()[0]["data"]["workspace"];
-    assert_eq!(reported["workspace_id"], workspace);
-    assert_eq!(reported["tokens"]["from"], "example.bin", "{reported}");
+    wait_until("the hook typed", || typed(&pane, "hook-42"));
+    wait_until("the hook reported", || reported("hook"));
+    world.json(&["plugin", "action", "invoke", "call"]);
+    worked(&finished(&world, 2)[1]);
+    wait_until("the action typed", || typed(&pane, "call-42"));
+    wait_until("the action reported", || reported("call"));
 
     let made = world.api("tab.create", json!({"workspace_id": workspace}));
     let pane = made["root_pane"]["pane_id"].as_str().unwrap().to_owned();
-    worked(&finished(&world, 2)[1]);
-    wait_until("the hook typed", || typed(&pane));
+    worked(&finished(&world, 3)[2]);
+    wait_until("the hook typed", || typed(&pane, "hook-42"));
 }
 
 #[test]
@@ -766,8 +771,10 @@ fn an_update_loses_against_an_unlink_during_its_build() {
         "{said}"
     );
     assert_eq!(plugins(&world, &world.session), Vec::<Value>::new());
-    let text = std::fs::read_to_string(installed.join("apollo-plugin.toml")).unwrap();
-    assert!(text.contains("0.1.0"), "{text}");
+    // Nobody uses the files any more, so they can be gone, but the update didn't change them.
+    if let Ok(text) = std::fs::read_to_string(installed.join("apollo-plugin.toml")) {
+        assert!(text.contains("0.1.0"), "{text}");
+    }
 }
 
 #[test]
@@ -801,7 +808,7 @@ touch "$APOLLO_PLUGIN_ROOT/ready-$kind"
 while [ ! -e "$APOLLO_PLUGIN_ROOT/release" ]; do sleep 0.05; done
 printf '%s:%s' "$(cat version)" "$(cat "$APOLLO_PLUGIN_ROOT/version")" > "$APOLLO_PLUGIN_ROOT/result-$kind.tmp"
 mv "$APOLLO_PLUGIN_ROOT/result-$kind.tmp" "$APOLLO_PLUGIN_ROOT/result-$kind"
-sleep 60
+[ "$kind" = action ] || sleep 60
 "#,
     );
     commit(&world, &source);
@@ -856,4 +863,270 @@ sleep 60
         let text = std::fs::read_to_string(root.join("version")).unwrap();
         assert_eq!(text, version);
     }
+}
+
+/// Keeps every command of a plugin from starting while this is there.
+fn no_start(world: &World) -> std::fs::File {
+    let state = world.root.join("s/apollo-dev/sessions");
+    let runs = state.join(&world.session).join("plugin-logs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let mut counter = std::fs::OpenOptions::new();
+    let counter = counter.create(true).truncate(false).write(true);
+    let counter = counter.open(runs.join(".next")).unwrap();
+    counter.lock().unwrap();
+    counter
+}
+
+/// Whether hooks wait for the process with this number.
+fn waits_for(world: &World, pid: u32) -> bool {
+    let hooks = world.call("doc.get", json!({"name": "tui.hooks"}));
+    let waiting = hooks["value"]["waiting"].as_object();
+    waiting.into_iter().flatten().any(|(_, waiting)| {
+        let owner = waiting["owner"].as_str().unwrap();
+        owner.starts_with(&format!("{pid}-"))
+    })
+}
+
+fn events_of(logs: &[Value]) -> Vec<&str> {
+    logs.iter()
+        .map(|log| log["event"].as_str().unwrap_or_default())
+        .collect()
+}
+
+#[test]
+fn a_hook_runs_although_the_process_that_had_it_died() {
+    let Some(world) = World::new("died") else {
+        return;
+    };
+    link(&world, "example.died", HOOKS);
+    let count = |event: &str| {
+        let logs = logs(&world);
+        let events = events_of(&logs);
+        events.iter().filter(|name| **name == event).count()
+    };
+    let create = || world.api("workspace.create", json!({"cwd": world.root}));
+    world.call("server.status", json!({}));
+
+    // The first command on this core dies while it starts the start hook.
+    let blocked = no_start(&world);
+    let mut command = world.apollo(&["workspace", "list"]);
+    let mut command = command.stdout(Stdio::null()).spawn().unwrap();
+    wait_until("the start hooks wait", || waits_for(&world, command.id()));
+    command.kill().unwrap();
+    command.wait().unwrap();
+    drop(blocked);
+    world.json(&["workspace", "list"]);
+    assert_eq!(events_of(&finished(&world, 1)), ["startup"]);
+
+    // The helper dies while it starts a hook, and no window is open.
+    let helper = helper_with_hooks(&world);
+    let blocked = no_start(&world);
+    create();
+    assert!(waits_for(&world, helper as u32));
+    // SAFETY: the helper of this test's own core.
+    unsafe { libc::kill(helper, libc::SIGKILL) };
+    drop(blocked);
+    wait_until("the next command runs the hook", || {
+        world.json(&["workspace", "list"]);
+        count("workspace.created") == 1
+    });
+
+    // The next helper dies before it hears about a workspace, and a window is there.
+    let window = Window::open_known(&world);
+    let next = helper_with_hooks(&world);
+    assert_ne!(next, helper);
+    // SAFETY: as above.
+    unsafe { libc::kill(next, libc::SIGSTOP) };
+    create();
+    assert!(waits_for(&world, next as u32));
+    // SAFETY: as above.
+    unsafe { libc::kill(next, libc::SIGKILL) };
+    wait_until("another one runs its hooks", || {
+        count("workspace.created") >= 2
+    });
+    assert_ne!(helper_with_hooks(&world), next, "there is a new helper");
+    drop(window);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(count("workspace.created"), 2);
+    assert_eq!(count("startup"), 1);
+}
+
+/// The processes that carry the connection of this one to core.
+fn connections(pid: i32) -> Vec<i32> {
+    let list = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,args="])
+        .output()
+        .unwrap();
+    let list = String::from_utf8_lossy(&list.stdout).into_owned();
+    let found: Vec<i32> = list
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let one = words.next()?.parse().ok()?;
+            let parent: i32 = words.next()?.parse().ok()?;
+            (parent == pid && words.any(|word| word == "connect")).then_some(one)
+        })
+        .collect();
+    assert!(!found.is_empty(), "{list}");
+    found
+}
+
+#[test]
+fn a_hook_runs_once_when_the_connection_breaks_while_it_starts() {
+    let Some(world) = World::new("once") else {
+        return;
+    };
+    let folder = link(
+        &world,
+        "example.once",
+        r#"
+[[events]]
+on = "workspace.created"
+command = ["sh", "-c", "echo ran >> runs"]
+"#,
+    );
+    let runs = || {
+        let runs = std::fs::read_to_string(folder.join("runs"));
+        runs.unwrap_or_default().lines().count()
+    };
+    world.json(&["workspace", "list"]);
+    let helper = helper_with_hooks(&world);
+    let blocked = no_start(&world);
+    world.api("workspace.create", json!({"cwd": world.root}));
+    assert!(waits_for(&world, helper as u32));
+    // Until the helper starts the hook, which has to wait.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    // Nobody can tell core any more that the hook ran.
+    let connections = connections(helper);
+    let list = world.core(&["server", "ls"]);
+    let sessions = list["sessions"].as_array().unwrap();
+    let session = sessions.iter().find(|one| one["state"] == "running");
+    let core = session.unwrap()["pid"].as_i64().unwrap() as i32;
+    // SAFETY: the core of this test, and the connections of its helper.
+    let signal = |pid: i32, signal: i32| assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+    signal(core, libc::SIGSTOP);
+    drop(blocked);
+    wait_until("the hook runs", || runs() == 1);
+    for connection in connections {
+        signal(connection, libc::SIGKILL);
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    signal(core, libc::SIGCONT);
+    wait_until("core hears that it ran", || {
+        !waits_for(&world, helper as u32)
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(runs(), 1);
+    assert_eq!(
+        helper_with_hooks(&world),
+        helper,
+        "it is still the same one"
+    );
+}
+
+/// Waits until the helper runs the hooks, and gives its process.
+fn helper_with_hooks(world: &World) -> i32 {
+    let mut found = 0;
+    wait_until("the helper takes the hooks", || {
+        let terminals = world.call("terminal.list", json!({}));
+        let terminals = terminals["terminals"].as_array().unwrap();
+        let mut terminals = terminals.iter();
+        let Some(helper) = terminals.find(|one| one["labels"]["tui.helper"] == "1") else {
+            return false;
+        };
+        found = helper["pid"].as_i64().unwrap_or_default() as i32;
+        let lease = world.call("doc.get", json!({"name": "tui.lease.hooks"}));
+        let holder = lease["value"]["holder"].as_str().unwrap_or_default();
+        holder.starts_with(&format!("{found}-"))
+    });
+    found
+}
+
+#[test]
+fn hooks_hear_what_an_agent_did_while_there_was_no_helper() {
+    let Some(world) = World::new("gap") else {
+        return;
+    };
+    link(
+        &world,
+        "example.gap",
+        r#"
+[[events]]
+on = "pane.agent_status_changed"
+command = ["sh", "-c", "echo \"$APOLLO_PLUGIN_EVENT_JSON\""]
+[[events]]
+on = "pane.agent_detected"
+command = ["sh", "-c", "echo found"]
+"#,
+    );
+    let made = world.api("workspace.create", json!({"cwd": world.root}));
+    let pane = made["root_pane"]["pane_id"].as_str().unwrap().to_owned();
+    let agent = write(
+        &world,
+        "h/bin/pi",
+        "#!/bin/sh\nwhile read -r state; do printf '\\033]7501;state=%s:app=pi\\007' $state; done\n",
+    );
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(agent, mode).unwrap();
+    let report = |state: &str| {
+        works(&world, &["pane", "run", &pane, state]);
+    };
+    let heard = || -> Vec<String> {
+        logs(&world)
+            .iter()
+            .filter_map(|log| serde_json::from_str::<Value>(log["stdout"].as_str()?).ok())
+            .map(|event| event["data"]["agent_status"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut window = Window::open_known(&world);
+    let helper = helper_with_hooks(&world);
+    report("pi");
+    wait_until("the agent is known", || {
+        world.run(&["agent", "get", &pane]).status.success()
+    });
+    report("working");
+    wait_until("the hook runs", || heard() == ["working"]);
+    wait_until("the next helper can know it", || {
+        let hooks = world.call("doc.get", json!({"name": "tui.hooks"}));
+        let agents = hooks["value"]["agents"].as_object().cloned();
+        agents.is_some_and(|agents| agents.values().any(|agent| agent["status"] == "working"))
+    });
+    // SAFETY: the helper of this test's own core.
+    unsafe { libc::kill(helper, libc::SIGKILL) };
+    report("blocked");
+    wait_until("the next helper tells it", || heard().len() >= 2);
+    // Without this, the end of the terminal around it types Ctrl-D for the agent.
+    window.child.kill().unwrap();
+    window.child.wait().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(heard(), ["working", "blocked"]);
+    let logs = logs(&world);
+    let found = events_of(&logs).into_iter();
+    let found = found.filter(|event| *event == "pane.agent_detected");
+    assert_eq!(found.count(), 1, "{logs:?}");
+}
+
+#[test]
+fn a_command_is_over_when_it_ends_and_not_when_what_it_left_does() {
+    let Some(world) = World::new("left") else {
+        return;
+    };
+    let folder = link(
+        &world,
+        "example.left",
+        r#"
+[[actions]]
+id = "leave"
+title = "Leave something"
+command = ["sh", "-c", "echo said; (sleep 6; echo later; touch done) &"]
+"#,
+    );
+    world.json(&["plugin", "action", "invoke", "leave"]);
+    let log = finished(&world, 1).remove(0);
+    assert!(!folder.join("done").exists(), "it waited for what goes on");
+    assert_eq!(log["status"], "succeeded");
+    assert_eq!(log["stdout"], "said\n");
+    // What goes on can still write.
+    wait_until("the rest goes on", || folder.join("done").exists());
+    assert_eq!(logs(&world), [log]);
 }

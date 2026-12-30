@@ -876,3 +876,31 @@ fn the_id_of_a_pane_whose_start_was_unclear_is_not_used_again() {
     let started = fake.started.lock().unwrap().clone();
     assert_eq!(started, ["w1:p1", "w1:p2", "w1:p3"]);
 }
+
+#[test]
+fn events_are_taken_back_surely_unless_an_answer_was_lost() {
+    let (fake, mut a, _) = two();
+    a.new_workspace("one");
+    let mut rename = |name: &str| {
+        a.taken_back.clear();
+        let renamed = a.change(|process| {
+            process.app.state.workspaces[0].custom_name = Some(name.into());
+        });
+        (renamed.is_ok(), a.taken_back.clone())
+    };
+    // Somebody else writes first, once.
+    let core = fake.clone();
+    let mut left = 1;
+    fake.on_call(move |call, name| {
+        if (call, name) == ("set", DOCUMENT) && left > 0 {
+            left -= 1;
+            core.put(DOCUMENT, core.doc(DOCUMENT).0);
+        }
+    });
+    assert_eq!(rename("two"), (true, vec![true, true]));
+    fake.on_call(|_, _| {});
+    fake.lose_answer.store(true, Ordering::Relaxed);
+    assert_eq!(rename("three"), (false, vec![true, false]));
+    let name = fake.layout().workspaces[0].name.clone();
+    assert_eq!(name.as_deref(), Some("three"), "but it was written");
+}
