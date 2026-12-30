@@ -27,7 +27,7 @@ mod git_refresh;
 mod ids;
 mod layout_events;
 pub(crate) mod mailbox;
-mod on_core;
+pub(crate) mod on_core;
 mod popup;
 mod runtime;
 mod session;

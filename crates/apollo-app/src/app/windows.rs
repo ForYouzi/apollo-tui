@@ -86,6 +86,7 @@ fn needs_window(method: &Method) -> bool {
             | "server.reload_config"
             | "workspace.focus"
             | "tab.focus"
+            | "tab.detach_close"
             | "pane.zoom"
             | "pane.focus"
             | "pane.focus_direction"

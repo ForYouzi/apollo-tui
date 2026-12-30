@@ -50,10 +50,7 @@ pub(super) fn run_plugin_command(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn plugin_link(params: PluginLinkParams) -> std::io::Result<i32> {
-    let response = match super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginLink(params.clone()),
-    }) {
+    let response = match send_plugin_request(Method::PluginLink(params.clone())) {
         Ok(response) => response,
         Err(err) if is_connection_error(&err) => offline_plugin_link_response(&params)?,
         Err(err) => return Err(err),
@@ -77,10 +74,7 @@ fn plugin_config_dir_command(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn plugin_list(params: PluginListParams, json: bool) -> std::io::Result<i32> {
-    let response = match super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginList(params.clone()),
-    }) {
+    let response = match send_plugin_request(Method::PluginList(params.clone())) {
         Ok(response) => response,
         Err(err) if is_connection_error(&err) => offline_plugin_list_response(&params)?,
         Err(err) => return Err(err),
@@ -420,12 +414,9 @@ fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
         .map(|_| lock_managed_checkout(&plugin_id))
         .transpose()?;
 
-    match super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginUnlink(PluginUnlinkParams {
-            plugin_id: plugin_id.clone(),
-        }),
-    }) {
+    match send_plugin_request(Method::PluginUnlink(PluginUnlinkParams {
+        plugin_id: plugin_id.clone(),
+    })) {
         Ok(response) => {
             if response.get("error").is_some() {
                 return super::print_response(&response);
@@ -757,12 +748,9 @@ fn installed_plugin_info(plugin_id: &str) -> std::io::Result<Option<InstalledPlu
 }
 
 fn live_installed_plugin_info(plugin_id: &str) -> std::io::Result<Option<InstalledPluginInfo>> {
-    let response = super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginList(PluginListParams {
-            plugin_id: Some(plugin_id.to_string()),
-        }),
-    })?;
+    let response = send_plugin_request(Method::PluginList(PluginListParams {
+        plugin_id: Some(plugin_id.to_string()),
+    }))?;
     if response.get("error").is_some() {
         return Err(std::io::Error::other(
             serde_json::to_string(&response).unwrap(),
@@ -783,10 +771,7 @@ fn installed_plugin_by_github_source(
 }
 
 fn live_installed_plugins() -> std::io::Result<Vec<InstalledPluginInfo>> {
-    let response = super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginList(PluginListParams { plugin_id: None }),
-    })?;
+    let response = send_plugin_request(Method::PluginList(PluginListParams { plugin_id: None }))?;
     if response.get("error").is_some() {
         return Err(std::io::Error::other(
             serde_json::to_string(&response).unwrap(),
@@ -1359,6 +1344,20 @@ fn is_connection_error(err: &std::io::Error) -> bool {
                 | std::io::ErrorKind::ConnectionReset
                 | std::io::ErrorKind::BrokenPipe
         )
+}
+
+/// Without a running core, plugins are changed in their file, which the next start reads.
+fn send_plugin_request(method: Method) -> std::io::Result<serde_json::Value> {
+    if crate::core::in_use()
+        && !super::target::is_remote()
+        && !crate::core::sessions::is_running()?
+    {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    super::send_request(&Request {
+        id: "cli:plugin".into(),
+        method,
+    })
 }
 
 fn print_plugin_response(method: Method) -> std::io::Result<i32> {

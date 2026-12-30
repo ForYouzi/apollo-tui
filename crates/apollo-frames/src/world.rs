@@ -351,6 +351,11 @@ impl World {
 
     /// Runs `apollo <args>` as a script would, and gives its JSON answer, or null without one.
     pub fn cli(&self, args: &[&str]) -> Result<Value, String> {
+        Ok(serde_json::from_str(&self.output(args)?).unwrap_or(Value::Null))
+    }
+
+    /// What a command of apollo prints.
+    pub fn output(&self, args: &[&str]) -> Result<String, String> {
         let output = self
             .command(&self.apollo)
             .args(args)
@@ -365,11 +370,15 @@ impl World {
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        Ok(serde_json::from_str(&stdout).unwrap_or(Value::Null))
+        Ok(stdout.into_owned())
     }
 
-    /// A method of the JSON API that has no command.
+    /// A method of the JSON API that has no command. apollo-server takes it at its socket.
     pub fn api(&self, method: &str, params: Value) -> Result<Value, String> {
+        if core_folder().is_some() {
+            let mut answer = self.cli(&["api", "call", method, &params.to_string()])?;
+            return Ok(answer["result"].take());
+        }
         let mut socket =
             UnixStream::connect(self.path("run/apollo.sock")).map_err(io("apollo.sock"))?;
         socket

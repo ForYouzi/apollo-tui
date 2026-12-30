@@ -1,6 +1,7 @@
 //! The everyday screens. Each scene starts on a computer of its own.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::host::{Button, HostLook};
 use crate::stage::{field, Stage};
@@ -33,6 +34,7 @@ pub const SCENES: &[(&str, Play)] = &[
     ("machines", machines),
     ("keys", keys),
     ("identity", identity),
+    ("many", many),
 ];
 
 const LOOK: HostLook = HostLook {
@@ -861,5 +863,26 @@ fn identity(apollo: &Path) -> Result<Stage, String> {
         let listener = Listener::start(&mut stage, name, question)?;
         listener.stop(&mut stage)?;
     }
+    Ok(stage)
+}
+
+/// Twenty shells one after the other: each has its prompt, and nothing else.
+fn many(apollo: &Path) -> Result<Stage, String> {
+    let mut stage = open(apollo, LOOK, CONFIG)?;
+    let mut seen = String::new();
+    for number in 1..=20 {
+        let tab = created(&stage.cli(&["tab", "create", "--focus"])?)?;
+        let end = Instant::now() + Duration::from_secs(5);
+        let text = loop {
+            let text = stage
+                .world
+                .output(&["pane", "read", &tab.pane, "--source", "visible"])?;
+            if text.contains('$') || Instant::now() > end {
+                break text;
+            }
+        };
+        seen.push_str(&format!("{number}: {:?}\n", text.trim_end()));
+    }
+    stage.record("prompts", seen);
     Ok(stage)
 }

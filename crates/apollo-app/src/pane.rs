@@ -2255,12 +2255,14 @@ fn is_temporary(agent_detection: AgentDetection) -> bool {
     agent_detection != AgentDetection::Enabled || crate::engine::is_private()
 }
 
+type OnRead = Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>;
+
 /// Shows what core sends about a pane's terminal.
 struct PaneViewer {
     pane_id: PaneId,
     id: crate::terminal::TerminalId,
     temporary: bool,
-    on_read: Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>,
+    on_read: OnRead,
     terminal: Arc<PaneTerminal>,
     content_seq: Arc<AtomicU64>,
     content_write_lock: Arc<Mutex<()>>,
@@ -2292,6 +2294,30 @@ impl crate::core::Viewer for PaneViewer {
         if self.render_dirty.request_pty(self.pane_id) {
             self.render_notify.notify_one();
         }
+    }
+
+    fn snapshot(&mut self, snapshot: &[u8]) {
+        let title = crate::core::active()
+            .and_then(|core| {
+                let terminal = serde_json::json!({"terminal": self.id.as_str()});
+                let record = core.call("terminal.get", terminal).ok()?;
+                record["title"].as_str().map(str::to_owned)
+            })
+            .unwrap_or_default();
+        {
+            let _guard = self
+                .content_write_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.content_seq.fetch_add(1, Ordering::AcqRel);
+            if let Err(error) = self.terminal.ghostty.load_snapshot(snapshot, &title) {
+                error!(pane = self.pane_id.raw(), %error, "could not show a snapshot");
+            }
+            self.content_seq.fetch_add(1, Ordering::Release);
+        }
+        self.render_dirty.request_terminal_title(self.pane_id);
+        self.render_dirty.request_pty(self.pane_id);
+        self.render_notify.notify_one();
     }
 
     fn reopened(&mut self, _answer: &serde_json::Value) {
