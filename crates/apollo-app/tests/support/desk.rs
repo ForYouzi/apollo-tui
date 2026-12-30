@@ -77,7 +77,8 @@ impl Desk {
         if !node.exists() {
             symlink("/bin/bash", node).unwrap();
         }
-        let script = format!("#!/usr/bin/env node\n{script}");
+        // By its path: the shell of a pane can have a real Node before it in `PATH`.
+        let script = format!("#!{}\n{script}", self.core.join("node").display());
         std::fs::write(self.core.join("claude"), script).unwrap();
     }
 
