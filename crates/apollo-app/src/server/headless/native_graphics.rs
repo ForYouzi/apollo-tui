@@ -288,10 +288,7 @@ fn eligible(asset: &SurfaceGraphicsAsset, sources: &SourceFiles) -> bool {
         && asset.key.format == SurfaceGraphicsFormat::Rgba
         && asset.key.data_len > 0
         && asset.key.data_len <= MAX_FILE as u64
-        && sources.get(&asset.key).map_or_else(
-            || asset.key.data_len == asset.data.len() as u64,
-            |source| asset.key.data_len == source.len() as u64,
-        )
+        && sources.get(&asset.key).map_or(asset.key.data_len == asset.data.len() as u64, |source| asset.key.data_len == source.len() as u64)
         && u64::from(asset.key.image_width)
             .checked_mul(u64::from(asset.key.image_height))
             .and_then(|pixels| pixels.checked_mul(4))

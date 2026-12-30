@@ -308,10 +308,8 @@ fn run_bounded(
 
 fn sha256_of(path: &Path) -> String {
     use sha2::Digest;
-    format!(
-        "{:x}",
-        sha2::Sha256::digest(std::fs::read(path).expect("read file"))
-    )
+    let digest = sha2::Sha256::digest(std::fs::read(path).expect("read file"));
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Every file under `dir`, so a test can prove a command wrote nothing.

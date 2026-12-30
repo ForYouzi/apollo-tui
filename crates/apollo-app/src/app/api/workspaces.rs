@@ -65,6 +65,7 @@ impl App {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
+        crate::engine::comes(|coming| coming.name.clone_from(&params.label));
         match self.create_workspace_with_launch_env(cwd, params.focus, extra_env) {
             Ok(index) => {
                 if let Some(label) = params.label {
@@ -303,6 +304,8 @@ impl App {
                 )
             })
             .collect::<Vec<_>>();
+        let ids = closed_workspaces.iter().map(|(id, _)| id.clone());
+        self.state.closed_whole.extend(ids);
         self.state.selected = index;
         self.state.close_workspaces(close_indices);
         self.shutdown_detached_terminal_runtimes();

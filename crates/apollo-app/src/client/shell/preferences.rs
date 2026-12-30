@@ -52,7 +52,10 @@ pub(super) fn path_for_remote_endpoint(target: &str, session: &str) -> PathBuf {
     }
     crate::config::state_dir()
         .join("client-shell")
-        .join(format!("remote-{:x}.json", hash.finalize()))
+        .join(format!(
+            "remote-{}.json",
+            crate::checksum::to_lower_hex(&hash.finalize())
+        ))
 }
 
 pub(super) fn load(path: &Path) -> Option<ClientChromePreferences> {

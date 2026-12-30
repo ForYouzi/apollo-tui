@@ -151,9 +151,7 @@ fn an_agent_that_ended_just_before_its_shell_goes_on_and_one_that_ended_before_d
     let Some(world) = Desk::new("last") else {
         return;
     };
-    let agent =
-        "#!/bin/sh\necho \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile read -r word; do :; done\n";
-    std::fs::write(world.core.join("claude"), agent).unwrap();
+    world.agent("echo \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile read -r word; do :; done\n");
     let left = world.workspace("one");
     let cut = world.split(&left, "two");
     let document = |pane: &str| {
@@ -230,19 +228,12 @@ fn a_pane_that_gave_its_conversation_up_gets_a_shell_whatever_core_still_knows()
     assert_eq!(shell, json!(["/bin/sh", "-l"]));
 }
 
-/// As npm installs one, so that its command line shows how it was started.
-const NODE_AGENT: &str = r#"#!/usr/bin/env node
-echo "$* in $(pwd -P)" >>"$HOME/starts"
-while :; do sleep 1; done
-"#;
-
 #[test]
 fn an_agent_comes_back_with_the_options_it_was_started_with() {
     let Some(world) = Desk::new("options") else {
         return;
     };
-    std::os::unix::fs::symlink("/bin/bash", world.core.join("node")).unwrap();
-    std::fs::write(world.core.join("claude"), NODE_AGENT).unwrap();
+    world.agent("echo \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n");
     let kept = world.workspace("one");
     let unknown = world.split(&kept, "two");
     let _window = world.window();
@@ -448,17 +439,17 @@ fn the_layout_follows_what_happened_behind_its_back() {
     let started = world.call(
         "terminal.run",
         json!({"argv": ["/bin/sh"], "keep": true, "recovery": "manual", "no_parent": true,
-               "labels": {"tui.pane": "w1:p9", "tui.op": "op-late"}}),
+               "labels": {"apollo.pane": "w1:p9", "apollo.op": "op-late"}}),
     );
     let mut layout = world.layout();
     layout["workspaces"]
         .as_array_mut()
         .unwrap()
         .retain(|space| space["id"] == "w1");
-    layout["closing"][&closed] = json!(1);
+    layout["closing"][&closed] = json!({"since_ms": 1});
     layout["pending"]["op-late"] = json!({"pane": "w1:p9", "since_ms": 1});
     layout["later"] = json!("kept");
-    world.put("tui.layout", layout);
+    world.put("apollo.layout", layout);
 
     let list = world.json(&["pane", "list"]);
     let panes: Vec<_> = list["result"]["panes"]

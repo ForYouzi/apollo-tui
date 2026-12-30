@@ -214,7 +214,7 @@ fn a_child_can_be_kept_as_a_tab_and_sent_back() {
     });
     assert_eq!(record()["labels"]["apollo.untied"], Value::Null);
     assert_eq!(
-        record()["labels"]["tui.pane"],
+        record()["labels"]["apollo.pane"],
         Value::Null,
         "nobody gives it a pane again"
     );

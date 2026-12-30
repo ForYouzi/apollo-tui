@@ -163,6 +163,9 @@ impl HeadlessServer {
                 position: None,
             }
         }));
+        if messages.is_empty() {
+            return false;
+        }
         let first = self.app.acts_for_all(None);
         let mut told = false;
         for message in messages {

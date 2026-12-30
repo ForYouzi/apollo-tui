@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -933,11 +934,26 @@ pub(crate) fn agent_status_str(status: crate::api::schema::AgentStatus) -> &'sta
     }
 }
 
-pub(crate) fn current_unix_ms() -> u64 {
+/// How far the clock of core is ahead of the one here. Core can be on another computer.
+static CORE_IS_AHEAD_MS: AtomicI64 = AtomicI64::new(0);
+
+/// Core said what time it is. Less than a second can be the way of the answer.
+pub(crate) fn follow_clock_of_core(now_ms: u64) {
+    let ahead = now_ms as i64 - local_unix_ms() as i64;
+    let ahead = if ahead.abs() < 1_000 { 0 } else { ahead };
+    CORE_IS_AHEAD_MS.store(ahead, Ordering::Relaxed);
+}
+
+fn local_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+/// The time by the clock of core, as in every document.
+pub(crate) fn current_unix_ms() -> u64 {
+    local_unix_ms().saturating_add_signed(CORE_IS_AHEAD_MS.load(Ordering::Relaxed))
 }
 
 fn available_shell_name(runtime: &crate::terminal::TerminalRuntime) -> Option<String> {

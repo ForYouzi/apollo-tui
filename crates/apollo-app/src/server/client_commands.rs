@@ -143,7 +143,6 @@ pub(crate) fn spawn_response_waiter(
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use sha2::{Digest, Sha256};
 
     use super::*;
 
@@ -231,7 +230,7 @@ mod tests {
                 "definitions": selected_definitions,
             });
             let bytes = serde_json::to_vec(&shape).expect("method shape json");
-            digests.insert(method.to_string(), format!("{:x}", Sha256::digest(bytes)));
+            digests.insert(method.to_string(), crate::checksum::sha256(bytes));
         }
 
         digests

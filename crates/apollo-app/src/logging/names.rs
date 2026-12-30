@@ -64,7 +64,7 @@ mod tests {
             terminal(id)
         };
         assert_eq!(terminal(id), id);
-        assert_eq!(name(&[("tui.pane", "w1:p1"), ("apollo.name", " ")]), id);
+        assert_eq!(name(&[("apollo.pane", "w1:p1"), ("apollo.name", " ")]), id);
         let all = [
             ("apollo.space-name", "storefront"),
             ("apollo.pane-name", "storefront #1"),

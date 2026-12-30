@@ -1,6 +1,5 @@
 use super::*;
-use crate::shared::lease::{self, Holder};
-use crate::shared::sync::LEASE_MS;
+use crate::shared::lease::{self, Holder, LEASE_MS};
 
 #[test]
 fn one_of_two_holds_a_lease_and_the_other_takes_over_in_time() {

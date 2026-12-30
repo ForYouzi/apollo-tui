@@ -6,26 +6,32 @@ use std::path::Path;
 use ratatui::layout::Direction;
 
 use super::layout::{
-    Detached, Extra, Layout, Pane, Plugin, Space, Split, Tab, Tree, Worktree,
+    Closing, Detached, Extra, Layout, Pane, Plugin, Space, Split, Spot, Tab, Tree, Worktree,
 };
+use super::unseen;
 use crate::app::state::AppState;
 use crate::layout::{Node, PaneId};
 use crate::workspace::{
     public_pane_id_for_number, public_tab_id_for_number, public_workspace_number, Workspace,
+    WorktreeSpaceMembership,
 };
 
 /// Write the state as the document that follows `last`, which this state must
 /// have applied. What the state doesn't hold comes from `last`: counters,
 /// `pending`, `closing` and unknown fields. A terminal that `last` names and
 /// the state no longer has goes into `closing`. The panes in `hidden` belong
-/// to this window alone and stay out. A program that was released goes on.
+/// to this window alone and stay out. Panes that only the app can show stay
+/// where they were, unless their tab or workspace was closed as a whole. A program
+/// that was released goes on without a place.
 pub(crate) fn capture(
     state: &AppState,
     last: &Layout,
     hidden: &HashSet<PaneId>,
     now_ms: u64,
 ) -> Layout {
-    let mut layout = last.clone();
+    let all = last;
+    let last = &unseen::seen(all);
+    let mut layout = all.clone();
     layout.workspaces = state
         .workspaces
         .iter()
@@ -53,10 +59,13 @@ pub(crate) fn capture(
                     .map(|terminal| text(&terminal.cwd))
                     .filter(|cwd| implied.as_ref() != Some(cwd)),
                 argv: known.and_then(|terminal| terminal.launch_argv.clone()),
+                resume: old.and_then(|old| old.resume.clone()),
                 extra: old.map(|old| old.extra.clone()).unwrap_or_default(),
             }
         })
         .collect();
+    unseen::put_back(all, &mut layout, &state.closed_whole);
+    end_starts_in(&state.closed_whole, last, &mut layout);
     let ids = state
         .workspaces
         .iter()
@@ -75,10 +84,41 @@ pub(crate) fn capture(
         gone
     };
     for terminal in gone {
-        layout.closing.entry(terminal).or_insert(now_ms);
+        layout
+            .closing
+            .entry(terminal)
+            .or_insert_with(|| closing(now_ms));
     }
-    capture_moved(state, last, &mut layout);
+    capture_moved(state, all, &mut layout);
+    for space in &mut layout.workspaces {
+        space.number_panes();
+    }
     layout
+}
+
+/// What somebody starts in a tab or workspace that was closed as a whole ends as soon as it runs.
+fn end_starts_in(closed: &HashSet<String>, last: &Layout, next: &mut Layout) {
+    let panes: HashSet<&str> = last
+        .panes()
+        .filter(|(space, tab, ..)| closed.contains(&space.id) || closed.contains(&tab.id))
+        .map(|(_, _, id, _)| id)
+        .collect();
+    for pending in next.pending.values_mut() {
+        pending.closed |= match &pending.to {
+            Some(Spot::NewTab { workspace, .. }) => closed.contains(workspace),
+            Some(Spot::Beside { pane, .. } | Spot::Again { pane }) => panes.contains(pane.as_str()),
+            Some(Spot::NewWorkspace { .. }) | None => false,
+        };
+    }
+}
+
+/// A program that this process ends now.
+pub(super) fn closing(since_ms: u64) -> Closing {
+    Closing {
+        since_ms,
+        by: crate::engine::writer(),
+        extra: Extra::new(),
+    }
 }
 
 /// The folder that a detached agent without one gets: its workspace's.
@@ -88,6 +128,19 @@ pub(super) fn detached_cwd(layout: &Layout, entry: &Detached) -> String {
         .clone()
         .or_else(|| Some(layout.space(entry.workspace.as_deref()?)?.cwd.clone()))
         .unwrap_or_else(|| "/".into())
+}
+
+impl From<&WorktreeSpaceMembership> for Worktree {
+    fn from(space: &WorktreeSpaceMembership) -> Self {
+        Self {
+            key: space.key.clone(),
+            label: space.label.clone(),
+            repo_root: text(&space.repo_root),
+            checkout_path: text(&space.checkout_path),
+            is_linked_worktree: space.is_linked_worktree,
+            extra: Extra::new(),
+        }
+    }
 }
 
 fn text(path: &Path) -> String {
@@ -128,7 +181,7 @@ fn capture_space(
                 .iter()
                 .filter_map(|(pane_id, pane)| {
                     let name = names.get(pane_id)?.clone();
-                    let entry = capture_pane(state, *pane_id, pane, &name, &cwd, last);
+                    let entry = capture_pane(state, *pane_id, pane, &name, (&workspace.id, &cwd), last);
                     Some((name, entry))
                 })
                 .collect();
@@ -136,9 +189,13 @@ fn capture_space(
                 .get(&tab.root_pane)
                 .cloned()
                 .unwrap_or_else(|| layout.panes()[0].to_owned());
+            let name = tab.custom_name.clone();
             Some(Tab {
                 id,
-                name: tab.custom_name.clone(),
+                // A name by a person ends the one that a client gave.
+                automatic: old.is_some_and(|old| old.automatic && name_is(&old.name, &name)),
+                asked_for: old.and_then(|old| old.asked_for.clone()),
+                name: old.map_or_else(|| name.clone(), |old| same_name(&old.name, &name)),
                 root,
                 layout,
                 panes,
@@ -151,18 +208,18 @@ fn capture_space(
     }
     Some(Space {
         id: workspace.id.clone(),
-        name: workspace.custom_name.clone(),
+        name: old.map_or_else(
+            || workspace.custom_name.clone(),
+            |old| same_name(&old.name, &workspace.custom_name),
+        ),
+        asked_for: old.and_then(|old| old.asked_for.clone()),
         cwd,
         worktree: workspace.worktree_space.as_ref().map(|space| Worktree {
-            key: space.key.clone(),
-            label: space.label.clone(),
-            repo_root: text(&space.repo_root),
-            checkout_path: text(&space.checkout_path),
-            is_linked_worktree: space.is_linked_worktree,
             extra: old
                 .and_then(|old| old.worktree.as_ref())
                 .map(|old| old.extra.clone())
                 .unwrap_or_default(),
+            ..space.into()
         }),
         next_tab: workspace
             .next_public_tab_number
@@ -175,12 +232,21 @@ fn capture_space(
     })
 }
 
+/// An empty name means none, and both clients keep the one that is there.
+fn name_is(old: &Option<String>, new: &Option<String>) -> bool {
+    old.as_deref().unwrap_or_default() == new.as_deref().unwrap_or_default()
+}
+
+fn same_name(old: &Option<String>, new: &Option<String>) -> Option<String> {
+    if name_is(old, new) { old } else { new }.clone()
+}
+
 fn capture_pane(
     state: &AppState,
     pane_id: PaneId,
     pane: &crate::pane::PaneState,
     name: &str,
-    space_cwd: &str,
+    (space_id, space_cwd): (&str, &str),
     last: &Layout,
 ) -> Pane {
     let terminal_id = &pane.attached_terminal_id;
@@ -188,11 +254,16 @@ fn capture_pane(
     // A pane that moved has a new id, but still its terminal.
     let old = last
         .panes()
-        .find(|(_, _, _, old)| old.terminal == terminal_id.as_str())
+        .find(|(_, _, _, old)| old.has(terminal_id.as_str()))
         .or_else(|| last.panes().find(|(_, _, id, _)| *id == name));
     let mut entry = Pane::new(terminal_id.to_string());
     if let Some((old_space, _, _, old)) = old {
         entry.extra = old.extra.clone();
+        entry.resume = old.resume.clone();
+        entry.label = old.label.clone();
+        if old_space.id == space_id {
+            entry.number = old.number;
+        }
         // Keep a value this version doesn't know while it means the same.
         if (old.right_click == "pane") == pane.right_click_passthrough {
             entry.right_click = old.right_click.clone();
@@ -211,7 +282,7 @@ fn capture_pane(
         if entry.cwd.as_deref().unwrap_or(space_cwd) != cwd {
             entry.cwd = Some(cwd);
         }
-        entry.label = terminal.manual_label.clone();
+        entry.label = same_name(&entry.label, &terminal.manual_label);
         entry.argv = terminal.launch_argv.clone();
     }
     entry.plugin = state.plugin_panes.get(&pane_id).map(|record| Plugin {
@@ -256,7 +327,7 @@ fn keep_tree_extra(old: &Tree, new: &mut Tree) {
     match old {
         Tree::Pane { pane, extra } => {
             if !extra.is_empty() {
-                if let Some(target) = new.leaf_extra(pane) {
+                if let Some(target) = leaf_extra(new, pane) {
                     *target = extra.clone();
                 }
             }
@@ -276,7 +347,7 @@ fn keep_tree_extra(old: &Tree, new: &mut Tree) {
                         .map(str::to_owned)
                 };
                 if let (Some(a), Some(b)) = (left(first), left(second)) {
-                    if let Some(target) = new.split_extra(&a, &b) {
+                    if let Some(target) = split_extra(new, &a, &b) {
                         if target.is_empty() {
                             *target = extra.clone();
                         }
@@ -289,34 +360,31 @@ fn keep_tree_extra(old: &Tree, new: &mut Tree) {
     }
 }
 
-impl Tree {
-    fn leaf_extra(&mut self, name: &str) -> Option<&mut Extra> {
-        match self {
-            Self::Pane { pane, extra } => (pane == name).then_some(extra),
-            Self::Split { first, second, .. } => {
-                first.leaf_extra(name).or_else(|| second.leaf_extra(name))
-            }
+fn leaf_extra<'a>(tree: &'a mut Tree, name: &str) -> Option<&'a mut Extra> {
+    match tree {
+        Tree::Pane { pane, extra } => (pane == name).then_some(extra),
+        Tree::Split { first, second, .. } => {
+            leaf_extra(first, name).or_else(|| leaf_extra(second, name))
         }
     }
+}
 
-    /// The unknown fields of the split that has `a` on one side and `b` on
-    /// the other.
-    fn split_extra(&mut self, a: &str, b: &str) -> Option<&mut Extra> {
-        let Self::Split {
-            first,
-            second,
-            extra,
-            ..
-        } = self
-        else {
-            return None;
-        };
-        let in_first = |pane: &str| first.panes().contains(&pane);
-        match (in_first(a), in_first(b)) {
-            (true, true) => first.split_extra(a, b),
-            (false, false) => second.split_extra(a, b),
-            _ => Some(extra),
-        }
+/// The unknown fields of the split that has `a` on one side and `b` on the other.
+fn split_extra<'a>(tree: &'a mut Tree, a: &str, b: &str) -> Option<&'a mut Extra> {
+    let Tree::Split {
+        first,
+        second,
+        extra,
+        ..
+    } = tree
+    else {
+        return None;
+    };
+    let in_first = |pane: &str| first.panes().contains(&pane);
+    match (in_first(a), in_first(b)) {
+        (true, true) => split_extra(first, a, b),
+        (false, false) => split_extra(second, a, b),
+        _ => Some(extra),
     }
 }
 

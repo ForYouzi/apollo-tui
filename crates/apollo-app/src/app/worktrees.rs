@@ -20,6 +20,8 @@ impl App {
             .filter(|space| space.is_linked_worktree)
             .map(|space| space.key.clone());
 
+        let id = self.public_workspace_id(ws_idx);
+        self.state.closed_whole.insert(id);
         self.state.selected = ws_idx;
         self.state.close_selected_workspace();
 

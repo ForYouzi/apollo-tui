@@ -980,6 +980,9 @@ pub struct AppState {
     /// DECSCUSR shape parameter (1–6) for the IME anchor cursor.
     pub cjk_ime_cursor_shape: u8,
     pub kitty_graphics_enabled: bool,
+    /// The ids of the tabs and workspaces that a person closed as a whole in the change that is
+    /// going on: what only the app shows there goes too.
+    pub(crate) closed_whole: std::collections::HashSet<String>,
     pub default_shell: String,
     pub shell_mode: crate::config::ShellModeConfig,
     pub new_terminal_cwd: NewTerminalCwdConfig,
@@ -1220,6 +1223,7 @@ impl AppState {
             cjk_ime_agents: Vec::new(),
             cjk_ime_cursor_shape: 2, // steady_block
             kitty_graphics_enabled: false,
+            closed_whole: Default::default(),
             default_shell: String::new(),
             shell_mode: crate::config::ShellModeConfig::Auto,
             new_terminal_cwd: NewTerminalCwdConfig::Follow,
