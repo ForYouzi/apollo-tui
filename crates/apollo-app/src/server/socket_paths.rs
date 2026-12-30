@@ -24,6 +24,11 @@ pub fn client_socket_path() -> PathBuf {
     if let Some(folder) = crate::engine::folder() {
         return folder.join("apollo-client.sock");
     }
+    session_socket_path()
+}
+
+/// The same for every process of a session. What a window remembers has its name from it.
+pub(crate) fn session_socket_path() -> PathBuf {
     if crate::session::explicit_session_requested() {
         return crate::session::client_socket_path_for(crate::session::active_name().as_deref());
     }

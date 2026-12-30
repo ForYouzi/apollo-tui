@@ -32,9 +32,6 @@ pub fn run_server() -> io::Result<()> {
         return run_handoff_import_server(&socket_path, token);
     }
 
-    if std::env::var_os("APOLLO_ON_CORE").is_some() {
-        crate::core::connect()?;
-    }
     let loaded_config = config::Config::load();
     #[cfg(windows)]
     if loaded_config.config.server.allow_unelevated_clients {

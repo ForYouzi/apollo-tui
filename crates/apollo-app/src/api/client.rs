@@ -124,7 +124,7 @@ impl ApiClient {
 
     fn connect(&self) -> io::Result<LocalStream> {
         if self.target == ConnectionTarget::LocalSession(None)
-            && std::env::var_os("APOLLO_ON_CORE").is_some()
+            && crate::core::in_use()
         {
             crate::engine::start(crate::engine::Role::Command)?;
         }
