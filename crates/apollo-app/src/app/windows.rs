@@ -255,11 +255,37 @@ impl App {
             None => (None, Saved::read().place(&self.state)),
         };
         restore_view(&mut self.state, &place);
+        let place = self.go_somewhere(place);
         self.accept_current_focus_without_events();
         if let Some(windows) = self.windows() {
             windows.asks = asks;
             windows.told.view = place;
         }
+    }
+
+    /// When the workspace of a place is gone, or a window was killed before it told where it was:
+    /// goes to the pane that this process runs in, else to the first workspace. Gives the place
+    /// where this process is now.
+    fn go_somewhere(&mut self, place: View) -> View {
+        let is_there = |id: &String| self.state.workspaces.iter().any(|one| one.id == *id);
+        if self.state.workspaces.is_empty() || place.workspace.as_ref().is_some_and(is_there) {
+            return place;
+        }
+        let terminal = std::env::var(crate::plugin_runs::TERMINAL_VARIABLE).unwrap_or_default();
+        let terminal = crate::terminal::TerminalId::of_core(&terminal);
+        let pane = crate::shared::apply::pane_of_terminal(&self.state, &terminal);
+        let own = pane.and_then(|pane| Some((self.find_pane(pane)?.0, pane)));
+        let at = own.map_or(0, |(at, _)| at);
+        self.state.active = Some(at);
+        self.state.selected = at;
+        if let Some((_, pane)) = own {
+            let workspace = &mut self.state.workspaces[at];
+            if let Some(tab) = workspace.find_tab_index_for_pane(pane) {
+                workspace.active_tab = tab;
+                workspace.tabs[tab].layout.focus_pane(pane);
+            }
+        }
+        view(&self.state)
     }
 
     /// The window that shows this terminal, such as that of a command, else the one used last.
