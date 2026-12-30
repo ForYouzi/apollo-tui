@@ -113,6 +113,16 @@ fn exit_on_a_signal() {
     }
 }
 
+/// Ends what Apollo runs in the session, here or on the machine that was named.
+fn stop_session() -> Result<(), crate::core::CoreError> {
+    if super::target::is_remote() {
+        return crate::core::sessions::stop_there();
+    }
+    let others = crate::core::sessions::Running::open(None)?.stop(false)?;
+    super::server::print_others_live_on(&crate::session::display_name(), others);
+    Ok(())
+}
+
 fn api_call(args: &[String]) -> std::io::Result<i32> {
     let (method, params) = match args {
         [flag] if matches!(flag.as_str(), "help" | "--help" | "-h") => {
@@ -135,24 +145,26 @@ fn api_call(args: &[String]) -> std::io::Result<i32> {
         }
     };
     const ID: &str = "cli:api:call";
+    const NO_SUCH_PARAMETERS: &str =
+        "invalid request: method or parameters do not match the API schema";
+    let refuse = |code: &str, message: &str| {
+        let error = serde_json::json!({"code": code, "message": message});
+        super::print_response(&serde_json::json!({"id": ID, "error": error}))
+    };
     match who_answers(method) {
         Answers::Stream => {
             eprintln!("{SUBSCRIBE_USAGE}");
             Ok(2)
         }
-        Answers::Stop if super::target::is_remote() => {
-            crate::core::sessions::stop_there()?;
-            super::print_response(&serde_json::json!({"id": ID, "result": {"type": "ok"}}))
-        }
-        Answers::Stop => {
-            let others = crate::core::sessions::Running::open(None)?.stop(false)?;
-            super::server::print_others_live_on(&crate::session::display_name(), others);
-            super::print_response(&serde_json::json!({"id": ID, "result": {"type": "ok"}}))
-        }
-        Answers::Nobody => super::print_response(&serde_json::json!({
-            "id": ID,
-            "error": {"code": "unknown_method", "message": format!("unknown method: {method}")},
-        })),
+        // An empty list would do for the parameters too, and this ends everything.
+        Answers::Stop if !params.is_object() => refuse("invalid_request", NO_SUCH_PARAMETERS),
+        Answers::Stop => match stop_session() {
+            Ok(()) => {
+                super::print_response(&serde_json::json!({"id": ID, "result": {"type": "ok"}}))
+            }
+            Err(error) => refuse("server_stop_failed", &error.to_string()),
+        },
+        Answers::Nobody => refuse("unknown_method", &format!("unknown method: {method}")),
         Answers::Api => {
             exit_on_a_signal();
             super::print_response(&super::send_json(
