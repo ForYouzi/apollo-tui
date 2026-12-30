@@ -11,7 +11,7 @@ struct Allowed {
     why: &'static str,
 }
 
-const ALLOWED: [Allowed; 3] = [
+const ALLOWED: [Allowed; 5] = [
     Allowed {
         frame: "identity/00-environment.txt",
         was: "TERM_PROGRAM=apollo",
@@ -28,10 +28,24 @@ const ALLOWED: [Allowed; 3] = [
     },
     Allowed {
         frame: "identity/00-environment.txt",
-        was: "APOLLO_BIN_PATH=/tmp/frames0/apollo-v058.lUf3/x/apollo-server",
-        now: "APOLLO_BIN_PATH=/apollo/apollo-server",
-        line: "U4",
-        why: "the folder of the build; the reference has the one it was recorded in",
+        was: "APOLLO_BIN_PATH=/apollo/apollo-server",
+        now: "APOLLO_BIN_PATH=/apollo/apollo",
+        line: "F2",
+        why: "there is no apollo-server any more",
+    },
+    Allowed {
+        frame: "identity/02-attributes.txt",
+        was: r"(start)             [\x1b[?62;22c\x1b[>1;0;0c]",
+        now: r"(start)             [\x1b[?62;22c\x1b[>1;10;0c]",
+        line: "the lead on 2026-12-29",
+        why: "the terminal of apollo-core says its own version",
+    },
+    Allowed {
+        frame: "identity/03-colors.txt",
+        was: r"(start)             [\x1b]10;rgb:e0e0/e0e0/e0e0\x1b\\\x1b]11;rgb:1010/1010/1010\x1b\\\x1b]4;1;rgb:cccc/6666/6666\x1b\\]",
+        now: r"(start)             [\x1b]10;rgb:e0e0/e0e0/e0e0\x07\x1b]11;rgb:1010/1010/1010\x07\x1b]4;1;rgb:cccc/6666/6666\x07]",
+        line: "the lead on 2026-12-29",
+        why: "an answer ends as the question did, with BEL",
     },
 ];
 

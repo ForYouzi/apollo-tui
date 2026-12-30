@@ -29,7 +29,10 @@ fn make(process: &mut Process, name: &str, number: usize) {
 fn a_hundred_changes_of_two_processes_all_survive() {
     let runs = [1, 2, 3, 4, 5].map(hundred_changes);
     let moved: usize = runs.iter().sum();
-    assert!(moved > 0, "some program was placed only when its change ran again");
+    assert!(
+        moved > 0,
+        "some program was placed only when its change ran again"
+    );
 }
 
 /// Returns how many panes got another id than their program knows.
@@ -65,7 +68,10 @@ fn hundred_changes(seed: u64) -> usize {
     let text = serde_json::to_string(&layout).unwrap();
     for name in ["a", "b"] {
         for number in 0..50 {
-            assert!(text.contains(&format!("\"{name}{number}\"")), "{name}{number}");
+            assert!(
+                text.contains(&format!("\"{name}{number}\"")),
+                "{name}{number}"
+            );
         }
     }
     let started = fake.started.lock().unwrap().clone();
@@ -76,7 +82,9 @@ fn hundred_changes(seed: u64) -> usize {
     assert!(layout.pending.is_empty() && layout.closing.is_empty());
     // A program that knows an older id of its pane still finds it.
     for terminal in fake.live() {
-        let pane = layout.panes().find(|(_, _, _, pane)| pane.terminal == terminal.id);
+        let pane = layout
+            .panes()
+            .find(|(_, _, _, pane)| pane.terminal == terminal.id);
         assert_eq!(terminal.labels["tui.pane"], pane.unwrap().2);
     }
     for pane in &started {
@@ -102,7 +110,10 @@ fn a_crashed_holder_blocks_nobody_longer_than_its_lease() {
     let waited = fake.now_ms() - start;
     assert!((15_000..16_000).contains(&waited), "{waited}");
     let (lease, _) = fake.doc(LEASE);
-    assert_eq!(lease, json!({"holder": "a", "epoch": 5, "expires_ms": 0, "later": 1}));
+    assert_eq!(
+        lease,
+        json!({"holder": "a", "epoch": 5, "expires_ms": 0, "later": 1})
+    );
 
     // A holder with a clock that runs ahead.
     let start = fake.now_ms();
@@ -202,7 +213,10 @@ fn eight_conflicts_take_the_change_back() {
             process.app.state.workspaces[0].close_pane(pane);
         }
         process
-            .call("workspace.rename", json!({"workspace_id": workspace, "label": "changed"}))
+            .call(
+                "workspace.rename",
+                json!({"workspace_id": workspace, "label": "changed"}),
+            )
             .to_string()
     });
     assert_eq!(result, Err(ChangeError::Busy));
@@ -213,7 +227,10 @@ fn eight_conflicts_take_the_change_back() {
     a.refresh();
     a.check();
     assert_eq!(a.app.state.workspaces[0].tabs[0].layout.pane_count(), 1);
-    assert_eq!(a.app.state.workspaces[0].custom_name.as_deref(), Some("one"));
+    assert_eq!(
+        a.app.state.workspaces[0].custom_name.as_deref(),
+        Some("one")
+    );
     let after = fake.layout();
     assert_eq!(after.workspaces[0].tabs, before.workspaces[0].tabs);
     // The entry could not be removed here. A repair does it.
@@ -268,7 +285,10 @@ fn a_closed_pane_is_written_before_its_program_ends() {
     a.split(&workspace, Direction::Horizontal, "two");
     b.refresh();
     let ended = b.app.state.workspaces[0].tabs[0].layout.pane_ids()[0];
-    let ended = b.app.state.workspaces[0].terminal_id(ended).cloned().unwrap();
+    let ended = b.app.state.workspaces[0]
+        .terminal_id(ended)
+        .cloned()
+        .unwrap();
     fake.log();
     a.call("pane.close", json!({"pane_id": format!("{workspace}:p1")}));
     assert_eq!(
@@ -286,7 +306,10 @@ fn a_closed_pane_is_written_before_its_program_ends() {
         .iter()
         .map(|emit| emit.topic.clone())
         .collect();
-    assert!(topics.iter().any(|topic| topic.contains("pane_closed")), "{topics:?}");
+    assert!(
+        topics.iter().any(|topic| topic.contains("pane_closed")),
+        "{topics:?}"
+    );
     let applied = b.refresh();
     assert_eq!(applied.ended, [ended]);
     assert_eq!(applied.added, []);
@@ -306,7 +329,11 @@ fn closing_the_last_pane_closes_its_tab_and_workspace_for_everybody() {
 
     a.call("pane.close", json!({"pane_id": format!("{two}:p2")}));
     b.refresh();
-    assert_eq!(b.focus(&two), format!("{two}:p1"), "the tab before it, as today");
+    assert_eq!(
+        b.focus(&two),
+        format!("{two}:p1"),
+        "the tab before it, as today"
+    );
     a.call("pane.close", json!({"pane_id": format!("{two}:p1")}));
     b.refresh();
     assert_eq!(b.focus(&two), format!("{two}:p3"));
@@ -317,9 +344,17 @@ fn closing_the_last_pane_closes_its_tab_and_workspace_for_everybody() {
     assert_eq!(
         applied.events,
         [
-            LayoutEvent::PaneClosed { pane: format!("{two}:p3"), workspace: two.clone() },
-            LayoutEvent::TabClosed { tab: format!("{two}:t3"), workspace: two.clone() },
-            LayoutEvent::WorkspaceClosed { workspace: two.clone() },
+            LayoutEvent::PaneClosed {
+                pane: format!("{two}:p3"),
+                workspace: two.clone()
+            },
+            LayoutEvent::TabClosed {
+                tab: format!("{two}:t3"),
+                workspace: two.clone()
+            },
+            LayoutEvent::WorkspaceClosed {
+                workspace: two.clone()
+            },
         ]
     );
     assert_eq!(b.app.state.active, Some(b.at(&one)));
@@ -346,10 +381,11 @@ fn a_moved_pane_has_a_new_id_and_the_old_one_finds_it() {
     b.refresh();
     let raw = b.pane("w1:p2");
     let terminal = b.app.state.workspaces[0].terminal_id(raw).cloned().unwrap();
-    let to = |workspace: &str| {
-        json!({"type": "tab", "tab_id": format!("{workspace}:t1"), "split": "down"})
-    };
-    a.call("pane.move", json!({"pane_id": "w1:p2", "destination": to(&two), "focus": false}));
+    let to = |workspace: &str| json!({"type": "tab", "tab_id": format!("{workspace}:t1"), "split": "down"});
+    a.call(
+        "pane.move",
+        json!({"pane_id": "w1:p2", "destination": to(&two), "focus": false}),
+    );
     let applied = b.refresh();
     assert_eq!((applied.added, applied.ended), (vec![], vec![]));
     assert!(applied.events.contains(&LayoutEvent::PaneMoved {
@@ -363,8 +399,15 @@ fn a_moved_pane_has_a_new_id_and_the_old_one_finds_it() {
         closed_tab: None,
     }));
     b.publish(&applied.events);
-    assert_eq!(b.take_emits().len(), applied.events.len(), "each has its event");
-    a.call("pane.move", json!({"pane_id": "w1:p2", "destination": to(&three), "focus": false}));
+    assert_eq!(
+        b.take_emits().len(),
+        applied.events.len(),
+        "each has its event"
+    );
+    a.call(
+        "pane.move",
+        json!({"pane_id": "w1:p2", "destination": to(&three), "focus": false}),
+    );
     b.refresh();
     for process in [&mut a, &mut b] {
         for id in ["w1:p2", "w2:p2", "w3:p2"] {
@@ -401,28 +444,54 @@ fn swap_resize_reorder_and_rename_reach_the_other_process() {
         let workspaces = process.app.state.workspaces.iter();
         workspaces.map(|workspace| workspace.id.clone()).collect()
     };
-    a.call("pane.swap", json!({"source_pane_id": "w1:p1", "target_pane_id": "w1:p2"}));
-    a.call("layout.set_split_ratio", json!({"tab_id": "w1:t1", "path": [], "ratio": 0.7}));
+    a.call(
+        "pane.swap",
+        json!({"source_pane_id": "w1:p1", "target_pane_id": "w1:p2"}),
+    );
+    a.call(
+        "layout.set_split_ratio",
+        json!({"tab_id": "w1:t1", "path": [], "ratio": 0.7}),
+    );
     a.call("tab.move", json!({"tab_id": "w1:t1", "insert_index": 2}));
-    a.call("workspace.move", json!({"workspace_id": one, "insert_index": 3}));
+    a.call(
+        "workspace.move",
+        json!({"workspace_id": one, "insert_index": 3}),
+    );
     assert_eq!(order(&a), [two.clone(), three.clone(), one.clone()]);
     a.call(
         "workspace.move_block",
         json!({"workspace_ids": [&one, &two], "before_workspace_id": &three}),
     );
-    a.call("workspace.rename", json!({"workspace_id": one, "label": "first"}));
+    a.call(
+        "workspace.rename",
+        json!({"workspace_id": one, "label": "first"}),
+    );
     a.call("tab.rename", json!({"tab_id": "w1:t1", "label": "main"}));
     a.call("pane.rename", json!({"pane_id": "w1:p1", "label": "shell"}));
-    a.call("pane.input.set", json!({"pane_id": "w1:p1", "right_click": "pane"}));
+    a.call(
+        "pane.input.set",
+        json!({"pane_id": "w1:p1", "right_click": "pane"}),
+    );
     let applied = b.refresh();
     assert_eq!((applied.added, applied.ended), (vec![], vec![]));
     b.publish(&applied.events);
-    assert_eq!(b.take_emits().len(), applied.events.len(), "each has its event");
+    assert_eq!(
+        b.take_emits().len(),
+        applied.events.len(),
+        "each has its event"
+    );
 
     assert_eq!(order(&b), [one, two, three]);
     let workspace = &b.app.state.workspaces[0];
     assert_eq!(workspace.custom_name.as_deref(), Some("first"));
-    assert_eq!(workspace.tabs.iter().map(|tab| tab.number).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(
+        workspace
+            .tabs
+            .iter()
+            .map(|tab| tab.number)
+            .collect::<Vec<_>>(),
+        [2, 1]
+    );
     let tab = &workspace.tabs[1];
     assert_eq!(tab.custom_name.as_deref(), Some("main"));
     assert_eq!(tab.layout.pane_ids(), [raw.1, raw.0]);
@@ -447,16 +516,25 @@ fn an_agent_is_detached_and_reattached_for_everybody() {
     agent.set_agent_name("bot".into());
     a.call("agent.detach", json!({"target": "bot"}));
     let applied = b.refresh();
-    assert_eq!((applied.added, applied.ended), (vec![], vec![]), "it runs on");
+    assert_eq!(
+        (applied.added, applied.ended),
+        (vec![], vec![]),
+        "it runs on"
+    );
     for process in [&mut a, &mut b] {
         let detached = &process.app.state.detached_terminals[0];
         assert_eq!(detached.terminal_id, terminal);
         assert_eq!(detached.origin_public_pane_id.as_deref(), Some("w1:p2"));
-        assert_eq!(process.app.state.workspaces[0].tabs[0].layout.pane_count(), 1);
+        assert_eq!(
+            process.app.state.workspaces[0].tabs[0].layout.pane_count(),
+            1
+        );
         process.check();
     }
     assert_eq!(b.app.state.detached_terminals[0].pane_id, raw);
-    let labels = fake.terminals.lock().unwrap()[terminal.as_str()].labels.clone();
+    let labels = fake.terminals.lock().unwrap()[terminal.as_str()]
+        .labels
+        .clone();
     assert_eq!(labels["tui.detached"], "1");
 
     a.call(
@@ -464,7 +542,9 @@ fn an_agent_is_detached_and_reattached_for_everybody() {
         json!({"target": "w1:p2", "tab_id": "w1:t1", "split": "down", "focus": true}),
     );
     b.refresh();
-    let labels = fake.terminals.lock().unwrap()[terminal.as_str()].labels.clone();
+    let labels = fake.terminals.lock().unwrap()[terminal.as_str()]
+        .labels
+        .clone();
     assert!(!labels.contains_key("tui.detached"));
     for process in [&mut a, &mut b] {
         assert!(process.app.state.detached_terminals.is_empty());
@@ -472,7 +552,11 @@ fn an_agent_is_detached_and_reattached_for_everybody() {
         process.check();
     }
     assert_eq!(b.pane("w1:p3"), raw);
-    assert_eq!(b.focus(&workspace), "w1:p1", "the focus of this window stays");
+    assert_eq!(
+        b.focus(&workspace),
+        "w1:p1",
+        "the focus of this window stays"
+    );
 
     a.call("agent.detach", json!({"target": "bot"}));
     a.call("agent.stop", json!({"target": "w1:p2"}));
@@ -497,7 +581,10 @@ fn focus_and_zoom_belong_to_each_window() {
     assert_eq!(fake.layout(), layout);
 
     a.new_workspace("three");
-    a.call("workspace.move", json!({"workspace_id": two, "insert_index": 0}));
+    a.call(
+        "workspace.move",
+        json!({"workspace_id": two, "insert_index": 0}),
+    );
     a.call("pane.rename", json!({"pane_id": "w1:p1", "label": "x"}));
     a.new_tab(&one, "third");
     b.refresh();
@@ -548,7 +635,10 @@ fn an_overlay_stays_out_of_the_layout_and_in_its_window() {
     assert!(tab.zoomed);
     assert_eq!(tab.layout.pane_count(), 3);
     b.check();
-    let terminal = b.app.state.workspaces[0].terminal_id(overlay).cloned().unwrap();
+    let terminal = b.app.state.workspaces[0]
+        .terminal_id(overlay)
+        .cloned()
+        .unwrap();
     a.call("workspace.close", json!({"workspace_id": workspace}));
     assert!(b.refresh().ended.contains(&terminal));
     b.check();
@@ -562,9 +652,126 @@ fn a_change_that_changes_nothing_writes_nothing() {
     let nested = a
         .change(|process| {
             let count = process.app.state.workspaces.len();
-            process.change(|process| process.app.state.workspaces.len()).unwrap() + count
+            process
+                .change(|process| process.app.state.workspaces.len())
+                .unwrap()
+                + count
         })
         .unwrap();
     assert_eq!(nested, 2);
     assert_eq!(fake.log(), Vec::<String>::new());
+}
+
+#[test]
+fn a_write_whose_answer_was_lost_keeps_its_program() {
+    let (fake, mut a, _) = two();
+    let workspace = a.new_workspace("one");
+    let core = fake.clone();
+    fake.on_call(move |call, name| {
+        let layout = core.layout();
+        // The last write of the split: its program runs already.
+        if call == "set" && name == DOCUMENT && !layout.pending.is_empty() {
+            core.lose_answer.store(true, Ordering::Relaxed);
+        }
+    });
+    let result = a.change(|process| {
+        let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
+        process.fill(0, pane, "x").unwrap();
+    });
+    *fake.hook.lock().unwrap() = None;
+    assert!(matches!(result, Err(ChangeError::Store(_))));
+    let layout = fake.layout();
+    assert_eq!(layout.workspaces[0].tabs[0].panes.len(), 2);
+    let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();
+    assert_eq!(named, fake.alive(), "nothing was killed");
+    a.refresh();
+    a.check();
+    assert_eq!(
+        a.app.state.workspaces[0].tabs[0].layout.pane_count(),
+        2,
+        "{workspace}"
+    );
+}
+
+#[test]
+fn a_program_that_a_repair_placed_meanwhile_is_not_killed() {
+    let (fake, mut a, b) = two();
+    let workspace = a.new_workspace("one");
+    let b = Arc::new(Mutex::new(b));
+    let (other, core) = (b.clone(), fake.clone());
+    let mut once = true;
+    fake.on_call(move |call, name| {
+        let runs = core.started.lock().unwrap().len() > 1;
+        if call == "set" && name == DOCUMENT && runs && std::mem::take(&mut once) {
+            // A slept for longer than anybody waits for it.
+            core.sleep_ms(70_000);
+            let mut b = other.lock().unwrap();
+            b.refresh();
+            b.repair();
+        }
+    });
+    a.split(&workspace, Direction::Horizontal, "from a");
+    *fake.hook.lock().unwrap() = None;
+    let layout = fake.layout();
+    let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();
+    assert_eq!(named, fake.alive());
+    let placed: Vec<_> = layout
+        .panes()
+        .map(|(_, _, _, pane)| &pane.terminal)
+        .collect();
+    assert_eq!(placed.len(), named.len(), "one pane for each program");
+    assert!(fake.log().iter().all(|line| !line.starts_with("kill")));
+}
+
+#[test]
+fn a_program_that_may_run_is_found_by_its_label() {
+    let (fake, mut a, _) = two();
+    let workspace = a.new_workspace("one");
+    let core = fake.clone();
+    let failed = a
+        .change(|process| {
+            let shared = process.shared.clone();
+            let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
+            let result = shared.start(&format!("{workspace}:p2"), "x", |op| {
+                core.run(&format!("{workspace}:p2"), op);
+                Err(crate::core::CoreError::unanswered("terminal.run").into())
+            });
+            process.app.state.workspaces[0].close_pane(pane);
+            result.is_err()
+        })
+        .unwrap();
+    assert!(failed);
+    assert_eq!(fake.layout().pending.len(), 1, "nobody knows yet");
+    assert!(a.shared.unsettled_since().is_some());
+    fake.sleep_ms(60_000);
+    a.repair();
+    let layout = fake.layout();
+    assert!(layout.pending.is_empty());
+    let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();
+    assert_eq!(named, fake.alive());
+}
+
+#[test]
+fn the_same_version_after_a_new_connection_is_another_layout() {
+    let (fake, mut a, mut b) = two();
+    a.new_workspace("one");
+    let (saved, version) = fake.doc(DOCUMENT);
+    a.new_workspace("lost with core");
+    let last = fake.doc(DOCUMENT).1;
+    // Core starts again from its backup, and B is the first to write.
+    fake.docs
+        .lock()
+        .unwrap()
+        .insert(DOCUMENT.into(), (saved, version));
+    fake.connection.fetch_add(1, Ordering::Relaxed);
+    b.new_workspace("from b");
+    assert_eq!(fake.doc(DOCUMENT).1, last, "the versions say nothing");
+    a.new_workspace("from a");
+    let names: Vec<_> = fake
+        .layout()
+        .workspaces
+        .iter()
+        .map(|space| space.name.clone().unwrap())
+        .collect();
+    assert_eq!(names, ["one", "from b", "from a"]);
 }

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ratatui::layout::Direction;
@@ -41,6 +41,9 @@ struct Fake {
     log: Mutex<Vec<String>>,
     /// Runs before each call, and stands for what others do meanwhile.
     hook: Mutex<Option<Hook>>,
+    connection: AtomicU64,
+    /// The next write of the layout gets in, but its answer is lost.
+    lose_answer: AtomicBool,
 }
 
 impl Fake {
@@ -83,7 +86,10 @@ impl Fake {
     }
 
     fn run(&self, pane: &str, op: &str) -> TerminalId {
-        let id = format!("t{}", self.next_terminal.fetch_add(1, Ordering::Relaxed) + 1);
+        let id = format!(
+            "t{}",
+            self.next_terminal.fetch_add(1, Ordering::Relaxed) + 1
+        );
         self.log.lock().unwrap().push(format!("run {pane}"));
         self.started.lock().unwrap().push(pane.into());
         self.terminals.lock().unwrap().insert(
@@ -115,6 +121,10 @@ impl Fake {
 }
 
 impl Store for Fake {
+    fn connection(&self) -> u64 {
+        self.connection.load(Ordering::Relaxed)
+    }
+
     fn get(&self, name: &str) -> Result<(Value, u64), String> {
         self.call_hook("get", name);
         Ok(self.doc(name))
@@ -140,6 +150,9 @@ impl Store for Fake {
         }
         self.put(name, value);
         self.emitted.lock().unwrap().extend_from_slice(emit);
+        if name == DOCUMENT && self.lose_answer.swap(false, Ordering::Relaxed) {
+            return Err(SetError::Failed("no answer".into()));
+        }
         Ok(version + 1)
     }
 }
@@ -316,10 +329,7 @@ impl Process {
         let name = public_pane_id_for_number(&workspace.id, number);
         let terminal = self.start(&name, what)?;
         let workspace = &mut self.app.state.workspaces[ws_idx];
-        workspace
-            .pane_state_mut(pane)
-            .unwrap()
-            .attached_terminal_id = terminal.clone();
+        workspace.pane_state_mut(pane).unwrap().attached_terminal_id = terminal.clone();
         self.app.state.terminals.insert(
             terminal.clone(),
             TerminalState::new(terminal, "/src".into()),

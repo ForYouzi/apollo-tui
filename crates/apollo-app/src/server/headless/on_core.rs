@@ -21,11 +21,14 @@ impl HeadlessServer {
                 None => false,
             },
             CoreNews::Told(topic, data) => self.do_as_told(&topic, &data),
-            CoreNews::Reply(_) | CoreNews::Event(_) => {
+            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) => {
                 self.app.handle_core_news(news);
                 false
             }
-            CoreNews::Layout | CoreNews::Missed | CoreNews::Lost(_) => {
+            CoreNews::Layout
+            | CoreNews::Missed
+            | CoreNews::Reconnected
+            | CoreNews::Lost(_) => {
                 let focus_before = self.shell_focus_targets();
                 let focused_tabs_before = self.focused_shell_tabs();
                 self.app.handle_core_news(news);
