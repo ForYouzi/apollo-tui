@@ -103,6 +103,7 @@ fn parse_plugin_install_args(args: &[String]) -> Result<PluginInstallArgs, Strin
         match args[index].as_str() {
             "--ref" => {
                 let value = args.get(index + 1).ok_or("missing value for --ref")?;
+                validate_reference(value)?;
                 requested_ref = Some(value.clone());
                 index += 2;
             }
@@ -258,6 +259,9 @@ fn install_github_plugin(
     updating_plugin: Option<&InstalledPluginInfo>,
 ) -> std::io::Result<i32> {
     let updating = updating_plugin.is_some();
+    if let Some(reference) = &requested_ref {
+        validate_reference(reference).map_err(io::Error::other)?;
+    }
     let files = Files::new();
     let (temp_root, checkout, resolved_commit) = files.get(
         &source,
@@ -719,6 +723,14 @@ fn validate_github_segment(label: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name of a branch or tag, or a commit.
+fn validate_reference(value: &str) -> Result<(), String> {
+    if value.is_empty() || value.starts_with('-') || value.contains(char::is_control) {
+        return Err(format!("invalid ref: {}", sanitize_cell(value)));
+    }
+    Ok(())
+}
+
 fn validate_subdir_segment(value: &str) -> Result<(), String> {
     if value.is_empty() || value == "." || value == ".." {
         return Err(format!("invalid plugin subdir segment: {value}"));
@@ -740,19 +752,16 @@ fn git_checkout(
         Some(checkout),
         ["remote", "add", "origin", &source.remote_url()],
     )?;
-    match requested_ref {
-        Some(reference) => {
-            run_git(
-                Some(checkout),
-                ["fetch", "--depth", "1", "origin", reference],
-            )?;
-        }
-        None => {
-            run_git(Some(checkout), ["fetch", "--depth", "1", "origin", "HEAD"])?;
-        }
-    }
+    git_fetch(checkout, requested_ref.unwrap_or("HEAD"))?;
     run_git(Some(checkout), ["checkout", "--detach", "FETCH_HEAD"])?;
     Ok(())
+}
+
+fn git_fetch(checkout: &Path, reference: &str) -> io::Result<()> {
+    run_git(
+        Some(checkout),
+        ["fetch", "--depth", "1", "--", "origin", reference],
+    )
 }
 
 fn run_git<const N: usize>(cwd: Option<&Path>, args: [&str; N]) -> std::io::Result<()> {
@@ -1589,8 +1598,6 @@ mod tests {
                 Some("main"),
                 true,
             ),
-            // Preserve ref-value consumption: a value named --yes is not consent.
-            (vec!["owner/repo", "--ref", "--yes"], Some("--yes"), false),
         ] {
             let args = args.into_iter().map(String::from).collect::<Vec<_>>();
             let parsed = parse_plugin_install_args(&args).unwrap();
@@ -1606,6 +1613,9 @@ mod tests {
             (vec![], PLUGIN_INSTALL_USAGE),
             (vec!["--yes"], PLUGIN_INSTALL_USAGE),
             (vec!["owner/repo", "--ref"], "missing value for --ref"),
+            // A value named --yes is not consent.
+            (vec!["owner/repo", "--ref", "--yes"], "invalid ref: --yes"),
+            (vec!["owner/repo", "--ref", ""], "invalid ref: "),
             (vec!["--unknown", "owner/repo"], "unknown option: --unknown"),
             (
                 vec!["owner/repo", "extra/repo"],
@@ -1620,6 +1630,32 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_ref_is_fetched_by_its_name_only() {
+        let folder = std::env::temp_dir().join(unique_plugin_id("fetch"));
+        let (from, to) = (folder.join("from"), folder.join("to"));
+        for place in [&from, &to] {
+            std::fs::create_dir_all(place).unwrap();
+            run_git(Some(place), ["init", "-b", "main"]).unwrap();
+        }
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let [a, b, c, d] = who;
+        run_git(
+            Some(&from),
+            [a, b, c, d, "commit", "--allow-empty", "-m", "first"],
+        )
+        .unwrap();
+        run_git(
+            Some(&to),
+            ["remote", "add", "origin", from.to_str().unwrap()],
+        )
+        .unwrap();
+        git_fetch(&to, "HEAD").unwrap();
+        git_fetch(&to, "main").unwrap();
+        assert!(git_fetch(&to, "--quiet").is_err());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[cfg(unix)]
