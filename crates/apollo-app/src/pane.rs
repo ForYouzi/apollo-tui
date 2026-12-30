@@ -2902,6 +2902,13 @@ pub(crate) fn shell_argv(shell_config: PaneShellConfig<'_>) -> io::Result<Option
     }))
 }
 
+/// The login shell of this person in full, as core starts it by itself.
+pub(crate) fn login_shell_argv(default_shell: &str) -> Vec<String> {
+    let shell = pane_shell(default_shell);
+    let shell = resolve_shell_for_login_mode(&shell).unwrap_or(shell);
+    vec![shell, "-l".to_owned()]
+}
+
 fn pane_shell_command_builder(shell_config: PaneShellConfig<'_>) -> io::Result<CommandBuilder> {
     pane_shell_command_builder_for_target(shell_config, ShellLaunchTarget::current())
 }
