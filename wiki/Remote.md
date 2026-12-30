@@ -53,6 +53,10 @@ The list belongs to apollo-core on your computer, one for each session. The Apol
 
 In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine> --target <ssh-target>`, `apollo machine list` and `apollo machine --help`. A window started with `--remote` cannot add or change machines.
 
+### Commands for a machine
+
+`apollo --machine <machine> <command>` runs a command on a saved machine, for example `apollo --machine office agent list`. It works for `workspace`, `worktree`, `tab`, `pane`, `agent` (not `agent attach`), `notification`, `api call`, `api subscribe`, `api snapshot`, `status server` and `server`. It can't be used together with `--session` or `--remote`.
+
 ### Passwords and keys
 
 - Apollo does not save passwords. The box masks every answer, sends it to `ssh`, and then erases it.
@@ -99,11 +103,22 @@ The window and the commands for a machine use the same session: the one you name
 
 ## Changes since 0.5.8
 
-- Only `apollo-core` is needed on another machine. Apollo is never looked for, started or installed there.
+### On another machine
+
+- Only `apollo-core` is needed there. Apollo is never looked for, started or installed on it.
 - The layout of a machine is in the core of that machine. A layout that Apollo 0.5.8 kept there stays with Apollo 0.5.8.
 - Names of machines follow the rules of core, as above. There is one list for each session, shared with the Apollo app.
-- Programs in a pane there get no `APOLLO_*` variables, and there is no `apollo` command for them unless you install it.
+- Programs in a pane there get no `APOLLO_*` variables, and there is no `apollo` command for them unless you install it. They can use `apc`.
 - An agent that reports nothing itself has a new status only while a window or the helper of some computer is connected to that machine. The helper is a program without a window. It starts with the first window or command on a machine, runs in core on your computer, and ends when you turn the machine off or remove it.
-- A pane whose program ended while neither a window nor a helper was connected closes when the next one comes.
+- A pane whose program ended while neither a window nor a helper was connected closes when the next one comes. Hooks of plugins run also with no window.
+- An agent that started while neither a window nor a helper was connected comes back as a shell. One that changed its conversation meanwhile comes back with the conversation before. If its hook told core the new conversation, it comes back with that one.
 - `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
 - `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.
+
+### Everywhere
+
+- Closing a pane ends its program. What you put in the background with `nohup` goes on.
+- Core brings panes and agents back by itself, also without an open window. A pane comes back with the shell that the settings had when it was made.
+- An agent comes back only with the options it was started with. If Apollo doesn't know one of them, the pane gets a shell.
+- Only Claude Code and Codex come back with their options. Another agent comes back when it was started without options, or when it reported its command itself. Else its pane gets a shell.
+- The setting `startup_per_agent_delay_ms` is gone. A change of `resume_agents_on_restore` counts from the next window that reads it.
