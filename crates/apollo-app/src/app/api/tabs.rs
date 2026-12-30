@@ -434,6 +434,8 @@ impl App {
             }
             self.state.clear_removed_pane_references(removed_pane_ids);
             self.state.closed_whole.insert(tab_id.clone());
+            let closed = closed_workspaces.iter().map(|(id, _)| id.clone());
+            self.state.closed_whole.extend(closed);
             self.state.selected = ws_idx;
             self.state.close_workspaces(close_indices);
             self.shutdown_detached_terminal_runtimes();
@@ -908,6 +910,8 @@ mod tests {
             detached_agents[1].origin_workspace_id.as_deref(),
             Some(child_id.as_str())
         );
+        // What the app has in it is not put back.
+        assert!(app.state.closed_whole.contains(&child_id));
         assert!(app.state.workspaces.is_empty());
         assert_eq!(app.state.detached_terminals.len(), 2);
         assert!(app.state.terminals.contains_key(&agent_term_id));
