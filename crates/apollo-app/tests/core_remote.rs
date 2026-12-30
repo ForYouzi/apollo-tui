@@ -109,10 +109,15 @@ fn the_list_of_machines_is_that_of_core() {
     world.says(&["machine", "enable", &id]);
     world.says(&["--machine", "build-box", "workspace", "list"]);
 
+    let code = |args: &[&str]| world.run(&[&["machine"], args].concat()).status.code();
     for wrong in ["update", "remove", "enable", "disable"] {
         let refused = world.fails(&["machine", wrong, "office"]);
         assert!(refused.contains("unknown machine 'office'"), "{refused}");
+        assert_eq!(code(&[wrong, "office"]), Some(1), "{wrong}");
+        assert_eq!(code(&[wrong]), Some(2), "{wrong}");
     }
+    assert_eq!(code(&["rename", "office", "--label", "x"]), Some(1));
+    assert_eq!(code(&["rename", "build-box", "--label", "a/b"]), Some(2));
     world.says(&["machine", "remove", "build-box"]);
     assert_eq!(world.json(&["machine", "list", "--json"]), json!([]));
     assert_eq!(of_core(), Value::Null);
@@ -152,6 +157,11 @@ fn core_is_updated_here_and_on_the_other_machine() {
         "what runs there runs on"
     );
 
+    world.says(&["machine", "disable", "office"]);
+    world.program("here/bin/ssh", "#!/bin/sh\necho 'no route' >&2; exit 255\n");
+    let failed = world.run(&["machine", "update", "office"]);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+
     // Here core gets the newest release by itself. This one only says what it was asked.
     std::fs::remove_file(world.path("here/bin/apollo-core")).unwrap();
     let asked = world.path("here/asked");
@@ -164,9 +174,9 @@ fn core_is_updated_here_and_on_the_other_machine() {
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--json update\n");
     let failing = core.replace("echo \"$*\"", "echo 'no release' >&2; exit 3; echo");
     world.program("here/bin/apollo-core", &failing);
-    assert!(world
-        .fails(&["machine", "update", "local"])
-        .contains("no release"));
+    let failed = world.run(&["machine", "update", "local"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("no release"));
 }
 
 #[test]

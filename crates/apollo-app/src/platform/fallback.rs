@@ -145,10 +145,6 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     command
 }
 
-pub(crate) fn interactive_shell_command(_argv: &[String], _shell_name: &str) -> Option<String> {
-    None
-}
-
 /// Unsupported platform stub.
 #[cfg(not(test))]
 pub fn detach_command(_command: &mut Command) {}

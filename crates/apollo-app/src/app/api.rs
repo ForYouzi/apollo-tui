@@ -24,7 +24,6 @@ use super::{api_helpers::pane_agent_status, App, Mode, OverlayPaneState, ToastKi
 use crate::events::AppEvent;
 
 const API_NOTIFICATION_RATE_LIMIT: Duration = Duration::from_secs(1);
-#[cfg(windows)]
 const WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE: Duration = Duration::from_secs(2);
 
 /// The end of a program that the removal of its worktree caused.
@@ -538,26 +537,14 @@ impl App {
         &self,
         terminal: &crate::terminal::TerminalState,
     ) -> bool {
-        #[cfg(not(windows))]
-        {
-            let _ = terminal;
-            false
-        }
-
-        #[cfg(windows)]
-        {
-            if !terminal.agent_process_exited_within(
-                Instant::now(),
-                WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE,
-            ) {
-                return false;
-            }
-
-            crate::pane::uses_windows_powershell_pane_shell(crate::pane::PaneShellConfig::new(
-                &self.state.default_shell,
-                self.state.shell_mode,
-            ))
-        }
+        // False for a shell of another system.
+        terminal.agent_process_exited_within(
+            Instant::now(),
+            WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE,
+        ) && crate::pane::uses_windows_powershell_pane_shell(crate::pane::PaneShellConfig::new(
+            &self.state.default_shell,
+            self.state.shell_mode,
+        ))
     }
 
     fn respawn_shell_for_launch_pane(
@@ -2316,9 +2303,9 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_powershell_exit_after_agent_process_exit_respawns_shell() {
+        crate::place::work_as("windows");
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(
             &crate::config::Config::default(),
@@ -2350,9 +2337,9 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_powershell_exit_without_recent_agent_process_exit_closes_pane() {
+        crate::place::work_as("windows");
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(
             &crate::config::Config::default(),
