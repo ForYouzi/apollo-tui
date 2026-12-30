@@ -75,7 +75,7 @@ impl HeadlessServer {
             self.forward_semantic_agent_notification(update);
             self.forward_pane_state_update_notifications_to_clients(update);
         }
-        !updates.is_empty()
+        self.tell_background_news() || !updates.is_empty()
     }
 
     /// Answers a request in the process of a command: here, or by the window that is open. The
