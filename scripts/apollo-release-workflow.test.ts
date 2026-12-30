@@ -264,6 +264,8 @@ esac
       expect(rust.with.toolchain, name).toBe("${{ env.RUST_TOOLCHAIN_VERSION }}");
     }
     expect(workflow.env.RUST_TOOLCHAIN_VERSION).toBe(load("ci").env.RUST_TOOLCHAIN_VERSION);
+    expect(workflow.env.APOLLO_CORE_COMMIT).toMatch(/^[0-9a-f]{40}$/);
+    expect(workflow.env.APOLLO_CORE_COMMIT).toBe(load("ci").env.APOLLO_CORE_COMMIT);
     const tools = jobs.gate.steps.find((s: any) => s.uses?.startsWith("taiki-e/install-action@"));
     expect(tools.with.tool).toBe("just,cargo-nextest");
   });

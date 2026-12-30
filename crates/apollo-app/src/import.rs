@@ -52,11 +52,14 @@ pub(crate) fn run(args: &[String]) -> io::Result<i32> {
             _ => return usage(),
         }
     }
-    let from = match from.as_deref().map(crate::session::parse_target_name) {
-        Some(Ok(name)) => name,
-        Some(Err(error)) => {
-            eprintln!("{error}");
-            return Ok(2);
+    let from = match from {
+        Some(name) => {
+            // The old server had other rules for a name than core.
+            if let Err(error) = crate::session::validate_name(&name) {
+                eprintln!("{error}");
+                return Ok(2);
+            }
+            Some(name).filter(|name| name != crate::session::DEFAULT_SESSION_NAME)
         }
         None => crate::session::active_name(),
     };
@@ -196,20 +199,15 @@ fn other_sessions(this: &OldSession) -> String {
     for name in others {
         let command = match &name {
             None => "apollo --session default import".to_owned(),
-            Some(name) if is_core_session(name) => format!("apollo --session {name} import"),
+            Some(name) if crate::session::parse_target_name(name).is_ok() => {
+                format!("apollo --session {name} import")
+            }
             // Core has other rules for a name.
             Some(name) => format!("apollo --session <new-name> import --from {name}"),
         };
         text.push_str(&format!("  {command}\n"));
     }
     text
-}
-
-fn is_core_session(name: &str) -> bool {
-    name.len() <= 32
-        && name.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_.".contains(&byte)
-        })
 }
 
 fn count(number: usize, what: &str) -> String {
@@ -671,16 +669,4 @@ fn old_program(version: &str) -> Option<PathBuf> {
                 .join(format!("apollo{}", std::env::consts::EXE_SUFFIX))
         })
         .find(|program| program.is_file())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_that_core_refuses_needs_another_one() {
-        assert!(is_core_session("work-2.a_b"));
-        assert!(!is_core_session("Work"));
-        assert!(!is_core_session(&"a".repeat(33)));
-    }
 }

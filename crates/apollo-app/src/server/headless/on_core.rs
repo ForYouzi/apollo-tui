@@ -12,6 +12,7 @@ impl HeadlessServer {
             CoreNews::Ask(message) => {
                 self.app.asked(*message).is_some_and(|message| self.answer_public_request(message))
             }
+            CoreNews::Told(topic, data) => self.do_as_told(&topic, &data),
             CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Folder(..) => {
                 self.app.handle_core_news(news);
                 false

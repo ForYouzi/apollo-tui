@@ -16,23 +16,19 @@ mod core_world;
 
 use core_world::World;
 
-/// The folder of the old server's files.
-fn old_folder(world: &World, session: Option<&str>) -> PathBuf {
+/// The folder of the old server's files for a session; the tests run in the session `acy`.
+fn old_folder(world: &World, session: &str) -> PathBuf {
     let config = if cfg!(debug_assertions) {
         "c/apollo-dev"
     } else {
         "c/apollo"
     };
-    let folder = world.root.join(config);
-    match session {
-        Some(name) => folder.join("sessions").join(name),
-        None => folder,
-    }
+    world.root.join(config).join("sessions").join(session)
 }
 
 /// Saves what the old server wrote: a workspace with a split and an agent, one whose folder is
 /// gone, and an agent in the background.
-fn save(world: &World, session: Option<&str>) {
+fn save(world: &World, session: &str) {
     let claude =
         |id: &str| json!({"source": "apollo:claude", "agent": "claude", "kind": "id", "value": id});
     let (one, two) = (world.folder("one"), world.folder("two"));
@@ -62,7 +58,7 @@ fn save(world: &World, session: Option<&str>) {
     std::fs::create_dir_all(folder.join("session-snapshots")).unwrap();
     std::fs::write(folder.join("session.json"), saved.to_string()).unwrap();
     std::fs::write(folder.join("session-history.json"), "{}").unwrap();
-    std::fs::write(old_folder(world, None).join("plugins.json"), "[]").unwrap();
+    std::fs::write(folder.join("plugins.json"), "[]").unwrap();
 }
 
 /// Every old file with its text and time.
@@ -86,7 +82,8 @@ fn import(world: &World, args: &[&str]) -> String {
 
 /// Answers as an old server does, as long as the test runs.
 fn old_server(world: &World) {
-    let socket = old_folder(world, None).join("apollo.sock");
+    let socket = old_folder(world, "acy").join("apollo.sock");
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(socket).unwrap();
     std::thread::spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
@@ -115,8 +112,8 @@ fn a_saved_session_is_made_again_once() {
     let Some(world) = World::new("import") else {
         return;
     };
-    save(&world, None);
-    let before = files(&old_folder(&world, None));
+    save(&world, "acy");
+    let before = files(&old_folder(&world, "acy"));
 
     let told = import(&world, &["import", "--check"]);
     assert!(
@@ -154,12 +151,12 @@ fn a_saved_session_is_made_again_once() {
     // Again: nothing is doubled, also when the import before was cut short.
     let again = import(&world, &["import"]);
     assert!(
-        again.contains("Everything of session default is here already."),
+        again.contains("Everything of session acy is here already."),
         "{again}"
     );
     world.put("tui.import", Value::Null);
     let left = json!({"argv": ["/bin/sh"], "keep": true, "recovery": "manual", "no_parent": true,
-        "labels": {"tui.import": "default/w2"}});
+        "labels": {"tui.import": "acy/w2"}});
     let left = world.call("terminal.run", left)["address"].clone();
     import(&world, &["import"]);
     assert_eq!(world.layout(), layout);
@@ -182,7 +179,7 @@ fn a_saved_session_is_made_again_once() {
     window.shows("agent --resume front");
     world.json(&["workspace", "focus", "w5"]);
     window.shows("Saved directory is unavailable");
-    assert_eq!(files(&old_folder(&world, None)), before);
+    assert_eq!(files(&old_folder(&world, "acy")), before);
 }
 
 #[test]
@@ -190,7 +187,7 @@ fn a_named_session_can_get_another_name() {
     let Some(world) = World::new("named") else {
         return;
     };
-    save(&world, Some("Old_Work"));
+    save(&world, "Old_Work");
     let output = world.run(&["import"]);
     assert_eq!(output.status.code(), Some(1));
     let told = String::from_utf8(output.stderr).unwrap();
@@ -206,7 +203,7 @@ fn agents_of_a_running_server_are_not_started_a_second_time() {
     let Some(world) = World::new("runs") else {
         return;
     };
-    save(&world, None);
+    save(&world, "acy");
     old_server(&world);
     let told = import(&world, &["import"]);
     assert!(
@@ -235,7 +232,7 @@ fn a_window_says_once_what_runs_in_the_old_server() {
         "The old Apollo server 0.5.8 still runs, with 2 workspaces and 1 agent:",
         "  shop: 2 panes, claude (builder)",
         "  there: 1 pane",
-        "  apollo import",
+        "  apollo --session acy import",
     ] {
         assert!(screen.contains(line), "{line}:\n{screen}");
     }

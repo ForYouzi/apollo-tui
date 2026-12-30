@@ -4,15 +4,15 @@
 
 ## Start
 
-Run `apollo` where your work lives. It attaches to the existing compatible listener. If none is running, it starts the matching `apollo-server` beside the client; a missing or mismatched companion is an error that shows the install command. For an explicit named start, see [Install](Install#start-a-separate-session).
+Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin`, and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions).
 
 ## About Apollo
 
 Press `prefix+p` and choose `About Apollo` for a snapshot of the active connection. Press `c` to copy the full report, including rows outside the window. Review it before sharing. `Copy sent` means Apollo sent the clipboard request. A terminal can block it. Press `Esc` to close.
 
-Run `apollo about` for the local session or `apollo about --json` for scripts. Neither starts a server. A missing or slow server does not prevent local diagnostics. Missing values appear as `Unavailable` or JSON `null`, not zero. Terminal size is unavailable when stdout is not a terminal.
+Run `apollo about` for the local session or `apollo about --json` for scripts. Neither starts core. A missing or slow core does not prevent local diagnostics. Missing values appear as `Unavailable` or JSON `null`, not zero. Terminal size is unavailable when stdout is not a terminal.
 
-The report shows the client version, build, configured channel, server version, protocol compatibility and config health. A version mismatch does not necessarily mean the protocol is incompatible. System details describe the client OS, architecture, recognized shell and terminal, size and color support. Runtime counts cover workspaces, tabs, panes, attached agents (`Active agents`) and detached agents (`Background`). The report omits names of users, hosts and sessions, paths, raw environment values, configuration text and terminal contents.
+The report shows the client version, build, configured channel, the version of core as `Server`, protocol compatibility and config health. Core has versions of its own. `version mismatch` means that the installed core is another one than the core that runs. System details describe the client OS, architecture, recognized shell and terminal, size and color support. Runtime counts cover workspaces, tabs, panes, attached agents (`Active agents`) and detached agents (`Background`). The report omits names of users, hosts and sessions, paths, raw environment values, configuration text and terminal contents.
 
 ## List agents and panes
 
@@ -22,14 +22,38 @@ Use `--json` on any of these lists for the full response. Piping or redirecting 
 
 ## Server commands
 
-The `apollo` client does not serve, replace or hand off a running session. It refuses these commands, says what to run instead, and exits with status 1:
+- `apollo server` starts core without a window, for example on a computer that you reach only by SSH. On Windows, `apollo server --allow-unelevated-clients` from an elevated terminal starts a core that ordinary programs of your account can use too; it gives them the rights of that core.
+- `apollo server stop` ends what Apollo runs in core, without a question. Open windows close. Panes that belong to the layout come back at the next start, with new shells in the same folders.
+- Core stops too, unless other programs have terminals in it, such as the Apollo desktop app. Then it goes on, and the command says so.
+- `apollo server stop --all` stops core with everything in it. It lists the terminals of other programs first. In a terminal it asks before it ends them. In a script it doesn't ask.
+- `apollo server reload-config` reads `config.toml` again in every open window. It prints the mistakes in the file; a part with a mistake keeps its old settings.
+- `apollo status` shows this program and core. It does not start core. `apollo status --json` has the same fields for scripts: `protocol` is the protocol generation of core, and `server_binary_stale` means that core was updated on disk and the old one still runs.
 
-- `apollo server`, which says Apollo starts `apollo-server` for you and how to start one by hand;
-- `apollo server live-handoff` when it would run a handoff;
-- `apollo server --handoff-import`;
-- on Windows, `apollo server --allow-unelevated-clients`.
+`apollo server live-handoff` is gone. Programs keep running while core restarts or updates.
 
-Other server commands, such as `apollo server stop`, pass through to the running `apollo-server`.
+## Sessions
+
+A session is a core of its own, with its own terminals and workspaces. Two sessions share nothing. A name has 1 to 32 of `a-z 0-9 - _ .`; any other name is refused. Apollo uses the session in `APC_SESSION` when you name none.
+
+- `apollo --session NAME` or `apollo session attach NAME` opens a window on a session. `--session NAME` also works with other commands.
+- `apollo session list` shows every session of core as `running`, `stopped` or `unknown`. With `unknown`, the next line says why core can't tell. Add `--json` for scripts.
+- `apollo session stop NAME` does the same as `apollo --session NAME server stop`.
+- `apollo session delete NAME` deletes Apollo's part of a stopped session. The session itself goes too when nothing else is in it. Terminals, documents and machines of other programs stay. A session in which Apollo's panes run is not deleted.
+
+## Call the API from a script
+
+Every method of the API works from the command line, also those without a command of their own:
+
+```sh
+apollo api call pane.edges '{"pane_id":"w1:p1"}'
+apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
+```
+
+`apollo api call <method> [json]` prints the answer as one line of JSON. An error goes to standard error with exit code 1. Wrong usage, or text that isn't JSON, gives exit code 2. `apollo api schema --json` prints all methods with their parameters.
+
+`apollo api subscribe [json]` prints one line for each event. The first line says that the subscription began. Without parameters you get every kind of event that needs no pane. It runs until its output closes, or until the session stops.
+
+No window has to be open. Methods about what a person sees, such as `pane.focus`, go to an open window. The methods `ping`, `server.live_handoff`, `server.ssh_agent.register` and `client_shell.surface.set` are gone; `api call` answers `unknown_method`.
 
 ## Workspace tree
 
