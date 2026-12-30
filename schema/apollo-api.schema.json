@@ -6181,6 +6181,22 @@
         {
           "properties": {
             "method": {
+              "const": "pane.path.at",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneLinkActivateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "pane.rename",
               "type": "string"
             },
@@ -11093,6 +11109,32 @@
                 },
                 "type": {
                   "const": "pane_link_resolved",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "regions"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`folder` is what the path names, or the folder of the file. Without a path there, both are\nempty.",
+              "properties": {
+                "folder": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "regions": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PaneLinkRegion"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "pane_path_found",
                   "type": "string"
                 }
               },

@@ -347,11 +347,30 @@ pub(crate) fn update(core: &Core, name: &str) -> Result<(), CoreError> {
         .map(drop)
 }
 
-/// Installs the newest core on this computer with `apollo-core update`, which says on its error
-/// output what is wrong. Whether it worked.
-pub(crate) fn update_here() -> std::io::Result<bool> {
-    let status = program(None)?.arg("update").start_and_wait()?;
-    Ok(status.success())
+/// Installs the newest core on this computer. `apollo-core update` takes none that this Apollo
+/// can't talk to.
+pub(crate) fn update_here() -> Result<(), CoreError> {
+    let output = program(None)?
+        .args(["--json", "update"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .start_and_read()
+        .map_err(|error| CoreError::new("unavailable", error.to_string()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let error = serde_json::from_str::<Value>(said.trim()).unwrap_or_default();
+    let text = |name: &str| error["error"][name].as_str().unwrap_or_default();
+    let message = text("message");
+    let message = if message.contains("protocol generation") {
+        "The newest apollo-core needs a newer Apollo. Update Apollo first.".to_owned()
+    } else if message.is_empty() {
+        said.trim().to_owned()
+    } else {
+        format!("{message}. {}", text("hint"))
+    };
+    Err(CoreError::new("refused", message))
 }
 
 /// Core forgets the machine. What runs there runs on.

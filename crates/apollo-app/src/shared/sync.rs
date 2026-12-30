@@ -453,7 +453,9 @@ impl Shared {
 
     /// Whether a pane stays without its program, because somebody gives it another one.
     pub(crate) fn is_held(&self, pane: &str) -> bool {
-        self.core().layout.pending.contains_key(&hold_entry(pane))
+        let layout = &self.core().layout;
+        let mut holds = layout.pending.iter().filter(|(op, _)| is_hold(op));
+        holds.any(|(_, entry)| layout.resolve(&entry.pane) == pane)
     }
 
     /// Killed terminals are gone: nobody has to look after them any more.
@@ -666,14 +668,27 @@ impl Shared {
                     .started
                     .iter()
                     .filter_map(|started| started.pane.as_ref());
-                // A held pane has a new program, or it was closed.
-                let settled: BTreeSet<String> = new
-                    .cloned()
-                    .chain(before.difference(&after).map(|pane| (*pane).to_owned()))
-                    .map(|pane| hold_entry(&pane))
+                // A held pane has a new program, or it was closed. One that moved is still held.
+                let closed = before
+                    .difference(&after)
+                    .filter(|pane| !after.contains(next.resolve(pane)));
+                let settled: BTreeSet<&str> =
+                    new.map(String::as_str).chain(closed.copied()).collect();
+                let is_settled = |pane: &str| {
+                    let ids = [pane, core.layout.resolve(pane), next.resolve(pane)];
+                    ids.iter().any(|id| settled.contains(id))
+                };
+                let over: Vec<String> = next
+                    .pending
+                    .iter()
+                    .filter(|(op, entry)| {
+                        core.ops.contains(*op) || is_hold(op) && is_settled(&entry.pane)
+                    })
+                    .map(|(op, _)| op.clone())
                     .collect();
-                next.pending
-                    .retain(|op, _| !core.ops.contains(op) && !settled.contains(op));
+                for op in over {
+                    next.pending.remove(&op);
+                }
             }
             let (used, unused) = core.settle_started(&next);
             let now_ms = core.clock.now_ms();
@@ -871,7 +886,13 @@ const OWNER: &str = "owner";
 
 /// The entry of `pending` for a pane whose program ends while the pane stays.
 fn hold_entry(pane: &str) -> String {
-    format!("hold-{}", names::part(pane))
+    format!("{HOLD}{}", names::part(pane))
+}
+
+const HOLD: &str = "hold-";
+
+fn is_hold(op: &str) -> bool {
+    op.starts_with(HOLD)
 }
 
 impl Core {

@@ -108,6 +108,8 @@ pub(super) struct Windows {
     used_at: Option<Instant>,
     /// The window that a command found open.
     asks: Option<String>,
+    /// What was in front when a command began.
+    front: Option<Front>,
     saved: Saved,
     /// The panes that only that window has.
     asks_about: Vec<String>,
@@ -128,6 +130,13 @@ impl Windows {
             ..Self::default()
         }
     }
+}
+
+/// The tab and the pane where the focus is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Front {
+    tab: String,
+    pane: String,
 }
 
 struct Waiting {
@@ -157,6 +166,7 @@ fn needs_window(method: &Method) -> bool {
             | "pane.edit_scrollback"
             | "pane.link.activate"
             | "pane.link.resolve"
+            | "pane.path.at"
             | "popup.close"
             | "plugin.pane.open"
             | "plugin.pane.focus"
@@ -275,10 +285,27 @@ impl App {
         restore_view(&mut self.state, &place);
         let place = self.go_somewhere(place);
         self.accept_current_focus_without_events();
+        let front = self.front();
+        // The layout can have a tab that the place of the window doesn't know yet. That is nothing
+        // that a command did.
+        let place = match crate::engine::role() {
+            Some(Role::Command) => view(&self.state),
+            _ => place,
+        };
         if let Some(windows) = self.windows() {
             windows.asks = asks;
+            windows.front = front;
             windows.told.view = place;
         }
+    }
+
+    fn front(&self) -> Option<Front> {
+        let at = self.state.active?;
+        let workspace = self.state.workspaces.get(at)?;
+        Some(Front {
+            tab: self.public_tab_id(at, workspace.active_tab)?,
+            pane: self.public_pane_id(at, workspace.focused_pane_id()?)?,
+        })
     }
 
     /// When the workspace of a place is gone, or a window was killed before it told where it was:
@@ -804,26 +831,35 @@ impl App {
         );
     }
 
-    /// The pane that this command put in front, if a window has to go there too.
-    pub(crate) fn follow_in_window(&mut self, respond_to: std::sync::mpsc::Sender<String>) -> bool {
+    /// The pane that this command put in front, if a window has to go there too. `focus` says that
+    /// the command chose that place, and it isn't only what was left.
+    pub(crate) fn follow_in_window(
+        &mut self,
+        focus: bool,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) -> bool {
         let new = view(&self.state);
-        let focused = self.state.active.and_then(|at| {
-            let pane = self.state.workspaces.get(at)?.focused_pane_id()?;
-            self.public_pane_id(at, pane)
-        });
-        let (Some(pane_id), Some(windows)) = (focused, self.windows()) else {
+        let front = self.front();
+        let (Some(front), Some(windows)) = (front, self.windows()) else {
             return false;
         };
         if new == windows.told.view {
             return false;
         }
-        let before = std::mem::replace(&mut windows.told.view, new.clone());
+        windows.told.view = new.clone();
         let Some(window) = windows.asks.clone() else {
             save_view(&new);
             return false;
         };
-        // Only the place in front counts: the window has its own place in every other tab.
-        if place_in_front(&before) == place_in_front(&new) && before.panes == new.panes {
+        // Only what is in front counts: the window has its own place in every other tab, and a
+        // person can have gone somewhere else since this command began.
+        let pane_id = front.pane.clone();
+        let last = windows.front.replace(front);
+        if last == windows.front {
+            return false;
+        }
+        // When what was in front is gone, the window finds its next place itself.
+        if !focus && last.is_some_and(|last| !has_pane(&self.state, &last.pane)) {
             return false;
         }
         self.ask(
@@ -924,10 +960,6 @@ impl App {
             respond_to,
         })
     }
-}
-
-fn place_in_front(view: &View) -> (&Option<String>, &[String]) {
-    (&view.workspace, &view.tabs)
 }
 
 /// Some requests answer late by themselves.

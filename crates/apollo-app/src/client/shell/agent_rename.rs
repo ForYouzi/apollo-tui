@@ -1,14 +1,17 @@
 use super::*;
-use crate::client::agent_rename::{self as lane, Session, Submission};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
 
+pub(super) const STALE: &str = "Agent or machine changed; reopen to rename";
+const ELSEWHERE: &str = "Show the machine of this agent first";
+const UNAVAILABLE: &str = "This agent cannot be renamed now";
+const TIMED_OUT: &str = "Rename timed out; check the current agent name";
+/// The most of an answer that the box shows.
+const REASON: usize = 160;
+
+/// The agent that a person sees while the box opens. Another one never gets its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Target {
+    endpoint: ClientEndpointId,
     generation: u64,
-    epoch: u64,
     boot: String,
     pane: String,
     tab: String,
@@ -20,31 +23,21 @@ pub(super) struct Target {
 #[derive(Debug)]
 pub(super) struct Editor {
     target: Target,
-    session: Arc<Session>,
-    seq: Option<u64>,
-    stopped: Arc<AtomicBool>,
+    /// The request that is on its way.
+    request: Option<String>,
     pub(super) error: Option<String>,
     retired: bool,
 }
+
+impl Editor {
+    pub(super) fn saving(&self) -> bool {
+        self.request.is_some()
+    }
+}
+
 impl ClientRenameOverlay {
     pub(super) fn saving_agent(&self) -> bool {
         matches!(&self.target, ClientRenameTarget::Agent(e) if e.saving())
-    }
-}
-impl Drop for Editor {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
-impl Editor {
-    fn cancel(&mut self) {
-        self.stopped.store(true, Ordering::Release);
-        if let Some(seq) = self.seq.take() {
-            self.session.cancel(seq);
-        }
-    }
-    pub(super) fn saving(&self) -> bool {
-        self.seq.is_some()
     }
 }
 
@@ -88,7 +81,7 @@ fn displayed<'a>(
             name: agent.name.as_deref(),
         });
     }
-    // Stock accepts names as well as IDs. Never let an alias enter that resolver.
+    // The request takes names as well as IDs, so nothing but an ID may get into it.
     let kind = |a: &crate::protocol::ClientShellAgent| {
         a.display_agent.as_deref().or(a.agent.as_deref()).is_some_and(|kind| !kind.is_empty())
     };
@@ -116,27 +109,27 @@ impl ClientShellState {
         endpoint: &ClientEndpointId,
         pane: &str,
     ) -> Result<Target, &'static str> {
-        if !self.config.apollo_ui || !endpoint.is_local() || !self.panes_are_local() {
-            return Err(lane::UNAVAILABLE);
+        if endpoint != &self.active_endpoint_id {
+            return Err(ELSEWHERE);
         }
-        let session = self.rename_session.as_ref().ok_or(lane::UNAVAILABLE)?;
-        let epoch = session.active_epoch().ok_or(lane::UNAVAILABLE)?;
-        let stamp = self.palette_stamp(endpoint).ok_or(lane::UNAVAILABLE)?;
-        let s = self.snapshot.as_ref().ok_or(lane::UNAVAILABLE)?;
-        if self.active_snapshot_generation != Some(session.generation)
-            || session.generation != stamp.generation
+        if !self.config.apollo_ui || !self.supports_endpoint_method_name("agent.rename") {
+            return Err(UNAVAILABLE);
+        }
+        let stamp = self.palette_stamp(endpoint).ok_or(UNAVAILABLE)?;
+        let s = self.snapshot.as_ref().ok_or(UNAVAILABLE)?;
+        if self.active_snapshot_generation != Some(stamp.generation)
             || stamp.boot_id.is_empty()
-            || !self.endpoint_snapshot_matches(endpoint, session.generation, &s.boot_id, s.revision)
             || stamp.boot_id != s.boot_id
+            || !self.endpoint_snapshot_matches(endpoint, stamp.generation, &s.boot_id, s.revision)
         {
-            return Err(lane::STALE);
+            return Err(STALE);
         }
         let own = self.endpoints.iter().find(|own| own.endpoint_id == *endpoint);
         let facts = own.and_then(|own| own.facts.as_deref());
         let a = displayed(s, facts, pane).ok_or("No current agent in this pane")?;
         Ok(Target {
+            endpoint: endpoint.clone(),
             generation: stamp.generation,
-            epoch,
             boot: stamp.boot_id,
             pane: pane.into(),
             tab: a.tab.to_owned(),
@@ -163,18 +156,13 @@ impl ClientShellState {
         out.repaint = true;
         match self.agent_rename_target(endpoint, pane) {
             Ok(target) => {
-                let Some(session) = self.rename_session.clone() else {
-                    return;
-                };
                 self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
                     origin: None,
                     title: "rename agent",
                     input: TextEditor::new(target.original.as_deref().unwrap_or_default(), true),
                     target: ClientRenameTarget::Agent(Box::new(Editor {
                         target,
-                        session,
-                        seq: None,
-                        stopped: Arc::default(),
+                        request: None,
                         retired: false,
                         error: None,
                     })),
@@ -186,28 +174,16 @@ impl ClientShellState {
         }
     }
 
-    fn editor_current(&self, e: &Editor, submitted: Option<&str>) -> bool {
-        if e.retired
-            || !self
-                .rename_session
-                .as_ref()
-                .is_some_and(|s| Arc::ptr_eq(s, &e.session))
-        {
-            return false;
-        }
-        self.agent_rename_target(&ClientEndpointId::Local, &e.target.pane)
-            .is_ok_and(|mut current| {
-                if let Some(name) = submitted {
-                    if has_name(current.original.as_deref(), name) {
-                        current.original.clone_from(&e.target.original);
-                    }
-                }
-                current == e.target
-            })
+    fn editor_current(&self, e: &Editor) -> bool {
+        !e.retired
+            && self
+                .agent_rename_target(&e.target.endpoint, &e.target.pane)
+                .is_ok_and(|current| current == e.target)
     }
 
     pub(super) fn check_rename_snapshot(
         &mut self,
+        endpoint: &ClientEndpointId,
         snapshot: &ClientShellSnapshot,
         facts: Option<&crate::protocol::endpoint::SessionFacts>,
         generation: Option<u64>,
@@ -219,6 +195,9 @@ impl ClientShellState {
             return;
         };
         let t = &e.target;
+        if endpoint != &t.endpoint {
+            return;
+        }
         if generation != Some(t.generation)
             || snapshot.boot_id != t.boot
             || !displayed(snapshot, facts, &t.pane).is_some_and(|a| {
@@ -232,12 +211,14 @@ impl ClientShellState {
             self.retire_agent_rename();
         }
     }
-    pub(in crate::client) fn retire_agent_rename(&mut self) {
+
+    /// The box stays with its text, so that what is typed on goes nowhere else.
+    pub(super) fn retire_agent_rename(&mut self) {
         if let Some(ClientShellOverlay::Rename(p)) = &mut self.overlay {
             if let ClientRenameTarget::Agent(e) = &mut p.target {
                 e.retired = true;
-                e.cancel();
-                e.error = Some(lane::STALE.into());
+                e.request = None;
+                e.error = Some(STALE.into());
             }
         }
     }
@@ -250,110 +231,75 @@ impl ClientShellState {
         let ClientRenameTarget::Agent(e) = &mut p.target else {
             return;
         };
+        let name = (!p.input.is_empty()).then(|| p.input.to_string());
         if !e.saving() {
-            e.error = if !self.editor_current(e, None) {
-                Some(lane::STALE.into())
-            } else if let Err(reason) = (!p.input.is_empty())
-                .then_some(p.input.as_str())
-                .map_or(Ok(()), crate::app::validate_agent_name)
-            {
-                Some(reason.into())
-            } else if !p.input.is_empty()
+            let valid = name.as_deref().map_or(Ok(()), crate::app::validate_agent_name);
+            let taken = name.is_some()
                 && self.snapshot.as_ref().is_some_and(|s| {
-                    s.agents.iter().any(|a| {
-                        a.pane_id != e.target.pane && a.name.as_deref() == Some(p.input.as_str())
-                    })
-                })
-            {
+                    let mut others = s.agents.iter().filter(|a| a.pane_id != e.target.pane);
+                    others.any(|a| a.name == name)
+                });
+            e.error = if !self.editor_current(e) {
+                Some(STALE.into())
+            } else if let Err(reason) = valid {
+                Some(reason.into())
+            } else if taken {
                 Some("Agent name already in use".into())
             } else {
-                let seq = self.next_request_id;
-                self.next_request_id += 1;
-                e.seq = Some(seq);
-                e.stopped = Arc::default();
-                out.actions.push(ClientShellAction::RenameAgent(seq));
-                None
+                let request = format!("client-shell:{}", self.next_request_id);
+                let method = crate::api::schema::Method::AgentRename(
+                    crate::api::schema::AgentRenameParams {
+                        target: e.target.pane.clone(),
+                        name,
+                    },
+                );
+                let kind = PendingEndpointKind::AgentRename;
+                if self.push_endpoint_method_with_kind(method, kind, out) {
+                    e.request = Some(request);
+                    None
+                } else {
+                    Some(UNAVAILABLE.into())
+                }
             };
         }
         self.overlay = Some(ClientShellOverlay::Rename(p));
         out.repaint = true;
     }
 
-    pub(in crate::client) fn dispatch_agent_rename(
+    /// The answer to a request. One that nobody waits for any more changes nothing.
+    pub(super) fn finish_agent_rename(
         &mut self,
-        seq: u64,
-        endpoints: &crate::client::endpoint::EndpointRegistry,
-    ) {
-        let Some(ClientShellOverlay::Rename(p)) = &self.overlay else {
-            return;
-        };
-        let ClientRenameTarget::Agent(e) = &p.target else {
-            return;
-        };
-        if e.seq != Some(seq) {
-            return;
-        }
-        let result = if !endpoints.active_id().is_local()
-            || !endpoints.active_surface_available()
-            || !endpoints.accepts(&ClientEndpointId::Local, e.target.generation)
-            || !endpoints.has_rename_session(&e.session)
-            || !self.editor_current(e, None)
-            || !e.session.arm(seq, e.target.epoch)
-        {
-            Err(lane::STALE)
-        } else {
-            let job = Submission {
-                session: e.session.clone(),
-                seq,
-                stopped: e.stopped.clone(),
-                target: crate::api::schema::AgentRenameParams {
-                    target: e.target.pane.clone(),
-                    name: (!p.input.is_empty()).then(|| p.input.to_string()),
-                },
-                deadline: lane::deadline(),
-            };
-            self.rename_worker
-                .as_ref()
-                .ok_or(lane::UNAVAILABLE)
-                .and_then(|tx| {
-                    tx.try_send(job)
-                        .map_err(|_| "Rename worker unavailable or busy")
-                })
-        };
-        if let Err(error) = result {
-            self.finish_agent_rename(seq, Err(error.into()));
-        }
-    }
-
-    pub(in crate::client) fn finish_agent_rename(
-        &mut self,
-        seq: u64,
-        result: Result<(), String>,
+        request: &str,
+        result: Result<(), ClientShellEndpointError>,
     ) -> bool {
-        let Some(ClientShellOverlay::Rename(p)) = &self.overlay else {
+        let Some(ClientShellOverlay::Rename(p)) = &mut self.overlay else {
             return false;
         };
-        let ClientRenameTarget::Agent(e) = &p.target else {
+        let ClientRenameTarget::Agent(e) = &mut p.target else {
             return false;
         };
-        if e.seq != Some(seq) {
+        if e.request.as_deref() != Some(request) {
             return false;
         }
-        let result = if self.editor_current(e, Some(&p.input)) {
-            result
-        } else {
-            Err(lane::STALE.into())
-        };
-        let Some(ClientShellOverlay::Rename(mut p)) = self.overlay.take() else {
-            return false;
-        };
-        if let Err(reason) = result {
-            if let ClientRenameTarget::Agent(e) = &mut p.target {
-                e.cancel();
-                e.error = Some(reason);
-            }
-            self.overlay = Some(ClientShellOverlay::Rename(p));
-        } else if let Some(ActionOrigin::Palette(row)) = &p.origin {
+        e.request = None;
+        if let Err(error) = result {
+            e.error = Some(match error.code.as_deref() {
+                Some("agent_name_taken") => "Agent name already in use".into(),
+                Some("endpoint_timeout") => TIMED_OUT.into(),
+                Some("endpoint_cancelled") => STALE.into(),
+                _ => {
+                    let shown = error.message.chars().filter(|c| !c.is_control());
+                    shown.take(REASON).collect()
+                }
+            });
+            return true;
+        }
+        let done = self.overlay.take();
+        if let Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            origin: Some(ActionOrigin::Palette(row)),
+            ..
+        })) = &done
+        {
             self.record_palette_success(row);
         }
         true
