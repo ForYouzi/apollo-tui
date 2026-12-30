@@ -975,6 +975,54 @@ fn a_dragged_border_is_written_with_pauses_and_ends_where_it_was_left() {
     assert!((2..=most).contains(&writes), "{writes} writes in {took:?}");
 }
 
+/// The last step waits a moment until it is written, and a person goes on in that moment.
+#[test]
+fn what_a_person_does_right_after_a_dragged_border_stays() {
+    let Some(world) = World::new("after") else {
+        return;
+    };
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    window.types(&format!("{CONTROL}|"));
+    leave_control_mode(&window);
+    let mut app = Other::open(&world);
+    world::wait_until("two panes", || {
+        let layout = app.layout().0;
+        layout.panes().count() == 2 && layout.pending.is_empty()
+    });
+    let border = || {
+        let screen = window.screen();
+        let row = screen.lines().nth(9).unwrap().to_owned();
+        row.chars().position(|one| one == '│')
+    };
+    world::wait_until("the border", || border().is_some());
+    let at = border().unwrap() + 1;
+    let drags = |from: usize, to: usize| {
+        window.types(&format!("\x1b[<0;{from};10M"));
+        for part in 1..=4 {
+            let now = (from * (4 - part) + to * part) / 4;
+            window.types(&format!("\x1b[<32;{now};10M"));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        window.types(&format!("\x1b[<0;{to};10m"));
+    };
+    let mut settled = || {
+        std::thread::sleep(Duration::from_secs(1));
+        match &app.layout().0.workspaces[0].tabs[0].layout {
+            apollo_layout::Tree::Split { ratio, .. } => *ratio,
+            tree => panic!("{tree:?}"),
+        }
+    };
+    drags(at, at - 20);
+    let dragged = settled();
+    drags(at - 20, at);
+    assert!((settled() - dragged).abs() > 0.1);
+    drags(at, at - 20);
+    window.types(&format!("{CONTROL}H"));
+    let resized = settled();
+    assert!((resized - dragged).abs() > 0.01, "{dragged} {resized}");
+}
+
 /// A window gives a pane its size only when no other client shows it.
 #[test]
 fn a_tab_that_only_the_other_client_shows_keeps_its_size() {

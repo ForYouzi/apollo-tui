@@ -702,9 +702,21 @@ impl App {
             // On the old one it would be written in vain. If it fails, the change says so.
             let _ = self.follow_layout();
         }
+        // The last step of a border comes before whatever a person does after it, and is written
+        // with that. When somebody else wrote meanwhile, the state has the old place again.
+        let step = self.on_core.as_mut().and_then(|on| on.dragged.take());
+        let intent = |app: &mut Self| {
+            if let Some(step) = step.clone() {
+                app.handle_layout_set_split_ratio(String::new(), step);
+            }
+            intent(app)
+        };
         let begun = std::time::Instant::now();
         let result = shared.change_then(self, intent, then);
         tracing::debug!("changed the layout in {} ms", begun.elapsed().as_millis());
+        if let (Err(_), Some(on)) = (&result, &mut self.on_core) {
+            on.dragged = step;
+        }
         self.settle(result)
     }
 
@@ -839,25 +851,19 @@ impl App {
         }
         on.changed = false;
         // The next step of a border waits for a pause too.
-        let step = on.dragged.take();
-        on.write_at = step.is_some().then(|| now + DRAG_EVERY);
+        let is_dragged = on.dragged.is_some();
+        on.write_at = is_dragged.then(|| now + DRAG_EVERY);
         let (last, _) = on.shared.layout();
         let hidden = self.hidden_panes();
         let differs = || crate::shared::capture::capture(&self.state, &last, &hidden, 0) != last;
-        if step.is_none() && !differs() {
+        if !is_dragged && !differs() {
             return;
         }
-        let written = self.change_layout(|app| {
-            // Somebody else can have written meanwhile, and the state has the old place again.
-            if let Some(step) = step.clone() {
-                app.handle_layout_set_split_ratio(String::new(), step);
-            }
-        });
+        let written = self.change_layout(|_| ());
         if let (Err(ChangeError::Store(_) | ChangeError::Busy), Some(on)) =
             (written, &mut self.on_core)
         {
             // Core is away, or others wrote all the time.
-            on.dragged = step;
             on.write_at = Some(Instant::now() + WRITE_AGAIN);
             on.changed = true;
         }
