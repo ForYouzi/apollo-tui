@@ -707,3 +707,30 @@ fn a_late_stop_ends_no_other_agent() {
     }
     world.json(&["agent", "stop", &other]);
 }
+
+#[test]
+fn a_reported_agent_stays_in_a_plain_shell_and_goes_with_its_process() {
+    let Some(world) = world("report") else { return };
+    let (pane, terminal) = pane(&world);
+    let report = |state: &str| {
+        let args = ["--source", "someone", "--agent", "pi", "--state", state];
+        works(&world, &[&["pane", "report-agent", &pane], &args[..]].concat());
+    };
+    report("working");
+    // Core forgets the state of a shell that is in front.
+    wait_until("core forgot it", || world.terminal(&terminal)["status"].is_null());
+    assert_eq!(status(&world, &pane), "working");
+    world.json(&["agent", "rename", &pane, "worker"]);
+    report("blocked");
+    assert_eq!(status(&world, "worker"), "blocked");
+
+    // The agent itself runs there now, says how it is, and crashes.
+    program(&world, "pi", AGENT);
+    run(&world, &pane, "pi working");
+    wait_for_status(&world, &pane, "working");
+    wait_until("its process is known", || document(&world, &terminal)["owner"]["pid"].is_u64());
+    let pid = document(&world, &terminal)["owner"]["pid"].as_u64().unwrap();
+    // SAFETY: the agent that this test started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    wait_until("it is gone", || !world.run(&["agent", "get", &pane]).status.success());
+}

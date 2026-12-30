@@ -85,8 +85,21 @@ impl Facts<'_> {
         let status = self.record.status.as_ref();
         let hook = self.agent.hook.as_ref();
         let by = self.record.status_by.as_deref();
+        // What the hook said while the shell was in front. It stays until it is taken back, until
+        // an agent ran there and is over, or until the terminal has another program.
+        let kept = || {
+            let hook = hook.filter(|hook| {
+                hook.program == self.record.pid && (self.agent.kind.is_none() || !self.is_over())
+            })?;
+            // Core's end of a status says enough about agents that nobody knows.
+            let state = hook.state.filter(|state| {
+                *state == AgentState::Unknown || parse_agent_label(&hook.agent).is_some()
+            })?;
+            Some((hook.source.clone(), hook.agent.clone(), state))
+        };
         let (source, agent, state) = match (by, hook) {
             (Some(BY_PROGRAM | BY_SCREEN), _) => return None,
+            (None, _) => kept()?,
             (Some(by), Some(hook)) if part(&hook.source) == by => {
                 (hook.source.clone(), hook.agent.clone(), status?.state)
             }
@@ -99,10 +112,6 @@ impl Facts<'_> {
                 });
                 (by.to_owned(), agent, status?.state)
             }
-            (None, Some(hook)) if hook.unknown && !self.is_over() => {
-                (hook.source.clone(), hook.agent.clone(), AgentState::Unknown)
-            }
-            (None, _) => return None,
         };
         let session_ref = self
             .agent
@@ -461,6 +470,18 @@ impl TerminalState {
             .map(|session| session.value.as_str())
     }
 
+    /// The same after a hook said something about the terminal of `record`. Core has the state, if
+    /// it can keep it.
+    pub(crate) fn agent_document_after_report(&self, before: &Agent, record: &Record) -> Agent {
+        let mut next = self.agent_document(before);
+        if let (Some(hook), Some(said)) = (&mut next.hook, &self.hook_authority) {
+            let keep = said.state == AgentState::Unknown || record.shell_in_front();
+            hook.state = keep.then_some(said.state);
+            hook.program = record.pid.filter(|_| keep);
+        }
+        next
+    }
+
     /// The document that says what this state says. What it doesn't know comes from `before`.
     pub(crate) fn agent_document(&self, before: &Agent) -> Agent {
         let mut next = before.clone();
@@ -497,10 +518,14 @@ impl TerminalState {
         });
         next.name.clone_from(&self.native_session_name);
         next.name_seq = self.native_session_name_seq;
-        next.hook = self.hook_authority.as_ref().map(|hook| Hook {
-            source: hook.source.clone(),
-            agent: hook.agent_label.clone(),
-            unknown: hook.state == AgentState::Unknown,
+        next.hook = self.hook_authority.as_ref().map(|hook| {
+            let same = before.hook.as_ref().filter(|before| before.source == hook.source);
+            Hook {
+                source: hook.source.clone(),
+                agent: hook.agent_label.clone(),
+                state: same.and_then(|before| before.state),
+                program: same.and_then(|before| before.program),
+            }
         });
         next.resume = self.reported_resume.as_ref().map(|resume| Resume {
             source: resume.source.clone(),
@@ -589,7 +614,8 @@ mod tests {
         /// What a process does that hears a hook: it tells core and writes the document.
         fn hook(&mut self, event: AppEvent) -> bool {
             let counts = self.terminal.hear(event).is_some();
-            self.agent = self.terminal.agent_document(&self.agent);
+            let before = self.agent.clone();
+            self.agent = self.terminal.agent_document_after_report(&before, &self.record);
             self.metadata = self.terminal.metadata_document(&self.metadata);
             counts
         }
@@ -691,6 +717,85 @@ mod tests {
         // An old report changes nothing there either.
         assert!(!other.hook(session("apollo:claude", "claude", "s0", 5)));
         assert_eq!(other.agent, world.agent);
+    }
+
+    #[test]
+    fn a_report_about_a_plain_shell_stays_until_it_is_taken_back() {
+        let shell = json!({"pid": SHELL, "foreground": {"pid": SHELL, "name": "sh"}});
+        let mut world = World::with("pi");
+        world.agent = Agent::default();
+        world.core(shell.clone());
+        assert_eq!(world.shown(), (None, AgentState::Unknown));
+        assert!(world.hook(state("someone", "pi", AgentState::Working, 1)));
+        // Core forgets it at once, as the shell is in front.
+        world.core(shell.clone());
+        assert_eq!(world.shown(), (Some("pi"), AgentState::Working));
+        world.hook(state("someone", "pi", AgentState::Idle, 2));
+        world.core(shell.clone());
+        assert_eq!(world.shown(), (Some("pi"), AgentState::Idle));
+        world.hook(AppEvent::HookAuthorityCleared {
+            pane_id: crate::layout::PaneId::from_raw(1),
+            source: Some("someone".into()),
+            seq: Some(3),
+        });
+        world.core(shell.clone());
+        assert_eq!(world.shown(), (None, AgentState::Unknown));
+
+        // An agent that nobody knows is over when its shell is back.
+        world.hook(state("someone", "my-bot", AgentState::Working, 4));
+        world.core(shell);
+        assert_eq!(world.shown().0, None);
+    }
+
+    #[test]
+    fn a_report_ends_with_the_agent_and_with_the_program_of_its_terminal() {
+        let shell = |pid: u32| json!({"pid": pid, "foreground": {"pid": pid, "name": "sh"}});
+        let reported = || {
+            let mut world = World::with("pi");
+            world.agent = Agent::default();
+            world.core(shell(SHELL));
+            world.hook(state("someone", "pi", AgentState::Working, 1));
+            world.core(shell(SHELL));
+            assert_eq!(world.shown(), (Some("pi"), AgentState::Working));
+            world
+        };
+        // The terminal got another shell.
+        let mut world = reported();
+        world.core(shell(SHELL + 1));
+        assert_eq!(world.shown().0, None);
+
+        // The agent itself runs there now, and crashes.
+        let mut world = reported();
+        world.agent.kind = Some("pi".into());
+        world.core(json!({"pid": SHELL, "foreground": {"pid": AGENT, "name": "pi"}}));
+        assert_eq!(world.shown().0, Some("pi"));
+        world.core(shell(SHELL));
+        assert_eq!(world.shown().0, None);
+        world.terminal.end_agent();
+        assert_eq!(world.terminal.agent_document(&world.agent).hook, None);
+
+        // A report while it was in front never counts after its end.
+        let mut world = World::with("pi");
+        world.hook(session("apollo:pi", "pi", "s1", 1));
+        world.follow();
+        assert!(world.hook(state("apollo:pi", "pi", AgentState::Working, 2)));
+        assert_eq!(world.agent.hook.as_ref().unwrap().state, None);
+        world.says("working", "apollo_3api");
+        world.core(shell(SHELL));
+        assert_eq!(world.shown().0, None);
+    }
+
+    #[test]
+    fn what_core_says_about_an_agent_in_front_wins_over_the_document() {
+        for (by, wins) in [(BY_PROGRAM, "terminal"), (BY_SCREEN, "screen"), ("other", "hook")] {
+            let mut world = World::with("pi");
+            world.agent = Agent::default();
+            world.core(json!({"pid": SHELL, "foreground": {"pid": SHELL, "name": "sh"}}));
+            world.hook(state("someone", "pi", AgentState::Idle, 1));
+            world.agent.kind = Some("pi".into());
+            world.says("blocked", by);
+            assert_eq!(world.shown(), (Some("pi"), AgentState::Blocked), "{wins}");
+        }
     }
 
     #[test]
