@@ -53,6 +53,9 @@ struct Start {
     cwd: String,
     /// What a pane runs; `None` for the login shell.
     shell: Option<Vec<String>>,
+    /// The same with the login shell said in full: without a program, core starts the last
+    /// command that it was given for this terminal.
+    clean_shell: Vec<String>,
     env: HashMap<String, String>,
     resumes: bool,
     /// Its agent's turn came.
@@ -192,10 +195,15 @@ impl App {
             .launch_env_of(pane_id)
             .map(|env| env.identity_variables())
             .unwrap_or_default();
+        let shell = self.pane_shell();
+        let clean_shell = shell
+            .clone()
+            .unwrap_or_else(|| crate::pane::login_shell_argv(&self.state.default_shell));
         Some(Start {
             terminal: terminal.to_string(),
             cwd,
-            shell: self.pane_shell(),
+            shell,
+            clean_shell,
             env: env
                 .into_iter()
                 .map(|(name, value)| (name.to_owned(), value))
@@ -325,7 +333,6 @@ fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
     let conversation = if start.resumes {
         agree_patiently(core, &start.terminal)
     } else {
-        forget(core, &start.terminal);
         None
     };
     let mut params = json!({"terminal": start.terminal, "cwd": start.cwd, "env": start.env});
@@ -340,14 +347,15 @@ fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
                 Ok(_) => params["screen"] = json!(false),
                 Err(error) => {
                     tracing::warn!(%error, terminal = start.terminal, "an agent is not resumed");
-                    params["argv"] = json!(start.shell);
+                    params["argv"] = json!(start.clean_shell);
                 }
             }
         }
-        None => params["argv"] = json!(start.shell),
-    }
-    if params["argv"].is_null() {
-        params.as_object_mut().map(|params| params.remove("argv"));
+        None => {
+            // Core may still know the command of a conversation that another terminal has now.
+            forget(core, &start.terminal);
+            params["argv"] = json!(start.clean_shell);
+        }
     }
     match recover(core, &params) {
         Ok(()) => Outcome::Runs,
