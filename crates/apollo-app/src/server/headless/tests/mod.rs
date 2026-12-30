@@ -2994,6 +2994,124 @@ async fn client_shell_input_targets_runtime_without_server_shell_classification(
     shutdown_test_runtimes(&mut server);
 }
 
+/// A person drops a file, then another one, and types. Before the first one is there, something else
+/// is in front.
+#[tokio::test]
+async fn what_waits_behind_files_goes_where_it_was_typed() {
+    use crate::protocol::ClientClipboardImageTarget as Target;
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Now {
+        Same,
+        Machine,
+        Tab,
+        Popup,
+    }
+    for (in_popup, now) in [
+        (false, Now::Same),
+        (false, Now::Machine),
+        (false, Now::Tab),
+        (false, Now::Popup),
+        (true, Now::Same),
+        (true, Now::Machine),
+        (true, Now::Tab),
+    ] {
+        let mut server = test_headless_server();
+        let mut workspace = crate::workspace::Workspace::test_new("files");
+        let pane = workspace.tabs[0].root_pane;
+        let other_tab = workspace.test_add_tab(Some("other"));
+        let runtime = || {
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                80, 23, 0, b"", 8,
+            )
+        };
+        let (pane_runtime, pane_input) = runtime();
+        workspace.insert_test_runtime(pane, pane_runtime);
+        server.app.state.workspaces = vec![workspace];
+        server.app.state.active = Some(0);
+        server.app.state.selected = 0;
+        server.app.state.mode = crate::app::Mode::Terminal;
+        let first_tab = server.app.public_tab_id(0, 0).unwrap();
+        let other_tab = server.app.public_tab_id(0, other_tab).unwrap();
+        let pane_id = server.app.public_pane_id(0, pane).unwrap();
+        let _shell = connect_matching_test_shell(&mut server, 31);
+        let (popup_runtime, popup_input) = runtime();
+        let show_popup = |server: &mut HeadlessServer| {
+            let (_, popup) = server.app.install_test_popup_runtime(popup_runtime);
+            server.popup_owner_tab_id = Some(first_tab);
+            popup.to_string()
+        };
+        let (target, mut input, show_popup) = if in_popup {
+            (Target::Popup(show_popup(&mut server)), popup_input, None)
+        } else {
+            (Target::Pane(pane_id), pane_input, Some(show_popup))
+        };
+        let types = |server: &mut HeadlessServer, text: &str| {
+            let events = vec![crate::protocol::ClientPaneInputEvent::TextCommit(text.into())];
+            server.handle_server_event(match target.clone() {
+                Target::Popup(terminal_id) => ServerEvent::ClientShellPopupInput {
+                    client_id: 31,
+                    terminal_id,
+                    events,
+                },
+                Target::Pane(pane_id) => ServerEvent::ClientShellPaneInput {
+                    client_id: 31,
+                    pane_id,
+                    events,
+                },
+                Target::DirectTerminal => unreachable!(),
+            });
+        };
+
+        let id = server.expect_files(31, target.clone());
+        types(&mut server, "a");
+        // It is no file, so its path stays text.
+        server.handle_server_event(ServerEvent::ClientDroppedFiles {
+            client_id: 31,
+            target: target.clone(),
+            text: "/no/such/second".into(),
+        });
+        server.handle_server_event(ServerEvent::ClientClipboardImage {
+            client_id: 31,
+            target: target.clone(),
+            extension: "png".into(),
+            data: b"a picture".to_vec(),
+        });
+        types(&mut server, "b");
+        match now {
+            Now::Same => {}
+            Now::Machine => {
+                let client = server.clients.get_mut(&31).unwrap();
+                client.shell_surface_active = false;
+            }
+            Now::Tab => assert!(server.focus_shell_client_on_tab(31, &other_tab)),
+            Now::Popup => {
+                let show = show_popup.unwrap();
+                show(&mut server);
+            }
+        }
+        let copied = crate::server::client_transport::FilesCopied {
+            text: "/there/first".into(),
+            names: vec!["first".into()],
+            failed: Vec::new(),
+        };
+        server.handle_server_event(ServerEvent::ClientFilesCopied { id, copied });
+        // The second file and the picture, one after the other. Without a core the picture fails.
+        let mut copies = 0;
+        while !server.copies.is_empty() {
+            let event = tokio::time::timeout(Duration::from_secs(5), server.server_event_rx.recv());
+            let event = event.await.expect("a copy ends").unwrap();
+            copies += usize::from(matches!(event, ServerEvent::ClientFilesCopied { .. }));
+            server.handle_server_event(event);
+        }
+        let typed: Vec<_> = std::iter::from_fn(|| input.try_recv().ok()).collect();
+        let want = ["/there/first", "a", "/no/such/second", "b"].map(Bytes::from);
+        assert_eq!(typed, want, "{in_popup} {now:?}");
+        assert_eq!(copies, 2, "{in_popup} {now:?}");
+        shutdown_test_runtimes(&mut server);
+    }
+}
+
 #[tokio::test]
 async fn client_shell_hidden_pane_rejects_presses_but_accepts_releases() {
     let mut server = test_headless_server();

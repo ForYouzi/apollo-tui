@@ -244,6 +244,10 @@ impl ClientShellState {
             outcome.repaint = true;
         }
         for event in events {
+            // A key earlier in this same batch can open what the next ones are for.
+            let Some(event) = self.hold(event, std::time::Instant::now()) else {
+                continue;
+            };
             // Recheck each event: a click earlier in this same batch can start a pin.
             if self.awaiting_workspace() {
                 match &event {
@@ -883,11 +887,10 @@ impl ClientShellState {
             return None;
         }
         self.control_mode_used = true;
-        if self.config.apollo_ui
-            && self
-                .config
-                .palette_combo
-                .is_some_and(|combo| crate::config::terminal_key_matches_combo(key, combo))
+        if self
+            .config
+            .palette_combo
+            .is_some_and(|combo| crate::config::terminal_key_matches_combo(key, combo))
         {
             if !repeat {
                 if return_mode == ClientShellMode::Copy {
@@ -906,9 +909,6 @@ impl ClientShellState {
             {
                 self.record_binding(binding, outcome);
             }
-            return None;
-        }
-        if !self.config.apollo_ui {
             return None;
         }
         if let Some(spec) = crate::input::APOLLO_COMMANDS
@@ -1340,7 +1340,7 @@ impl ClientShellState {
     }
 
     /// Whether it knows the session, and draws the pane that gets the keys if there is one.
-    pub(crate) fn has_picture(&self) -> bool {
+    pub(super) fn has_picture(&self) -> bool {
         self.snapshot.is_some()
             && (self.pane_surface.is_some() || self.focused_pane_id().is_none())
     }
@@ -1354,7 +1354,7 @@ impl ClientShellState {
     pub(crate) fn clipboard_image_target(
         &self,
     ) -> Option<crate::protocol::ClientClipboardImageTarget> {
-        if self.awaiting_workspace() {
+        if self.awaiting_workspace() || self.types_ahead() || self.ends_early_line() {
             return None;
         }
         if matches!(
@@ -1435,7 +1435,7 @@ impl ClientShellState {
     }
 
     /// The popup that takes all keys, also those of Apollo. The box with an agent leaves them.
-    fn popup_target(&self) -> Option<ClientInputTarget> {
+    pub(super) fn popup_target(&self) -> Option<ClientInputTarget> {
         self.popup_input_target().filter(|_| self.peeked().is_none())
     }
 

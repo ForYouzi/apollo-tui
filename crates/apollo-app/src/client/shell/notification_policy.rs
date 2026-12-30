@@ -318,6 +318,9 @@ impl ClientShellState {
         if endpoint_id != &self.active_endpoint_id {
             return false;
         }
+        if event.pane_id.is_some() && event.pane_id == self.peeked_id() {
+            return true;
+        }
         let Some(snapshot) = self
             .endpoints
             .iter()

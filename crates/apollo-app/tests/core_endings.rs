@@ -179,6 +179,7 @@ impl Arrangement {
         let records = self.world.records();
         let mut running: Vec<_> = records
             .iter()
+            .filter(|record| record["pid"].is_u64())
             .map(|record| (record["address"].clone(), record["pid"].clone()))
             .collect();
         running.sort_by_key(|(terminal, _)| terminal.to_string());
@@ -260,7 +261,10 @@ impl Arrangement {
         }
         self.window = None;
         self.window = Some(self.opened());
-        self.world.all_run(PROGRAMS);
+        // One that a person ended has no program any more.
+        self.world.until("every program runs", || {
+            self.running().len() == self.programs.len()
+        });
         self.is_as_before("in a new window");
 
         let (one, two) = (self.world.folder("one"), self.world.folder("two"));
@@ -367,34 +371,65 @@ fn everything_is_there_after_a_shutdown(name: &str, shell: &str) {
 
 /// `pause` is between the ends of two programs.
 fn after_a_shutdown(name: &str, shell: &str, pause: Duration) {
-    let Some(mut all) = Arrangement::new(name, shell) else {
-        return;
-    };
-    let (core, mut below) = all.world.processes();
-    below.push(core);
-    let programs: Vec<u64> = all
-        .programs
-        .iter()
-        .flat_map(|(_, pid)| family(pid.as_u64().unwrap()))
-        .collect();
-    for pid in &programs {
-        signal(*pid, libc::SIGTERM);
-        signal(*pid, libc::SIGHUP);
-        std::thread::sleep(pause);
+    if let Some(all) = Arrangement::new(name, shell) {
+        all.shuts_down(pause);
     }
-    signal(all.window().child.process_id().unwrap(), libc::SIGHUP);
-    all.world.until("the programs end", || {
-        programs.iter().all(|pid| !lives(*pid))
-    });
-    std::thread::sleep(Duration::from_millis(500));
-    for end in [libc::SIGTERM, libc::SIGKILL] {
-        for pid in &below {
-            signal(*pid, end);
+}
+
+impl Arrangement {
+    fn shuts_down(mut self, pause: Duration) {
+        let (core, mut below) = self.world.processes();
+        below.push(core);
+        let programs: Vec<u64> = self
+            .programs
+            .iter()
+            .flat_map(|(_, pid)| family(pid.as_u64().unwrap()))
+            .collect();
+        for pid in &programs {
+            signal(*pid, libc::SIGTERM);
+            signal(*pid, libc::SIGHUP);
+            std::thread::sleep(pause);
         }
+        signal(self.window().child.process_id().unwrap(), libc::SIGHUP);
+        self.world.until("the programs end", || {
+            programs.iter().all(|pid| !lives(*pid))
+        });
         std::thread::sleep(Duration::from_millis(500));
+        for end in [libc::SIGTERM, libc::SIGKILL] {
+            for pid in &below {
+                signal(*pid, end);
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        self.window = None;
+        self.check(false);
     }
-    all.window = None;
-    all.check(false);
+}
+
+/// The last thing that a person does is to end a pane beside the zoomed one. It stays away, and the
+/// rest comes back as it was after that.
+#[test]
+fn a_pane_that_a_person_ended_just_before_a_shutdown_stays_away() {
+    for (name, line) in [("offx", "exit 0"), ("offc", "")] {
+        let Some(mut all) = Arrangement::new(name, "/bin/zsh") else {
+            return;
+        };
+        if line.is_empty() {
+            all.world.json(&["pane", "close", "w1:p3"]);
+        } else {
+            all.world.types("w1:p3", line);
+        }
+        all.world.until("the pane is gone", || {
+            let tabs = &all.world.layout()["workspaces"][0]["tabs"];
+            tabs[0]["panes"].get("w1:p3").is_none()
+        });
+        all.world.json(&["pane", "zoom", "w1:p2", "--on"]);
+        all.world.json(&["tab", "focus", "w1:t2"]);
+        all.before = all.seen();
+        assert_eq!(all.before["layouts"][0]["zoomed"], true, "{}", all.before);
+        all.programs = all.running();
+        all.shuts_down(Duration::from_millis(100));
+    }
 }
 
 #[test]

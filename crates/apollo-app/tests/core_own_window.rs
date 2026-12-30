@@ -477,21 +477,82 @@ fn a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile() {
     );
 }
 
-/// The change of the layout runs again then, but the shell must not get the command again.
-#[test]
-fn an_agent_starts_once_in_an_overlay_when_the_layout_changes_meanwhile() {
-    let Some(world) = World::new("start-over") else {
-        return;
-    };
+/// A world with a `claude`, one more agent that says nothing, and a key for a shell over the tab.
+fn world_with_shell_overlay(name: &str) -> Option<World> {
+    let world = World::new(name)?;
     let key = "[[keys.command]]\nkey = \"prefix+alt+o\"\ntype = \"pane\"\n\
                command = \"echo in the overlay; exec /bin/sh\"\n";
     world.configure(&format!("{CONFIG}{key}"));
-    let file = world.root.join("h/bin/claude");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let agent = "#!/bin/sh\nprintf '\\033]7501;state=idle:app=claude-code\\007'\nexec cat\n";
-    std::fs::write(&file, agent).unwrap();
-    let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&file, runs).unwrap();
+    let folder = world.root.join("h/bin");
+    std::fs::create_dir_all(&folder).unwrap();
+    let idle = "printf '\\033]7501;state=idle:app=claude-code\\007'\n";
+    for (name, says) in [("claude", idle), ("pi", "")] {
+        let file = folder.join(name);
+        std::fs::write(
+            &file,
+            format!("#!/bin/sh\n{says}while read -r line; do echo \"got: $line\"; done\n"),
+        )
+        .unwrap();
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&file, runs).unwrap();
+    }
+    Some(world)
+}
+
+/// Opens it and gives its pane, once the window told of it and the shell waits.
+fn open_shell_overlay(world: &World, window: &Window) -> String {
+    window.command("\x1bo");
+    window.waits_for("in the overlay");
+    window.types("\x1b");
+    std::thread::sleep(Duration::from_millis(1200));
+    let docs = world.call("doc.list", json!({"prefix": "apollo.window."}));
+    let told = world.call("doc.get", json!({"name": docs["docs"][0]["name"]}));
+    told["value"]["private"][0].as_str().unwrap().to_owned()
+}
+
+/// Only the window knows an overlay, so it answers what commands ask about the agent there.
+#[test]
+fn commands_find_an_agent_in_an_overlay() {
+    let Some(world) = world_with_shell_overlay("over-agent") else {
+        return;
+    };
+    let window = Window::open(&world, false);
+    let pane = open_shell_overlay(&world, &window);
+    let start = [
+        "agent", "start", "reviewer", "--kind", "claude", "--pane", &pane,
+    ];
+    let started = world.result(&start);
+    assert_eq!(started["agent"]["interactive_ready"], true, "{started}");
+    for target in ["reviewer", &pane] {
+        let agent = world.result(&["agent", "get", target])["agent"].take();
+        assert_eq!(
+            (&agent["name"], &agent["pane_id"]),
+            (&json!("reviewer"), &json!(pane))
+        );
+    }
+    assert!(world
+        .run(&["agent", "prompt", "reviewer", "hello"])
+        .status
+        .success());
+    window.waits_for("got: hello");
+    let nobody = error(&world, &["agent", "get", "nobody"]);
+    assert_eq!(nobody["code"], "agent_not_found");
+
+    window.types("\x04");
+    std::thread::sleep(Duration::from_millis(300));
+    window.types("pi\r");
+    wait_until("one that says nothing is known too", || {
+        let known = world.run(&["agent", "get", &pane]);
+        String::from_utf8_lossy(&known.stdout).contains("\"agent\":\"pi\"")
+    });
+}
+
+/// The change of the layout runs again then, but the shell must not get the command again.
+#[test]
+fn an_agent_starts_once_in_an_overlay_when_the_layout_changes_meanwhile() {
+    let Some(world) = world_with_shell_overlay("start-over") else {
+        return;
+    };
 
     let window = Window::open(&world, false);
     // Its folder changes all the time, which the window writes only when nobody starts a program.
@@ -509,13 +570,7 @@ fn an_agent_starts_once_in_an_overlay_when_the_layout_changes_meanwhile() {
     world.call("doc.set", layout);
     let mut rogue = Rogue::start(&world);
     for at in 0..4 {
-        window.command("\x1bo");
-        window.waits_for("in the overlay");
-        window.types("\x1b");
-        std::thread::sleep(Duration::from_millis(1200));
-        let docs = world.call("doc.list", json!({"prefix": "apollo.window."}));
-        let told = world.call("doc.get", json!({"name": docs["docs"][0]["name"]}));
-        let pane = told["value"]["private"][0].as_str().unwrap();
+        let pane = open_shell_overlay(&world, &window);
         let name = format!("agent-{at}");
         let start = json!({"name": name, "kind": "claude", "pane_id": pane});
         let started = world.api("agent.start", start);

@@ -29,7 +29,7 @@ fn projected() -> ClientShellSnapshot {
 }
 
 fn state_with(config: &Config) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(config, true));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
     state.set_snapshot(Box::new(projected()));
     let mut surface = surface();
     surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
@@ -112,6 +112,8 @@ fn control_mode_runs_commands_until_escape_returns_to_typing() {
     assert!(matches!(methods(&split)[..], [Method::PaneSplit(_)]));
     assert_eq!(state.mode, ClientShellMode::Prefix);
 
+    // Until the pane is there every key would wait for it.
+    state.forget_opening();
     let escape = press(&mut state, ESC);
     assert!(!typed(&escape), "Esc belongs to Apollo here");
     assert_eq!(state.mode, ClientShellMode::Terminal);

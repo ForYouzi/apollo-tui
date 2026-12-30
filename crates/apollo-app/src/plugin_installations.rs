@@ -28,14 +28,9 @@ fn lease_path(path: &Path) -> Option<PathBuf> {
     (components.next()?.as_os_str() == "checkout").then_some(installation)
 }
 
-/// The file to lock while something uses the files of this plugin.
-pub(crate) fn lease_file(plugin: &InstalledPluginInfo) -> Option<PathBuf> {
-    lease_path(Path::new(&plugin.plugin_root)).map(|installation| installation.join(LEASE_FILE))
-}
-
 // The caller holds the registry lock, preventing cleanup between registry
 // selection and acquisition. Missing markers denote untracked installations.
-fn retain_checkout(leases: &mut Leases, checkout: &Path) -> io::Result<()> {
+pub(crate) fn retain_checkout(leases: &mut Leases, checkout: &Path) -> io::Result<()> {
     let Some(installation) = lease_path(checkout) else {
         return Ok(());
     };
@@ -230,10 +225,11 @@ pub(crate) fn cleanup() -> io::Result<()> {
     }
     crate::persist::plugin_registry::read(|entries| {
         let mut errors = Vec::new();
+        let plugins = entries.iter().map(|entry| PathBuf::from(&entry.plugin_root));
+        let used = plugins.chain(crate::plugin_hooks::folders_in_use()?);
+        let used: Vec<_> = used.filter_map(|folder| lease_path(&folder)).collect();
         for installation in installations(&mut errors) {
-            if entries.iter().any(|entry| {
-                lease_path(Path::new(&entry.plugin_root)).as_ref() == Some(&installation)
-            }) {
+            if used.contains(&installation) {
                 continue;
             }
             if let Err(err) = reclaim(&installation) {
@@ -258,13 +254,18 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let previous = std::env::var_os("XDG_CONFIG_HOME");
-        std::env::set_var("XDG_CONFIG_HOME", &root);
+        let names = ["XDG_CONFIG_HOME", "XDG_STATE_HOME"];
+        let previous = names.map(std::env::var_os);
+        for name in names {
+            std::env::set_var(name, &root);
+        }
         std::fs::create_dir_all(crate::plugin_paths::managed_plugins_dir().join(".locks")).unwrap();
         test();
-        match previous {
-            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
-            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        for (name, value) in names.iter().zip(previous) {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -304,8 +305,14 @@ mod tests {
             let mut second_server = Leases::new();
             load(&mut first_server).unwrap();
             load(&mut second_server).unwrap();
-            let command = File::open(lease_file(&old).unwrap()).unwrap();
-            command.lock_shared().unwrap();
+            let sessions = crate::config::state_dir().with_file_name("apollo.hooks/sessions");
+            // This process stands for the command.
+            let run = sessions.join("one/runs/1");
+            std::fs::create_dir_all(&run).unwrap();
+            std::fs::create_dir_all(sessions.join("one/going")).unwrap();
+            std::fs::write(sessions.join("one/going/1"), "").unwrap();
+            std::fs::write(run.join("root"), format!("{}\n", old.plugin_root)).unwrap();
+            std::fs::write(run.join("pid"), format!("{}\n", std::process::id())).unwrap();
             crate::persist::plugin_registry::update(|entries| *entries = vec![registered.clone()]).unwrap();
             drop(first_server);
             cleanup().unwrap();
@@ -313,7 +320,14 @@ mod tests {
             drop(second_server);
             cleanup().unwrap();
             assert!(retired.exists(), "running commands outlive the server map");
-            drop(command);
+            std::fs::write(run.join("code"), "0\n").unwrap();
+            let table = sessions.join("two/tables/tui");
+            std::fs::create_dir_all(table.parent().unwrap()).unwrap();
+            let hook = serde_json::json!({"root": old.plugin_root});
+            std::fs::write(&table, format!("# 7\n# {hook}\nhook 'x'\n")).unwrap();
+            cleanup().unwrap();
+            assert!(retired.exists(), "another session can still run its hooks");
+            std::fs::write(&table, "").unwrap();
             cleanup().unwrap();
             assert!(!retired.exists());
             assert!(

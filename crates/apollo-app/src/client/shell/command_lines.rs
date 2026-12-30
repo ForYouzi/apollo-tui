@@ -55,6 +55,14 @@ fn name_of_detached(agent: &crate::api::schema::DetachedAgentInfo) -> &str {
 }
 
 impl ClientShellState {
+    pub(in crate::client::shell) fn name_of_detached(&self, terminal: &str) -> Option<&str> {
+        let facts = self.endpoints.iter().filter_map(|endpoint| endpoint.facts.as_deref());
+        let mut agents = facts.flat_map(|facts| &facts.detached_agents);
+        agents
+            .find(|agent| agent.terminal_id == terminal)
+            .map(name_of_detached)
+    }
+
     /// A row that sends `method`, or says why there is none.
     fn line(
         &self,

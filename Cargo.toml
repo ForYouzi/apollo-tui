@@ -11,8 +11,9 @@ repository = "https://github.com/ForYouzi/apollo-tui"
 
 [workspace.dependencies]
 # Of apollo-core: what Apollo TUI and the Apollo app share.
-apollo-agents = { git = "https://github.com/ForYouzi/apollo-core", rev = "456a95977cedda18bfad029f48c41229dd566ae9" }
-apollo-layout = { git = "https://github.com/ForYouzi/apollo-core", rev = "456a95977cedda18bfad029f48c41229dd566ae9" }
+apollo-agents = { git = "https://github.com/ForYouzi/apollo-core", rev = "1a69149e84afa58370aebf356430ea407fcf3bfd" }
+apollo-hooks = { git = "https://github.com/ForYouzi/apollo-core", rev = "1a69149e84afa58370aebf356430ea407fcf3bfd" }
+apollo-layout = { git = "https://github.com/ForYouzi/apollo-core", rev = "1a69149e84afa58370aebf356430ea407fcf3bfd" }
 
 # Internal
 ghostty-vt = { path = "crates/ghostty-vt" }

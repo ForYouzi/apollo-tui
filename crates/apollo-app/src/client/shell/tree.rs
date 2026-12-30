@@ -393,13 +393,11 @@ impl ClientShellState {
         s: &ClientShellSnapshot,
         now: Instant,
     ) {
-        if self.config.apollo_ui {
-            self.tree
-                .times
-                .entry(id.clone())
-                .or_default()
-                .observe(gen, s, now);
-        }
+        self.tree
+            .times
+            .entry(id.clone())
+            .or_default()
+            .observe(gen, s, now);
     }
     pub(crate) fn tick_tree_age(&mut self, now: Instant) -> bool {
         if self.tree.deadline.is_some_and(|d| now >= d) {

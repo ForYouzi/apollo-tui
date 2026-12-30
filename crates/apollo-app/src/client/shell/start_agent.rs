@@ -286,7 +286,14 @@ impl ClientShellState {
                 pane_id: root_pane.pane_id,
                 kind: kind.to_owned(),
             };
-            self.push_endpoint_method(Method::AgentLaunch(launch), &mut outcome);
+            let pane = launch.pane_id.clone();
+            let launch = Method::AgentLaunch(launch);
+            let kind = PendingEndpointKind::Generic;
+            if self.push_endpoint_method_with_kind(launch, kind, &mut outcome) {
+                if let Some(ClientShellAction::Endpoint { request, .. }) = outcome.actions.last() {
+                    self.opening_goes_on(&pane, request.id.clone());
+                }
+            }
         }
         outcome.actions
     }

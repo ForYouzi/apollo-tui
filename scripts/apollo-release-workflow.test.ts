@@ -281,9 +281,10 @@ esac
   test("CI budgets include Windows smoke and cache uploads without weakening checks", () => {
     const check = load("ci").jobs.check;
     expect(check["timeout-minutes"]).toBe(45);
-    expect(check.strategy.matrix.os).toEqual(["ubuntu-latest", "windows-latest", "macos-latest"]);
+    expect(check.strategy.matrix.os).toEqual(["ubuntu-latest", "windows-latest"]);
     for (const [name, job] of Object.entries<any>(load("ci").jobs)) {
-      expect(job["continue-on-error"], name).toBeUndefined();
+      // GitHub often has no free Mac: `just mac-proof` is the proof there.
+      expect(job["continue-on-error"], name).toBe(name === "mac-tests" ? true : undefined);
       for (const s of job.steps) expect(s["continue-on-error"], `${name}: ${s.name}`).toBeUndefined();
     }
   });
@@ -312,7 +313,7 @@ esac
     }
   });
 
-  test("every job runs on the newest image, and each workflow asks for one macOS runner", () => {
+  test("every job runs on the newest image, and CI and the release ask for one macOS runner each", () => {
     for (const file of readdirSync(new URL("../.github/workflows/", import.meta.url)).filter((f) => f.endsWith(".yml"))) {
       const name = file.slice(0, -4);
       const runners = Object.values<any>(load(name).jobs).flatMap((job) =>
@@ -320,15 +321,27 @@ esac
       // GitHub has no "latest" for Linux on arm64.
       const newest = ["ubuntu-latest", "macos-latest", "windows-latest", "ubuntu-26.04-arm"];
       expect(runners.filter((os: string) => !newest.includes(os)), name).toEqual([]);
-      if (name !== "publish-wiki") expect(runners.filter((os: string) => os === "macos-latest").length, name).toBe(1);
+      expect(runners.filter((os: string) => os === "macos-latest").length, name).toBe(name === "publish-wiki" ? 0 : 1);
     }
   });
 
-  test("hosted CI lints and fully tests all three OSes once, with every platform check", () => {
+  test("the Mac job runs the steps of check, and nothing waits for it", () => {
+    for (const file of readdirSync(new URL("../.github/workflows/", import.meta.url)).filter((f) => f.endsWith(".yml"))) {
+      const name = file.slice(0, -4);
+      for (const [id, job] of Object.entries<any>(load(name).jobs)) expect([job.needs ?? []].flat(), `${name}: ${id}`).not.toContain("mac-tests");
+    }
+    const { check, "mac-tests": mac } = load("ci").jobs;
+    expect(mac.steps).toEqual(check.steps);
+    expect(mac.strategy.matrix).toEqual({ os: ["macos-latest"], kind: ["unix"] });
+    expect([mac["runs-on"], mac["timeout-minutes"], mac.if, mac.needs]).toEqual([check["runs-on"], 45, undefined, undefined]);
+    expect(mac.env).toEqual(check.env);
+  });
+
+  test("hosted CI lints all three OSes and fully tests each once, with every platform check", () => {
     const ci = load("ci").jobs;
-    expect(Object.keys(ci).sort()).toEqual(["check", "contracts", "conventional-commits", "macos-lint", "windows-installer"]);
+    expect(Object.keys(ci).sort()).toEqual(["check", "contracts", "conventional-commits", "mac-tests", "macos-lint", "windows-installer"]);
     const { os, include, exclude } = ci.check.strategy.matrix;
-    expect(os).toEqual(["ubuntu-latest", "windows-latest", "macos-latest"]);
+    expect(os).toEqual(["ubuntu-latest", "windows-latest"]);
     expect(include).toEqual([{ kind: "unix" }, { os: "windows-latest", kind: "windows" }]);
     expect(exclude).toBeUndefined();
     expect(ci.check.strategy["fail-fast"]).toBe(false);
@@ -368,6 +381,28 @@ esac
     expect(ci["windows-installer"]["runs-on"]).toBe("windows-latest");
     expect(ci["windows-installer"].steps.at(-1).shell).toBe("pwsh");
     expect(ci["windows-installer"].steps.at(-1).run).toBe("python -m unittest scripts.test_apollo_install");
+  });
+
+  test("one command proves a commit on a Mac, with every check of the hosted job", () => {
+    const recipes = readFileSync(join(repoRoot, "justfile"), "utf8");
+    expect(recipes).toContain("\n[macos]\nmac-proof:\n    bash scripts/mac-proof.sh\n");
+    const proof = readFileSync(join(repoRoot, "scripts/mac-proof.sh"), "utf8");
+    const checks = [
+      "check lint just lint",
+      "check tests just ci-tests",
+      "check frames just frames",
+      "check program program",
+      "check installer installer",
+      'check acceptance scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$core"',
+    ].map((line) => proof.indexOf(line));
+    expect(checks).not.toContain(-1);
+    expect(checks).toEqual([...checks].sort((a, b) => a - b));
+    for (const part of [
+      "cargo build --locked --features apollo --bins",
+      "python3 -m unittest scripts.test_apollo_install",
+      "export APOLLO_BUILD_COMMIT_OVERRIDE=$commit",
+      "export APOLLO_TEST_CORE=$core",
+    ]) expect(proof).toContain(part);
   });
 
   test("the apollo feature only adds tests, so one feature run covers the default build", () => {

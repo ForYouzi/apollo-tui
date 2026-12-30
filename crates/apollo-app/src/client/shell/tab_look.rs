@@ -283,9 +283,9 @@ impl TabLook {
         self.pieces(tab, snapshot).text()
     }
 
-    pub(super) fn for_client(ui: &ApolloUiConfig, apollo: bool) -> Self {
+    pub(super) fn for_client(ui: &ApolloUiConfig) -> Self {
         let mut look = Self::from_ui(ui);
-        if apollo && look.label.is_none() {
+        if look.label.is_none() {
             look.label = Some(" {name}{zoom} ".into());
         }
         look

@@ -46,6 +46,42 @@ pub(super) fn is_in_background(facts: Option<&SessionFacts>, agent: &ClientShell
     detached.any(|agent| Some(agent.terminal_id.as_str()) == first)
 }
 
+/// What a person has to know before `starters` end: how many agents end with them that work or ask
+/// something.
+pub(super) fn ends_too(
+    snapshot: &ClientShellSnapshot,
+    facts: Option<&SessionFacts>,
+    starters: Vec<String>,
+) -> Option<String> {
+    let facts = facts?;
+    let mut ending: HashSet<String> = starters.into_iter().collect();
+    let mut busy = 0;
+    loop {
+        let more: Vec<_> = snapshot
+            .agents
+            .iter()
+            .filter(|agent| !ending.contains(&agent.pane_id))
+            .filter(|agent| !facts.going_on.contains(&agent.pane_id))
+            .filter(|agent| {
+                starter_of(Some(facts), agent).is_some_and(|starter| ending.contains(&starter.id))
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        let is_busy = |agent: &&&ClientShellAgent| {
+            matches!(agent.agent_status, AgentStatus::Working | AgentStatus::Blocked)
+        };
+        busy += more.iter().filter(is_busy).count();
+        ending.extend(more.into_iter().map(|agent| agent.pane_id.clone()));
+    }
+    match busy {
+        0 => None,
+        1 => Some("1 agent started here is not done and ends too.".into()),
+        _ => Some(format!("{busy} agents started here are not done and end too.")),
+    }
+}
+
 /// How far each is below an agent with a pane, and what decides its place.
 pub(super) fn places<K: Eq + Hash>(members: &[Member<K>]) -> Vec<(u8, Rank)> {
     let at: HashMap<&K, usize> = members

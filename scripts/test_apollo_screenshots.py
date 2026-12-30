@@ -60,7 +60,8 @@ apollo_env_run() { echo "local:$*" >&3; }
                 result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
                                         env={**os.environ, "CORE": "core"})
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), ["remote:core server stop", "remote:env APC_SESSION=lab core server stop", "local:core server stop"])
+                # The other one has to end last: the core here dials it again and so starts it.
+                self.assertEqual(result.stdout.splitlines(), ["local:core server stop", "remote:core server stop", "remote:env APC_SESSION=lab core server stop"])
 
     def test_gallery_explicitly_sets_its_40_column_width(self) -> None:
         text = SHOTS.read_text(encoding="utf-8")

@@ -283,7 +283,7 @@ fn busy() -> ClientShellSnapshot {
 
 fn shell(config: &str, core: ClientShellSnapshot) -> ClientShellState {
     let config = legacy_shell_config_with(config);
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&config));
     let facts = crate::protocol::endpoint::SessionFacts {
         detached_agents: vec![detached("t9", "night shift")],
         ..Default::default()

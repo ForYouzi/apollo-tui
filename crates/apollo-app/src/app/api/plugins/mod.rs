@@ -20,7 +20,9 @@ use manifest::{
 
 #[cfg(test)]
 use crate::api::schema::{PluginCommandStatus, PluginInvocationContext};
-pub(crate) use manifest::{current_platform, load_plugin_manifest, reload_plugin_manifests};
+pub(crate) use manifest::{
+    current_platform, is_for_this_system, load_plugin_manifest, reload_plugin_manifests,
+};
 
 impl App {
     fn replace_installed_plugins(&mut self, entries: Vec<InstalledPluginInfo>) {
@@ -73,7 +75,7 @@ impl App {
             result
         })?;
         self.refresh_installed_plugins()?;
-        self.look_after_hooks_there();
+        self.set_plugin_hooks();
         Ok(result)
     }
 
@@ -223,7 +225,6 @@ impl App {
             action.command.clone(),
             &context,
             None,
-            None,
         ) {
             Ok(log) => log,
             Err((code, message)) => return encode_error(id, code, message),
@@ -265,7 +266,6 @@ impl App {
             None,
             action.command,
             &context,
-            None,
             None,
         )
         .map(|_| ())
@@ -417,7 +417,6 @@ impl App {
             None,
             action.command,
             &context,
-            None,
             None,
         )
         .map(|_| true)
@@ -773,7 +772,7 @@ fn normalize_optional_plugin_id(
     }
 }
 
-fn plugin_manifest_available(plugin: &InstalledPluginInfo) -> bool {
+pub(crate) fn plugin_manifest_available(plugin: &InstalledPluginInfo) -> bool {
     !plugin.warnings.iter().any(|warning| {
         warning.starts_with(crate::persist::plugin_registry::MANIFEST_UNAVAILABLE_WARNING_PREFIX)
     })
@@ -2739,7 +2738,6 @@ command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'"]
             None,
             command,
             &app.current_plugin_context("lease-test"),
-            None,
             None,
         )
         .unwrap();

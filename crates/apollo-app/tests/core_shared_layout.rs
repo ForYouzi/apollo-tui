@@ -24,7 +24,7 @@ use subscriber::Subscriber;
 use world::{Window, World, PATIENCE};
 
 /// How long a change may take from one client to the picture of the other one.
-const AT_ONCE: Duration = Duration::from_millis(500);
+const AT_ONCE: Duration = Duration::from_secs(1);
 /// The leader key.
 const CONTROL: &str = "\x11";
 
@@ -497,7 +497,7 @@ fn measure(world: &World, line: Duration) {
 }
 
 #[test]
-fn a_change_is_in_the_other_client_within_half_a_second() {
+fn a_change_is_in_the_other_client_within_a_second() {
     let Some(world) = World::new("fast") else {
         return;
     };

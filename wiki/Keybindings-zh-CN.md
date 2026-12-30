@@ -31,6 +31,7 @@
 这些页面和 `config.toml` 中的 `prefix+x` 表示控制模式中的 `x`：先按前缀键，再按 `x`；已在控制模式中时，只按 `x` 即可。命令面板会说明每个按键何时可用：`Control Mode + x`，或者输入时也能使用的 `ctrl+v in Normal Mode`。按键帮助只显示 `x`，并标出可在 Normal Mode 中使用的按键。
 
 - 所有命令执行后都会留在控制模式，包括拆分窗格、新建标签页和关闭。在新窗格中输入前，请先按 `Esc`。
+- 不必等新标签页、拆分窗格、工作区或弹出窗口出现。在此期间按下的所有键（包括快捷键）都会等待新窗格，然后按顺序在其中生效。如果窗格没有启动、你去了别处，或超过 10 秒，这些键会被丢弃。
 - 没有对应命令的按键不起作用。
 - 提示框、菜单和命令面板关闭后，会回到控制模式。
 - 复制模式、大小调整模式和工作区树有各自的按键。退出大小调整模式或工作区树后恢复输入，退出复制模式也一样。打开弹窗的命令同样会恢复输入。如果从复制模式进入控制模式，按 `Esc` 会回到复制模式。
@@ -113,7 +114,7 @@
 | Apollo (focused pane) | `pane_menu` | `prefix+f9` |
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
 | Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
-| Apollo (global menu, server release notes) | `whats_new` | `Enter` |
+| Apollo (global menu, release notes) | `whats_new` | `Enter` |
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |

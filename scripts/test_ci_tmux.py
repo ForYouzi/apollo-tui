@@ -26,8 +26,10 @@ def step(name):
 class WiringTest(unittest.TestCase):
     def test_setup_is_pinned_and_preserves_every_acceptance_gate(self):
         text = WORKFLOW.read_text(encoding="utf-8")
-        check = text.split("  check:\n", 1)[1].split("\n  windows-installer:\n", 1)[0]
-        self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]\n", check)
+        check, mac = text.split("  check:\n", 1)[1].split("\n  windows-installer:\n", 1)[0].split("\n  mac-tests:\n", 1)
+        self.assertIn("    steps: &checks\n", check)
+        self.assertIn("os: [macos-latest]\n", mac)
+        self.assertIn("    steps: *checks\n", mac)
         self.assertNotIn("brew install tmux", check)
         self.assertIn("scripts.test_ci_tmux", (ROOT / "justfile").read_text())
         setup = step("Install pinned tmux")

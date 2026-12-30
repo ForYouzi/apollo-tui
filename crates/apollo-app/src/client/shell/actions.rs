@@ -91,22 +91,7 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::NewWorkspace {
-                    if self.config.apollo_ui || self.config.prompt_new_workspace_name {
-                        self.open_new_workspace_overlay();
-                    } else {
-                        self.push_endpoint_method(
-                            crate::api::schema::Method::WorkspaceCreate(
-                                crate::api::schema::WorkspaceCreateParams {
-                                    source_workspace_id: self.workspace_action_id(),
-                                    cwd: None,
-                                    focus: true,
-                                    label: None,
-                                    env: Default::default(),
-                                },
-                            ),
-                            outcome,
-                        );
-                    }
+                    self.open_new_workspace_overlay();
                     outcome.repaint = true;
                     return;
                 }
@@ -178,9 +163,7 @@ impl ClientShellState {
                     self.reveal_mobile_workspace = false;
                     self.mode = ClientShellMode::Navigate;
                     self.navigate_workspace_id = self.focused_navigation_target();
-                    if self.config.apollo_ui {
-                        self.start_tree_selector();
-                    }
+                    self.start_tree_selector();
                     self.reveal_navigation_workspace = true;
                     outcome.repaint = true;
                     return;
@@ -316,15 +299,11 @@ impl ClientShellState {
                 candidates.next().is_none().then_some(first)
             })?;
         // Both lookup paths eventually send only an opaque ID. Duplicate IDs cannot
-        // identify which definition Apollo displayed. Stock keeps its original rule.
-        (!self.config.apollo_ui
-            || manifest
-                .iter()
-                .filter(|c| c.command_id == candidate.command_id)
-                .take(2)
-                .count()
-                == 1)
-            .then_some(candidate)
+        // identify which definition Apollo displayed.
+        let same = manifest
+            .iter()
+            .filter(|c| c.command_id == candidate.command_id);
+        (same.take(2).count() == 1).then_some(candidate)
     }
 
     pub(super) fn request_selection_copy(&mut self, outcome: &mut ClientShellInput, live: bool) {
@@ -542,11 +521,15 @@ impl ClientShellState {
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let request_id = format!("client-shell:{request_id}");
+        let boot_id = snapshot.boot_id.clone();
+        if changes_focus {
+            self.note_focus_request(&method, &request_id);
+        }
         self.pending_requests.insert(
             request_id.clone(),
             PendingEndpointRequest {
                 origin: None,
-                boot_id: snapshot.boot_id.clone(),
+                boot_id: boot_id.clone(),
                 method_name,
                 confirmation_workspace_id,
                 confirmation_detach_tab,
@@ -556,7 +539,7 @@ impl ClientShellState {
         outcome.actions.push(ClientShellAction::Endpoint {
             expected_generation: None,
             endpoint_id: self.active_endpoint_id.clone(),
-            boot_id: snapshot.boot_id.clone(),
+            boot_id,
             request: Box::new(crate::api::schema::Request {
                 id: request_id,
                 method,
@@ -565,16 +548,31 @@ impl ClientShellState {
         true
     }
 
+    /// Names the machine when it is not the one in front.
+    pub(super) fn title_from(&self, endpoint_id: &ClientEndpointId, title: &str) -> String {
+        if self.endpoint_is_active(endpoint_id) {
+            title.to_owned()
+        } else {
+            format!("{}: {title}", self.endpoint_label(endpoint_id))
+        }
+    }
+
     /// Shows an error whatever the notifications are set to. When the message has a first line of
     /// its own, that says what failed.
-    pub(crate) fn receive_endpoint_error(&mut self, message: String) -> bool {
+    pub(crate) fn receive_endpoint_error(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        message: String,
+    ) -> bool {
         if let Some((title, body)) = message.split_once('\n') {
-            return self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, title, title, body);
+            let title = self.title_from(endpoint_id, title);
+            return self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, "failed", title, body);
         }
+        let title = self.title_from(endpoint_id, "Paste rejected");
         self.push_endpoint_notice(
             ClientEndpointNoticeKind::Rejected,
             "paste_rejected",
-            "Paste rejected",
+            title,
             message,
         )
     }
@@ -668,6 +666,7 @@ impl ClientShellState {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };
+        self.note_opening_answer(request_id, result.as_ref().map_err(|_| ()));
         let owns_dialog = self
             .command_dialog_request
             .take_if(|id| id == request_id)
@@ -1201,18 +1200,8 @@ impl ClientShellState {
                 | crate::input::KeybindAction::PreviousAgentOnly
         ) {
             if let crate::api::schema::Method::PaneFocus(t) = &method {
-                if self.config.apollo_ui {
-                    let active = self.active_endpoint_id.clone();
-                    self.reveal_endpoint_agent(&active, &t.pane_id, self.hits.agent_body.height);
-                } else if !self.hits.agents.iter().any(|(_, id)| id == &t.pane_id) {
-                    if let Some(pos) = self.snapshot.as_ref().and_then(|s| {
-                        self.scoped_agent_pane_ids(s)
-                            .iter()
-                            .position(|id| id == &t.pane_id)
-                    }) {
-                        self.agent_scroll = pos.min(self.hits.agent_max_scroll);
-                    }
-                }
+                let active = self.active_endpoint_id.clone();
+                self.reveal_endpoint_agent(&active, &t.pane_id, self.hits.agent_body.height);
             }
         }
         Some(method)
@@ -1265,7 +1254,7 @@ impl ClientShellState {
                     action,
                     KeybindAction::PreviousAgent | KeybindAction::NextAgent
                 );
-                let targets = self.single_endpoint_cycle_pane_ids(snapshot, include_terminals);
+                let targets = self.single_endpoint_cycle_pane_ids(include_terminals);
                 if targets.is_empty() {
                     return None;
                 }

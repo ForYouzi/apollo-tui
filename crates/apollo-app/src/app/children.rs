@@ -60,6 +60,8 @@ pub(crate) struct ChildAgent {
     pub info: AgentInfo,
     /// The next agent above it, or the pane where a person started it.
     pub starter: Starter,
+    /// It lives on when that one ends.
+    pub goes_on: bool,
 }
 
 /// The pane that shows a terminal, or the id that a child has in place of one.
@@ -200,7 +202,7 @@ impl App {
     }
 
     /// Brings what is known about a child into the state. Nobody is told: who started it looks
-    /// after it.
+    /// after it. A question of it is told by whoever calls this.
     pub(super) fn follow_child(&mut self, id: &TerminalId) {
         let (Some(on), Some(terminal)) = (&self.on_core, self.state.terminals.get_mut(id)) else {
             return;
@@ -263,6 +265,7 @@ impl App {
                 Some(ChildAgent {
                     info: self.child_info(&child.terminal_id)?,
                     starter: self.starter_of(child)?,
+                    goes_on: self.goes_on(child),
                 })
             })
             .collect()
@@ -284,8 +287,26 @@ impl App {
 
     /// The next agent above a child, or the pane where a person started it.
     fn starter_of(&self, child: &Child) -> Option<Starter> {
-        let agent = child.starters.iter().find(|id| self.is_agent(id));
-        self.starter(agent.or(child.starters.last())?)
+        self.starter(self.programs_up_to_starter(child).last()?)
+    }
+
+    fn programs_up_to_starter<'a>(&self, child: &'a Child) -> &'a [TerminalId] {
+        let starters = &child.starters;
+        let agent = starters.iter().position(|id| self.is_agent(id));
+        &starters[..agent.map_or(starters.len(), |at| at + 1)]
+    }
+
+    /// Whether a child, or a program between it and its starter, does not end with the one that
+    /// started it.
+    fn goes_on(&self, child: &Child) -> bool {
+        let Some(on) = &self.on_core else { return false };
+        let up = self.programs_up_to_starter(child);
+        let below = up.len().saturating_sub(1);
+        let mut links = std::iter::once(&child.terminal_id).chain(&up[..below]);
+        links.any(|id| {
+            let record = on.agents.record(id.as_str());
+            record.is_some_and(|record| !record.ends_with_parent)
+        })
     }
 
     fn starter(&self, id: &TerminalId) -> Option<Starter> {

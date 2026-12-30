@@ -17,9 +17,7 @@ impl ClientShellState {
         })
     }
     pub(super) fn tree_selecting(&self) -> bool {
-        self.config.apollo_ui
-            && self.mode == ClientShellMode::Navigate
-            && self.tree.selected.is_some()
+        self.mode == ClientShellMode::Navigate && self.tree.selected.is_some()
     }
     pub(super) fn tree_binding_origin(
         &self,

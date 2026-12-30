@@ -301,7 +301,7 @@ commands! {
     tree_expand, ExpandBranch, "Navigation", "expand branch", "Right", "tree selector";
     machine_fold, FoldMachine, "Navigation", "machine fold", "Space", "navigator machine header";
     copy_link, CopyLink, "Panes", "open cursor link", "o", "copy mode, visible link";
-    whats_new, WhatsNew, "Global", "what's new", "Enter", "global menu, server release notes";
+    whats_new, WhatsNew, "Global", "what's new", "Enter", "global menu, release notes";
 }
 
 pub(crate) fn resolve_non_indexed_action(

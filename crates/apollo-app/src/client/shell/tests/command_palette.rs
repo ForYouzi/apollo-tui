@@ -1,7 +1,7 @@
 use super::*;
 
 fn state(config: &Config, snap: ClientShellSnapshot) -> ClientShellState {
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(config, true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(config));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snap));
     shell.set_pane_surface(surface());
     shell
@@ -136,10 +136,24 @@ fn async_palette_continuations_respect_intervening_input_and_new_dialogs() {
             let [ClientShellAction::Endpoint { request, .. }] = out.actions.as_slice() else {
                 panic!("missing {command}: {:?}", out.actions)
             };
+            let opens = command == "split vertical";
             match destination {
+                // It is for the new pane, so it waits.
+                "pane" if opens => {
+                    assert!(shell.handle_input_bytes(b"x").requests.is_empty());
+                }
                 "pane" => send_pane(&mut shell, b"x"),
+                // A click can open a dialog meanwhile, and that has the keyboard.
+                "rename" if opens => {
+                    shell.open_rename_workspace_overlay();
+                    shell.handle_input_bytes(b"my draft");
+                }
                 "rename" => {
                     shell.handle_input_bytes(b"\x02Wmy draft");
+                }
+                "confirm" if opens => {
+                    let mut click = ClientShellInput::default();
+                    shell.request_workspace_close("ws_1".into(), None, &mut click);
                 }
                 "confirm" => {
                     shell.handle_input_bytes(b"\x02D");
@@ -190,6 +204,10 @@ fn async_palette_continuations_respect_intervening_input_and_new_dialogs() {
                         shell.overlay.is_none(),
                         "{command}/{destination}/{code:?} captured the pane"
                     );
+                    if opens && destination == "pane" {
+                        // The end of the line whose beginning was dropped.
+                        assert!(shell.handle_input_bytes(b"\r").requests.is_empty());
+                    }
                     send_pane(&mut shell, b"y");
                 }
             }
@@ -556,8 +574,7 @@ fn custom_recents_contain_only_manifest_identity_and_appear_after_server_success
     let root = std::env::temp_dir().join(format!("palette-custom-recents-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let mut shell = ClientShellState::new(
-        ClientShellConfig::from_config_for(&config, true)
-            .with_preferences_path(root.join("prefs.json")),
+        ClientShellConfig::from_config(&config).with_preferences_path(root.join("prefs.json")),
     );
     let mut snap = snapshot();
     snap.commands.push(crate::protocol::ClientShellCommand {
@@ -654,20 +671,18 @@ fn apollo_fallback_resolution_rejects_duplicate_opaque_id_even_if_only_one_short
             description: None,
         });
     }
-    for apollo in [true, false] {
-        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, apollo));
-        shell.set_snapshot(Box::new(snap.clone()));
-        let mut out = ClientShellInput::default();
-        shell.record_binding(
-            crate::input::KeybindMatch::Command(keymap.custom_commands[0].clone()),
-            &mut out,
-        );
-        assert_eq!(out.actions.len(), usize::from(!apollo));
-        assert!(shell
-            .palette_recents
-            .position("local", "custom", Some("cmd_same"))
-            .is_none());
-    }
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&config));
+    shell.set_snapshot(Box::new(snap.clone()));
+    let mut out = ClientShellInput::default();
+    shell.record_binding(
+        crate::input::KeybindMatch::Command(keymap.custom_commands[0].clone()),
+        &mut out,
+    );
+    assert!(out.actions.is_empty());
+    assert!(shell
+        .palette_recents
+        .position("local", "custom", Some("cmd_same"))
+        .is_none());
 }
 
 #[test]

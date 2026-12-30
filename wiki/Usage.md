@@ -63,11 +63,11 @@ A plugin is a folder with an `apollo-plugin.toml`. `apollo plugin install OWNER/
 
 - **Actions** run at once, in the background. An action goes on when its window closes.
 - **Event hooks** run once for each event, also when no window is open: `apollo workspace create` runs the `workspace.created` hooks.
-- **Start hooks** run once when a session begins, with the first window or command that uses it. A session begins when core starts and no terminal has a program that ran before: after the computer started, or after `server stop`. When core restarts or crashes and the programs live on, start hooks do not run again. The rule is the same on another machine.
+- **Start hooks** run once when a session begins. A session begins when core starts and no terminal has a program that ran before: after the computer started, or after `server stop`. When core restarts or crashes and the programs live on, start hooks do not run again. The rule is the same on another machine.
 
-Core notes each hook before it runs. If the Apollo process that should run it ends or crashes, another one runs it: a window or the helper within about 10 seconds, or else the next command. Each command of a hook gets a mark in the moment it begins, and no command begins twice with the same mark. So a hook runs once, also when somebody dies while it starts. If the command itself is ended in the moment it begins, it does not run again, and `plugin log list` calls it interrupted. When a process crashes in the middle of a change, a hook can run for a change that did not happen. The helper runs the hooks for agents. When it was gone for a while, `pane.agent_detected` and `pane.agent_status_changed` hooks hear only how each agent is afterwards. Hooks that wait are lost only when core itself ends.
+A script runs the hooks, in a terminal of core named `apollo-hooks`. No window shows that terminal. It is there while some plugin has a hook, and core starts it again when it dies. The Apollo app uses the same script for its mods. The page [Hooks](https://github.com/ForYouzi/apollo-core/wiki/Hooks) of apollo-core has the events, the variables of a hook, and what happens when a window or the script dies in between: a hook that waits runs later, and one that began does not run again. Hooks that wait can be lost only when core itself ends.
 
-`apollo plugin log list` shows the last runs with their output and exit code. A run is a file, `plugin-logs/<plugin>/<number>.json` in the state folder, or in `sessions/<name>/plugin-logs/` there for a named session. Apollo keeps the last 200 runs of each plugin, and 64 KiB each of output and errors. At most 32 commands of plugins run at the same time. A run ends when its command ends. A program that the command leaves in the background goes on, but what it prints later is not in the log.
+`apollo plugin log list` shows the last runs with their output and exit code. Each session has its own runs, in the folder `apollo.hooks` beside the state folder of Apollo. The last 200 runs of each plugin stay for 30 days, with 64 KiB each of output and errors. Older runs go from time to time. At most 32 commands of plugins run at the same time in a session. A run ends when its command ends. A program that the command leaves in the background goes on, but what it prints later is not in the log.
 
 A command of a plugin runs in the plugin's folder and gets these variables:
 
@@ -91,7 +91,7 @@ A command of a plugin runs in the plugin's folder and gets these variables:
 
 A plugin works on the machine where it is installed. Put `--machine <name>` before the command: `apollo --machine office plugin install OWNER/REPO`, `plugin link /full/path`, `plugin list`, `plugin log list`. The files, the list and the runs are on that machine, and commands and panes of the plugin run there. Git has to be there to install from GitHub. 
 
-Actions and hooks go on when the connection ends. The helper on your computer runs the hooks there, as it does here. While no helper is connected to that machine, a small script of Apollo runs the hooks for `pane.agent_detected`, `pane.agent_status_changed` and `pane.exited`, and the start hooks when a session begins there. It is in one terminal of core named `apollo-hooks`, and it is gone when no plugin there has a hook. All it needs is in the folder `apollo.plugins` in the state folder there. A newer Apollo puts its newer script there, and an older one leaves that alone. Hooks for all other events run with the window or command that makes the change. If that one dies before it ran them, the script does so after about a minute. When the helper is gone or loses the connection, hooks about agents wait up to about 20 seconds.
+Actions and hooks go on when the connection ends. The same script runs the hooks there, so they also run while no computer is connected. It needs only `apollo-core`. An agent that reports nothing itself is different: only a window or the helper sees what it does, so its hooks run only while one is connected. What it needs is in the folder `apollo.hooks` in the state folder there. A newer Apollo puts its newer script there, and an older one leaves that alone.
 
 `apollo` is not on that machine, so plugins there use `apc`. Another program can have that name too, so `apollo-core` is safer: it is the same program. `APC_TERMINAL_ID` names the terminal of the pane. `APOLLO_BIN_PATH` leads to a program that only says this and ends with code 127.
 
@@ -209,7 +209,7 @@ Saved sessions preserve detached agents alongside open workspaces, including whe
 
 ### Agents that agents started
 
-An agent can start another one with `apc run`. That one has no pane. The sidebar shows it directly below the agent that started it, one step to the right and with `↳` before its icon. The same goes for the `workspaces` view, the palette and the other lists of agents. It stays there in every order, and moves along with the agent above it. When it needs you, both go up in the priority order. It never says `done` and never rings.
+An agent can start another one with `apc run`. That one has no pane. The sidebar shows it directly below the agent that started it, one step to the right and with `↳` before its icon. The same goes for the `workspaces` view, the palette and the other lists of agents. It stays there in every order, and moves along with the agent above it. When it needs you, both go up in the priority order. It never says `done`. When it asks you something, Apollo tells you once, like any other agent: `<name> needs you`, with the workspace and tab where it was started.
 
 Click it, press `Enter` on it or go to it with the keys for agents to look at it in a box over your tab. The box has a field for text:
 
@@ -227,7 +227,7 @@ Right-click the entry or the title of the box for more:
 
 `apollo agent list` shows these agents in a `STARTED BY AGENTS` table with their terminal IDs and who started them (under `children` in JSON output). `apollo agent focus`, `rename`, `reattach` and `stop` take their ID or the name in the list.
 
-When you close the agent that started them, the agents below it end as well, unless you kept them. One that lives on without the agent that started it is in the `BACKGROUND` section, and so are the agents below one that you keep there.
+When you close the agent that started them, the agents below it end as well, unless you kept them. While some of them work or wait for you, Apollo asks first, also before it closes their pane, tab or workspace. Commands don't ask, and neither does Apollo with `confirm_close = false`. One that lives on without the agent that started it is in the `BACKGROUND` section, and so are the agents below one that you keep there.
 
 ### Agents without a window
 
@@ -241,7 +241,7 @@ When several windows are open, the one with the focus rings the bell, plays soun
 
 When the connection to core or a machine was lost and is back, a window waits 2 seconds before it tells you what agents did meanwhile. You hear it once, and only if the agent is still in that state and you are not looking at it.
 
-When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines.
+When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines. It names the machine when another one is in front.
 
 `apollo agent start` types its command into a pane whose shell waits. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
 

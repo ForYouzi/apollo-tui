@@ -17,44 +17,6 @@ pub(super) struct AgentRow {
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
-pub(super) fn render_agent_panel(
-    buffer: &mut Buffer,
-    area: Rect,
-    (snapshot, facts): (&ClientShellSnapshot, Option<&crate::protocol::endpoint::SessionFacts>),
-    config: &ClientShellConfig,
-    agent_scroll: &mut usize,
-    hits: &mut ShellHitMap,
-) {
-    if !render_agent_panel_header(
-        buffer,
-        area,
-        snapshot.agent_view_label.as_deref(),
-        config,
-        hits,
-    ) {
-        return;
-    }
-
-    let rows = agent_rows(snapshot, facts, config);
-    render_agent_list(
-        buffer,
-        area,
-        &rows,
-        snapshot
-            .agent_view_label
-            .as_ref()
-            .map(|_| " no matching agents"),
-        config,
-        agent_scroll,
-        hits,
-        |row| row.rows.len(),
-        |buffer, rect, row, hits| {
-            hits.agents.push((rect, row.pane_id.clone()));
-            render_agent_row(buffer, rect, row, config);
-        },
-    );
-}
-
 pub(super) fn render_agent_panel_header(
     buffer: &mut Buffer,
     area: Rect,
@@ -200,17 +162,6 @@ pub(super) fn render_agent_list<T>(
         hits.agent_scrollbar = track;
         super::scroll::render_list_scrollbar(buffer, track, metrics, &config.palette);
     }
-}
-
-fn agent_rows(
-    snapshot: &ClientShellSnapshot,
-    facts: Option<&crate::protocol::endpoint::SessionFacts>,
-    config: &ClientShellConfig,
-) -> Vec<AgentRow> {
-    families::ordered(snapshot, facts, config.agent_panel_sort)
-        .into_iter()
-        .filter_map(|agent| agent_row(snapshot, &agent.pane_id, config, None))
-        .collect()
 }
 
 pub(super) fn agent_row(

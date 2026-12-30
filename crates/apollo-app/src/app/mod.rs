@@ -90,6 +90,8 @@ pub(crate) fn plugin_platform() -> crate::api::schema::PluginPlatform {
     api::plugins::current_platform()
 }
 
+pub(crate) use api::plugins::{is_for_this_system, plugin_manifest_available};
+
 pub(crate) fn reload_plugin_manifests(
     entries: Vec<crate::api::schema::InstalledPluginInfo>,
 ) -> Vec<crate::api::schema::InstalledPluginInfo> {
@@ -498,7 +500,7 @@ impl App {
             config_diagnostic,
             toast: None,
             pending_agent_notifications: std::collections::HashMap::new(),
-            outer_terminal_focus: None,
+            outer_terminal_focus: crate::engine::has_window().then_some(false),
             prefix_keys,
             headless_size: config.headless_size(),
             agent_panel_sort,
@@ -588,11 +590,7 @@ impl App {
             custom_commands::EndpointCommandRegistry::new(&state.keybinds.custom_commands);
 
         let mut app = Self {
-            plugin_runs: if policy.persist_plugin_registry {
-                crate::plugin_runs::Runs::of_session()
-            } else {
-                crate::plugin_runs::Runs::private()
-            },
+            plugin_runs: crate::plugin_runs::Runs::default(),
             plugin_installation_leases,
             plugin_installation_cleanup_allowed: true,
             config_diagnostic_deadline: None,
@@ -601,7 +599,8 @@ impl App {
             state,
             pixel_mouse_available: false,
             terminal_runtimes: crate::terminal::TerminalRuntimeRegistry::new(),
-            has_viewer: true,
+            // Its window tells which machine it shows as soon as this runs.
+            has_viewer: !crate::engine::has_window(),
             held: None,
             followed: followed_panes::Followed::default(),
             event_tx,
