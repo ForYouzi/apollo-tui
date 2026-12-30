@@ -765,6 +765,106 @@ fn a_program_that_was_started_for_a_workspace_gets_its_pane_at_once() {
     world::wait_until("it is kept", || world.terminal(&terminal)["keep"] == true);
 }
 
+/// No window, but the helper on a line that takes a second. What others do meanwhile is certain to
+/// come while it repairs the layout.
+fn with_a_slow_helper(name: &str) -> Option<(World, Other)> {
+    let mut world = World::new(name)?;
+    slow_line(&mut world, Duration::from_millis(20));
+    world.create_workspace();
+    let mut helper = None;
+    world::wait_until("the helper", || {
+        let lease = world.call("doc.get", json!({"name": "tui.lease.detect"}));
+        let all = world.call("terminal.list", json!({}))["terminals"].take();
+        let mut all = all.as_array().unwrap().iter();
+        helper = all
+            .find(|one| one["name"] == "tui-helper")
+            .map(|one| one["pid"].clone());
+        helper.is_some() && lease["value"]["expires_ms"].as_u64() > Some(now_ms())
+    });
+    let helper = helper.unwrap().as_u64().unwrap() as u32;
+    std::thread::sleep(Duration::from_secs(1));
+    change_line(&world, helper, Duration::from_secs(1));
+    let app = Other::open(&world);
+    Some((world, app))
+}
+
+/// Somebody starts a program for the first workspace.
+fn starts_for_the_first(app: &mut Other) -> String {
+    let run = json!({"argv": ["/bin/sh"], "labels": {"apollo.space": "w1"}, "no_parent": true});
+    let started = app.call("terminal.run", run).unwrap();
+    started["address"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_program_that_comes_while_the_layout_is_repaired_is_kept_too() {
+    let Some((world, mut app)) = with_a_slow_helper("during") else {
+        return;
+    };
+    let first = starts_for_the_first(&mut app);
+    // The helper knows the terminals by now, and lists them once more for the change.
+    std::thread::sleep(Duration::from_millis(2_500));
+    let second = starts_for_the_first(&mut app);
+    std::thread::sleep(Duration::from_secs(6));
+    for terminal in [first, second] {
+        let record = world.terminal(&terminal);
+        assert!(record["labels"]["apollo.pane"].is_string(), "{record}");
+        assert_eq!(record["keep"], true, "{record}");
+    }
+}
+
+#[test]
+fn a_repair_gives_no_label_of_an_old_layout() {
+    let Some((world, mut app)) = with_a_slow_helper("labels") else {
+        return;
+    };
+    let layout = app.layout().0;
+    let (_, _, pane, content) = layout.panes().next().unwrap();
+    let (pane, terminal) = (pane.to_owned(), content.terminal.clone().unwrap());
+    starts_for_the_first(&mut app);
+    // The helper asks for the terminals now, and has not heard of this yet when they come.
+    std::thread::sleep(Duration::from_millis(1_600));
+    app.does(&Intent::Rename {
+        what: What::Pane(pane),
+        name: Some("later".into()),
+    });
+    std::thread::sleep(Duration::from_secs(6));
+    let record = world.terminal(&terminal);
+    assert_eq!(record["labels"]["apollo.pane-name"], "later", "{record}");
+}
+
+/// The helper starts while a pane is there whose program is over, and somebody opens another one.
+#[test]
+fn a_pane_that_comes_while_the_helper_starts_stays() {
+    let Some(mut world) = World::new("joins") else {
+        return;
+    };
+    slow_line(&mut world, Duration::from_millis(20));
+    let folder = world.root.to_str().unwrap().to_owned();
+    let mut app = Other::open(&world);
+    let to = serde_json::from_value(json!({"new_workspace": {"cwd": folder}})).unwrap();
+    let (first, _) = app.starts("op-1", "first", &folder, to);
+    let (_, over) = app.starts("op-2", "over", &folder, beside(&first, Split::Right, 0.5));
+    world.call("terminal.kill", json!({"terminal": over}));
+
+    let env: std::collections::BTreeMap<_, _> = world.environment().into_iter().collect();
+    let run = json!({"argv": [env!("CARGO_BIN_EXE_apollo"), "helper"], "literal": true, "env": env,
+                     "name": "tui-helper", "labels": {"tui.helper": "1"}, "no_parent": true});
+    let helper = app.call("terminal.run", run).unwrap()["pid"].as_u64();
+    let begun = Instant::now();
+    change_line(&world, helper.unwrap() as u32, Duration::from_secs(2));
+    // It asked for the terminals after five seconds. After seven it closes the pane that is over,
+    // which it does on the layout of then.
+    std::thread::sleep(Duration::from_millis(6_000));
+    let (new, _) = app.starts("op-3", "new", &folder, beside(&first, Split::Down, 0.5));
+    let mut layout = app.layout().0;
+    while begun.elapsed() < Duration::from_secs(18) {
+        layout = app.layout().0;
+        assert!(layout.panes().any(|(_, _, id, _)| id == new), "{layout:#?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(layout.panes().count(), 2, "{layout:#?}");
+}
+
 /// Whoever gave a program its pane died before it kept it, and before it gave it a label.
 #[test]
 fn a_program_with_a_pane_stays_when_its_starter_ends() {

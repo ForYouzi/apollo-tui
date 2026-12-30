@@ -21,7 +21,7 @@ use super::App;
 use crate::api::schema::{LayoutSetSplitRatioParams, Method};
 use crate::app::state::AppState;
 use crate::core::sessions::STOP_TOPIC;
-use crate::core::{Core, Viewer};
+use crate::core::{Asked, Core, CoreError, Viewer};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
@@ -74,6 +74,8 @@ pub(crate) struct OnCore {
     only_here: bool,
     /// When the helper brings the layout and the terminals together again.
     repair_at: Instant,
+    /// What the first repair needs, asked before.
+    look: Option<Look>,
     /// No other repair before this.
     repaired: Option<std::time::Instant>,
     /// What core said of new terminals that have no pane here yet, so nobody asks again.
@@ -105,8 +107,27 @@ const REPAIR_EVERY: Duration = Duration::from_secs(30);
 const DRAG_EVERY: Duration = Duration::from_millis(100);
 /// How long what a person didn't do waits before it is written.
 const WRITE_LATER: Duration = Duration::from_millis(200);
+/// How often a repair looks at core while others change the layout.
+const LOOKS: usize = 3;
 /// How long to wait after a write that failed.
 const WRITE_AGAIN: Duration = Duration::from_secs(1);
+
+/// A list of the terminals, and the layout right after it. Both are asked at once.
+struct Look(Asked, Asked);
+
+impl Look {
+    fn ask(core: &Core) -> Result<Self, CoreError> {
+        let list = core.ask("terminal.list", json!({}))?;
+        Ok(Self(list, core.ask("doc.get", json!({"name": DOCUMENT}))?))
+    }
+
+    /// The terminals, and the version of the layout.
+    fn hear(&self, core: &Core) -> Result<(Value, u64), CoreError> {
+        let mut list = core.hear(&self.0)?;
+        let version = core.hear(&self.1)?["version"].as_u64().unwrap_or(0);
+        Ok((list["terminals"].take(), version))
+    }
+}
 
 pub(crate) struct Documents {
     core: Arc<Core>,
@@ -392,6 +413,7 @@ impl App {
             events: SharedEvents::default(),
             windows: Windows::new(core.connection()),
             news: NewsInOrder::default(),
+            look: None,
             repaired: None,
             created: HashMap::new(),
             leases: None,
@@ -442,8 +464,13 @@ impl App {
         core.heard_versions(&heard["docs"]);
         if core.has_ahead("doc.get", &json!({"name": DOCUMENT})) {
             // Only now: a terminal that starts between the two would look gone.
-            let list = ("terminal.list", json!({}));
-            core.send_ahead([list.clone(), list]);
+            if crate::engine::role() != Some(Role::Helper) {
+                core.send_ahead([("terminal.list", json!({}))]);
+            }
+            let look = Look::ask(core)?;
+            if let Some(on) = &mut self.on_core {
+                on.look = Some(look);
+            }
         }
         self.load_agents(&terminals["terminals"]);
         self.follow_layout().map_err(other)?;
@@ -560,27 +587,54 @@ impl App {
             return Ok(());
         };
         let (shared, core) = (on.shared.clone(), on.core.clone());
-        let all = list_terminals(&core).map_err(ChangeError::Store)?;
-        let live = live_terminals(&all);
-        self.close_ended_panes(&live);
-        let (layout, _) = shared.layout();
-        self.give_labels(missing_labels(&layout, &live));
-        let result = if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
+        let mut all = self.list_for_layout()?;
+        let live = all.as_ref().map(live_terminals);
+        if let Some(live) = &live {
+            self.give_labels(missing_labels(&shared.layout().0, live));
+            self.close_ended_panes(live);
+        }
+        let now_ms = SystemClock.now_ms();
+        let fits = |live: &Vec<_>| crate::shared::repair::fits(&shared.layout().0, live, now_ms);
+        let result = if live.as_ref().is_some_and(fits) {
             Ok(())
         } else {
             self.send_events();
-            let list = |_: &mut Self| list_terminals(&core).map(|all| live_terminals(&all));
-            let result = shared.repair(self, list);
+            let result = shared.repair(self, |_| {
+                let now = list_terminals(&core)?;
+                let live = live_terminals(&now);
+                all = Some(now);
+                Ok(live)
+            });
             self.settle(result)
         };
         // Like every pane they stay when whoever started them ends.
-        for terminal in crate::shared::repair::not_kept(&shared.layout().0, &all) {
+        let layout = shared.layout().0;
+        let all = all.unwrap_or_default();
+        for terminal in crate::shared::repair::not_kept(&layout, &all) {
             core.post(
                 "terminal.keep",
                 json!({"terminal": terminal, "keep": true, "outlive_parent": true}),
             );
         }
         result
+    }
+
+    /// The terminals while the layout was as this process has it now: with another one, a new
+    /// terminal would look gone, and an old name new. `None` when others change it all the time.
+    fn list_for_layout(&mut self) -> Result<Option<Value>, ChangeError> {
+        let failed = |error: CoreError| ChangeError::Store(error.to_string());
+        for _ in 0..LOOKS {
+            let Some(on) = &mut self.on_core else {
+                return Ok(None);
+            };
+            let look = on.look.take().map_or_else(|| Look::ask(&on.core), Ok);
+            let (all, version) = look.and_then(|look| look.hear(&on.core)).map_err(failed)?;
+            if on.shared.layout().1 == version {
+                return Ok(Some(all));
+            }
+            self.follow_layout()?;
+        }
+        Ok(None)
     }
 
     fn give_labels(&self, changes: Vec<(String, Labels)>) {
@@ -609,7 +663,7 @@ impl App {
             .filter(|(_, _, id, pane)| {
                 pane.terminal.is_some()
                     && !live.iter().any(|terminal| pane.has(&terminal.id))
-                    && layout.pending.values().all(|entry| entry.pane != *id)
+                    && layout.pending.values().all(|entry| layout.resolve(&entry.pane) != *id)
             })
             .filter_map(|(_, _, _, pane)| pane.terminal.as_deref().map(TerminalId::from))
             .collect();
@@ -1373,8 +1427,10 @@ fn other(error: ChangeError) -> std::io::Error {
     std::io::Error::other(error.to_string())
 }
 
+/// Never what was asked before: a repair lists them after it read the layout.
 fn list_terminals(core: &Core) -> Result<Value, String> {
-    let list = core.call("terminal.list", json!({}));
+    let asked = core.ask("terminal.list", json!({}));
+    let list = asked.and_then(|asked| core.hear(&asked));
     list.map(|mut list| list["terminals"].take())
         .map_err(|error| error.to_string())
 }
