@@ -22,6 +22,10 @@ impl TerminalId {
         Self(format!("term_{micros:x}{counter:x}"))
     }
 
+    pub(crate) fn of_core(id: &str) -> Self {
+        Self(id.to_owned())
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }

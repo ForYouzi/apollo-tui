@@ -89,6 +89,7 @@ mod surface_interest;
 // immediately wakes for any messages left in either external queue.
 const EXTERNAL_EVENT_DRAIN_LIMIT: usize = 64;
 
+pub(crate) use bootstrap::run_engine;
 pub use bootstrap::run_server;
 use lifecycle::wait_for_live_handoff_response_write;
 #[cfg(unix)]
@@ -412,20 +413,23 @@ impl HeadlessServer {
     pub async fn run(&mut self) -> io::Result<()> {
         crate::logging::startup("server");
 
-        let server_stop = self.server_stop.clone();
-        let quit_notify = self.server_event_tx.clone();
-        crate::platform::spawn_server_signal_monitor(move |signal| {
-            server_stop.request(ShutdownReason::Signal(signal));
-            let _ = quit_notify.try_send(ServerEvent::QuitSignal);
-        });
-        let quit_notify = self.server_event_tx.clone();
-        let _host_shutdown = crate::platform::HostShutdownMonitor::start(
-            self.host_shutdown_requested.clone(),
-            self.host_shutdown_intent.clone(),
-            move || {
+        // An engine ends with its window or command, which has the signals.
+        let _host_shutdown = crate::engine::role().is_none().then(|| {
+            let server_stop = self.server_stop.clone();
+            let quit_notify = self.server_event_tx.clone();
+            crate::platform::spawn_server_signal_monitor(move |signal| {
+                server_stop.request(ShutdownReason::Signal(signal));
                 let _ = quit_notify.try_send(ServerEvent::QuitSignal);
-            },
-        );
+            });
+            let quit_notify = self.server_event_tx.clone();
+            crate::platform::HostShutdownMonitor::start(
+                self.host_shutdown_requested.clone(),
+                self.host_shutdown_intent.clone(),
+                move || {
+                    let _ = quit_notify.try_send(ServerEvent::QuitSignal);
+                },
+            )
+        });
 
         let mut needs_render = true;
         let mut needs_full_render = true;

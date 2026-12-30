@@ -664,7 +664,7 @@ fn restore_detached_agent(
 
     match runtime_result {
         Ok(runtime) => {
-            let terminal_id = TerminalId::alloc();
+            let terminal_id = runtime.terminal_id();
             let mut terminal = TerminalState::new(terminal_id.clone(), cwd);
             if was_imported {
                 if let Some(argv) = saved_launch_argv {
@@ -1179,7 +1179,7 @@ fn restore_tab(
 
         match runtime_result {
             Ok(runtime) => {
-                let terminal_id = TerminalId::alloc();
+                let terminal_id = runtime.terminal_id();
                 let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone());
                 if was_imported {
                     if let Some(argv) = saved_launch_argv {

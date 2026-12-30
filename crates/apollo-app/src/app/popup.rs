@@ -4,7 +4,9 @@ use crate::app::{App, Mode};
 use crate::layout::PaneId;
 use crate::pane::PaneLaunchEnv;
 use crate::popup_size::{resolve_popup_geometry, PopupSize};
-use crate::terminal::{TerminalId, TerminalRuntime, TerminalState};
+#[cfg(test)]
+use crate::terminal::TerminalId;
+use crate::terminal::{TerminalRuntime, TerminalState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PopupGeometry {
@@ -135,7 +137,6 @@ impl App {
         });
         let cwd = cwd.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
         let pane_id = PaneId::alloc();
-        let terminal_id = TerminalId::alloc();
         let launch_env = PaneLaunchEnv::from_extra(extra_env).without_pane_identity();
         let terminal_area = if self.state.view.terminal_area.width >= 4
             && self.state.view.terminal_area.height >= 4
@@ -153,6 +154,7 @@ impl App {
         let rows = resolved_geometry.inner.height;
         let cols = resolved_geometry.inner.width;
         let (runtime, launch_argv) = spawn(pane_id, rows, cols, cwd.clone(), &launch_env, self)?;
+        let terminal_id = runtime.terminal_id();
         let terminal = match launch_argv {
             Some(argv) => TerminalState::new(terminal_id.clone(), cwd).with_launch_argv(argv),
             None => TerminalState::new(terminal_id.clone(), cwd),

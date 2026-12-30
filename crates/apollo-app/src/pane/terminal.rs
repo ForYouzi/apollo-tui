@@ -339,6 +339,19 @@ impl PaneTerminal {
             .resize(rows, cols, cell_width_px, cell_height_px)
     }
 
+    /// Another grid with the cells as large as now.
+    pub(crate) fn resize_grid(&self, rows: u16, cols: u16) {
+        let cell = self.ghostty.core.lock().ok().and_then(|core| {
+            let (now_cols, now_rows) = (core.terminal.cols().ok()?, core.terminal.rows().ok()?);
+            Some((
+                core.terminal.width_px().ok()? / u32::from(now_cols.max(1)),
+                core.terminal.height_px().ok()? / u32::from(now_rows.max(1)),
+            ))
+        });
+        let (width, height) = cell.unwrap_or_default();
+        let _ = self.resize(rows, cols, width, height);
+    }
+
     pub fn scroll_up(&self, lines: usize) {
         self.ghostty.scroll_up(lines);
     }

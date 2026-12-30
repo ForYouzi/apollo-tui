@@ -74,6 +74,11 @@ cd 'REMOTE' || exit 255
 exec /usr/bin/env -i ENVIRONMENT /bin/sh -c "$*"
 "#;
 
+/// Where `apollo-core` is, for a build that runs on it: `APOLLO_FRAMES_CORE`.
+fn core_folder() -> Option<String> {
+    std::env::var("APOLLO_FRAMES_CORE").ok()
+}
+
 fn io(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     move |error| format!("{what}: {error}")
 }
@@ -108,7 +113,7 @@ impl World {
         }
         fs::set_permissions(world.path("run"), fs::Permissions::from_mode(0o700))
             .map_err(io("run"))?;
-        world.write("config/apollo/config.toml", config)?;
+        world.configure("", config)?;
         world.write("home/.shrc", "PS1='$ '\n")?;
         world.write("home/project/README.md", "# project\n")?;
         world.write("home/project/src/main.rs", "fn main() {}\n")?;
@@ -121,6 +126,14 @@ impl World {
 
     pub fn path(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
+    }
+
+    /// Writes the config of this computer, or of `remote/`. A debug build has a folder of its own.
+    pub fn configure(&self, computer: &str, config: &str) -> Result<(), String> {
+        for folder in ["apollo", "apollo-dev"] {
+            self.write(&format!("{computer}config/{folder}/config.toml"), config)?;
+        }
+        Ok(())
     }
 
     pub fn write(&self, relative: &str, content: &str) -> Result<(), String> {
@@ -170,7 +183,11 @@ impl World {
             ("SHELL", "/bin/sh".into()),
             (
                 "PATH",
-                format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", path("home/bin")),
+                format!(
+                    "{}{}:/usr/bin:/bin:/usr/sbin:/sbin",
+                    path("home/bin"),
+                    core_folder().map_or_else(String::new, |folder| format!(":{folder}"))
+                ),
             ),
             ("LANG", "en_US.UTF-8".into()),
             ("TERM", "xterm-256color".into()),
@@ -187,12 +204,15 @@ impl World {
             // Keeps a start of the server out of the person's launchd.
             ("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 2".into()),
         ]
+        .into_iter()
+        .chain(core_folder().map(|_| ("APOLLO_ON_CORE", "1".into())))
+        .collect()
     }
 
     /// Adds another computer, `demo-host`, which `ssh` reaches.
     pub fn add_remote(&mut self) -> Result<(), String> {
         self.write("remote/.shrc", "PS1='demo-host$ '\n")?;
-        self.write("remote/config/apollo/config.toml", "onboarding = false\n")?;
+        self.configure("remote/", "onboarding = false\n")?;
         for dir in ["bin", "run", "state", "data", "cache", "tmp"] {
             fs::create_dir_all(self.path("remote").join(dir)).map_err(io(dir))?;
         }
@@ -212,6 +232,7 @@ impl World {
                 .replace("ENVIRONMENT", &environment.join(" ")),
         )?;
         self.remote = true;
+        self.core_server("start", self.remote_environment());
         Ok(())
     }
 
@@ -225,7 +246,9 @@ impl World {
                 let value = match key {
                     "HOME" => remote.clone(),
                     "ENV" => path(".shrc"),
-                    "PATH" => format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", path("bin")),
+                    "PATH" => {
+                        value.replace(&self.path("home/bin").to_string_lossy()[..], &path("bin"))
+                    }
                     "XDG_CONFIG_HOME" => path("config"),
                     "XDG_STATE_HOME" => path("state"),
                     "XDG_DATA_HOME" => path("data"),
@@ -260,7 +283,24 @@ impl World {
         command
     }
 
+    /// `apollo-core server <verb>` with the environment of one of the computers.
+    fn core_server(&self, verb: &str, environment: Vec<(&'static str, String)>) {
+        if let Some(core) = core_folder() {
+            let _ = Command::new(Path::new(&core).join("apollo-core"))
+                .env_clear()
+                .envs(environment)
+                .current_dir(self.path("home"))
+                .args(["server", verb])
+                .output();
+        }
+    }
+
     pub fn start_server(&mut self) -> Result<(), String> {
+        // Programs get the variables of whoever starts core by name, else those of a login.
+        self.core_server("start", self.environment());
+        if core_folder().is_some() {
+            return Ok(());
+        }
         let server = self.apollo.with_file_name("apollo-server");
         let log = fs::File::create(self.path("server.log")).map_err(io("server.log"))?;
         self.server = Some(
@@ -370,8 +410,10 @@ impl Drop for World {
                 .envs(self.remote_environment())
                 .args(["server", "stop"])
                 .output();
+            self.core_server("stop", self.remote_environment());
         }
         self.stop_server();
+        self.core_server("stop", self.environment());
         if std::env::var_os("APOLLO_FRAMES_KEEP").is_none() {
             let _ = fs::remove_dir_all(&self.root);
         }

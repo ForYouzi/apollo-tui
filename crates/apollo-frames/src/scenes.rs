@@ -542,7 +542,7 @@ fn messages(apollo: &Path) -> Result<Stage, String> {
     stage.becomes(&desk.review.pane, "idle", "All done")?;
     stage.frame("finished", "finished")?;
     stage.gone("finished")?;
-    stage.world.write("config/apollo/config.toml", "[ui\n")?;
+    stage.world.configure("", "[ui\n")?;
     stage.keys("ctrl+q r")?;
     stage.keys("esc")?;
     stage.frame("broken-config", "config")?;

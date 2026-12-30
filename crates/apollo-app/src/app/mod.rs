@@ -98,6 +98,13 @@ impl AppPolicy {
         background_updates: !cfg!(debug_assertions),
     };
 
+    /// Core keeps the session.
+    pub(crate) const ENGINE: Self = Self {
+        restore_session: false,
+        persist_session: false,
+        ..Self::PRODUCTION
+    };
+
     #[cfg(test)]
     pub(crate) const TEST: Self = Self {
         restore_session: false,

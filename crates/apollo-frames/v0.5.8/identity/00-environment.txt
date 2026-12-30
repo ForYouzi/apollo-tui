@@ -1,4 +1,4 @@
-APOLLO_BIN_PATH=/tmp/frames0/apollo-v058.lUf3/x/apollo-server
+APOLLO_BIN_PATH=/apollo/apollo-server
 APOLLO_DISABLE_SOUND=1
 APOLLO_ENV=1
 APOLLO_PANE_ID=w2:p1

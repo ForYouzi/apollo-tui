@@ -32,6 +32,9 @@ pub fn run_server() -> io::Result<()> {
         return run_handoff_import_server(&socket_path, token);
     }
 
+    if std::env::var_os("APOLLO_ON_CORE").is_some() {
+        crate::core::connect()?;
+    }
     let loaded_config = config::Config::load();
     #[cfg(windows)]
     if loaded_config.config.server.allow_unelevated_clients {
@@ -103,6 +106,42 @@ pub fn run_server() -> io::Result<()> {
     rt.shutdown_timeout(Duration::from_millis(100));
     crate::logging::shutdown("server");
     result
+}
+
+/// Runs the state of this process on core until the process ends. `ready` hears when its client
+/// and commands can use it.
+pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::Result<()> {
+    let loaded_config = config::Config::load();
+    let (api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+    let event_hub = api::EventHub::default();
+    let server_stop = crate::server::shutdown::ServerStop::default();
+    let api_server = api::start_server_with_stop_control(
+        api_tx.clone(),
+        event_hub.clone(),
+        server_stop.clone(),
+    )?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(io::Error::other)?;
+    runtime.block_on(async {
+        let app = app::App::try_new(
+            &loaded_config.config,
+            app::AppPolicy::ENGINE,
+            config::config_diagnostic_summary(&loaded_config.diagnostics),
+            api_rx,
+            event_hub,
+        )?;
+        let mut server = HeadlessServer::new(
+            app,
+            &loaded_config.diagnostics,
+            Some(api_tx),
+            Some(api_server),
+            server_stop,
+        )?;
+        let _ = ready.send(Ok(()));
+        server.run().await
+    })
 }
 
 fn seed_startup_workspace_if_empty(app: &mut app::App) {

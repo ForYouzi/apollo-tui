@@ -125,23 +125,34 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     }
     apply_pane_image_env(cmd, crate::kitty_graphics::is_enabled());
     // Host handles refer to the outer terminal, never to this pane.
-    for key in [
-        "ITERM_SESSION_ID",
-        "LC_TERMINAL",
-        "LC_TERMINAL_VERSION",
-        "WEZTERM_PANE",
-        "KITTY_WINDOW_ID",
-        "WT_SESSION",
-        "TMUX",
-        "TMUX_PANE",
-        "STY",
-        "ZELLIJ",
-        "ZELLIJ_SESSION_NAME",
-        "ZELLIJ_PANE_ID",
-    ] {
+    for key in HOST_TERMINAL_VARIABLES {
         cmd.env_remove(key);
     }
 }
+
+const HOST_TERMINAL_VARIABLES: [&str; 12] = [
+    "ITERM_SESSION_ID",
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+    "WEZTERM_PANE",
+    "KITTY_WINDOW_ID",
+    "WT_SESSION",
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+    "ZELLIJ",
+    "ZELLIJ_SESSION_NAME",
+    "ZELLIJ_PANE_ID",
+];
+
+const PARENT_AGENT_VARIABLES: [&str; 6] = [
+    "CODEX_THREAD_ID",
+    "OMPCODE",
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+];
 
 /// pi decides image support from environment variables only and does not
 /// recognize `TERM_PROGRAM=apollo`; its own `PI_IMAGE_PROTOCOL` override turns
@@ -207,14 +218,7 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     crate::platform::ssh_agent::apply_pane_env(cmd);
     // A new pane is not a child agent of the process that started the server.
     // Explicit launch env below can opt back into an intentional child session.
-    for key in [
-        "CODEX_THREAD_ID",
-        "OMPCODE",
-        "CLAUDECODE",
-        "CLAUDE_CODE_CHILD_SESSION",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-    ] {
+    for key in PARENT_AGENT_VARIABLES {
         cmd.env_remove(key);
     }
     // A stock herdr running next to Apollo exports its own pane identity. Its
@@ -1977,6 +1981,7 @@ pub struct PaneRuntime {
 
 enum PaneRuntimeIo {
     Actor(PtyIoActorHandle),
+    Core(crate::core::CoreTerminal),
     #[cfg(test)]
     TestChannel {
         sender: mpsc::Sender<Bytes>,
@@ -1988,6 +1993,7 @@ impl PaneRuntimeIo {
     fn shutdown(&self) {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.shutdown(),
+            PaneRuntimeIo::Core(_) => {}
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => {}
         }
@@ -1997,6 +2003,7 @@ impl PaneRuntimeIo {
     fn duplicate_handoff_fd(&self) -> std::io::Result<std::os::fd::RawFd> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.duplicate_for_handoff(),
+            PaneRuntimeIo::Core(_) => Err(std::io::ErrorKind::Unsupported.into()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => {
                 Err(std::io::Error::other("test runtime has no PTY master fd"))
@@ -2008,6 +2015,7 @@ impl PaneRuntimeIo {
     fn foreground_process_group_id(&self) -> Option<u32> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.foreground_process_group_id(),
+            PaneRuntimeIo::Core(_) => None,
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => None,
         }
@@ -2017,6 +2025,7 @@ impl PaneRuntimeIo {
     fn begin_handoff(&self, timeout: std::time::Duration) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.begin_handoff(timeout),
+            PaneRuntimeIo::Core(_) => Err(std::io::ErrorKind::Unsupported.into()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => Ok(()),
         }
@@ -2032,6 +2041,7 @@ impl PaneRuntimeIo {
                     actor.rollback_handoff()
                 }
             }
+            PaneRuntimeIo::Core(_) => Err(std::io::ErrorKind::Unsupported.into()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => Ok(()),
         }
@@ -2041,6 +2051,7 @@ impl PaneRuntimeIo {
     fn release_after_commit(&self) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.release_after_commit(),
+            PaneRuntimeIo::Core(_) => Err(std::io::ErrorKind::Unsupported.into()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => Ok(()),
         }
@@ -2064,6 +2075,10 @@ impl PaneRuntimeIo {
                     terminal_responses,
                 );
             }
+            // Core tells the program about its size and answers for it.
+            PaneRuntimeIo::Core(terminal) => {
+                terminal.resize(cols, rows, (cell_width_px, cell_height_px));
+            }
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { resize_tx, .. } => {
                 let _ = resize_tx.send((rows, cols, cell_width_px, cell_height_px));
@@ -2083,6 +2098,7 @@ impl PaneRuntimeIo {
             PaneRuntimeIo::Actor(actor) => {
                 actor.nudge_child_redraw_after_handoff(rows, cols, cell_width_px, cell_height_px);
             }
+            PaneRuntimeIo::Core(_) => {}
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => {}
         }
@@ -2091,6 +2107,9 @@ impl PaneRuntimeIo {
     fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.try_write_user_input(bytes),
+            PaneRuntimeIo::Core(terminal) => terminal
+                .input(&bytes)
+                .map_err(|_| mpsc::error::TrySendError::Closed(bytes)),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => sender.try_send(bytes),
         }
@@ -2099,6 +2118,8 @@ impl PaneRuntimeIo {
     fn write_terminal_response(&self, response: impl FnOnce() -> Option<Bytes>) {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.write_terminal_response(response),
+            // The change counts here, but core tells the program about it.
+            PaneRuntimeIo::Core(_) => drop(response()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => {
                 if let Some(bytes) = response() {
@@ -2124,6 +2145,10 @@ impl PaneRuntimeIo {
                     let _ = deadline;
                     actor.queue_user_input_submission(text, enter, delay)
                 }
+            }
+            PaneRuntimeIo::Core(terminal) => {
+                let _ = deadline;
+                Ok(terminal.submit(text, enter, delay))
             }
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => {
@@ -2151,6 +2176,89 @@ pub enum WheelRouting {
     HostScroll,
     MouseReport,
     AlternateScroll,
+}
+
+/// Starts what `cmd` describes in a terminal of core and gives its record.
+fn run_on_core(
+    core: &crate::core::Core,
+    cmd: &CommandBuilder,
+    scrollback_bytes: usize,
+    agent_detection: AgentDetection,
+    view: &crate::core::Attach,
+) -> std::io::Result<serde_json::Value> {
+    let pane = cmd
+        .get_env(crate::integration::APOLLO_PANE_ID_ENV_VAR)
+        .map(|id| id.to_string_lossy().into_owned());
+    let unset: Vec<_> = HOST_TERMINAL_VARIABLES
+        .into_iter()
+        .chain(PARENT_AGENT_VARIABLES)
+        .collect();
+    // A pane without agents is a popup or the like: it belongs to its window only.
+    let temporary = agent_detection != AgentDetection::Enabled;
+    let labels = if temporary {
+        [("tui.popup", "1".to_owned())].into()
+    } else {
+        pane.map(|id| ("tui.pane", id)).into_iter().collect()
+    };
+    let launch = crate::core::Launch {
+        command: cmd,
+        unset: &unset,
+        scrollback_bytes,
+        labels,
+        temporary,
+    };
+    Ok(crate::core::run(core, &launch, view)?)
+}
+
+/// Shows what core sends about a pane's terminal.
+struct PaneViewer {
+    pane_id: PaneId,
+    on_read: Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>,
+    terminal: Arc<PaneTerminal>,
+    content_seq: Arc<AtomicU64>,
+    content_write_lock: Arc<Mutex<()>>,
+    render_notify: Arc<Notify>,
+    render_dirty: Arc<RenderSignal>,
+    events: mpsc::Sender<AppEvent>,
+}
+
+impl crate::core::Viewer for PaneViewer {
+    fn data(&mut self, bytes: &[u8]) -> Vec<Bytes> {
+        /// A size report of mode 2048, which core sends itself.
+        const SIZE_REPORT: &[u8] = b"\x1b[48;";
+        let mut answers = (self.on_read)(bytes).terminal_responses;
+        answers.retain(|answer| !answer.starts_with(SIZE_REPORT));
+        answers
+    }
+
+    fn size(&mut self, cols: u16, rows: u16, _leads: bool) {
+        let _guard = self
+            .content_write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.terminal.dimensions() == Some((cols, rows)) {
+            return;
+        }
+        self.content_seq.fetch_add(1, Ordering::AcqRel);
+        self.terminal.resize_grid(rows, cols);
+        self.content_seq.fetch_add(1, Ordering::Release);
+        if self.render_dirty.request_pty(self.pane_id) {
+            self.render_notify.notify_one();
+        }
+    }
+
+    fn closed(&mut self, reason: serde_json::Value) {
+        // Null: the connection broke, and the program runs on.
+        let exit_reason = match reason["reason"].as_str() {
+            Some("exited" | "killed") => crate::platform::ChildExitReason::Exited,
+            Some(_) => crate::platform::ChildExitReason::Interrupted,
+            None => return,
+        };
+        let _ = self.events.blocking_send(AppEvent::PaneDied {
+            pane_id: self.pane_id,
+            exit_reason,
+        });
+    }
 }
 
 impl Drop for PaneRuntime {
@@ -2691,12 +2799,16 @@ impl PaneRuntime {
         }
         self.compression.abort();
         self.io.shutdown();
+        self.preserve_processes_on_drop = true;
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.kill();
+            return;
+        }
         shutdown_pane_processes(
             self.pane_id,
             self.child_pid.load(Ordering::Acquire),
             self.child_wait_completed.as_deref(),
         );
-        self.preserve_processes_on_drop = true;
     }
 
     #[cfg(unix)]
@@ -2785,6 +2897,9 @@ impl PaneRuntime {
     }
 
     pub fn apply_host_terminal_theme(&self, theme: crate::terminal_theme::TerminalTheme) {
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.theme(&theme);
+        }
         self.terminal.apply_host_terminal_theme(theme);
     }
 
@@ -2792,6 +2907,9 @@ impl PaneRuntime {
         &self,
         appearance: Option<crate::terminal_theme::HostAppearance>,
     ) {
+        if let (PaneRuntimeIo::Core(terminal), Some(appearance)) = (&self.io, appearance) {
+            terminal.appearance(appearance);
+        }
         self.io
             .write_terminal_response(|| self.terminal.apply_host_terminal_appearance(appearance));
     }
@@ -3220,12 +3338,40 @@ impl PaneRuntime {
         let kitty_keyboard_flags = Arc::new(AtomicU16::new(0));
         let content_write_lock = Arc::new(Mutex::new(()));
 
-        let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
-            .inspect_err(|err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"))?;
+        let on_core = crate::core::active().map(|core| {
+            let view = crate::core::Attach {
+                cols,
+                rows,
+                cell: (0, 0),
+                theme: host_terminal_theme,
+                appearance: host_terminal_appearance,
+            };
+            (core, view)
+        });
+        let (spawned, record) = match &on_core {
+            Some((core, view)) => {
+                let record = run_on_core(core, &cmd, scrollback_limit_bytes, agent_detection, view)
+                    .inspect_err(
+                        |err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"),
+                    )?;
+                (None, record)
+            }
+            None => {
+                let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
+                    .inspect_err(
+                        |err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"),
+                    )?;
+                (Some(spawned), serde_json::Value::Null)
+            }
+        };
 
         // --- Child watcher task ---
         let child_pid = Arc::new(AtomicU32::new(0));
         let reported_cwd = Arc::new(Mutex::new(None));
+        if let Some(pid) = record["pid"].as_u64().and_then(|pid| pid.try_into().ok()) {
+            child_pid.store(pid, Ordering::Release);
+            crate::logging::pane_spawned(pane_id.raw(), pid);
+        }
         let child_wait_completed = Arc::new(AtomicBool::new(false));
         let content_seq = Arc::new(AtomicU64::new(0));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
@@ -3238,11 +3384,20 @@ impl PaneRuntime {
             sync_generation: 1,
         }));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
-        {
+        let mut pty = None;
+        if let Some(spawned) = spawned {
             let child_pid = child_pid.clone();
             let child_wait_completed = child_wait_completed.clone();
             let events = events.clone();
             let child = spawned.child;
+            #[cfg(unix)]
+            {
+                pty = Some(spawned.master_fd);
+            }
+            #[cfg(windows)]
+            {
+                pty = Some(spawned.master);
+            }
             if let Some(pid) = child.process_id() {
                 child_pid.store(pid, Ordering::Release);
                 crate::logging::pane_spawned(pane_id.raw(), pid);
@@ -3273,6 +3428,12 @@ impl PaneRuntime {
             });
         }
 
+        let pane_terminal = terminal.clone();
+        let size_content_seq = content_seq.clone();
+        let size_content_write_lock = content_write_lock.clone();
+        let size_render_notify = render_notify.clone();
+        let size_render_dirty = render_dirty.clone();
+        let exit_events = events.clone();
         let io = {
             let terminal = terminal.clone();
             let response_writer = response_tx.clone();
@@ -3335,17 +3496,44 @@ impl PaneRuntime {
                     terminal_responses: result.terminal_responses,
                 }
             });
-            PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
-                pane_id: pane_id.raw(),
-                #[cfg(unix)]
-                master_fd: spawned.master_fd,
-                #[cfg(windows)]
-                master: spawned.master,
-                initially_quiesced: false,
-                on_read,
-                on_reader_exit: None,
-            })?)
+            match (on_core, pty) {
+                (Some((core, view)), _) => {
+                    let viewer = PaneViewer {
+                        pane_id,
+                        on_read,
+                        terminal: pane_terminal,
+                        content_seq: size_content_seq,
+                        content_write_lock: size_content_write_lock,
+                        render_notify: size_render_notify,
+                        render_dirty: size_render_dirty,
+                        events: exit_events,
+                    };
+                    let id = record["address"].as_str().unwrap_or_default();
+                    PaneRuntimeIo::Core(crate::core::CoreTerminal::attach(
+                        core,
+                        id,
+                        &view,
+                        0,
+                        Box::new(viewer),
+                    )?)
+                }
+                (None, Some(master)) => {
+                    PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
+                        pane_id: pane_id.raw(),
+                        #[cfg(unix)]
+                        master_fd: master,
+                        #[cfg(windows)]
+                        master,
+                        initially_quiesced: false,
+                        on_read,
+                        on_reader_exit: None,
+                    })?)
+                }
+                (None, None) => return Err(std::io::Error::other("the pane has no terminal")),
+            }
         };
+        // A window that ends leaves the programs in core alone.
+        let preserve_processes_on_drop = matches!(io, PaneRuntimeIo::Core(_));
 
         // --- Detection task ---
         let (detect_handle, detect_reset_notify, pending_release) = if agent_detection
@@ -3837,7 +4025,7 @@ impl PaneRuntime {
             self_reported_agent_active,
             detect_reset_notify,
             pending_release,
-            preserve_processes_on_drop: false,
+            preserve_processes_on_drop,
             compression,
             detect_handle,
         })
@@ -4328,6 +4516,7 @@ impl PaneRuntime {
                 let _ = bytes;
                 Ok(())
             }
+            PaneRuntimeIo::Core(_) => Ok(()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => Ok(()),
         }
@@ -4483,6 +4672,14 @@ impl PaneRuntime {
             .or_else(|| self.reported_cwd.lock().ok().and_then(|cwd| cwd.clone()))
     }
 
+    /// Core's id of the terminal, if core runs it.
+    pub(crate) fn core_id(&self) -> Option<&str> {
+        match &self.io {
+            PaneRuntimeIo::Core(terminal) => Some(terminal.id()),
+            _ => None,
+        }
+    }
+
     pub fn child_pid(&self) -> Option<u32> {
         let pid = self.child_pid.load(Ordering::Acquire);
         (pid > 0).then_some(pid)
@@ -4494,6 +4691,9 @@ impl PaneRuntime {
             let leader_cwd = self
                 .io
                 .foreground_process_group_id()
+                .or_else(|| {
+                    crate::platform::foreground_process_group_id(self.child_pid()?)
+                })
                 .and_then(usable_process_cwd);
             leader_cwd.or_else(|| self.cwd())
         }

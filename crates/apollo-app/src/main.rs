@@ -23,7 +23,9 @@ mod cli;
 mod client;
 mod config;
 mod copy_mode;
+mod core;
 mod detect;
+mod engine;
 mod events;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
@@ -608,7 +610,7 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
-    if !brand::IS_APOLLO_SERVER {
+    if !brand::IS_COMPANION {
         #[cfg(windows)]
         if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
             return result;
@@ -621,7 +623,7 @@ fn main() -> io::Result<()> {
     let args = match session::configure_from_args(&raw_args) {
         Ok(args) => args,
         Err(err) => {
-            if brand::IS_APOLLO_SERVER {
+            if brand::IS_COMPANION {
                 eprintln!("apollo-server: {err}\n{SERVER_USAGE}");
             } else {
                 eprintln!("error: {err}");
@@ -630,7 +632,7 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
-    if brand::IS_APOLLO_SERVER {
+    if brand::IS_COMPANION {
         match &args[1..] {
             [cmd] if cmd == "server" => return server::headless::run_server(),
             #[cfg(windows)]

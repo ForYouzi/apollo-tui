@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 /// True only in the `apollo` client binary; `apollo-server` is the runtime.
 pub const IS_APOLLO: bool = str_eq(env!("CARGO_BIN_NAME"), "apollo");
 
-pub const IS_APOLLO_SERVER: bool = str_eq(env!("CARGO_BIN_NAME"), "apollo-server");
+/// The program that only serves. It goes when every window runs on apollo-core.
+pub const IS_COMPANION: bool = str_eq(env!("CARGO_BIN_NAME"), "apollo-server");
+
+/// Both programs hold Apollo's state.
+pub const IS_APOLLO_SERVER: bool = true;
 
 const fn str_eq(left: &str, right: &str) -> bool {
     let (left, right) = (left.as_bytes(), right.as_bytes());
@@ -201,7 +205,7 @@ pub fn is_same_file(a: &Path, b: &Path) -> bool {
 /// The program that runs `<exe> server`: `apollo-server` runs itself; the
 /// `apollo` client runs the validated `apollo-server` next to it, never itself.
 pub fn server_exe_for_self(self_exe: PathBuf) -> io::Result<PathBuf> {
-    if IS_APOLLO_SERVER {
+    if IS_COMPANION {
         return Ok(self_exe);
     }
     sibling_server(&self_exe)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NO_SERVER))

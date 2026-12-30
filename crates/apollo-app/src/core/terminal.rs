@@ -1,0 +1,227 @@
+//! A terminal of core as a pane uses it: started or found, attached, and ended.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use portable_pty::CommandBuilder;
+use serde_json::{json, Value};
+
+use super::{Core, CoreError, Stream, Viewer};
+use crate::terminal_theme::{HostAppearance, RgbColor, TerminalTheme};
+
+const BYTES_PER_MB: f64 = 1024.0 * 1024.0;
+
+/// How a viewer shows a terminal.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Attach {
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    /// In pixels; 0 when unknown.
+    pub(crate) cell: (u32, u32),
+    pub(crate) theme: TerminalTheme,
+    pub(crate) appearance: Option<HostAppearance>,
+}
+
+impl Attach {
+    /// `Display` of core's schema.
+    fn display(&self) -> Value {
+        let mut display = theme_facts(&self.theme);
+        if let Some(appearance) = self.appearance {
+            display["appearance"] = json!(appearance_fact(appearance));
+        }
+        display["graphics"] = json!(crate::kitty_graphics::is_enabled());
+        if self.cell.0 > 0 && self.cell.1 > 0 {
+            display["cell"] = json!([self.cell.0, self.cell.1]);
+        }
+        display
+    }
+}
+
+fn appearance_fact(appearance: HostAppearance) -> &'static str {
+    match appearance {
+        HostAppearance::Dark => "dark",
+        HostAppearance::Light => "light",
+    }
+}
+
+fn theme_facts(theme: &TerminalTheme) -> Value {
+    let hex = |color: RgbColor| format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b);
+    let palette: BTreeMap<String, String> = theme
+        .palette
+        .iter()
+        .enumerate()
+        .filter_map(|(index, color)| Some((index.to_string(), hex((*color)?))))
+        .collect();
+    let mut facts = json!({"palette": palette});
+    if let Some(color) = theme.foreground {
+        facts["fg"] = json!(hex(color));
+        facts["cursor"] = json!(hex(color));
+    }
+    if let Some(color) = theme.background {
+        facts["bg"] = json!(hex(color));
+    }
+    facts
+}
+
+/// What a pane runs, and the variables it must not take over from core.
+pub(crate) struct Launch<'a> {
+    pub(crate) command: &'a CommandBuilder,
+    pub(crate) unset: &'a [&'a str],
+    pub(crate) scrollback_bytes: usize,
+    pub(crate) labels: BTreeMap<&'static str, String>,
+    /// Not in the layout and gone with its end, as a popup.
+    pub(crate) temporary: bool,
+}
+
+/// Starts a program in a new terminal and gives its record.
+pub(crate) fn run(core: &Core, launch: &Launch<'_>, view: &Attach) -> Result<Value, CoreError> {
+    let text = |value: &std::ffi::OsStr| value.to_string_lossy().into_owned();
+    let argv: Vec<_> = launch.command.get_argv().iter().map(|arg| text(arg)).collect();
+    let env: BTreeMap<_, _> = launch.command.iter_extra_env_as_str().collect();
+    let unset: Vec<_> = launch
+        .unset
+        .iter()
+        .filter(|name| !env.contains_key(**name))
+        .collect();
+    let mut params = json!({
+        "argv": argv,
+        "literal": true,
+        "env": env,
+        "unset_env": unset,
+        "size": {"cols": view.cols, "rows": view.rows},
+        "display": view.display(),
+        "history_mb": launch.scrollback_bytes as f64 / BYTES_PER_MB,
+        "labels": launch.labels,
+        "no_parent": true,
+        "no_notify": true,
+    });
+    if let Some(cwd) = launch.command.get_cwd() {
+        params["cwd"] = json!(text(cwd));
+    }
+    if launch.temporary {
+        params["rm"] = json!(true);
+    } else {
+        params["keep"] = json!(true);
+        params["recovery"] = json!("manual");
+    }
+    core.call("terminal.run", params)
+}
+
+/// An attached terminal. Dropping it detaches; the program runs on.
+pub(crate) struct CoreTerminal {
+    core: Arc<Core>,
+    id: String,
+    stream: Stream,
+}
+
+impl CoreTerminal {
+    /// Shows a terminal. Its first paint and all that follows go to `viewer`.
+    pub(crate) fn attach(
+        core: &Arc<Core>,
+        id: &str,
+        view: &Attach,
+        history: usize,
+        viewer: Box<dyn Viewer>,
+    ) -> Result<Self, CoreError> {
+        let (_, stream) = core.open(
+            "terminal.attach",
+            json!({
+                "terminal": id,
+                "cols": view.cols,
+                "rows": view.rows,
+                "display": view.display(),
+                "history": history,
+                "size_control": true,
+            }),
+            |_, _| viewer,
+        )?;
+        Ok(Self {
+            core: core.clone(),
+            id: id.to_owned(),
+            stream,
+        })
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn input(&self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.stream.input(bytes)
+    }
+
+    pub(crate) fn resize(&self, cols: u16, rows: u16, cell: (u32, u32)) {
+        if cell.0 > 0 && cell.1 > 0 {
+            self.stream.facts(&json!({"cell": [cell.0, cell.1]}));
+        }
+        self.stream.resize(cols, rows);
+    }
+
+    pub(crate) fn theme(&self, theme: &TerminalTheme) {
+        self.stream.facts(&theme_facts(theme));
+    }
+
+    pub(crate) fn appearance(&self, appearance: HostAppearance) {
+        self.stream
+            .facts(&json!({"appearance": appearance_fact(appearance)}));
+    }
+
+    /// Types text, a pause and Enter as one input, with nothing in between. The answer comes when
+    /// all of it went in.
+    pub(crate) fn submit(
+        &self,
+        text: bytes::Bytes,
+        enter: bytes::Bytes,
+        pause: std::time::Duration,
+    ) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
+        use base64::Engine as _;
+        let data = |bytes: &[u8]| {
+            json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)})
+        };
+        let mut steps = Vec::new();
+        if !text.is_empty() {
+            steps.push(data(&text));
+        }
+        if !pause.is_zero() {
+            steps.push(json!({"pause_ms": pause.as_millis() as u64}));
+        }
+        if !enter.is_empty() {
+            steps.push(data(&enter));
+        }
+        let params = json!({"terminal": self.id, "steps": steps});
+        let core = self.core.clone();
+        let (done, answer) = std::sync::mpsc::channel();
+        let failed = done.clone();
+        let typing = crate::thread_spawn::spawn_named("apollo-core-type", move || {
+            let written = core.call("terminal.write", params);
+            let _ = done.send(written.map(drop).map_err(Into::into));
+        });
+        if let Err(error) = typing {
+            let _ = failed.send(Err(error));
+        }
+        answer
+    }
+
+    /// Ends the program and forgets the terminal.
+    pub(crate) fn kill(&self) {
+        let (core, id) = (self.core.clone(), self.id.clone());
+        // Core asks the program first; nobody has to wait for that.
+        let ending = crate::thread_spawn::spawn_named("apollo-core-kill", move || {
+            let terminal = json!({"terminal": id});
+            match core.call("terminal.kill", terminal.clone()) {
+                Ok(_) => drop(core.call("terminal.rm", terminal)),
+                Err(error) if error.kind == "not_found" => {}
+                Err(error) => tracing::warn!(%error, id, "could not end a terminal"),
+            }
+        });
+        if let Err(error) = ending {
+            tracing::warn!(%error, "could not start the end of a terminal");
+        }
+    }
+}
+
+impl Drop for CoreTerminal {
+    fn drop(&mut self) {
+        self.stream.close();
+    }
+}

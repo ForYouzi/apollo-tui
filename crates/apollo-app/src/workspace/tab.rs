@@ -168,7 +168,7 @@ impl Tab {
             )?
         };
 
-        let terminal_id = TerminalId::alloc();
+        let terminal_id = runtime.terminal_id();
         let terminal = match argv {
             Some(argv) => {
                 TerminalState::new(terminal_id.clone(), initial_cwd).with_launch_argv(argv.to_vec())
@@ -398,7 +398,7 @@ impl Tab {
                 return Err(err);
             }
         };
-        let terminal_id = TerminalId::alloc();
+        let terminal_id = runtime.terminal_id();
         let terminal = match launch_argv {
             Some(argv) => {
                 TerminalState::new(terminal_id.clone(), actual_cwd).with_launch_argv(argv)

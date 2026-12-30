@@ -173,6 +173,9 @@ pub fn api_socket_path_for(name: Option<&str>) -> PathBuf {
 }
 
 pub fn active_api_socket_path() -> PathBuf {
+    if let Some(folder) = crate::engine::folder() {
+        return folder.join("apollo.sock");
+    }
     if explicit_session_requested() {
         return api_socket_path_for(active_name().as_deref());
     }

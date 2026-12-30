@@ -409,6 +409,10 @@ pub fn auto_detect_launch(saved_federation: bool, workspace: Option<String>) -> 
             format!("cannot attach without a usable terminal: {err}; run inside a terminal"),
         )
     })?;
+    if std::env::var_os("APOLLO_ON_CORE").is_some() {
+        crate::engine::start(crate::engine::Role::Window)?;
+        return crate::client::run_client(workspace);
+    }
     let socket_path = client_socket_path();
     info!(path = %socket_path.display(), "auto-detect launch starting");
 

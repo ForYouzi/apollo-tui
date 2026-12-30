@@ -9,7 +9,7 @@ use crate::frame;
 use crate::scenes::{self, Play};
 
 /// Scenes wait for programs most of the time, so several run side by side.
-const AT_ONCE: usize = 4;
+const AT_ONCE: usize = 12;
 
 pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

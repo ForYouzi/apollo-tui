@@ -34,6 +34,41 @@ impl App {
         }
     }
 
+    /// Gives a pane whose program is over a new one. Its terminal keeps its state under the id of
+    /// the new runtime, which is returned.
+    pub(crate) fn replace_terminal_runtime(
+        &mut self,
+        terminal_id: &crate::terminal::TerminalId,
+        runtime: crate::terminal::TerminalRuntime,
+    ) -> crate::terminal::TerminalId {
+        let new_id = runtime.core_terminal_id().unwrap_or_else(|| terminal_id.clone());
+        if new_id != *terminal_id {
+            self.terminal_runtimes.remove(terminal_id);
+            if let Some(mut terminal) = self.state.terminals.remove(terminal_id) {
+                terminal.id = new_id.clone();
+                self.state.terminals.insert(new_id.clone(), terminal);
+            }
+            for pane in self
+                .state
+                .workspaces
+                .iter_mut()
+                .flat_map(|workspace| &mut workspace.tabs)
+                .flat_map(|tab| tab.panes.values_mut())
+            {
+                if pane.attached_terminal_id == *terminal_id {
+                    pane.attached_terminal_id = new_id.clone();
+                }
+            }
+            for detached in &mut self.state.detached_terminals {
+                if detached.terminal_id == *terminal_id {
+                    detached.terminal_id = new_id.clone();
+                }
+            }
+        }
+        self.terminal_runtimes.insert(new_id.clone(), runtime);
+        new_id
+    }
+
     pub(crate) fn shutdown_detached_terminal_runtimes(&mut self) {
         let terminal_ids = std::mem::take(&mut self.state.terminal_runtime_shutdowns);
         for terminal_id in terminal_ids {

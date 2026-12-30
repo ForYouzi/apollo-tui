@@ -1,0 +1,463 @@
+//! One connection to core: calls, and streams of terminals and events, over the pipes of
+//! `apollo-core connect`.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+const GENERATION: u32 = 1;
+const MAX_FRAME: usize = 16 * 1024 * 1024;
+/// Core answers its own calls at once; a call that waits says how long.
+const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+
+const DATA: u8 = 0;
+const CREDIT: u8 = 1;
+const CLOSE: u8 = 2;
+const RESIZE: u8 = 3;
+const FOCUS: u8 = 4;
+const FACTS: u8 = 5;
+const AUTOMATIC_INPUT: u8 = 6;
+const SIZE_CONTROL: u8 = 7;
+const SNAPSHOT: u8 = 8;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CoreError {
+    /// Core's own word, such as `not_found` or `conflict`; `missing`, `lost` and `timeout` are ours.
+    pub(crate) kind: String,
+    pub(crate) message: String,
+    pub(crate) data: Value,
+}
+
+impl CoreError {
+    pub(super) fn new(kind: &str, message: impl Into<String>) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            message: message.into(),
+            data: Value::Null,
+        }
+    }
+
+    fn from_reply(error: &Value) -> Self {
+        let data = error["data"].clone();
+        Self {
+            kind: data["kind"].as_str().unwrap_or("error").to_owned(),
+            message: error["message"].as_str().unwrap_or("error").to_owned(),
+            data,
+        }
+    }
+}
+
+impl std::fmt::Display for CoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CoreError {}
+
+impl From<CoreError> for std::io::Error {
+    fn from(error: CoreError) -> Self {
+        let kind = match (error.kind.as_str(), error.data["cause"].as_str()) {
+            ("not_found" | "missing", _) | (_, Some("no_program" | "no_folder")) => {
+                std::io::ErrorKind::NotFound
+            }
+            ("denied", _) | (_, Some("denied")) => std::io::ErrorKind::PermissionDenied,
+            ("invalid_params", _) => std::io::ErrorKind::InvalidInput,
+            ("timeout", _) => std::io::ErrorKind::TimedOut,
+            _ => std::io::ErrorKind::Other,
+        };
+        Self::new(kind, error)
+    }
+}
+
+/// Receives one stream, on a thread of its own and in order.
+pub(crate) trait Viewer: Send {
+    /// Bytes to use now. What it returns goes back as answers of the terminal.
+    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes>;
+    /// The terminal has this size from here on; `leads` when it is the size this viewer asked for.
+    fn size(&mut self, _cols: u16, _rows: u16, _leads: bool) {}
+    /// A whole snapshot, in place of everything before.
+    fn snapshot(&mut self, _snapshot: &[u8]) {}
+    /// The stream is over. `reason` is core's JSON, or null when the connection broke.
+    fn closed(&mut self, _reason: Value) {}
+}
+
+enum Item {
+    Data(Vec<u8>),
+    Size(u16, u16, bool),
+    Snapshot(Vec<u8>),
+    Close(Value),
+}
+
+type Reply = Result<Value, CoreError>;
+
+struct Waiting {
+    reply: Sender<Reply>,
+    /// Receives the channel that the answer opens.
+    stream: Option<Sender<Item>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    waiting: HashMap<u64, Waiting>,
+    streams: HashMap<u32, Sender<Item>>,
+    lost: bool,
+}
+
+pub(crate) struct Core {
+    child: Mutex<Child>,
+    writer: Mutex<ChildStdin>,
+    shared: Mutex<Shared>,
+    next_id: AtomicU64,
+    hello: Value,
+}
+
+fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Core {
+    pub(super) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
+        let lost = |what: &str, error: std::io::Error| {
+            CoreError::new("unavailable", format!("cannot {what} apollo-core: {error}"))
+        };
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| lost("start", error))?;
+        let (Some(mut writer), Some(reader), Some(mut errors)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(CoreError::new("unavailable", "apollo-core has no pipes"));
+        };
+        let mut reader = BufReader::with_capacity(64 * 1024, reader);
+        let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
+                           "params": {"generation": GENERATION, "framed": true}});
+        let mut line = String::new();
+        let greeted = writeln!(writer, "{hello}")
+            .and_then(|()| writer.flush())
+            .and_then(|()| reader.read_line(&mut line));
+        if greeted.is_err() || line.is_empty() {
+            let mut why = String::new();
+            let _ = errors.read_to_string(&mut why);
+            let _ = child.wait();
+            return Err(CoreError::new(
+                "unavailable",
+                format!("apollo-core did not answer: {}", why.trim()),
+            ));
+        }
+        let reply: Value = serde_json::from_str(&line)
+            .map_err(|error| CoreError::new("unavailable", format!("bad greeting: {error}")))?;
+        if !reply["error"].is_null() {
+            return Err(CoreError::from_reply(&reply["error"]));
+        }
+        let hello = reply["result"].clone();
+        if hello["generation"] != json!(GENERATION) {
+            return Err(CoreError::new(
+                "needs_update",
+                format!(
+                    "apollo-core {} is too old or too new for this apollo; run `apc update`",
+                    hello["version"].as_str().unwrap_or("?")
+                ),
+            ));
+        }
+        std::thread::spawn(move || {
+            for line in BufReader::new(errors).lines().map_while(Result::ok) {
+                tracing::warn!(line, "apollo-core connect");
+            }
+        });
+        let core = Arc::new(Self {
+            child: Mutex::new(child),
+            writer: Mutex::new(writer),
+            shared: Mutex::default(),
+            next_id: AtomicU64::new(1),
+            hello,
+        });
+        let weak = Arc::downgrade(&core);
+        crate::thread_spawn::spawn_named("apollo-core-read", move || {
+            while let Ok((channel, kind, payload)) = read_frame(&mut reader) {
+                let Some(core) = weak.upgrade() else { return };
+                core.receive(channel, kind, payload);
+            }
+            if let Some(core) = weak.upgrade() {
+                core.lose();
+            }
+        })
+        .map_err(|error| lost("read from", error))?;
+        Ok(core)
+    }
+
+    /// What core said about itself.
+    pub(crate) fn hello(&self) -> &Value {
+        &self.hello
+    }
+
+    pub(crate) fn is_lost(&self) -> bool {
+        lock(&self.shared).lost
+    }
+
+    /// Calls a method and waits for its answer.
+    pub(crate) fn call(&self, method: &str, params: Value) -> Reply {
+        self.call_for(method, params, CALL_TIMEOUT)
+    }
+
+    /// The same for a call that takes its time.
+    pub(crate) fn call_for(&self, method: &str, params: Value, timeout: Duration) -> Reply {
+        let (id, answer) = self.send_call(method, params, None)?;
+        answer.recv_timeout(timeout).unwrap_or_else(|_| {
+            lock(&self.shared).waiting.remove(&id);
+            Err(CoreError::new(
+                "timeout",
+                format!("apollo-core did not answer {method}"),
+            ))
+        })
+    }
+
+    /// Calls a method whose answer opens a stream, and gives that to `viewer`.
+    pub(crate) fn open(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        viewer: impl FnOnce(&Value, &Stream) -> Box<dyn Viewer> + Send + 'static,
+    ) -> Result<(Value, Stream), CoreError> {
+        let (items, received) = mpsc::channel();
+        let (_, answer) = self.send_call(method, params, Some(items))?;
+        let answer = answer.recv_timeout(CALL_TIMEOUT).map_err(|_| {
+            CoreError::new("timeout", format!("apollo-core did not answer {method}"))
+        })??;
+        let channel = channel_of(&answer)
+            .ok_or_else(|| CoreError::new("unavailable", format!("{method} opened no stream")))?;
+        let stream = Stream {
+            core: self.clone(),
+            channel,
+        };
+        let viewer = viewer(&answer, &stream);
+        let used = stream.clone();
+        crate::thread_spawn::spawn_named("apollo-core-stream", move || {
+            view(received, viewer, &used);
+        })
+        .map_err(|error| CoreError::new("unavailable", error.to_string()))?;
+        Ok((answer, stream))
+    }
+
+    fn send_call(
+        &self,
+        method: &str,
+        params: Value,
+        stream: Option<Sender<Item>>,
+    ) -> Result<(u64, Receiver<Reply>), CoreError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, answer) = mpsc::channel();
+        {
+            let mut shared = lock(&self.shared);
+            if shared.lost {
+                return Err(lost());
+            }
+            shared.waiting.insert(id, Waiting { reply, stream });
+        }
+        let call = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        if let Err(error) = self.write(0, DATA, call.to_string().as_bytes()) {
+            lock(&self.shared).waiting.remove(&id);
+            return Err(error);
+        }
+        Ok((id, answer))
+    }
+
+    fn write(&self, channel: u32, kind: u8, payload: &[u8]) -> Result<(), CoreError> {
+        let mut frame = Vec::with_capacity(9 + payload.len());
+        frame.extend_from_slice(&channel.to_le_bytes());
+        frame.push(kind);
+        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        frame.extend_from_slice(payload);
+        let mut writer = lock(&self.writer);
+        writer
+            .write_all(&frame)
+            .and_then(|()| writer.flush())
+            .map_err(|_| lost())
+    }
+
+    fn receive(&self, channel: u32, kind: u8, payload: Vec<u8>) {
+        if channel == 0 {
+            for line in payload.split(|byte| *byte == b'\n') {
+                if let Ok(message) = serde_json::from_slice(line) {
+                    self.answer(message);
+                }
+            }
+            return;
+        }
+        let item = match (kind, payload.as_slice()) {
+            (DATA, _) => Item::Data(payload),
+            (SNAPSHOT, _) => Item::Snapshot(payload),
+            (SIZE_CONTROL, [c0, c1, r0, r1, flags]) => Item::Size(
+                u16::from_le_bytes([*c0, *c1]),
+                u16::from_le_bytes([*r0, *r1]),
+                flags & 1 != 0,
+            ),
+            (CLOSE, _) => Item::Close(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
+            _ => return,
+        };
+        let mut shared = lock(&self.shared);
+        if kind == CLOSE {
+            if let Some(stream) = shared.streams.remove(&channel) {
+                let _ = stream.send(item);
+            }
+        } else if let Some(stream) = shared.streams.get(&channel) {
+            let _ = stream.send(item);
+        }
+    }
+
+    fn answer(&self, message: Value) {
+        let Some(id) = message["id"].as_u64() else {
+            return;
+        };
+        let mut shared = lock(&self.shared);
+        let Some(waiting) = shared.waiting.remove(&id) else {
+            return;
+        };
+        let reply = if message["error"].is_null() {
+            Ok(message["result"].clone())
+        } else {
+            Err(CoreError::from_reply(&message["error"]))
+        };
+        // Before the next frame is read: that can be on the new channel already.
+        if let (Some(stream), Some(channel)) =
+            (waiting.stream, reply.as_ref().ok().and_then(channel_of))
+        {
+            shared.streams.insert(channel, stream);
+        }
+        let _ = waiting.reply.send(reply);
+    }
+
+    fn lose(&self) {
+        let mut shared = lock(&self.shared);
+        shared.lost = true;
+        for (_, waiting) in shared.waiting.drain() {
+            let _ = waiting.reply.send(Err(lost()));
+        }
+        for (_, stream) in shared.streams.drain() {
+            let _ = stream.send(Item::Close(Value::Null));
+        }
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn lost() -> CoreError {
+    CoreError::new("lost", "the connection to apollo-core is lost")
+}
+
+fn channel_of(answer: &Value) -> Option<u32> {
+    answer["channel"].as_u64()?.try_into().ok()
+}
+
+fn read_frame(reader: &mut impl Read) -> std::io::Result<(u32, u8, Vec<u8>)> {
+    let mut head = [0; 9];
+    reader.read_exact(&mut head)?;
+    let [c0, c1, c2, c3, kind, l0, l1, l2, l3] = head;
+    let length = u32::from_le_bytes([l0, l1, l2, l3]) as usize;
+    if length > MAX_FRAME {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut payload = vec![0; length];
+    reader.read_exact(&mut payload)?;
+    Ok((u32::from_le_bytes([c0, c1, c2, c3]), kind, payload))
+}
+
+/// Hands the items of a stream to its viewer and gives the credit back.
+fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) {
+    let mut snapshot = Vec::new();
+    for item in received {
+        // Another kind of frame before the end of a snapshot: it was cut short.
+        if !matches!(item, Item::Snapshot(_)) {
+            snapshot.clear();
+        }
+        match item {
+            Item::Data(bytes) => {
+                if !bytes.is_empty() {
+                    for answer in viewer.data(&bytes) {
+                        stream.answer(&answer);
+                    }
+                }
+                stream.used(bytes.len());
+            }
+            Item::Snapshot(piece) => {
+                snapshot.extend_from_slice(&piece);
+                stream.used(piece.len());
+                if let Some((length, rest)) = snapshot.split_first_chunk::<4>() {
+                    if rest.len() >= u32::from_le_bytes(*length) as usize {
+                        viewer.snapshot(&rest[..u32::from_le_bytes(*length) as usize]);
+                        snapshot.clear();
+                    }
+                }
+            }
+            Item::Size(cols, rows, leads) => viewer.size(cols, rows, leads),
+            Item::Close(reason) => {
+                viewer.closed(reason);
+                return;
+            }
+        }
+    }
+}
+
+/// The way back to core on a stream.
+#[derive(Clone)]
+pub(crate) struct Stream {
+    core: Arc<Core>,
+    channel: u32,
+}
+
+impl Stream {
+    /// What a person or a script types.
+    pub(crate) fn input(&self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.core.write(self.channel, DATA, bytes)
+    }
+
+    /// What the terminal itself answers to the program.
+    fn answer(&self, bytes: &[u8]) {
+        let _ = self.core.write(self.channel, AUTOMATIC_INPUT, bytes);
+    }
+
+    fn used(&self, bytes: usize) {
+        if bytes > 0 {
+            let credit = (bytes as u32).to_le_bytes();
+            let _ = self.core.write(self.channel, CREDIT, &credit);
+        }
+    }
+
+    pub(crate) fn resize(&self, cols: u16, rows: u16) {
+        let [c0, c1] = cols.to_le_bytes();
+        let [r0, r1] = rows.to_le_bytes();
+        let _ = self.core.write(self.channel, RESIZE, &[c0, c1, r0, r1]);
+    }
+
+    pub(crate) fn focus(&self, focused: bool) {
+        let _ = self.core.write(self.channel, FOCUS, &[u8::from(focused)]);
+    }
+
+    /// Changed colors, cell size and the like: `Display` of core's schema.
+    pub(crate) fn facts(&self, facts: &Value) {
+        let _ = self
+            .core
+            .write(self.channel, FACTS, facts.to_string().as_bytes());
+    }
+
+    pub(crate) fn close(&self) {
+        let _ = self.core.write(self.channel, CLOSE, &[]);
+    }
+}

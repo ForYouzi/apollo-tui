@@ -709,7 +709,7 @@ impl App {
             }
         };
 
-        self.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        let terminal_id = self.replace_terminal_runtime(&terminal_id, runtime);
         if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
             terminal.clear_agent_runtime_identity_after_respawn();
         }

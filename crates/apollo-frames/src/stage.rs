@@ -64,7 +64,7 @@ impl Stage {
 
     /// Records something else than a screen, such as the bytes a program received.
     pub fn record(&mut self, name: &str, mut content: String) {
-        for (from, to) in self.world.names().into_iter().chain(self.world.build()) {
+        for (from, to) in self.world.build().into_iter().chain(self.world.names()) {
             content = content.replace(&from, &to);
         }
         self.frames.push((name.to_owned(), content));

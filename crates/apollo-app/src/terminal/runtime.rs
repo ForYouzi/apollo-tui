@@ -624,6 +624,16 @@ impl TerminalRuntime {
         self.0.foreground_cwd()
     }
 
+    /// The id of a pane's terminal: core's, so that every process has the same.
+    pub(crate) fn terminal_id(&self) -> super::TerminalId {
+        self.core_terminal_id()
+            .unwrap_or_else(super::TerminalId::alloc)
+    }
+
+    pub(crate) fn core_terminal_id(&self) -> Option<super::TerminalId> {
+        self.0.core_id().map(super::TerminalId::of_core)
+    }
+
     pub fn child_pid(&self) -> Option<u32> {
         self.0.child_pid()
     }
