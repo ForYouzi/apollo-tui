@@ -63,6 +63,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) pills: super::pills::PillBar,
     /// Whether `[apollo.ui]` applies: only in the apollo bin.
     pub(super) apollo_ui: bool,
+    /// Whether printed paths are links.
+    pub(super) path_links: bool,
     pub(super) rename_combo: Option<crate::config::KeyCombo>,
     pub(super) palette_combo: Option<crate::config::KeyCombo>,
     /// Sidebar glyphs from `[apollo.ui.sidebar_icons]` over built-in defaults.
@@ -792,6 +794,11 @@ impl ClientShellOverlay {
 pub(super) enum PendingEndpointKind {
     Generic,
     AgentRename,
+    PanePathAt {
+        target: super::link_hover::LinkHoverTarget,
+        /// Of a click: what the program gets when no path is there.
+        click: Option<Vec<crossterm::event::MouseEvent>>,
+    },
     PinWorkspace,
     ProductAnnouncementDismiss {
         version: String,

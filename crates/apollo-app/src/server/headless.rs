@@ -3133,6 +3133,11 @@ impl HeadlessServer {
             return changed;
         }
         let alt_screen_read_spec = self.alt_screen_read_spec(&msg.request);
+        if let api::schema::Method::PanePathAt(params) = msg.request.method {
+            self.app
+                .handle_pane_path_at(msg.request.id, &params, msg.respond_to);
+            return changed;
+        }
         if matches!(&msg.request.method, api::schema::Method::AgentPrompt(_)) {
             let deferred_changed = self
                 .app

@@ -75,7 +75,7 @@ Drop files on a pane of another machine, or paste their full paths. Apollo copie
 
 ## What differs
 
-- Links: remote panes link URLs only; their paths name another machine's files. See [Links](Usage#links).
+- Links: `Ctrl`-click on a path opens a new tab in its folder on that machine, and your terminal gets only URLs as links. See [Links](Usage#links).
 - Folder reporting: `host_cwd = "osc7"` sends nothing for a remote endpoint. See [Folder reporting](Usage#folder-reporting).
 - `APOLLO_REMOTE_BINARY` is not supported: Apollo never uploads itself to another machine, and setting it stops with an error.
 

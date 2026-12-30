@@ -214,6 +214,15 @@ fn a_command_finds_links_until_they_scroll_away() {
         "{regions}"
     );
 
+    std::fs::create_dir_all(world.root.join("h/proj")).unwrap();
+    run(&world, &pane, "clear; cd; echo proj/ gone/");
+    wait(&world, &pane, "proj/ gone/");
+    let path = world.api("pane.path.at", at(1));
+    let folder = path["folder"].as_str().unwrap_or_default();
+    assert!(folder.trim_end_matches('/').ends_with("h/proj"), "{path}");
+    assert_eq!(path["regions"][0]["end_col"], 4);
+    assert_eq!(world.api("pane.path.at", at(7))["regions"], json!([]));
+
     run(&world, &pane, "seq 1 60");
     wait(&world, &pane, "60");
     assert_eq!(world.api("pane.link.activate", at(2))["url"], Value::Null);

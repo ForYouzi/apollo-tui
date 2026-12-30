@@ -943,6 +943,36 @@ fn a_person_names_an_agent_on_the_other_machine() {
 }
 
 #[test]
+fn a_path_printed_on_the_other_machine_opens_there() {
+    let Some(world) = World::new("pth") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+    std::fs::create_dir(world.path("there/h/proj")).unwrap();
+    std::fs::write(world.path("there/h/proj/plan.txt"), "a plan").unwrap();
+    window.types_until("cd; echo proj/pl'an.txt'", "proj/plan.txt", PATIENCE);
+    let folder = || {
+        let list = world.json(&["--machine", "office", "pane", "list"]);
+        let panes = list["result"]["panes"].as_array().unwrap().clone();
+        let mut folders = panes.iter().filter_map(|pane| pane["cwd"].as_str());
+        folders.any(|cwd| cwd.ends_with("there/h/proj")).then_some(())
+    };
+    assert!(folder().is_none());
+    let screen = window.shown();
+    let (row, column) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let at = line.find("proj/plan.txt")?;
+            Some((row + 1, line[..at].chars().count() + 3))
+        })
+        .unwrap();
+    let click = |end: char| format!("\x1b[<16;{column};{row}{end}");
+    window.press(&(click('M') + &click('m')));
+    wait("a tab in that folder", folder);
+}
+
+#[test]
 fn a_person_stays_on_the_other_machine_while_the_core_here_goes_and_returns() {
     let Some(world) = World::new("loc") else {
         return;

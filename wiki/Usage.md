@@ -203,9 +203,11 @@ When `apollo agent start` fails, takes too long or ends in a question for you, t
 
 - `off`: no detected links;
 - `urls`: URLs;
-- `urls_and_paths` (the default): URLs, and file paths that exist on this machine.
+- `urls_and_paths` (the default): URLs, and file paths that exist on the machine of the pane.
 
-Remote endpoints link URLs only, and so do local panes labelled or titled like `ssh`, `mosh`, `et` or `sshpass`. Link detection does not use the sidebar's best-effort command summary, so an untitled ssh session inside a local pane can still link a printed path to a local file with the same name.
+On another machine, hold `Ctrl` over a path to see whether it is there: then it is underlined. `Ctrl`-click opens a new tab on that machine, in the folder or in the folder of the file. A path with spaces is not found.
+
+Local panes link URLs only when they are labelled or titled like `ssh`, `mosh`, `et` or `sshpass`. Link detection does not use the sidebar's best-effort command summary, so an untitled ssh session inside a local pane can still link a printed path to a local file with the same name.
 
 `host_hyperlinks` decides when links reach your terminal: `without_mouse_capture` sends them only while mouse capture is off; `always` (the default) sends them with mouse capture on too.
 

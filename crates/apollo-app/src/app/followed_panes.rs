@@ -321,9 +321,9 @@ impl App {
             Method::PaneSelectionRead(params) => self.parse_pane_id(&params.pane_id),
             Method::PaneCopyMotion(params) => self.parse_pane_id(&params.pane_id),
             Method::PaneCopySearch(params) => self.parse_pane_id(&params.pane_id),
-            Method::PaneLinkResolve(params) | Method::PaneLinkActivate(params) => {
-                self.parse_pane_id(&params.pane_id)
-            }
+            Method::PaneLinkResolve(params)
+            | Method::PaneLinkActivate(params)
+            | Method::PanePathAt(params) => self.parse_pane_id(&params.pane_id),
             Method::AgentStart(params) => self.parse_pane_id(&params.pane_id),
             Method::AgentRead(params) => self.pane_of_agent(&params.target),
             Method::AgentExplain(params) => self.pane_of_agent(&params.target),
