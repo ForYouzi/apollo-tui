@@ -112,7 +112,7 @@ impl ClientShellState {
         if endpoint != &self.active_endpoint_id {
             return Err(ELSEWHERE);
         }
-        if !self.config.apollo_ui || !self.supports_endpoint_method_name("agent.rename") {
+        if !self.supports_endpoint_method_name("agent.rename") {
             return Err(UNAVAILABLE);
         }
         let stamp = self.palette_stamp(endpoint).ok_or(UNAVAILABLE)?;

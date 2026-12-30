@@ -14,7 +14,7 @@ struct Window {
 
 impl Window {
     fn new(status: AgentStatus) -> Self {
-        let config = ClientShellConfig::from_config_for(&legacy_shell_config(), true);
+        let config = ClientShellConfig::from_config(&legacy_shell_config());
         let mut window = Self {
             shell: ClientShellState::new(config),
             size: (120, 36),

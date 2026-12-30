@@ -10,14 +10,13 @@ mod tabs;
 #[cfg(test)]
 pub(in crate::client::shell) use overlays::help_lines;
 
-pub(super) use super::agent_sidebar::render_agent_panel;
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
 pub(super) use overlays::{
     render_client_overlay, render_command_palette, render_context_menu, render_global_menu,
     render_machine_overlay, render_start_agent_overlay,
     render_rename_overlay,
 };
-pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
+pub(super) use sidebar::{render_collapsed_sidebar, workspace_entries};
 pub(super) use tabs::{render_tab_bar, tab_bar_status_widths};
 
 pub(in crate::client::shell) fn render_sidebar_background(
@@ -238,9 +237,7 @@ pub(super) fn render_mode_bar(
                         ("y/enter".to_owned(), key),
                         (" copy  ".to_owned(), base),
                     ]);
-                    if config.apollo_ui {
-                        segments.extend([("o".to_owned(), key), (" open link  ".to_owned(), base)]);
-                    }
+                    segments.extend([("o".to_owned(), key), (" open link  ".to_owned(), base)]);
                     segments.extend([(exit_keys.to_owned(), key), (exit_label.to_owned(), base)]);
                 }
             }
@@ -301,7 +298,6 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) tab_drag_insert_index: Option<usize>,
     pub(super) selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
     pub(super) reveal_navigation_workspace: &'a mut bool,
-    pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
     /// What the apollo pills read.
     pub(super) pills: super::pills::PillContext<'a>,
@@ -371,29 +367,17 @@ pub(super) fn render_shell(
         );
     }
     if layout.sidebar.width > 0 {
-        if config.apollo_ui && !state.sidebar_collapsed {
+        if !state.sidebar_collapsed {
             state.draw_tree(buffer, layout.sidebar, Some(snapshot), config, &mut hits);
         } else if state.endpoints.len() > 1 {
-            if state.sidebar_collapsed {
-                super::endpoint_sidebar::render_collapsed(
-                    buffer,
-                    layout.sidebar,
-                    config,
-                    &mut state,
-                    &mut hits,
-                );
-            } else {
-                super::endpoint_sidebar::render_expanded(
-                    buffer,
-                    layout.sidebar,
-                    config.sidebar_right,
-                    Some(snapshot),
-                    config,
-                    &mut state,
-                    &mut hits,
-                );
-            }
-        } else if state.sidebar_collapsed {
+            super::endpoint_sidebar::render_collapsed(
+                buffer,
+                layout.sidebar,
+                config,
+                &mut state,
+                &mut hits,
+            );
+        } else {
             render_collapsed_sidebar(
                 buffer,
                 layout.sidebar,
@@ -402,15 +386,6 @@ pub(super) fn render_shell(
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),
-                &mut hits,
-            );
-        } else {
-            render_sidebar(
-                buffer,
-                layout.sidebar,
-                snapshot,
-                config,
-                &mut state,
                 &mut hits,
             );
         }

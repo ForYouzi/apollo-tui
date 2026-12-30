@@ -1140,7 +1140,6 @@ mod tests {
 
     #[tokio::test]
     async fn v022_identity_api_rejects_restored_or_foreign_session() {
-        if !crate::brand::IS_APOLLO_SERVER { return; }
         let mut app = app_with_agent();
         let pane_id = app.state.workspaces[0].tabs[0].root_pane;
         let public = app.public_pane_id(0, pane_id).unwrap();
@@ -1178,9 +1177,6 @@ mod tests {
 
     #[tokio::test]
     async fn v022_identity_audit_validate_rejects_each_changed_tuple_field_independently() {
-        if !crate::brand::IS_APOLLO_SERVER {
-            return;
-        }
         let mut app = app_with_agent();
         let pane_id = app.state.workspaces[0].tabs[0].root_pane;
         let terminal_id = app.state.workspaces[0].terminal_id(pane_id).unwrap().clone();
@@ -1230,9 +1226,6 @@ mod tests {
 
     #[tokio::test]
     async fn v022_identity_audit_ambiguous_alias_fails_but_each_pane_id_resolves_exactly() {
-        if !crate::brand::IS_APOLLO_SERVER {
-            return;
-        }
         let mut app = app_with_agent();
         app.state.workspaces.push(Workspace::test_new("second"));
         app.state.ensure_test_terminals();

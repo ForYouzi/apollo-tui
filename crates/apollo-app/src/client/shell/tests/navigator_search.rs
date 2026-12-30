@@ -4,7 +4,6 @@ use super::*;
 fn a_deliberate_search_after_retirement_can_open_the_newly_presented_row() {
     for input in ["typed", "paste", "filter", "all", "clear filter"] {
         let (mut shell, id) = state_with_remote();
-        shell.config.apollo_ui = true;
         let mut local = snapshot();
         local.workspaces[0].label = "local-search-row".into();
         local.agents.push(agent(

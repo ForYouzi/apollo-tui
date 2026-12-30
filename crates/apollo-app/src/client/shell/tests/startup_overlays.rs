@@ -1318,10 +1318,7 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
 }
 
 fn shell_with_messages(notice: bool) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        true,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);

@@ -104,7 +104,7 @@ pub(super) fn snapshot_with_completions(
     let snapshot = app.session_metadata_snapshot();
     let command_sample_at = std::time::Instant::now();
     let children = app.child_agents();
-    let session_facts = crate::brand::IS_APOLLO_SERVER.then(|| protocol::endpoint::SessionFacts {
+    let session_facts = Some(protocol::endpoint::SessionFacts {
         hostname: protocol::endpoint::panes_hostname().map(str::to_owned),
         tab_focus: snapshot
             .layouts
@@ -995,17 +995,12 @@ mod tests {
             .all(|runtime| runtime.test_scroll_metrics_reads() == 1));
 
         let (shell, completions) = snapshot_with_completions(&app, "boot", 9, None, None);
-        assert_eq!(
-            shell.session_facts.is_some(),
-            crate::brand::IS_APOLLO_SERVER
-        );
-        if let Some(facts) = &shell.session_facts {
-            for layout in &metadata.layouts {
-                assert_eq!(
-                    facts.tab_focus.get(&layout.tab_id),
-                    Some(&layout.focused_pane_id)
-                );
-            }
+        let facts = shell.session_facts.as_ref().expect("facts of the session");
+        for layout in &metadata.layouts {
+            assert_eq!(
+                facts.tab_focus.get(&layout.tab_id),
+                Some(&layout.focused_pane_id)
+            );
         }
         let shell = shell.core;
         assert_eq!(shell.panes.len(), 3);

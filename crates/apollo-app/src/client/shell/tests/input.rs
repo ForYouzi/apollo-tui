@@ -385,7 +385,7 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
     let visible = visible.graphics.clone().into_inline_bytes();
     let visible = String::from_utf8_lossy(&visible);
     assert!(visible.contains("a=t,t=d"));
-    let expected_column = if crate::brand::IS_APOLLO { 1 } else { 27 };
+    let expected_column = 1;
     assert!(visible.contains(&format!("\u{1b}[2;{expected_column}H")));
 
     state.overlay = Some(ClientShellOverlay::Onboarding);
@@ -1177,11 +1177,11 @@ fn host_hyperlinks_reload_switches_the_next_present() {
         host_hyperlinks: crate::config::HostHyperlinksConfig::Always,
         ..Default::default()
     };
-    crate::client::config_reload::apply_apollo_ui_for(&mut client, &ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut client, &ui);
     assert!(client.repaint_pending, "a changed policy repaints");
     assert!(host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
     ui.host_hyperlinks = crate::config::HostHyperlinksConfig::WithoutMouseCapture;
-    crate::client::config_reload::apply_apollo_ui_for(&mut client, &ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut client, &ui);
     assert!(!host_hyperlinks_present(&mut client).contains("\x1b]8;;https://example.com"));
 }
 

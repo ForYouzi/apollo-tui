@@ -238,11 +238,7 @@ impl ClientShellState {
         let close_group = super::sidebar::workspace_close_is_group(snapshot, workspace);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
-                pin_target: self
-                    .config
-                    .apollo_ui
-                    .then(|| self.navigation_target(&self.active_endpoint_id, &workspace_id))
-                    .flatten(),
+                pin_target: self.navigation_target(&self.active_endpoint_id, &workspace_id),
                 is_pinned: self.tree.pin.is_some(),
                 workspace_id,
                 is_git: worktree.is_some() || workspace.branch.is_some(),

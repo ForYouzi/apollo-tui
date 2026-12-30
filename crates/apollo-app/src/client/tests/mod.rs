@@ -824,17 +824,17 @@ fn apply_apollo_ui_switches_link_detect_live() {
         link_detect: crate::config::LinkDetectConfig::Urls,
         ..Default::default()
     };
-    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
     assert_eq!(
         state.host_linker.as_ref().map(|linker| linker.mode()),
         Some(crate::config::LinkDetectConfig::Urls)
     );
     assert!(state.repaint_pending);
     state.repaint_pending = false;
-    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
     assert!(!state.repaint_pending, "an unchanged mode keeps the linker");
     ui.link_detect = crate::config::LinkDetectConfig::Off;
-    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
     assert!(
         state.host_linker.is_none(),
         "off drops the linker and its worker"
@@ -867,11 +867,7 @@ fn reload_local_client_config_returns_host_hyperlinks_policy() {
 
     // Only the apollo bin parses `[apollo]`; the apollo bin keeps stock
     // parsing, so it sees the default.
-    let expected = if crate::brand::IS_APOLLO {
-        crate::config::HostHyperlinksConfig::Always
-    } else {
-        crate::config::HostHyperlinksConfig::default()
-    };
+    let expected = crate::config::HostHyperlinksConfig::Always;
     assert_eq!(apollo_ui.map(|ui| ui.host_hyperlinks), Some(expected));
     let _ = std::fs::remove_file(path);
 }

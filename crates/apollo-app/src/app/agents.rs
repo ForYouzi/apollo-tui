@@ -336,7 +336,7 @@ impl App {
         self.schedule_session_save();
         let info = match pane {
             Some((ws_idx, pane_id)) => {
-                if visible_change || !crate::brand::IS_APOLLO_SERVER {
+                if visible_change {
                     self.emit_pane_updated(ws_idx, pane_id);
                 }
                 self.agent_info(ws_idx, pane_id)
@@ -466,18 +466,10 @@ impl App {
             .terminals
             .get_mut(&terminal_id)
             .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
-        if !crate::brand::IS_APOLLO_SERVER {
-            begin(terminal);
-        }
         if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
-            if !crate::brand::IS_APOLLO_SERVER {
-                terminal.clear_agent_name();
-            }
             return Err(AgentStartError::InputFailed(err.to_string()));
         }
-        if crate::brand::IS_APOLLO_SERVER {
-            begin(terminal);
-        }
+        begin(terminal);
         if let Some(session) = persisted_agent_session {
             terminal.set_managed_agent_launch_session(session);
         }
@@ -830,9 +822,6 @@ impl App {
 
     /// Commit an explicit claim only after the rename or launch succeeds.
     fn retire_restored_aliases(&mut self, name: &str) {
-        if !crate::brand::IS_APOLLO_SERVER {
-            return;
-        }
         let mut changed = Vec::new();
         for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
             for tab in &ws.tabs {

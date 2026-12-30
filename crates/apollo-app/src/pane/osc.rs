@@ -547,13 +547,11 @@ impl AgentOscStateTracker {
                     *latest_progress =
                         Some(sanitize_agent_osc_string(payload, AGENT_OSC_MAX_CHARS));
                 }
-                b"7501" if crate::brand::IS_APOLLO_SERVER && payload == b"?" => {
+                b"7501" if payload == b"?" => {
                     self.status_queries
                         .push(ProgramStatusQuery { end_offset, bel });
                 }
-                b"7501" if crate::brand::IS_APOLLO_SERVER => {
-                    self.status_reports.extend(parse_program_status(payload))
-                }
+                b"7501" => self.status_reports.extend(parse_program_status(payload)),
                 _ => {}
             }
         });

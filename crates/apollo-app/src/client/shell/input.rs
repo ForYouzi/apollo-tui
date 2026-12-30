@@ -887,11 +887,10 @@ impl ClientShellState {
             return None;
         }
         self.control_mode_used = true;
-        if self.config.apollo_ui
-            && self
-                .config
-                .palette_combo
-                .is_some_and(|combo| crate::config::terminal_key_matches_combo(key, combo))
+        if self
+            .config
+            .palette_combo
+            .is_some_and(|combo| crate::config::terminal_key_matches_combo(key, combo))
         {
             if !repeat {
                 if return_mode == ClientShellMode::Copy {
@@ -910,9 +909,6 @@ impl ClientShellState {
             {
                 self.record_binding(binding, outcome);
             }
-            return None;
-        }
-        if !self.config.apollo_ui {
             return None;
         }
         if let Some(spec) = crate::input::APOLLO_COMMANDS

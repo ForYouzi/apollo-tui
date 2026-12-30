@@ -2320,7 +2320,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
 fn command_palette_render_scale_profile() {
     for panes in [1, 15] {
         let mut state =
-            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
         state.set_endpoint_snapshot_for_generation(
             &ClientEndpointId::Local,
             1,
@@ -2359,8 +2359,7 @@ fn apollo_tree_render_scale_profile() {
                 let mut config = legacy_shell_config();
                 config.ui.sidebar_start_collapsed = hidden;
                 config.ui.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
-                let mut state =
-                    ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+                let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
                 let mut projection = if background {
                     navigator_scale_snapshot(usize::from(count), 1, 1)
                 } else {

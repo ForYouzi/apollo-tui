@@ -1199,23 +1199,16 @@ pub(in crate::client::shell) fn help_lines(
 ) -> Vec<(usize, ratatui::text::Line<'static>)> {
     use ratatui::text::{Line, Span};
 
-    let groups = crate::input::filter_keybind_help_groups(
-        if config.apollo_ui {
-            config.command_help()
-        } else {
-            crate::input::keybind_help_groups(&config.keybinds.keybinds, &config.keybinds.prefix)
-        },
-        query,
-    )
-    .into_iter()
-    .map(|(group, entries)| {
-        let entries = entries
-            .into_iter()
-            .map(|(keys, label)| (crate::input::shown_keys(&keys), label))
-            .collect::<Vec<_>>();
-        (group, entries)
-    })
-    .collect::<Vec<_>>();
+    let groups = crate::input::filter_keybind_help_groups(config.command_help(), query)
+        .into_iter()
+        .map(|(group, entries)| {
+            let entries = entries
+                .into_iter()
+                .map(|(keys, label)| (crate::input::shown_keys(&keys), label))
+                .collect::<Vec<_>>();
+            (group, entries)
+        })
+        .collect::<Vec<_>>();
     let key_width = groups
         .iter()
         .flat_map(|(_, entries)| entries.iter().map(|(key, _)| key.chars().count()))
