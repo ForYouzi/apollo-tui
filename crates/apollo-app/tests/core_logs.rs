@@ -390,7 +390,8 @@ fn a_window_says_that_core_is_lost_and_back_and_who_stopped_the_session() {
     let said_by = |who: Option<u32>| {
         let mut entries = entries(&world);
         entries.retain(|entry| Some(entry.pid) == who);
-        assert!(entries.iter().all(|entry| entry.level == "info"));
+        let info = entries.iter().all(|entry| entry.level == "info");
+        assert!(info, "{entries:#?}");
         entries.into_iter().map(|entry| entry.text).collect()
     };
     let texts: Vec<String> = said_by(closed);

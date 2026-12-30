@@ -359,10 +359,10 @@ impl Viewer for Watcher {
         }
     }
 
-    fn snapshot(&mut self, snapshot: &[u8]) {
+    fn snapshot(&mut self, snapshot: &[u8], record: &dyn Fn() -> Option<Value>) {
         let mut state = self.picture.lock();
         if !state.cut_off {
-            self.viewer.snapshot(snapshot);
+            self.viewer.snapshot(snapshot, record);
             state.complete = true;
             self.picture.changed.notify_all();
         }
@@ -470,8 +470,8 @@ impl CoreTerminal {
     }
 
     /// The same without waiting for core: when that fails, the viewer hears that it is closed.
-    pub(crate) fn attach_later(&self) -> Result<bool, CoreError> {
-        self.open(false, false)
+    pub(crate) fn attach_later(&self, passive: bool) -> Result<bool, CoreError> {
+        self.open(passive, false)
     }
 
     fn open(&self, passive: bool, waits: bool) -> Result<bool, CoreError> {

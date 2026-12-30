@@ -1,8 +1,6 @@
 //! The open windows: each tells where it looks, and a command asks one of them for what only a
 //! window can do.
 
-use std::sync::mpsc::{channel, SendError, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -10,7 +8,6 @@ use serde_json::{json, Value};
 
 use super::App;
 use crate::api::schema::{Method, PaneTarget, Request};
-use crate::core::Core;
 use crate::engine::Role;
 use crate::layout::PaneId;
 use crate::shared::apply::{has_pane, restore_view, view, View};
@@ -23,7 +20,6 @@ pub(super) const WINDOW: &str = "tui.window.";
 pub(super) const ASK_TOPIC: &str = "tui.ask";
 /// `{to, id, response, part, parts}`: a part of the answer, as the API gives it.
 pub(super) const REPLY_TOPIC: &str = "tui.reply";
-const TELL_TRIES: usize = 3;
 const EXPIRES_MS: u64 = 60_000;
 const RENEW: Duration = Duration::from_secs(20);
 const USED_EVERY: Duration = Duration::from_secs(1);
@@ -77,6 +73,8 @@ impl OpenWindow {
 pub(super) struct Windows {
     told: OpenWindow,
     version: u64,
+    /// The last write. Nobody waits for it, as only this process writes its document.
+    written: Option<crate::core::Asked>,
     renew_at: Option<Instant>,
     used: bool,
     used_at: Option<Instant>,
@@ -91,48 +89,6 @@ pub(super) struct Windows {
     /// Whether this process hears of every change of those.
     follows: bool,
     next_id: u64,
-    later: Later,
-}
-
-/// Writes the document about this window beside its other work, as the line to another machine
-/// takes its time.
-#[derive(Default)]
-struct Later(Option<Sender<Value>>);
-
-impl Later {
-    fn tell(&mut self, core: Arc<Core>, name: String, window: Value) {
-        let Err(SendError(window)) = (match &self.0 {
-            Some(writer) => writer.send(window),
-            None => Err(SendError(window)),
-        }) else {
-            return;
-        };
-        let (writer, windows) = channel::<Value>();
-        let _ = writer.send(window);
-        let started = crate::thread_spawn::spawn_named("apollo-window-document", move || {
-            while let Ok(mut window) = windows.recv() {
-                while let Ok(newer) = windows.try_recv() {
-                    window = newer;
-                }
-                for _ in 0..TELL_TRIES {
-                    let known = core.call("doc.get", json!({"name": name}));
-                    let version = known.map_or(Value::Null, |doc| doc["version"].clone());
-                    if !crate::engine::tells_window(&name) {
-                        return;
-                    }
-                    let write = json!({"name": name, "value": window, "version": version,
-                                       "ephemeral": true});
-                    let written = core.call("doc.set", write);
-                    if !written.is_err_and(|error| error.kind == "conflict") {
-                        break;
-                    }
-                }
-            }
-        });
-        if started.is_ok() {
-            self.0 = Some(writer);
-        }
-    }
 }
 
 struct Waiting {
@@ -448,7 +404,7 @@ impl App {
         window.expires_ms = now_ms + EXPIRES_MS;
         windows.renew_at = Some(now + RENEW);
         let last = std::mem::replace(&mut windows.told, window.clone());
-        let version = windows.version;
+        let written = windows.written.take();
         if moved {
             windows
                 .saved
@@ -462,31 +418,18 @@ impl App {
         let Some(core) = self.core().filter(|_| crate::engine::tells_window(&name)) else {
             return;
         };
-        if crate::core::machines::elsewhere().is_some() {
-            if let Some(windows) = self.windows() {
-                windows.later.tell(core, name, json!(window));
-            }
+        let Some(windows) = self.windows() else {
             return;
-        }
-        let written = core.call(
-            "doc.set",
-            json!({"name": name, "value": window, "version": version, "ephemeral": true}),
-        );
-        let version = match written {
-            Ok(answer) => answer["version"].as_u64(),
-            // It has another version than this window thinks: the next turn writes it.
-            Err(_) => {
-                if let Some(windows) = self.windows() {
-                    windows.renew_at = None;
-                }
-                core.call("doc.get", json!({"name": name}))
-                    .ok()
-                    .and_then(|doc| doc["version"].as_u64())
-            }
         };
-        if let (Some(version), Some(windows)) = (version, self.windows()) {
-            windows.version = version;
+        if written.is_some_and(|written| core.hear(&written).is_err()) {
+            // It has another version than this window thinks.
+            let doc = core.call("doc.get", json!({"name": name})).ok();
+            windows.version = doc.and_then(|doc| doc["version"].as_u64()).unwrap_or(0);
         }
+        let write = json!({"name": name, "value": window, "version": windows.version,
+                           "ephemeral": true});
+        windows.written = core.ask("doc.set", write).ok();
+        windows.version += 1;
     }
 
     /// Core may have started again, which ends the document about this window.
@@ -494,6 +437,7 @@ impl App {
         if let Some(windows) = self.windows() {
             windows.renew_at = None;
             windows.version = 0;
+            windows.written = None;
         }
     }
 

@@ -105,13 +105,21 @@ fn normalize_utf8_bom(content: &str) -> String {
 
     let mut normalized = content.to_owned();
     while let Err(error) = normalized.parse::<toml::Table>() {
-        let Some(span) = error.span() else {
+        // The mistake is told at the mark or right behind it.
+        const MARK: char = '\u{feff}';
+        let Some((before, after)) =
+            error.span().and_then(|span| normalized.split_at_checked(span.start))
+        else {
             break;
         };
-        if normalized.get(span.clone()) != Some("\u{feff}") {
+        let at = if after.starts_with(MARK) {
+            before.len()
+        } else if before.ends_with(MARK) {
+            before.len() - MARK.len_utf8()
+        } else {
             break;
-        }
-        normalized.replace_range(span, "");
+        };
+        normalized.remove(at);
     }
     normalized
 }

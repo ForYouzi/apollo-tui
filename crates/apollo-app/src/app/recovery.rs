@@ -592,8 +592,11 @@ impl Agents {
             return;
         };
         let conversation = if self.resumes.load(Ordering::Relaxed) {
-            if let Err(error) = note_options(&self.core, terminal, document) {
-                tracing::info!(%error, terminal, "how an agent was started is not known");
+            if note_options(&self.core, terminal, document).is_err() {
+                tracing::debug!(
+                    "the options of the agent in {} are not known",
+                    crate::logging::terminal(terminal)
+                );
             }
             agree(&self.core, terminal)
         } else {
