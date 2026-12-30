@@ -651,7 +651,11 @@ fn a_message_goes_to_no_program_that_came_in_front_meanwhile() {
     window.wait_for("not sent");
     let screen = of("terminal.read");
     let screen = screen["text"].as_str().unwrap();
-    assert!(!screen.contains("echo fell"), "{screen}");
+    // What codex had not read yet stands on the line of the shell. Its Enter never comes there.
+    assert!(
+        !screen.lines().any(|line| line.trim() == "fell"),
+        "{screen}"
+    );
 }
 
 #[test]

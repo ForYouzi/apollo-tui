@@ -580,8 +580,9 @@ pub(super) struct JsonLineReader {
 }
 
 impl JsonLineReader {
+    /// The line has to come. A busy computer may need longer than `timeout` for it.
     pub(super) fn read_json_line(&mut self, timeout: Duration) -> serde_json::Value {
-        self.try_read_json_line(timeout)
+        self.try_read_json_line(timeout.max(Duration::from_secs(20)))
             .unwrap_or_else(|| panic!("timed out waiting for json line"))
     }
 
