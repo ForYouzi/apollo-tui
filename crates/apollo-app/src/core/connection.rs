@@ -115,7 +115,8 @@ struct Open {
     items: Sender<Item>,
     method: String,
     params: Arc<Mutex<Value>>,
-    /// Changes with every connection.
+    /// Changes with every connection. 0 while there is none: another stream can have the old
+    /// number by now.
     channel: Arc<AtomicU32>,
 }
 
@@ -352,6 +353,7 @@ impl Core {
         let mut shared = lock(&self.shared);
         if kind == CLOSE {
             if let Some(stream) = shared.streams.remove(&channel) {
+                stream.channel.store(0, Ordering::Release);
                 let _ = stream.items.send(item);
             }
         } else if let Some(stream) = shared.streams.get(&channel) {
@@ -389,7 +391,11 @@ impl Core {
         for (_, waiting) in shared.waiting.drain() {
             let _ = waiting.reply.send(Err(lost()));
         }
-        shared.streams.drain().map(|(_, stream)| stream).collect()
+        let streams: Vec<Open> = shared.streams.drain().map(|(_, stream)| stream).collect();
+        for stream in &streams {
+            stream.channel.store(0, Ordering::Release);
+        }
+        streams
     }
 
     /// Opens a stream on the new connection as it was on the old one.
@@ -542,8 +548,10 @@ pub(crate) struct Stream {
 
 impl Stream {
     fn write(&self, kind: u8, payload: &[u8]) -> Result<(), CoreError> {
-        self.core
-            .write(self.channel.load(Ordering::Acquire), kind, payload)
+        match self.channel.load(Ordering::Acquire) {
+            0 => Err(lost()),
+            channel => self.core.write(channel, kind, payload),
+        }
     }
 
     /// What a person or a script types.

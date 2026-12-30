@@ -314,13 +314,7 @@ impl App {
 /// Starts the program of a waiting terminal, unless an agent has to wait for its turn.
 fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
     let conversation = if start.resumes {
-        match agree(core, &start.terminal) {
-            Ok(conversation) => conversation,
-            Err(error) => {
-                tracing::warn!(%error, terminal = start.terminal, "a conversation is not known");
-                None
-            }
-        }
+        agree_patiently(core, &start.terminal)
     } else {
         forget(core, &start.terminal);
         None
@@ -418,6 +412,21 @@ fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, Strin
         forget(core, lost);
     }
     Ok(decision.keeps)
+}
+
+/// The same, also when core goes away meanwhile: without an answer the conversation would be lost.
+fn agree_patiently(core: &Arc<Core>, terminal: &str) -> Option<Conversation> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        match agree(core, terminal) {
+            Ok(conversation) => return conversation,
+            Err(error) if Instant::now() >= until => {
+                tracing::warn!(%error, terminal, "a conversation is not known");
+                return None;
+            }
+            Err(_) => std::thread::sleep(PAUSE),
+        }
+    }
 }
 
 fn forget(core: &Core, terminal: &str) {

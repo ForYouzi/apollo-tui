@@ -106,7 +106,7 @@ Unset colours keep the stock look.
 
 When the computer restarts, or apollo-core ends, the next Apollo window brings every pane back in its folder, one after the other. A plain pane gets a new shell: `[terminal] default_shell` and `shell_mode` apply. If the folder of a pane is gone, the pane says so and waits. Make the folder again and open a new window.
 
-- `[session] resume_agents_on_restore` (default `true`): an agent whose conversation is known goes on with it. When two panes had the same conversation, only the newer one does; the other gets a shell. Set it to `false` to get a shell everywhere.
+- `[session] resume_agents_on_restore` (default `true`): an agent whose conversation is known goes on with it. When two panes had the same conversation, only the newer one does; the other gets a shell. Set it to `false` to get a shell everywhere. A core that runs as root, or elevated on Windows, keeps no such commands: there every pane gets a shell.
 - `[session] startup_per_agent_delay_ms` (default `100`): the time between two agents.
 
 To see the old text above the new shell, set `restore_screen = true` in the config of apollo-core, `~/.config/apollo-core/config.toml`. The default is `false`, and an agent that goes on with its conversation never shows it. `[experimental] pane_history` did this before. It has no effect any more; Apollo tells you to remove it.
