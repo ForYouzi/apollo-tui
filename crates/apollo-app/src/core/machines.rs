@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -47,6 +48,9 @@ pub(crate) struct Machine {
     pub(crate) state: String,
     #[serde(default)]
     pub(crate) why: Option<String>,
+    /// What kind of machine it is.
+    #[serde(default)]
+    pub(crate) facts: Value,
 }
 
 impl Machine {
@@ -74,7 +78,7 @@ impl Machine {
     }
 
     /// Whether it is this session there. No name means the default one.
-    fn uses(&self, session: Option<&str>) -> bool {
+    pub(crate) fn uses(&self, session: Option<&str>) -> bool {
         let named = |name: Option<&str>| name.unwrap_or(DEFAULT_SESSION_NAME).to_owned();
         named(self.session.as_deref()) == named(session)
     }
@@ -242,6 +246,31 @@ pub(crate) fn explain(core: &Core, target: &str, error: CoreError) -> CoreError 
 /// The machine that [`explain`] found.
 pub(crate) fn listed(error: &std::io::Error) -> Option<&str> {
     CoreError::inside(error)?.data["machine"].as_str()
+}
+
+/// The sessions of core there that have terminals. None when core there can't tell.
+pub(crate) fn sessions(core: &Core, machine: &Machine) -> Vec<String> {
+    // Core there needs not be in the PATH that it gives its programs.
+    let ask = r#"for core in apollo-core "$HOME/.local/bin/apollo-core" apc; do
+        command -v "$core" >/dev/null && exec "$core" --json server ls
+    done"#;
+    let mut params = match machine.facts["os"] == "windows" {
+        true => json!({"line": "apollo-core --json server ls"}),
+        false => json!({"argv": ["/bin/sh", "-c", ask]}),
+    };
+    params["on"] = json!(machine.name);
+    let answer = core.call("machine.exec", params).unwrap_or_default();
+    let said = base64::engine::general_purpose::STANDARD
+        .decode(answer["stdout"].as_str().unwrap_or_default())
+        .unwrap_or_default();
+    let list: Value = serde_json::from_slice(&said).unwrap_or_default();
+    let used = |session: &&Value| {
+        session["running"] == true && session["terminals"].as_u64().unwrap_or(0) > 0
+    };
+    let sessions = list["sessions"].as_array().into_iter().flatten().filter(used);
+    sessions
+        .filter_map(|session| session["session"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// The machine once its line is up, which takes a moment after it was added or after core started.

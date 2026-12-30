@@ -735,6 +735,54 @@ fn a_machine_is_known_by_all_its_addresses_and_its_default_session() {
     assert_eq!(list.as_array().unwrap().len(), 1);
 }
 
+/// The session of the saved machine.
+fn session_of(world: &World) -> String {
+    let list = world.json(&["machine", "list", "--json"]);
+    list[0]["session"].as_str().unwrap_or("default").to_owned()
+}
+
+#[test]
+fn a_person_chooses_a_session_when_more_than_one_runs_there() {
+    let Some(world) = World::new("many") else {
+        return;
+    };
+    let runs = |session: &str| {
+        let made = world
+            .command("there", "apollo-core")
+            .args(["run", "--bg", "sleep", "300"])
+            .env("APC_SESSION", session)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    };
+    let added = |keys: Option<&str>| {
+        let mut window = world.window(&["machine", "add", "box"]);
+        if let Some(keys) = keys {
+            window.see("Enter confirm");
+            window.press(keys);
+        }
+        window.see("It is ready");
+        let session = session_of(&world);
+        world.says(&["machine", "remove", &world.machine_id()]);
+        session
+    };
+    assert_eq!(added(None), "default");
+    runs("work");
+    assert_eq!(added(None), "work", "the only one with a program");
+    runs("home");
+    let first = added(Some("\r"));
+    let second = added(Some("\x1b[B\r"));
+    let mut both = [first, second];
+    both.sort();
+    assert_eq!(both, ["home", "work"]);
+
+    let mut window = world.window(&["machine", "add", "box"]);
+    window.see("Enter confirm");
+    window.press("\x1b");
+    window.see("no session was chosen");
+    assert_eq!(world.json(&["machine", "list", "--json"]), json!([]));
+}
+
 #[test]
 fn a_window_signs_in_again_when_the_login_is_over() {
     let Some(world) = World::new("sign") else {
