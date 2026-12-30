@@ -10,6 +10,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 const CHECK_NOTICE: &str = "# Tailscale SSH requires an additional check.";
 const CHECK_URL: &str = "# To authenticate, visit: https://login.tailscale.com/a/test";
 const LATER_FAILURE: &str = "ssh: later setup probe failed";

@@ -2,6 +2,9 @@
 
 use std::process::Command;
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 #[test]
 fn apollo_binaries_report_branded_versions() {
     let version = regex::escape(env!("CARGO_PKG_VERSION"));
