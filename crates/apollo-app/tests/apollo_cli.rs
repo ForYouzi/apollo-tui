@@ -109,7 +109,7 @@ fn apollo_autostart_without_apollo_on_path_fails() {
     let output = run_with(
         client.to_str().unwrap(),
         &root,
-        &["remote-client-bridge"],
+        &["remote-client-bridge", "--here"],
         |command| {
             command.env("PATH", &path);
         },

@@ -337,6 +337,8 @@ fn about_documents() -> Value {
         format!("{}*", metadata::PREFIX),
         lease::document(super::agent_watch::LEASE),
         format!("{}*", super::held_terminal::LEASE),
+        crate::shared::hooks::DOCUMENT.to_owned(),
+        TITLE.to_owned(),
     ];
     if crate::engine::has_window() {
         docs.push(format!("{WINDOW}*"));
@@ -373,9 +375,13 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
         list(super::held_terminal::LEASE),
         get(TITLE),
         get(&lease::document(super::agent_watch::LEASE)),
+        get(crate::shared::hooks::DOCUMENT),
     ]);
     core.open_ahead("events.subscribe", about_documents());
     core.open_ahead("events.subscribe", about_terminals());
+    if crate::engine::role() != Some(Role::Command) {
+        core.open_ahead("events.subscribe", super::recovery::about_conversations());
+    }
 }
 
 impl App {
@@ -390,6 +396,7 @@ impl App {
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
         let shared = Shared::new(store.clone(), Arc::new(SystemClock));
         crate::engine::share(shared.clone());
+        crate::core::set_pane_shell(self.clean_shell());
         self.on_core = Some(OnCore {
             core: core.clone(),
             shared: shared.clone(),
@@ -669,6 +676,19 @@ impl App {
         }
     }
 
+    /// A person asked for a new pane beside one whose folder is gone.
+    fn tell_left_folder(&mut self) {
+        if let Some(folder) = crate::core::take_left_folder() {
+            self.state.toast = Some(crate::app::state::ToastNotification {
+                kind: crate::app::state::ToastKind::NeedsAttention,
+                title: "started in the home folder".to_owned(),
+                context: format!("{} is gone", folder.display()),
+                position: None,
+                target: None,
+            });
+        }
+    }
+
     /// Tells core what this turn of the main loop did.
     pub(crate) fn sync_core(&mut self) {
         if self.on_core.is_none() {
@@ -676,6 +696,7 @@ impl App {
         }
         self.send_events();
         self.place_orphans();
+        self.tell_left_folder();
         let changed = self.on_core.as_ref().is_some_and(|on| on.changed);
         self.write_changed_layout();
         self.tell_window(changed);
@@ -936,8 +957,9 @@ impl App {
             }
             // They ask for a new picture themselves when there is something to see.
             CoreNews::Document(name) if name.starts_with(WINDOW) => {
-                return self.hear_window(&name);
+                return self.ask_about_window(name);
             }
+            CoreNews::Window(name, doc) => return self.hear_window(&name, *doc),
             CoreNews::Document(name) if name.starts_with(super::held_terminal::LEASE) => {
                 if let Some(leases) = self.on_core.as_mut().and_then(|on| on.leases.as_mut()) {
                     leases.insert(name);
@@ -1222,6 +1244,10 @@ impl App {
             for (terminal, pane_id, record) in known {
                 self.follow_fresh(&terminal);
                 self.give_terminal(&terminal, pane_id, record);
+                let runtime = self.terminal_runtimes.get(&terminal);
+                if let Some(terminal) = runtime.and_then(|runtime| runtime.shared_terminal()) {
+                    terminal.leave_size_to_others(true);
+                }
             }
             return;
         }
@@ -1262,7 +1288,7 @@ impl App {
             self.tell_ended(terminal);
             return;
         }
-        if record["waiting"] == true {
+        if record["pid"].is_null() {
             self.terminal_lost(terminal.clone());
             return;
         }

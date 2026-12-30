@@ -546,6 +546,17 @@ impl App {
         let Some(public_pane_id) = self.public_pane_id(ws_idx, pane_id) else {
             return encode_error(id, "pane_not_found", "pane not found");
         };
+        if let Some(core) = self.core().filter(|_| !crate::place::place().is_here()) {
+            let Some(terminal) = self.state.terminal_id_for_pane(ws_idx, pane_id) else {
+                return encode_error(id, "pane_not_found", "pane not found");
+            };
+            return match process_info_there(&core, terminal.as_str(), public_pane_id) {
+                Ok(process_info) => {
+                    encode_success(id, ResponseResult::PaneProcessInfo { process_info })
+                }
+                Err(error) => encode_error(id, "process_info_unavailable", error.to_string()),
+            };
+        }
         let shell_pid = runtime.child_pid();
         let foreground_job = shell_pid.and_then(crate::detect::foreground_job);
         let foreground_process_group_id = foreground_job.as_ref().map(|job| job.process_group_id);
@@ -2325,6 +2336,43 @@ fn invalid_agent(id: String) -> String {
 
 fn validate_optional_resume_argv(argv: Option<&[String]>) -> Result<(), String> {
     argv.map_or(Ok(()), crate::agent_resume::validate_resume_argv)
+}
+
+/// The processes of a terminal on another machine, as its core sees them.
+fn process_info_there(
+    core: &crate::core::Core,
+    terminal: &str,
+    pane_id: String,
+) -> Result<PaneProcessInfo, crate::core::CoreError> {
+    let about = serde_json::json!({"terminal": terminal});
+    let record = core.call("terminal.get", about.clone())?;
+    let answer = core.call("terminal.processes", about)?;
+    let number = |value: &serde_json::Value| value.as_u64().and_then(|it| it.try_into().ok());
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    let front = answer["processes"].as_array().into_iter().flatten();
+    let front: Vec<_> = front.filter(|process| process["foreground"] == true).collect();
+    let foreground_processes = front
+        .iter()
+        .filter_map(|process| {
+            let argv: Option<Vec<String>> = serde_json::from_value(process["argv"].clone()).ok();
+            Some(PaneProcessInfoProcess {
+                pid: number(&process["pid"])?,
+                name: text(&process["name"]).unwrap_or_default(),
+                argv0: argv.as_ref().and_then(|argv| argv.first().cloned()),
+                cmdline: text(&process["command_line"])
+                    .or_else(|| argv.as_ref().map(|argv| argv.join(" "))),
+                argv,
+                cwd: text(&process["cwd"]),
+            })
+        })
+        .collect();
+    Ok(PaneProcessInfo {
+        pane_id,
+        shell_pid: number(&record["pid"]),
+        foreground_process_group_id: front.first().and_then(|process| number(&process["group"])),
+        tty: None,
+        foreground_processes,
+    })
 }
 
 #[cfg(test)]

@@ -293,6 +293,15 @@ impl App {
         }
     }
 
+    /// Another window closed: the panes that it gave a size get that of this one.
+    pub(super) fn take_left_sizes(&self) {
+        for (_, runtime) in self.terminal_runtimes.iter() {
+            if let Some(terminal) = runtime.shared_terminal() {
+                terminal.leave_size_to_others(false);
+            }
+        }
+    }
+
     /// Whether another window shows a terminal, or another process shows it alone.
     fn is_used_elsewhere(&self, id: &TerminalId) -> bool {
         self.is_shown_elsewhere(id) || self.is_held_elsewhere(id)

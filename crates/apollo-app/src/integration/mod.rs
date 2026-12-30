@@ -11,6 +11,8 @@ mod targets;
 mod types;
 mod version;
 
+pub(crate) use config_file::write_config;
+pub(crate) use file_ops::make_executable;
 pub(crate) use actions::{
     install_experimental_letta, install_target, uninstall_experimental_letta, uninstall_target,
 };

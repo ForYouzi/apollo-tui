@@ -190,6 +190,11 @@ impl App {
 
     /// Core tells something about a terminal.
     pub(super) fn hear_terminal(&mut self, terminal: &str, kind: &str, data: &Value) {
+        if kind == "waiting" {
+            // No record says why: whoever shows it looks.
+            self.follow_program(&TerminalId::of_core(terminal), kind);
+            return;
+        }
         let Some(agents) = self.agents() else { return };
         let worked = agents.is_working(terminal);
         if !agents.records.apply(terminal, kind, data) {

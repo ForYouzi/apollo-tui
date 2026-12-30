@@ -303,7 +303,7 @@ impl Window {
     /// Opens a window and waits until the others know where it looks.
     pub fn open_known(world: &World) -> Self {
         let window = Self::open(world, &[]);
-        let start = format!("tui.window.{}-", window.child.process_id().unwrap());
+        let start = format!("apollo.window.{}-", window.child.process_id().unwrap());
         wait_until("the window tells about itself", || {
             let known = world.call("doc.list", json!({"prefix": start}));
             known["docs"].as_array().into_iter().flatten().any(|doc| {

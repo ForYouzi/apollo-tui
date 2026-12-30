@@ -20,7 +20,11 @@ impl HeadlessServer {
                     exit_reason: crate::platform::ChildExitReason::Exited,
                 })
             }),
-            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) | CoreNews::Silent(_) => {
+            CoreNews::Reply(_)
+            | CoreNews::Event(_)
+            | CoreNews::Gone(_)
+            | CoreNews::Silent(_)
+            | CoreNews::Window(..) => {
                 self.app.handle_core_news(news);
                 false
             }

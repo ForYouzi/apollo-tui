@@ -641,3 +641,62 @@ fn a_dragged_border_is_written_with_pauses_and_ends_where_it_was_left() {
     let most = took.as_millis() as u64 / 100 + 3;
     assert!((2..=most).contains(&writes), "{writes} writes in {took:?}");
 }
+
+/// A window gives a pane its size only when no other client shows it.
+#[test]
+fn a_tab_that_only_the_other_client_shows_keeps_its_size() {
+    let Some(world) = World::new("sizes") else {
+        return;
+    };
+    let mut first = Window::open_known(&world);
+    first.wait_for("$");
+    let mut app = Other::open(&world);
+    let space = app.layout().0.workspaces[0].id.clone();
+    let to = Spot::NewTab {
+        workspace: space,
+        name: Some("one".into()),
+        automatic: false,
+        asked_for: None,
+        at: None,
+    };
+    let one = app.starts("one", "one", "/tmp", to).1;
+    let size = || {
+        let is = world.terminal(&one);
+        (is["cols"].clone(), is["rows"].clone())
+    };
+    let given = size();
+    let keeps = |when: &str| {
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_millis(1500) {
+            assert_eq!(size(), given, "{when}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // Nothing says yet that another window is there.
+    keeps("a new tab");
+
+    let mut told = Line::open(&world);
+    let name = "apollo.window.another";
+    let shows = json!({"shows": [one], "focused": true, "used_ms": now_ms(),
+                       "expires_ms": now_ms() + 60_000});
+    told.send(
+        1,
+        "doc.set",
+        &json!({"name": name, "value": shows, "ephemeral": true, "version": 0}),
+    );
+    assert!(told.next().1["error"].is_null());
+    let _second = Window::open_known(&world);
+    keeps("a window that opens on another tab");
+
+    told.send(
+        2,
+        "doc.set",
+        &json!({"name": name, "value": null, "ephemeral": true, "version": 1}),
+    );
+    assert!(told.next().1["error"].is_null());
+    first.types(&format!("{CONTROL}d"));
+    assert!(first.end().success());
+    world::wait_until("the window that is left gives it its size", || {
+        size() != given
+    });
+}
