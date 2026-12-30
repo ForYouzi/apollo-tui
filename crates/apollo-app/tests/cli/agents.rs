@@ -455,7 +455,11 @@ fn agent_start_command_works() {
     }
 
     let blocked_after_submit = prompt_wait("block after submit", "2000");
-    assert!(blocked_after_submit.status.success());
+    assert!(
+        blocked_after_submit.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&blocked_after_submit.stderr)
+    );
     let blocked_after_submit: serde_json::Value =
         serde_json::from_slice(&blocked_after_submit.stdout).unwrap();
     assert_eq!(
