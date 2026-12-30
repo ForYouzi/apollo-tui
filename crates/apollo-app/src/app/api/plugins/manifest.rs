@@ -148,11 +148,11 @@ pub(crate) fn load_plugin_manifest(
 
 /// What the machine of this process said about the manifest at `path`.
 fn manifest_there(
-    found: crate::plugin_there::Manifest,
+    found: Option<apollo_hooks::Found>,
     path: &str,
     enabled: bool,
 ) -> Result<InstalledPluginInfo, (&'static str, String)> {
-    let Some((manifest, content)) = found else {
+    let Some(apollo_hooks::Found { path: manifest, text: content }) = found else {
         return Err((
             "plugin_manifest_not_found",
             format!("there is no manifest at {path}"),
@@ -600,6 +600,15 @@ pub(super) fn effective_platforms<'a>(
     } else {
         plugin_platforms
     }
+}
+
+/// Whether something of a plugin is for the system that the plugin is on.
+pub(crate) fn is_for_this_system(
+    platforms: &Option<Vec<PluginPlatform>>,
+    of_plugin: &Option<Vec<PluginPlatform>>,
+    subject: &str,
+) -> bool {
+    ensure_platform_supported(effective_platforms(platforms, of_plugin), subject).is_ok()
 }
 
 pub(super) fn ensure_platform_supported(

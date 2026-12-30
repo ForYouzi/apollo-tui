@@ -65,7 +65,7 @@ pub fn state_dir() -> PathBuf {
 }
 
 #[cfg(windows)]
-fn platform_state_dir() -> PathBuf {
+pub fn platform_state_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("LOCALAPPDATA") {
         return PathBuf::from(dir).join(app_dir_name());
     }
@@ -82,7 +82,7 @@ fn platform_state_dir() -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn platform_state_dir() -> PathBuf {
+pub fn platform_state_dir() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
         PathBuf::from(home).join(format!(".local/state/{}", app_dir_name()))
     } else {

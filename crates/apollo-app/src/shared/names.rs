@@ -17,7 +17,7 @@ pub(crate) fn part(id: &str) -> String {
 /// asks for the other kind.
 pub(crate) fn is_ephemeral(name: &str) -> bool {
     name == "tui.title"
-        || name == super::hooks::DOCUMENT
+        || name == apollo_hooks::DOCUMENT
         || ["tui.lease.", "apollo.lease.", "apollo.window.", "tui.team."]
             .iter()
             .any(|prefix| name.starts_with(prefix))

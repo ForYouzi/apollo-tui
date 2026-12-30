@@ -375,6 +375,12 @@ fn install_github_plugin(
     let _ = files.remove(&temp_root);
     install_result.map(|cleanup| {
         if cleanup {
+            // The hooks of the new files run from now on.
+            if let Some(Err(err)) =
+                crate::core::active().map(|core| crate::plugin_hooks::Plugins::of(core).set())
+            {
+                eprintln!("The hooks of this plugin do not run yet: {err}");
+            }
             if let Err(err) = crate::plugin_installations::cleanup() {
                 eprintln!("Plugin cleanup deferred: {err}");
             }
@@ -452,8 +458,7 @@ impl Files {
         let Some(there) = &self.0 else {
             return Ok(());
         };
-        there.built(installation)?;
-        there.follow_all()
+        there.built(installation)
     }
 
     fn remove(&self, folder: &Path) -> io::Result<()> {
@@ -1350,7 +1355,7 @@ fn scrub_apollo_runtime_env(command: &mut Command) {
         crate::session::SESSION_ENV_VAR,
         crate::core::SESSION_VARIABLE,
         crate::core::SOCKET_VARIABLE,
-        crate::plugin_runs::TERMINAL_VARIABLE,
+        crate::plugin_hooks::TERMINAL_VARIABLE,
         "APOLLO_BIN_PATH",
         "APOLLO_ENV",
         "APOLLO_WORKSPACE_ID",

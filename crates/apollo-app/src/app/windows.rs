@@ -334,7 +334,7 @@ impl App {
         if self.state.workspaces.is_empty() || place.workspace.as_ref().is_some_and(is_there) {
             return place;
         }
-        let terminal = std::env::var(crate::plugin_runs::TERMINAL_VARIABLE).unwrap_or_default();
+        let terminal = std::env::var(crate::plugin_hooks::TERMINAL_VARIABLE).unwrap_or_default();
         let terminal = crate::terminal::TerminalId::of_core(&terminal);
         let pane = crate::shared::apply::pane_of_terminal(&self.state, &terminal);
         let own = pane.and_then(|pane| Some((self.find_pane(pane)?.0, pane)));
