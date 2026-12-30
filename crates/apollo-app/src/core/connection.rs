@@ -767,6 +767,15 @@ impl Stream {
 
     /// Changed colors, cell size and the like: `Display` of core's schema.
     pub(crate) fn facts(&self, facts: &Value) {
+        for (name, fact) in facts.as_object().into_iter().flatten() {
+            let mut params = lock(&self.params);
+            if name == "size" {
+                params["cols"] = fact["cols"].clone();
+                params["rows"] = fact["rows"].clone();
+            } else {
+                params["display"][name] = fact.clone();
+            }
+        }
         let _ = self.write(FACTS, facts.to_string().as_bytes());
     }
 

@@ -548,6 +548,8 @@ impl HeadlessServer {
             self.stream_host_mouse_capture_mode();
             self.stream_direct_terminal_keyboard_mode();
 
+            self.app.follow_shown_panes(now);
+
             // 7. Render virtually and stream frames. Hidden-only PTY work keeps a
             // bounded classification cadence without delaying presentation work
             // that joins the same coalesced request.
@@ -2960,6 +2962,15 @@ impl HeadlessServer {
         if self.shutting_down || self.host_shutdown_requested() {
             // During shutdown, respond with server_unavailable.
             Self::reject_api_request_for_shutdown(msg);
+            return false;
+        }
+
+        if let Err(error) = self.app.follow_panes_for(&msg.request.method) {
+            let _ = msg.respond_to.send(crate::app::encode_error(
+                msg.request.id,
+                "pane_not_readable",
+                error.to_string(),
+            ));
             return false;
         }
 

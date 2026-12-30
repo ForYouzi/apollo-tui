@@ -130,6 +130,7 @@ pub(crate) enum Part {
 /// A viewer that can be cut off, and that tells when it got the first picture.
 struct Watcher {
     viewer: Box<dyn Viewer>,
+    grid: Arc<Mutex<Grid>>,
     picture: Arc<Picture>,
     /// The first picture comes whole, as a snapshot.
     whole: bool,
@@ -197,6 +198,7 @@ impl Viewer for Watcher {
 
     fn size(&mut self, cols: u16, rows: u16, leads: bool) {
         if !self.picture.lock().cut_off {
+            *lock(&self.grid) = Grid { cols, rows, leads };
             self.viewer.size(cols, rows, leads);
         }
     }
@@ -225,6 +227,14 @@ impl Viewer for Watcher {
     }
 }
 
+/// The size of the terminal, and whether it is the one that this viewer asked for.
+#[derive(Debug, Clone, Copy)]
+struct Grid {
+    cols: u16,
+    rows: u16,
+    leads: bool,
+}
+
 struct Attached {
     stream: Stream,
     picture: Arc<Picture>,
@@ -241,7 +251,10 @@ pub(crate) struct CoreTerminal {
     temporary: bool,
     part: Mutex<Part>,
     viewer: MakeViewer,
+    /// What this viewer wants.
     view: Mutex<Attach>,
+    /// What the terminal has.
+    grid: Arc<Mutex<Grid>>,
     attached: Mutex<Option<Attached>>,
 }
 
@@ -265,6 +278,11 @@ impl CoreTerminal {
             part: Mutex::new(part),
             viewer,
             view: Mutex::new(view),
+            grid: Arc::new(Mutex::new(Grid {
+                cols: view.cols,
+                rows: view.rows,
+                leads: false,
+            })),
             attached: Mutex::default(),
         }
     }
@@ -280,8 +298,9 @@ impl CoreTerminal {
         }
     }
 
-    /// Follows the terminal from now on. False when it did already.
-    pub(crate) fn attach(&self) -> Result<bool, CoreError> {
+    /// Follows the terminal from now on. False when it did already. A `passive` viewer leaves the
+    /// size to others until it is used.
+    pub(crate) fn attach(&self, passive: bool) -> Result<bool, CoreError> {
         let mut attached = lock(&self.attached);
         if attached.is_some() {
             return Ok(false);
@@ -298,14 +317,19 @@ impl CoreTerminal {
             "size_control": true,
         });
         match self.part() {
-            Part::Use => params["display"] = view.display(),
+            Part::Use => {
+                params["display"] = view.display();
+                params["resumed"] = json!(passive);
+                lock(&self.grid).leads = !passive;
+            }
             Part::Observe => params["observe"] = json!(true),
         }
         let picture = Arc::<Picture>::default();
-        let (viewer, watched) = ((self.viewer)(), picture.clone());
+        let (viewer, watched, grid) = ((self.viewer)(), picture.clone(), self.grid.clone());
         let (_, stream) = self.core.open("terminal.attach", params, move |answer, _| {
             Box::new(Watcher {
                 viewer,
+                grid,
                 picture: watched,
                 whole: answer["paint"] == "snapshot",
             })
@@ -319,6 +343,39 @@ impl CoreTerminal {
         if let Some(attached) = lock(&self.attached).take() {
             attached.picture.lock().cut_off = true;
             attached.stream.close();
+            lock(&self.grid).leads = false;
+        }
+    }
+
+    pub(crate) fn is_attached(&self) -> bool {
+        lock(&self.attached).is_some()
+    }
+
+    /// Whether the terminal has the size that this viewer asks for.
+    pub(crate) fn leads(&self) -> bool {
+        lock(&self.grid).leads
+    }
+
+    /// Core told the size of a terminal that isn't followed.
+    pub(crate) fn has_size(&self, cols: u16, rows: u16) {
+        let mut grid = lock(&self.grid);
+        (grid.cols, grid.rows) = (cols, rows);
+    }
+
+    /// Whether the terminal has another size than this viewer would give it.
+    pub(crate) fn wants_size(&self) -> bool {
+        let (view, grid) = (*lock(&self.view), *lock(&self.grid));
+        (view.cols, view.rows) != (grid.cols, grid.rows)
+    }
+
+    /// Gives the terminal the size of this viewer, which a person uses now.
+    pub(crate) fn lead(&self) {
+        if self.leads() || self.part() != Part::Use {
+            return;
+        }
+        if let Some(stream) = self.stream() {
+            let view = *lock(&self.view);
+            stream.resize(view.cols, view.rows);
         }
     }
 
@@ -365,10 +422,21 @@ impl CoreTerminal {
         let Some(stream) = self.stream().filter(|_| self.part() == Part::Use) else {
             return;
         };
+        let leads = self.leads();
+        let mut facts = json!({});
         if cell.0 > 0 && cell.1 > 0 {
-            stream.facts(&json!({"cell": [cell.0, cell.1]}));
+            facts["cell"] = json!([cell.0, cell.1]);
         }
-        stream.resize(cols, rows);
+        if !leads {
+            // Counts when this viewer is used.
+            facts["size"] = json!({"cols": cols, "rows": rows});
+        }
+        if facts != json!({}) {
+            stream.facts(&facts);
+        }
+        if leads {
+            stream.resize(cols, rows);
+        }
     }
 
     pub(crate) fn theme(&self, theme: &TerminalTheme) {

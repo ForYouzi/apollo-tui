@@ -17,6 +17,9 @@ const EXPIRES_MS: u64 = 15_000;
 const RENEW: Duration = Duration::from_secs(5);
 const TRIES: usize = 8;
 
+/// The leases of terminals: their ids begin with a `t`.
+pub(super) const LEASES: &str = "tui.lease.t*";
+
 fn document(terminal: &TerminalId) -> String {
     format!("tui.lease.{}", part(terminal.as_str()))
 }
@@ -132,6 +135,19 @@ impl App {
         crate::engine::at_exit(move || last.let_go());
         self.held = Some(held);
         Ok(())
+    }
+
+    /// Whether another process shows this terminal alone.
+    pub(super) fn is_held_elsewhere(&self, terminal: &TerminalId) -> bool {
+        let lease = self
+            .core()
+            .and_then(|core| core.call("doc.get", json!({"name": document(terminal)})).ok())
+            .unwrap_or_default();
+        is_held(
+            &lease["value"],
+            SystemClock.now_ms(),
+            crate::platform::process_exists,
+        )
     }
 
     /// Renews the lease in time. Gives the terminal whose control another process took.

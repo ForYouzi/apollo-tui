@@ -667,6 +667,18 @@ impl TerminalRuntime {
         self.0.follow()
     }
 
+    pub(crate) fn shared_terminal(&self) -> Option<&crate::core::CoreTerminal> {
+        self.0.shared_terminal()
+    }
+
+    pub(crate) fn take_record(&self, record: &serde_json::Value) -> Option<PaneId> {
+        self.0.take_record(record)
+    }
+
+    pub(crate) fn leave(&self) {
+        self.0.leave();
+    }
+
     pub(crate) fn use_alone(&self) -> std::io::Result<()> {
         self.0.use_alone()
     }

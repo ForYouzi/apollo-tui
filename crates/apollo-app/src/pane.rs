@@ -2064,9 +2064,7 @@ impl PaneRuntimeIo {
                 );
             }
             // Core tells the program about its size and answers for it.
-            PaneRuntimeIo::Core(terminal) => {
-                terminal.resize(cols, rows, (cell_width_px, cell_height_px));
-            }
+            PaneRuntimeIo::Core(_) => {}
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { resize_tx, .. } => {
                 let _ = resize_tx.send((rows, cols, cell_width_px, cell_height_px));
@@ -3497,6 +3495,7 @@ impl PaneRuntime {
             };
             (core, view)
         });
+        let started = matches!(program, PaneProgram::Start(_));
         let (spawned, record) = match (program, &on_core) {
             (PaneProgram::Found(record), _) => (None, record),
             (PaneProgram::Start(cmd), Some((core, view))) => {
@@ -3684,8 +3683,9 @@ impl PaneRuntime {
                         temporary,
                         Box::new(move || Box::new(viewer.clone())),
                     );
-                    if shows {
-                        shown.attach()?;
+                    // A pane that was there already is shown when it comes on the screen.
+                    if shows && (started || temporary) {
+                        shown.attach(false)?;
                     }
                     PaneRuntimeIo::Core(shown)
                 }
@@ -4350,6 +4350,13 @@ impl PaneRuntime {
             return;
         }
         self.current_size.set(size);
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.resize(cols, rows, (cell_width_px, cell_height_px));
+            if !terminal.leads() {
+                // The screen keeps the size that the terminal has.
+                return;
+            }
+        }
         let _content_write_guard = match self.content_write_lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -4863,8 +4870,56 @@ impl PaneRuntime {
     pub(crate) fn use_alone(&self) -> std::io::Result<()> {
         if let PaneRuntimeIo::Core(terminal) = &self.io {
             terminal.take_part(crate::core::Part::Use);
+            terminal.attach(false)?;
         }
         self.follow()
+    }
+
+    /// The terminal, if core runs it and it isn't one of this window only, such as a popup.
+    pub(crate) fn shared_terminal(&self) -> Option<&crate::core::CoreTerminal> {
+        match &self.io {
+            PaneRuntimeIo::Core(terminal) if !terminal.is_temporary() => Some(terminal),
+            _ => None,
+        }
+    }
+
+    /// Takes over what core says about a terminal that isn't followed: its record, or a part.
+    /// Gives the pane if it has another title now.
+    pub(crate) fn take_record(&self, record: &serde_json::Value) -> Option<PaneId> {
+        let title = record["title"].as_str().filter(|title| {
+            self.terminal.terminal_title().unwrap_or_default() != **title
+        });
+        if let Some(title) = title {
+            self.terminal.ghostty.show_title(title);
+        }
+        if let Some(pid) = record["pid"].as_u64().and_then(|pid| pid.try_into().ok()) {
+            self.child_pid.store(pid, Ordering::Release);
+        }
+        let size = |name: &str| record[name].as_u64().and_then(|size| size.try_into().ok());
+        if let (PaneRuntimeIo::Core(terminal), Some(cols), Some(rows)) =
+            (&self.io, size("cols"), size("rows"))
+        {
+            terminal.has_size(cols, rows);
+        }
+        title.map(|_| self.pane_id)
+    }
+
+    /// Stops following the terminal and forgets its screen.
+    pub(crate) fn leave(&self) {
+        let Some(terminal) = self.shared_terminal() else {
+            return;
+        };
+        terminal.detach();
+        let guard = self
+            .content_write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.content_seq.fetch_add(1, Ordering::AcqRel);
+        if let Err(error) = self.terminal.ghostty.forget() {
+            warn!(pane = self.pane_id.raw(), %error, "could not forget a screen");
+        }
+        self.content_seq.fetch_add(1, Ordering::Release);
+        drop(guard);
     }
 
     /// Follows the terminal, if core runs it, and waits for its first picture.
@@ -4873,7 +4928,7 @@ impl PaneRuntime {
         let PaneRuntimeIo::Core(terminal) = &self.io else {
             return Ok(());
         };
-        terminal.attach()?;
+        terminal.attach(true)?;
         if terminal.wait_for_picture(PATIENCE) {
             return Ok(());
         }

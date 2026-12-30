@@ -239,7 +239,7 @@ pub(crate) struct GhosttyPaneCore {
 impl GhosttyPaneCore {
     fn show_title(&mut self, title: &str) {
         let title: String = title.chars().filter(|c| !c.is_control()).collect();
-        if !title.is_empty() {
+        if self.agent_osc_state.terminal_title().unwrap_or_default() != title {
             self.agent_osc_state
                 .observe(format!("\x1b]2;{title}\x07").as_bytes());
         }
@@ -1659,13 +1659,50 @@ impl GhosttyPaneTerminal {
         title: &str,
     ) -> std::io::Result<Option<std::path::PathBuf>> {
         let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
-        let mut core = self
-            .core
+        let terminal = {
+            let core = self.lock()?;
+            crate::ghostty::Terminal::from_snapshot(snapshot, core.terminal.max_scrollback())
+                .map_err(failed)?
+        };
+        let cwd = terminal
+            .pwd()
+            .ok()
+            .and_then(|pwd| parse_reported_cwd(&pwd));
+        self.replace_terminal(terminal, title)?;
+        Ok(cwd)
+    }
+
+    /// Lets go of the screen and its history.
+    pub(super) fn forget(&self) -> std::io::Result<()> {
+        let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
+        let (terminal, title) = {
+            let core = self.lock()?;
+            let old = &core.terminal;
+            let terminal = crate::ghostty::Terminal::new(
+                old.cols().map_err(failed)?,
+                old.rows().map_err(failed)?,
+                old.max_scrollback(),
+            );
+            let title = core.agent_osc_state.terminal_title().map(str::to_owned);
+            (terminal.map_err(failed)?, title)
+        };
+        self.replace_terminal(terminal, &title.unwrap_or_default())
+    }
+
+    fn lock(&self) -> std::io::Result<std::sync::MutexGuard<'_, GhosttyPaneCore>> {
+        self.core
             .lock()
-            .map_err(|_| std::io::Error::other("the pane's terminal is unusable"))?;
+            .map_err(|_| std::io::Error::other("the pane's terminal is unusable"))
+    }
+
+    fn replace_terminal(
+        &self,
+        mut terminal: crate::ghostty::Terminal,
+        title: &str,
+    ) -> std::io::Result<()> {
+        let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
+        let mut core = self.lock()?;
         let old = &mut core.terminal;
-        let mut terminal =
-            crate::ghostty::Terminal::from_snapshot(snapshot, old.max_scrollback()).map_err(failed)?;
         let responses = self.pending_pty_responses.clone();
         terminal
             .set_write_pty_callback(move |bytes| {
@@ -1717,12 +1754,11 @@ impl GhosttyPaneTerminal {
         if let Ok(mut encoder) = self.key_encoder.lock() {
             configure_key_encoder(&mut encoder, &terminal);
         }
-        let cwd = terminal.pwd().ok().and_then(|pwd| parse_reported_cwd(&pwd));
         core.terminal = terminal;
         let theme = core.host_terminal_theme;
         drop(core);
         self.apply_host_terminal_theme(theme);
-        Ok(cwd)
+        Ok(())
     }
 
     pub(super) fn set_windows_powershell_prompt_cwd_reporting(&self, enabled: bool) {

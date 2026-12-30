@@ -13,12 +13,17 @@ impl HeadlessServer {
                 self.app.asked(*message).is_some_and(|message| self.answer_public_request(message))
             }
             CoreNews::Told(topic, data) => self.do_as_told(&topic, &data),
-            CoreNews::Lease => {
-                self.keep_control(true);
-                false
-            }
-            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) => {
+            CoreNews::Reply(_)
+            | CoreNews::Event(_)
+            | CoreNews::Gone(_)
+            | CoreNews::Document(_)
+            | CoreNews::Terminal(..)
+            | CoreNews::Terminals(_) => {
+                let may_be_lease = matches!(news, CoreNews::Document(_));
                 self.app.handle_core_news(news);
+                if may_be_lease {
+                    self.keep_control(true);
+                }
                 false
             }
             CoreNews::Layout
@@ -52,14 +57,6 @@ impl HeadlessServer {
         let Some(mut message) = self.app.ask_window(message) else {
             return false;
         };
-        if let Err(error) = self.app.follow_panes_for(&message.request.method) {
-            let _ = message.respond_to.send(crate::app::encode_error(
-                message.request.id,
-                "pane_not_readable",
-                error.to_string(),
-            ));
-            return false;
-        }
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(&mut message.respond_to, proxy);
         let changed = self.answer_public_request(message);

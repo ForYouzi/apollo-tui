@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC};
+use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC, WINDOW};
 use super::App;
 use crate::api::schema::{EventEnvelope, Method};
 use crate::app::state::AppState;
@@ -118,18 +118,24 @@ impl News {
     }
 }
 
-impl Viewer for News {
-    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
-        // One event is one line. Several can come at once, and one in several pieces.
+impl News {
+    /// One event is one line. Several can come at once, and one in several pieces.
+    fn messages(&mut self, bytes: &[u8]) -> Vec<Value> {
         self.line.extend_from_slice(bytes);
         let Some(end) = self.line.iter().rposition(|byte| *byte == b'\n') else {
             return Vec::new();
         };
         let lines: Vec<u8> = self.line.drain(..=end).collect();
-        for line in lines.split(|byte| *byte == b'\n') {
-            let Ok(mut message) = serde_json::from_slice::<Value>(line) else {
-                continue;
-            };
+        lines
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect()
+    }
+}
+
+impl Viewer for News {
+    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
+        for mut message in self.messages(bytes) {
             if message["method"] == "missed" {
                 self.tell(CoreNews::Missed);
                 continue;
@@ -137,7 +143,10 @@ impl Viewer for News {
             let event = message["params"].take();
             match event["type"].as_str() {
                 Some("doc") if event["data"]["name"] == DOCUMENT => self.tell(CoreNews::Layout),
-                Some("doc") => self.tell(CoreNews::Lease),
+                Some("doc") => {
+                    let name = event["data"]["name"].as_str().unwrap_or_default();
+                    self.tell(CoreNews::Document(name.to_owned()));
+                }
                 Some("topic") if event["data"]["topic"] == EVENT_TOPIC => {
                     self.tell(CoreNews::Event(Box::new(event["data"]["data"].clone())));
                 }
@@ -161,6 +170,36 @@ impl Viewer for News {
     fn reopened(&mut self, _answer: &Value) {
         self.line.clear();
         self.tell(CoreNews::Reconnected);
+    }
+}
+
+/// The events of core's terminals that a window follows.
+struct TerminalNews(News);
+
+impl Viewer for TerminalNews {
+    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
+        for mut message in self.0.messages(bytes) {
+            let mut event = message["params"].take();
+            if message["method"] == "missed" {
+                self.0
+                    .tell(CoreNews::Terminals(Box::new(event["terminals"].take())));
+                continue;
+            }
+            let (Some(terminal), Some(kind)) = (event["terminal"].as_str(), event["type"].as_str())
+            else {
+                continue;
+            };
+            let (terminal, kind) = (terminal.to_owned(), kind.to_owned());
+            let data = Box::new(event["data"].take());
+            self.0.tell(CoreNews::Terminal(terminal, kind, data));
+        }
+        Vec::new()
+    }
+
+    fn reopened(&mut self, answer: &Value) {
+        self.0.line.clear();
+        self.0
+            .tell(CoreNews::Terminals(Box::new(answer["terminals"].clone())));
     }
 }
 
@@ -224,6 +263,12 @@ impl App {
             repaired: None,
             ending: Vec::new(),
         });
+        let window = crate::engine::role() == Some(Role::Window);
+        let mut docs = vec![DOCUMENT.to_owned()];
+        if window {
+            docs.push(format!("{WINDOW}*"));
+            docs.push(super::held_terminal::LEASES.to_owned());
+        }
         // Listen first: what changes after the first read is told.
         let news = News {
             events: self.event_tx.clone(),
@@ -231,14 +276,24 @@ impl App {
         };
         core.open(
             "events.subscribe",
-            json!({"docs": [DOCUMENT], "topics": [
+            json!({"docs": docs, "topics": [
                 EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
             ]}),
             |_, _| Box::new(news),
         )?;
+        if window {
+            let news = TerminalNews(News {
+                events: self.event_tx.clone(),
+                line: Vec::new(),
+            });
+            core.open("events.subscribe", json!({}), |_, _| Box::new(news))?;
+        }
         self.follow_layout().map_err(other)?;
         self.repair_layout().map_err(other)?;
         self.find_place();
+        if window {
+            self.find_other_windows();
+        }
         self.request_git_identity_refresh(std::time::Instant::now());
         Ok(())
     }
@@ -481,7 +536,26 @@ impl App {
                 Ok(())
             }
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Lease => return,
+            CoreNews::Ask(_) | CoreNews::Told(..) => return,
+            CoreNews::Document(name) if name.starts_with(WINDOW) => {
+                self.hear_window(&name);
+                return;
+            }
+            CoreNews::Document(_) => {
+                self.lead_left_panes();
+                return;
+            }
+            CoreNews::Terminal(terminal, kind, data) => {
+                self.hear_hidden_pane(&terminal, &kind, &data);
+                return;
+            }
+            CoreNews::Terminals(terminals) => {
+                for record in terminals.as_array().into_iter().flatten() {
+                    let address = record["address"].as_str().unwrap_or_default();
+                    self.hear_hidden_pane(address, "restarted", record);
+                }
+                return;
+            }
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;

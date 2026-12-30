@@ -11,9 +11,10 @@ use crate::api::schema::{Method, PaneTarget, Request};
 use crate::engine::Role;
 use crate::shared::apply::{restore_view, view, View};
 use crate::shared::sync::{Clock, SystemClock};
+use crate::terminal::TerminalId;
 
 /// Before the name of a window: the document that tells about it.
-const WINDOW: &str = "tui.window.";
+pub(super) const WINDOW: &str = "tui.window.";
 /// `{window, from, request}`: one process asks one window.
 pub(super) const ASK_TOPIC: &str = "tui.ask";
 /// `{to, id, response, part, parts}`: a part of the answer, as the API gives it.
@@ -46,6 +47,12 @@ struct OpenWindow {
     expires_ms: u64,
 }
 
+impl OpenWindow {
+    fn is_open(&self) -> bool {
+        self.expires_ms > SystemClock.now_ms() && crate::platform::process_exists(self.pid)
+    }
+}
+
 /// This process's window, or the one that this command asks.
 #[derive(Default)]
 pub(super) struct Windows {
@@ -57,6 +64,8 @@ pub(super) struct Windows {
     /// The window that a command found open.
     asks: Option<String>,
     waiting: Vec<Waiting>,
+    /// The other open windows, by their documents.
+    others: std::collections::HashMap<String, OpenWindow>,
     next_id: u64,
 }
 
@@ -162,21 +171,80 @@ impl App {
 
     /// The window that shows the pane of this command, else the one used last.
     fn window_to_ask(&self) -> Option<(String, OpenWindow)> {
-        let core = self.core()?;
-        let now = SystemClock.now_ms();
         let own = std::env::var("APC_TERMINAL_ID").unwrap_or_default();
-        let names = core.call("doc.list", json!({"prefix": WINDOW})).ok()?;
+        self.open_windows()
+            .into_iter()
+            .max_by_key(|(_, window)| (window.shows.contains(&own), window.used_ms))
+    }
+
+    fn open_windows(&self) -> Vec<(String, OpenWindow)> {
+        let Some(core) = self.core() else {
+            return Vec::new();
+        };
+        let names = core
+            .call("doc.list", json!({"prefix": WINDOW}))
+            .unwrap_or_default();
         names["docs"]
-            .as_array()?
-            .iter()
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter_map(|doc| {
                 let name = doc["name"].as_str()?;
-                let mut doc = core.call("doc.get", json!({"name": name})).ok()?;
-                let window: OpenWindow = serde_json::from_value(doc["value"].take()).ok()?;
-                let open = window.expires_ms > now && crate::platform::process_exists(window.pid);
-                open.then(|| (name.to_owned(), window))
+                Some((name.to_owned(), self.open_window(name)?))
             })
-            .max_by_key(|(_, window)| (window.shows.contains(&own), window.used_ms))
+            .collect()
+    }
+
+    fn open_window(&self, name: &str) -> Option<OpenWindow> {
+        let mut doc = self.core()?.call("doc.get", json!({"name": name})).ok()?;
+        let window: OpenWindow = serde_json::from_value(doc["value"].take()).ok()?;
+        window.is_open().then_some(window)
+    }
+
+    /// Looks for the other open windows.
+    pub(super) fn find_other_windows(&mut self) {
+        let own = self.window_document();
+        let others = self.open_windows();
+        if let Some(windows) = self.windows() {
+            windows.others = others
+                .into_iter()
+                .filter(|(name, _)| Some(name) != own.as_ref())
+                .collect();
+        }
+        self.lead_left_panes();
+    }
+
+    /// Another window told something, or closed.
+    pub(super) fn hear_window(&mut self, name: &str) {
+        if self.window_document().as_deref() == Some(name) {
+            return;
+        }
+        let window = self.open_window(name);
+        let Some(windows) = self.windows() else {
+            return;
+        };
+        match window {
+            Some(window) => drop(windows.others.insert(name.to_owned(), window)),
+            None => drop(windows.others.remove(name)),
+        }
+        self.lead_left_panes();
+    }
+
+    fn window_document(&self) -> Option<String> {
+        self.my_name().map(|me| format!("{WINDOW}{me}"))
+    }
+
+    pub(super) fn is_only_window(&self) -> bool {
+        self.windows_seen()
+            .is_none_or(|windows| !windows.others.values().any(OpenWindow::is_open))
+    }
+
+    pub(super) fn is_shown_elsewhere(&self, terminal: &TerminalId) -> bool {
+        self.windows_seen().is_some_and(|windows| {
+            windows.others.values().any(|window| {
+                window.is_open() && window.shows.iter().any(|id| id == terminal.as_str())
+            })
+        })
     }
 
     /// Whether this is a command and a window follows it.
@@ -212,12 +280,12 @@ impl App {
         let area = self.state.view.terminal_area;
         let mut window = OpenWindow {
             pid: std::process::id(),
-            shows: self.shown_terminals(),
+            shows: self.shown_terminals().iter().map(TerminalId::to_string).collect(),
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
             ..OpenWindow::default()
         };
-        let Some(name) = self.my_name().map(|me| format!("{WINDOW}{me}")) else {
+        let Some(name) = self.window_document() else {
             return;
         };
         let Some(windows) = self.windows() else {
@@ -242,9 +310,18 @@ impl App {
         if moved {
             save_view(&window.view);
         }
+        if renew {
+            // One that crashed told nothing.
+            self.find_other_windows();
+        }
         let Some(core) = self.core() else {
             return;
         };
+        if version == 0 {
+            // The other windows look at the size of their panes when this one closes.
+            let (core, name) = (core.clone(), name.clone());
+            crate::engine::at_exit(move || forget_window(&core, &name));
+        }
         let written = core.call(
             "doc.set",
             json!({"name": name, "value": window, "version": version, "ephemeral": true}),
@@ -262,13 +339,14 @@ impl App {
         }
     }
 
-    fn shown_terminals(&self) -> Vec<String> {
+    /// The terminals of the tab on the screen.
+    pub(super) fn shown_terminals(&self) -> Vec<TerminalId> {
         self.state
             .active
             .and_then(|at| self.state.workspaces.get(at)?.active_tab())
             .into_iter()
             .flat_map(|tab| tab.panes.values())
-            .map(|pane| pane.attached_terminal_id.to_string())
+            .map(|pane| pane.attached_terminal_id.clone())
             .collect()
     }
 
@@ -428,6 +506,16 @@ impl App {
             respond_to,
             response_write_complete: None,
         })
+    }
+}
+
+fn forget_window(core: &crate::core::Core, name: &str) {
+    let version = core
+        .call("doc.get", json!({"name": name}))
+        .map(|doc| doc["version"].clone());
+    if let Ok(version) = version {
+        let nothing = json!({"name": name, "value": null, "version": version, "ephemeral": true});
+        let _ = core.call("doc.set", nothing);
     }
 }
 
