@@ -21,6 +21,7 @@ mod api_helpers;
 pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
 mod creation;
 mod custom_commands;
+mod dismissed;
 mod followed_agents;
 mod followed_metadata;
 mod followed_seen;
@@ -41,7 +42,7 @@ mod tab_bar_status;
 mod terminal_targets;
 mod terminal_titles;
 mod theme_sync;
-mod window_title;
+pub(crate) mod window_title;
 mod windows;
 mod worktrees;
 
@@ -88,8 +89,6 @@ pub(crate) fn load_plugin_manifest(
 /// Full application: AppState + runtime concerns (event channels, async I/O).
 #[derive(Debug, Clone)]
 pub(crate) struct OverlayPaneState {
-    ws_idx: usize,
-    tab_idx: usize,
     previous_focus: crate::layout::PaneId,
     previous_zoomed: bool,
     temp_files: Vec<std::path::PathBuf>,
@@ -541,7 +540,7 @@ impl App {
         let latest_release_notes_available = latest_release_notes.is_some();
         let update_install_command = crate::update::update_install_command().to_string();
         let startup_product_announcement =
-            crate::product_announcements::load_unseen_for_current_version();
+            crate::product_announcements::load_for_current_version();
 
         let mode = if active.is_some() {
             state::Mode::Terminal
@@ -880,7 +879,7 @@ impl App {
 
     fn mark_release_notes_seen(&mut self, preview: bool) {
         if !preview {
-            if let Err(err) = crate::release_notes::mark_current_version_seen() {
+            if let Err(err) = self.note_release_notes_seen() {
                 self.state.config_diagnostic =
                     Some(format!("failed to update release notes status: {err}"));
                 self.config_diagnostic_deadline = Some(Instant::now() + Duration::from_secs(5));
@@ -892,7 +891,7 @@ impl App {
         if let Some(announcement) = self.state.product_announcement.take() {
             if !announcement.preview {
                 if let Err(err) =
-                    crate::product_announcements::mark_seen(&announcement.version, &announcement.id)
+                    self.note_announcement_seen(&announcement.version, &announcement.id)
                 {
                     self.state.config_diagnostic =
                         Some(format!("failed to update announcement status: {err}"));
@@ -1786,47 +1785,6 @@ mod tests {
             )),
             Some(("99.99.99", "### Changed\n- One", true))
         );
-
-        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn release_notes_dismiss_api_marks_current_seen_but_keeps_preview_unseen() {
-        let _guard = config_env_lock().lock().unwrap();
-        let path = temp_config_path("release-notes-dismiss-persistence");
-        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-
-        let dismiss = |app: &mut App, version: &str| {
-            let response = app.handle_api_request(crate::api::schema::Request {
-                id: format!("dismiss-{version}"),
-                method: crate::api::schema::Method::ReleaseNotesDismiss(
-                    crate::api::schema::ReleaseNotesDismissParams {
-                        version: version.to_owned(),
-                    },
-                ),
-            });
-            let response: serde_json::Value = serde_json::from_str(&response).unwrap();
-            assert_eq!(response["result"]["type"], "ok");
-        };
-        let show_on_startup = || {
-            let stored: serde_json::Value = serde_json::from_str(
-                &std::fs::read_to_string(crate::release_notes::pending_path()).unwrap(),
-            )
-            .unwrap();
-            stored["show_on_startup"].as_bool()
-        };
-
-        let current = env!("CARGO_PKG_VERSION");
-        crate::release_notes::save_pending(current, "### Changed\n- Current").unwrap();
-        let mut app = test_app();
-        dismiss(&mut app, current);
-        assert_eq!(show_on_startup(), Some(false));
-
-        crate::release_notes::save_pending("99.99.99", "### Changed\n- Preview").unwrap();
-        let mut app = test_app();
-        dismiss(&mut app, "99.99.99");
-        assert_eq!(show_on_startup(), Some(true));
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

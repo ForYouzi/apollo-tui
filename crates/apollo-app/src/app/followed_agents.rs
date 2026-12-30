@@ -159,6 +159,8 @@ impl App {
             self.follow_all_agents();
         } else if name.starts_with(metadata::PREFIX) {
             self.hear_metadata_document(name);
+        } else if name == super::dismissed::DISMISSED {
+            self.follow_dismissed();
         } else if name == crate::persist::plugin_registry::DOCUMENT {
             self.hear_plugins();
         } else if name == super::api::AGENT_VIEW {

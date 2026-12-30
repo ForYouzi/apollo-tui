@@ -133,6 +133,16 @@ impl App {
                 pane_id,
                 exit_reason,
             } => {
+                // A popup or an overlay is not in the layout.
+                let popup = self.state.popup_pane.as_ref();
+                if self.overlay_panes.contains_key(&pane_id)
+                    || popup.is_some_and(|popup| popup.pane_id == pane_id)
+                {
+                    return self.handle_internal_event_now(AppEvent::PaneDied {
+                        pane_id,
+                        exit_reason,
+                    });
+                }
                 let exit = self.note_worktree_runtime_exit(pane_id);
                 self.handle_pane_died(pane_id, exit_reason, exit)
             }
@@ -375,24 +385,22 @@ impl App {
         }
 
         let overlay_state = if let AppEvent::PaneDied { pane_id, .. } = &ev {
-            self.overlay_panes.remove(pane_id).map(|overlay| {
-                let was_overlay_active =
-                    self.state
-                        .is_active_pane(overlay.ws_idx, overlay.tab_idx, *pane_id);
-                let tab_before_exit = self
-                    .state
-                    .workspaces
-                    .get(overlay.ws_idx)
-                    .and_then(|ws| ws.tabs.get(overlay.tab_idx));
-                let was_overlay_focused_in_tab =
-                    tab_before_exit.is_some_and(|tab| tab.layout.focused() == *pane_id);
-                let tab_zoomed_before_exit = tab_before_exit.map(|tab| tab.zoomed);
-                (
+            self.overlay_panes.remove(pane_id).and_then(|overlay| {
+                for temp_file in &overlay.temp_files {
+                    let _ = std::fs::remove_file(temp_file);
+                }
+                // Another window may have moved its tab since it opened.
+                let (ws_idx, _) = self.find_pane(*pane_id)?;
+                let ws = &self.state.workspaces[ws_idx];
+                let tab_idx = ws.find_tab_index_for_pane(*pane_id)?;
+                let tab = &ws.tabs[tab_idx];
+                Some((
                     overlay,
-                    was_overlay_active,
-                    was_overlay_focused_in_tab,
-                    tab_zoomed_before_exit,
-                )
+                    (ws_idx, tab_idx),
+                    self.state.is_active_pane(ws_idx, tab_idx, *pane_id),
+                    tab.layout.focused() == *pane_id,
+                    tab.zoomed,
+                ))
             })
         } else {
             None
@@ -515,13 +523,15 @@ impl App {
         self.sync_agent_metadata_deadline();
         if let Some((
             overlay,
+            place,
             was_overlay_active,
             was_overlay_focused_in_tab,
             tab_zoomed_before_exit,
         )) = overlay_state
         {
             self.restore_overlay_after_exit(
-                overlay,
+                &overlay,
+                place,
                 was_overlay_active,
                 was_overlay_focused_in_tab,
                 tab_zoomed_before_exit,
@@ -634,39 +644,34 @@ impl App {
 
     fn restore_overlay_after_exit(
         &mut self,
-        overlay: OverlayPaneState,
+        overlay: &OverlayPaneState,
+        (ws_idx, tab_idx): (usize, usize),
         was_overlay_active: bool,
         was_overlay_focused_in_tab: bool,
-        tab_zoomed_before_exit: Option<bool>,
+        tab_zoomed_before_exit: bool,
     ) {
-        for temp_file in &overlay.temp_files {
-            let _ = std::fs::remove_file(temp_file);
-        }
-
-        let Some(ws) = self.state.workspaces.get_mut(overlay.ws_idx) else {
+        let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return;
         };
-        if overlay.tab_idx >= ws.tabs.len() {
+        if tab_idx >= ws.tabs.len() {
             return;
         }
 
         if !was_overlay_focused_in_tab {
-            if let Some(tab_zoomed_before_exit) = tab_zoomed_before_exit {
-                ws.tabs[overlay.tab_idx].zoomed = tab_zoomed_before_exit;
-            }
+            ws.tabs[tab_idx].zoomed = tab_zoomed_before_exit;
             return;
         }
 
         if was_overlay_active {
-            ws.active_tab = overlay.tab_idx;
+            ws.active_tab = tab_idx;
         }
-        let tab = &mut ws.tabs[overlay.tab_idx];
+        let tab = &mut ws.tabs[tab_idx];
         if tab.panes.contains_key(&overlay.previous_focus) {
             tab.layout.focus_pane(overlay.previous_focus);
         }
         tab.zoomed = overlay.previous_zoomed;
 
-        if was_overlay_active && self.state.active == Some(overlay.ws_idx) {
+        if was_overlay_active && self.state.active == Some(ws_idx) {
             self.state.mode = Mode::Terminal;
         }
     }
@@ -1274,16 +1279,26 @@ impl App {
             Method::TabDetachClose(params) => {
                 return self.handle_tab_detach_close(request.id, params);
             }
-            method @ (Method::TeamCreate(_) | Method::TeamMembers(_) | Method::TeamEnroll(_)
-                | Method::TeamRevoke(_) | Method::TeamDelete(_) | Method::TeamSendLookup(_)
-                | Method::TeamSend(_) | Method::TeamPoll(_) | Method::TeamAck(_)) => {
+            method @ (Method::TeamCreate(_)
+            | Method::TeamMembers(_)
+            | Method::TeamEnroll(_)
+            | Method::TeamRevoke(_)
+            | Method::TeamDelete(_)
+            | Method::TeamSendLookup(_)
+            | Method::TeamSend(_)
+            | Method::TeamPoll(_)
+            | Method::TeamAck(_)) => {
                 return self.handle_team_request(request.id, method);
             }
             Method::AgentList(_) => return self.handle_agent_list(request.id),
-            Method::AgentListScoped(params) => return self.handle_agent_list_scoped(request.id, params),
+            Method::AgentListScoped(params) => {
+                return self.handle_agent_list_scoped(request.id, params)
+            }
             Method::AgentResolve(params) => return self.handle_agent_resolve(request.id, params),
             Method::AgentValidate(params) => return self.handle_agent_validate(request.id, params),
-            Method::AgentReportSessionName(params) => return self.handle_agent_report_session_name(request.id, params),
+            Method::AgentReportSessionName(params) => {
+                return self.handle_agent_report_session_name(request.id, params)
+            }
             Method::AgentGet(target) => return self.handle_agent_get(request.id, target),
             Method::AgentFocus(target) => return self.handle_agent_focus(request.id, target),
             Method::AgentRename(params) => return self.handle_agent_rename(request.id, params),
@@ -1610,8 +1625,6 @@ mod tests {
         app.overlay_panes.insert(
             overlay_pane,
             OverlayPaneState {
-                ws_idx: 0,
-                tab_idx: 0,
                 previous_focus,
                 previous_zoomed,
                 temp_files: Vec::new(),
@@ -2387,8 +2400,6 @@ mod tests {
         app.overlay_panes.insert(
             overlay_pane,
             OverlayPaneState {
-                ws_idx: 0,
-                tab_idx: 0,
                 previous_focus,
                 previous_zoomed: false,
                 temp_files: Vec::new(),
@@ -2929,7 +2940,10 @@ mod tests {
             .await
             .expect("shell return from program authority should notify detection reset");
             assert_eq!(
-                app.terminal_runtimes.get(&terminal_id).unwrap().detection_event_handled_at_for_test(),
+                app.terminal_runtimes
+                    .get(&terminal_id)
+                    .unwrap()
+                    .detection_event_handled_at_for_test(),
                 Some(t2 + std::time::Duration::from_millis(10)),
             );
 
@@ -2939,23 +2953,30 @@ mod tests {
             if crate::brand::IS_APOLLO_SERVER {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 let rejected_at = std::time::Instant::now();
-                app.terminal_runtimes.get(&terminal_id).unwrap().queue_program_status_for_test(
-                    Some(crate::detect::ProgramStatus {
+                app.terminal_runtimes
+                    .get(&terminal_id)
+                    .unwrap()
+                    .queue_program_status_for_test(Some(crate::detect::ProgramStatus {
                         state: AgentState::Working,
                         agent: Some(Agent::Pi),
-                    }),
-                );
+                    }));
                 app.handle_internal_event(AppEvent::ReportedAgentShellReturned {
                     pane_id,
                     live_background_agent: Some(Agent::Amp),
                     observed_at: rejected_at,
                 });
                 assert_eq!(
-                    app.terminal_runtimes.get(&terminal_id).unwrap().detection_authority_for_test(),
+                    app.terminal_runtimes
+                        .get(&terminal_id)
+                        .unwrap()
+                        .detection_authority_for_test(),
                     (DetectionAuthority::Process, None, false),
                 );
                 assert_eq!(
-                    app.terminal_runtimes.get(&terminal_id).unwrap().detection_event_handled_at_for_test(),
+                    app.terminal_runtimes
+                        .get(&terminal_id)
+                        .unwrap()
+                        .detection_event_handled_at_for_test(),
                     Some(rejected_at),
                 );
             }

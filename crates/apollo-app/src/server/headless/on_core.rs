@@ -79,30 +79,28 @@ impl HeadlessServer {
         changed
     }
 
-    /// Ends what a command asked of `git`. The window may look elsewhere by now.
-    pub(super) fn finish_worktree_command(&mut self, mut event: AppEvent) -> Result<bool, AppEvent> {
+    /// Ends what a command asked of `git`: `None` when the event is no such thing. The window may
+    /// look elsewhere by now.
+    pub(super) fn finish_worktree_command(&mut self, event: &mut Option<AppEvent>) -> Option<bool> {
         if crate::engine::role() != Some(crate::engine::Role::Command) {
-            return Err(event);
+            return None;
         }
-        let respond_to = match &mut event {
-            AppEvent::WorktreeAddFinished(result) => {
-                result.api_request.as_mut().map(|request| &mut request.respond_to)
-            }
+        let respond_to = match event.as_mut()? {
+            AppEvent::WorktreeAddFinished(result) => &mut result.api_request.as_mut()?.respond_to,
             AppEvent::WorktreeRemoveFinished(result) => {
-                result.api_request.as_mut().map(|request| &mut request.respond_to)
+                &mut result.api_request.as_mut()?.respond_to
             }
-            AppEvent::WorktreeReadFinished(result) => Some(&mut result.respond_to),
-            _ => None,
-        };
-        let Some(respond_to) = respond_to else {
-            return Err(event);
+            AppEvent::WorktreeReadFinished(result) => &mut result.respond_to,
+            _ => return None,
         };
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(respond_to, proxy);
         self.app.find_place();
-        let changed = self.app.handle_internal_event_with_render_impact(event);
+        let changed = self
+            .app
+            .handle_internal_event_with_render_impact(event.take()?);
         self.answer_when_shown(answer, respond_to);
-        Ok(changed)
+        Some(changed)
     }
 
     /// Gives the answer to a command when the window shows what the command put in front.

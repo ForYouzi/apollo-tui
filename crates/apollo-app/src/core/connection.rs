@@ -790,6 +790,13 @@ impl Stream {
 
     /// Changed colors, cell size and the like: `Display` of core's schema.
     pub(crate) fn facts(&self, facts: &Value) {
+        {
+            // They count on the next connection too.
+            let mut params = lock(&self.params);
+            for (name, value) in facts.as_object().into_iter().flatten() {
+                params["display"][name] = value.clone();
+            }
+        }
         let _ = self.write(FACTS, facts.to_string().as_bytes());
     }
 

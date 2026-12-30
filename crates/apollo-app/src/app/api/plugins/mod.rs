@@ -524,10 +524,13 @@ impl App {
                 self.open_plugin_overlay_pane(id, params, &plugin, pane)
             }
             PluginPanePlacement::Popup => self.open_plugin_popup_pane(id, params, &plugin, pane),
-            PluginPanePlacement::Split | PluginPanePlacement::Zoomed => {
-                self.open_plugin_split_pane(id, params, &plugin, pane, placement)
-            }
-            PluginPanePlacement::Tab => self.open_plugin_tab(id, params, &plugin, pane),
+            PluginPanePlacement::Split | PluginPanePlacement::Zoomed => self
+                .answer_as_change(id, |app, id| {
+                    app.open_plugin_split_pane(id, params.clone(), &plugin, pane.clone(), placement)
+                }),
+            PluginPanePlacement::Tab => self.answer_as_change(id, |app, id| {
+                app.open_plugin_tab(id, params.clone(), &plugin, pane.clone())
+            }),
         }
     }
 

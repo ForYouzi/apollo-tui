@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::agent_watch::AgentWatch;
+use super::dismissed::DISMISSED;
 use super::followed_agents::Agents;
 use super::followed_seen::Seen;
 use super::recovery::Recovery;
 use super::shared_events::{of_write, SharedEvents, TOPIC as EVENT_TOPIC};
+use super::window_title::TITLE;
 use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC};
 use super::App;
 use crate::api::schema::Method;
@@ -238,12 +240,13 @@ impl Viewer for TerminalNews {
     }
 }
 
-/// Requests that change workspaces, tabs, panes or detached agents.
+/// Requests that change workspaces, tabs, panes or detached agents. The answer to one can run
+/// again, so none of them starts a program that isn't in the layout: `plugin.pane.open` decides
+/// itself, and the commands of keys and plugins run once.
 fn changes_layout(method: &Method) -> bool {
     matches!(
         method.operation().name,
-        "command.invoke"
-            | "workspace.create"
+        "workspace.create"
             | "workspace.rename"
             | "workspace.move"
             | "workspace.move_block"
@@ -264,11 +267,9 @@ fn changes_layout(method: &Method) -> bool {
             | "pane.swap"
             | "pane.move"
             | "pane.resize"
-            | "pane.edit_scrollback"
             | "pane.rename"
             | "pane.input.set"
             | "pane.close"
-            | "plugin.pane.open"
             | "plugin.pane.close"
     )
 }
@@ -317,6 +318,7 @@ impl App {
                     plugin_registry::DOCUMENT,
                     given_names::DOCUMENT,
                     super::api::AGENT_VIEW,
+                    DISMISSED,
                     format!("{}*", agents::PREFIX),
                     format!("{}*", metadata::PREFIX),
                     lease::document(super::agent_watch::LEASE),
@@ -324,6 +326,7 @@ impl App {
                 "topics": [
                     EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
                     NOTIFY_TOPIC,
+                    TITLE,
                 ],
             }),
             |_, _| Box::new(news),
@@ -341,6 +344,7 @@ impl App {
         self.follow_layout().map_err(other)?;
         self.all_heard();
         self.repair_layout().map_err(other)?;
+        self.follow_dismissed();
         self.follow_folders();
         self.follow_conversations(core)?;
         self.find_place();
@@ -649,7 +653,16 @@ impl App {
         };
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
-        self.change_layout(|app| answer(app, request.clone()))
+        self.answer_as_change(id, |app, _| answer(app, request.clone()))
+    }
+
+    /// The answer to a request, as one change of the layout.
+    pub(crate) fn answer_as_change(
+        &mut self,
+        id: String,
+        mut answer: impl FnMut(&mut Self, String) -> String,
+    ) -> String {
+        self.change_layout(|app| answer(app, id.clone()))
             .unwrap_or_else(|error| {
                 super::api::responses::encode_error(id, "layout_not_changed", error.to_string())
             })
@@ -659,6 +672,7 @@ impl App {
         let result = match news {
             CoreNews::Layout => self.follow_layout(),
             CoreNews::Reconnected => {
+                self.tell_window_again();
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
                         self.state.config_diagnostic = Some(error.to_string());
@@ -673,12 +687,14 @@ impl App {
             }
             CoreNews::Processes(terminal, list) => return self.hear_processes(&terminal, list),
             CoreNews::Terminals(terminals) => return self.hear_terminals(&terminals),
-            CoreNews::Missed => self
-                .follow_layout()
-                .map(|()| self.catch_up())
-                .map(|()| self.hear_plugins())
-                .and_then(|()| self.repair_layout())
-                .map(|()| self.show_missing_terminals()),
+            CoreNews::Missed => {
+                self.follow_dismissed();
+                self.follow_layout()
+                    .map(|()| self.catch_up())
+                    .map(|()| self.hear_plugins())
+                    .and_then(|()| self.repair_layout())
+                    .map(|()| self.show_missing_terminals())
+            }
             CoreNews::Event(message) => {
                 self.hear_event(*message);
                 Ok(())
@@ -945,10 +961,11 @@ impl Host for App {
     }
 
     fn applied(&mut self, applied: Applied) {
-        for terminal in &applied.ended {
-            // Dropping it only looks away.
-            self.terminal_runtimes.remove(terminal);
+        for terminal in applied.ended {
+            // One of the layout only looks away. An overlay in a tab that somebody closed ends.
+            self.shutdown_terminal_runtime(terminal);
         }
+        self.forget_closed_overlays();
         let added: Vec<_> = applied
             .added
             .iter()

@@ -35,7 +35,7 @@ impl Attach {
         if let Some(appearance) = self.appearance {
             display["appearance"] = json!(appearance_fact(appearance));
         }
-        display["graphics"] = json!(crate::kitty_graphics::is_enabled());
+        display["graphics"] = json!(crate::kitty_graphics::are_shown());
         if self.cell.0 > 0 && self.cell.1 > 0 {
             display["cell"] = json!([self.cell.0, self.cell.1]);
         }
@@ -79,6 +79,10 @@ pub(crate) struct Launch<'a> {
     pub(crate) temporary: bool,
 }
 
+/// What a person set in the shell that this window started from, for the programs that only this
+/// window has. Core starts programs with a clean login environment.
+const OWN_VARIABLES: [&str; 3] = ["PATH", "EDITOR", "VISUAL"];
+
 /// Starts a program in a new terminal and gives its record.
 pub(crate) fn run(
     core: &Arc<Core>,
@@ -92,7 +96,16 @@ pub(crate) fn run(
         .iter()
         .map(|arg| text(arg))
         .collect();
-    let env: BTreeMap<_, _> = launch.command.iter_extra_env_as_str().collect();
+    let own: Vec<_> = OWN_VARIABLES
+        .into_iter()
+        .filter(|_| launch.temporary)
+        .filter_map(|name| Some((name, std::env::var(name).ok()?)))
+        .collect();
+    let env: BTreeMap<_, _> = own
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .chain(launch.command.iter_extra_env_as_str())
+        .collect();
     let unset: Vec<_> = launch
         .unset
         .iter()
@@ -230,6 +243,10 @@ impl CoreTerminal {
     pub(crate) fn appearance(&self, appearance: HostAppearance) {
         self.stream
             .facts(&json!({"appearance": appearance_fact(appearance)}));
+    }
+
+    pub(crate) fn graphics(&self, shown: bool) {
+        self.stream.facts(&json!({"graphics": shown}));
     }
 
     /// Types text, a pause and Enter as one input, with nothing in between. The answer comes when

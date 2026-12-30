@@ -2259,7 +2259,15 @@ fn run_on_core(
         crate::core::run(core, &launch, view)
     };
     if temporary {
-        return Ok(run([(crate::shared::repair::POPUP_LABEL, "1".to_owned())].into())?);
+        let record = run([
+            (crate::shared::repair::POPUP_LABEL, "1".to_owned()),
+            (crate::shared::repair::WINDOW_LABEL, crate::engine::mark()),
+        ]
+        .into())?;
+        if let Some(id) = record["address"].as_str() {
+            crate::engine::owns(id);
+        }
+        return Ok(record);
     }
     let Some(pane) = cmd
         .get_env(crate::integration::APOLLO_PANE_ID_ENV_VAR)
@@ -2375,6 +2383,9 @@ impl crate::core::Viewer for PaneViewer {
             return;
         }
         let ended = matches!(reason["reason"].as_str(), Some("exited" | "killed" | "removed"));
+        if ended && self.temporary {
+            crate::engine::owns_no_more(self.id.as_str());
+        }
         if !self.temporary && crate::engine::shared().is_some() {
             let id = self.id.clone();
             let news = if ended { CoreNews::Ended(id) } else { CoreNews::Lost(id) };
@@ -3047,6 +3058,13 @@ impl PaneRuntime {
             terminal.theme(&theme);
         }
         self.terminal.apply_host_terminal_theme(theme);
+    }
+
+    /// Tells core whether this pane's images are shown.
+    pub(crate) fn apply_host_graphics(&self) {
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.graphics(crate::kitty_graphics::are_shown());
+        }
     }
 
     pub fn apply_host_terminal_appearance(

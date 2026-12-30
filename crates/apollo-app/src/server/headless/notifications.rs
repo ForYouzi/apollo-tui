@@ -131,7 +131,9 @@ impl HeadlessServer {
         let message = match effect["kind"].as_str() {
             Some("bell") => ServerMessage::TerminalBell { count: 1 },
             Some("clipboard") => match effect["data"].as_str() {
-                Some(data) => ServerMessage::Clipboard { data: data.to_owned() },
+                Some(data) => ServerMessage::Clipboard {
+                    data: data.to_owned(),
+                },
                 None => return,
             },
             // A pane's own notifications are not shown.
@@ -308,8 +310,10 @@ impl HeadlessServer {
         let shown =
             self.send_to_client_shells(ServerMessage::SemanticNotification(message.clone()));
         if shown {
-            self.app
-                .tell_others(crate::app::on_core::NOTIFY_TOPIC, serde_json::json!(message));
+            self.app.tell_others(
+                crate::app::on_core::NOTIFY_TOPIC,
+                serde_json::json!(message),
+            );
             self.app.mark_api_notification_shown(Instant::now());
         }
         notification_show_result(
@@ -339,10 +343,11 @@ impl HeadlessServer {
         if let AppEvent::Core(news) = ev {
             return self.handle_core_news(news);
         }
-        let mut ev = match self.finish_worktree_command(ev) {
-            Ok(changed) => return changed,
-            Err(ev) => ev,
-        };
+        let mut ev = Some(ev);
+        if let Some(changed) = self.finish_worktree_command(&mut ev) {
+            return changed;
+        }
+        let Some(mut ev) = ev else { return false };
         let focus_response = match &mut ev {
             AppEvent::WorktreeAddFinished(result) => result
                 .api_request

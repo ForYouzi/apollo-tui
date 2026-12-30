@@ -48,8 +48,9 @@ impl Processes {
             .into_iter()
             .flatten()
             .filter_map(|process| {
-                let argv: Option<Vec<String>> =
-                    serde_json::from_value(process["argv"].clone()).ok().flatten();
+                let argv: Option<Vec<String>> = serde_json::from_value(process["argv"].clone())
+                    .ok()
+                    .flatten();
                 Some(Process {
                     group: number(&process["group"]),
                     started_ms: process["started_ms"].as_u64().unwrap_or(0),
@@ -73,7 +74,11 @@ impl Processes {
 
     /// What has the terminal: a whole process group or, on Windows, one program.
     fn job(&self) -> Option<ForegroundJob> {
-        let processes: Vec<_> = self.list.iter().filter(|process| process.in_front).collect();
+        let processes: Vec<_> = self
+            .list
+            .iter()
+            .filter(|process| process.in_front)
+            .collect();
         let first = processes.first()?;
         Some(ForegroundJob {
             process_group_id: first.group.unwrap_or(first.info.pid),
@@ -98,9 +103,9 @@ impl Processes {
     }
 
     fn alive(&self, owner: &Owner) -> Option<&Process> {
-        self.list.iter().find(|process| {
-            process.info.pid == owner.pid && process.started_ms == owner.started_ms
-        })
+        self.list
+            .iter()
+            .find(|process| process.info.pid == owner.pid && process.started_ms == owner.started_ms)
     }
 
     /// Looks for the agent that is known to run here, or for a new one.
@@ -130,7 +135,9 @@ impl Processes {
         let group = |process: &Process| process.group.unwrap_or(process.info.pid);
         let mut jobs: BTreeMap<u32, Vec<ForegroundProcess>> = BTreeMap::new();
         for process in &self.list {
-            jobs.entry(group(process)).or_default().push(process.info.clone());
+            jobs.entry(group(process))
+                .or_default()
+                .push(process.info.clone());
         }
         let found = jobs.into_iter().any(|(process_group_id, processes)| {
             let job = ForegroundJob {
@@ -212,7 +219,10 @@ mod tests {
         let shell = process(SHELL, 10, true, &["zsh"]);
         let behind = processes(&[shell.clone(), process(20, 20, false, &["claude"])]);
         assert_eq!(behind.has_agent(), Some(true));
-        assert_eq!(processes(&[shell.clone()]).has_agent(), Some(false));
+        assert_eq!(
+            processes(std::slice::from_ref(&shell)).has_agent(),
+            Some(false)
+        );
         let partly = Processes::read(&json!({"processes": [shell], "complete": false}));
         assert_eq!(partly.has_agent(), None);
         assert_eq!(Processes::read(&json!({})).has_agent(), None);
