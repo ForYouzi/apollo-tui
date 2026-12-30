@@ -1,4 +1,4 @@
-//! The agents that this computer can start: the shell of a new pane says what it finds.
+//! The agents that the machine of this process can start: the shell of a new pane says what it finds.
 
 use std::time::{Duration, Instant};
 
@@ -128,7 +128,7 @@ impl App {
         let (Some(core), Some(terminal)) = (self.core(), terminal) else {
             return not_found(id);
         };
-        let argv = [interactive_agent_executable(agent).to_owned()];
+        let command = interactive_agent_executable(agent);
         let started = crate::thread_spawn::spawn_named("apollo-agent-launch", move || {
             let about = json!({"terminal": terminal.as_str()});
             let Ok(record) = core.call("terminal.get", about) else {
@@ -138,17 +138,13 @@ impl App {
                 return;
             };
             let until = Instant::now() + READY;
-            let ready = loop {
+            let is_ready = || {
                 let list = super::agent_watch::processes(&core, terminal.as_str());
-                let ready = list.and_then(|list| list.idle_shell(shell));
-                if ready.is_some() || Instant::now() >= until {
-                    break ready;
-                }
-                std::thread::sleep(READY_AGAIN);
+                list.is_some_and(|list| list.idle_shell(shell).is_some())
             };
-            let command = ready
-                .and_then(|shell| crate::platform::interactive_shell_command(&argv, &shell))
-                .unwrap_or_else(|| argv[0].clone());
+            while !is_ready() && Instant::now() < until {
+                std::thread::sleep(READY_AGAIN);
+            }
             let typed = crate::core::type_steps(
                 &core,
                 terminal.as_str(),

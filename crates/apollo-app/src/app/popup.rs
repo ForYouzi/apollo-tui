@@ -139,7 +139,7 @@ impl App {
         let cwd = cwd.or_else(|| {
             active_tab.cwd_for_pane(focused_pane, &self.state.terminals, &self.terminal_runtimes)
         });
-        let cwd = cwd.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+        let cwd = cwd.unwrap_or_else(|| crate::place::place().start_folder());
         let pane_id = PaneId::alloc();
         let launch_env = PaneLaunchEnv::from_extra(extra_env).without_pane_identity();
         let terminal_area = if self.state.view.terminal_area.width >= 4

@@ -256,8 +256,11 @@ impl World {
         }
         fs::set_permissions(self.path("remote/run"), fs::Permissions::from_mode(0o700))
             .map_err(io("remote/run"))?;
-        std::os::unix::fs::symlink(&self.apollo, self.path("remote/bin/apollo"))
-            .map_err(io("remote/bin/apollo"))?;
+        // On core nothing of Apollo runs there.
+        if core_folder().is_none() {
+            std::os::unix::fs::symlink(&self.apollo, self.path("remote/bin/apollo"))
+                .map_err(io("remote/bin/apollo"))?;
+        }
         let environment: Vec<_> = self
             .remote_environment()
             .iter()

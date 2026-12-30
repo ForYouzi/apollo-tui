@@ -1106,8 +1106,8 @@ pub struct AdvancedConfig {
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct RemoteConfig {
-    /// Add keepalive fallbacks and private connection reuse for `apollo --remote`.
-    /// Set false to run plain ssh unchanged. Default: true.
+    /// Of v0.5.8, and without effect: apollo-core runs `ssh`, with its own keepalive and one login
+    /// for all connections.
     pub manage_ssh_config: bool,
 }
 
