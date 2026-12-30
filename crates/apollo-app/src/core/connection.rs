@@ -876,10 +876,7 @@ impl Core {
 /// Dials until core answers again, then opens the streams that were open. A process that works on
 /// another machine ends instead: its window shows that, and starts the next one.
 fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
-    if let Some(machine) = super::machines::elsewhere() {
-        eprintln!("the connection to {} is lost", machine.name);
-        std::process::exit(1);
-    }
+    super::machines::end_lost();
     for pause in RETRY
         .iter()
         .chain(std::iter::repeat(&RETRY[RETRY.len() - 1]))

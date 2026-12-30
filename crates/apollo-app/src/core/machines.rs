@@ -15,6 +15,11 @@ use crate::place::{Facts, Place};
 /// How long core may dial a machine before it answers.
 const DIAL: Duration = Duration::from_secs(70);
 
+/// How often a process looks whether its machine still answers, and for how long it waits then. A
+/// line can go without an end, such as when a computer sleeps.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+const SILENCE: Duration = Duration::from_secs(10);
+
 /// The longest name that core takes.
 pub(crate) const NAME_LENGTH: usize = 32;
 
@@ -80,7 +85,18 @@ impl Machine {
             core: core.clone(),
             facts,
         })
-        .map_err(|error| CoreError::new("busy", error.to_string()))
+        .map_err(|error| CoreError::new("busy", error.to_string()))?;
+        let core = core.clone();
+        crate::thread_spawn::spawn_named("apollo-line", move || {
+            while !matches!(core.call_for("server.status", json!({}), SILENCE),
+                            Err(error) if error.kind == "timeout")
+            {
+                std::thread::sleep(LOOK_EVERY);
+            }
+            end_lost();
+        })
+        .map(drop)
+        .map_err(|error| CoreError::new("unavailable", error.to_string()))
     }
 
     /// A connection to the core there, as one of its own clients.
@@ -281,6 +297,15 @@ pub(crate) fn work_on(home: &Core, machine: Machine) -> Result<(), CoreError> {
 /// The machine that this process works on, if it is another one.
 pub(crate) fn elsewhere() -> Option<&'static Machine> {
     THERE.get()
+}
+
+/// Ends this process when the line to its machine is lost. Its window shows that, and starts the
+/// next one.
+pub(super) fn end_lost() {
+    if let Some(machine) = elsewhere() {
+        eprintln!("the connection to {} is lost", machine.name);
+        std::process::exit(1);
+    }
 }
 
 /// What reads the settings of Apollo on the machine of this process.

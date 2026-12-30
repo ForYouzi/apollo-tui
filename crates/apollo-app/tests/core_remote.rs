@@ -222,8 +222,11 @@ impl World {
         let Value::Array(mut terminals) = answer["terminals"].take() else {
             panic!("{answer}");
         };
-        // The helper runs beside them.
-        terminals.retain(|terminal| terminal["name"] != "tui-helper");
+        // The helper runs beside them, and `here` also lists those of `there`.
+        terminals.retain(|terminal| {
+            let address = terminal["address"].as_str().unwrap();
+            terminal["name"] != "tui-helper" && !address.contains('/')
+        });
         terminals
     }
 
@@ -603,9 +606,8 @@ fn a_window_shows_a_machine_and_comes_back_after_a_lost_connection() {
     world.add_machine();
     let create = ["--machine", "office", "workspace", "create", "--label"];
     world.says(&[&create[..], &["faraway"]].concat());
-    let mut window = world.window(&[]);
-    window.see("$");
-    window.press("\x1bb");
+    world.select_machine();
+    let window = world.window(&[]);
     window.see("office");
     window.see("faraway");
 
@@ -744,9 +746,10 @@ impl World {
         machines[0]["id"].as_str().unwrap().to_owned()
     }
 
-    /// The programs that carry a connection to the other machine.
+    /// The other end of every connection to the other machine. The rest ends with it.
     fn bridges(&self) -> Vec<i32> {
-        pids(&format!("connect --on {}", self.machine_id()))
+        let end = self.path("there/bin/apollo-core").display().to_string();
+        pids(&format!("{end} connect"))
     }
 
     fn signal_bridges(&self, with: i32) -> Vec<i32> {
