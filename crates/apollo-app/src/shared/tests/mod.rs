@@ -24,6 +24,7 @@ mod change;
 mod crash;
 mod document;
 mod hold;
+mod hooks;
 mod lease;
 mod repair;
 

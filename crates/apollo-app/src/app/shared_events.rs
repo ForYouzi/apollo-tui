@@ -10,10 +10,10 @@ use super::App;
 use crate::api::schema::{EventEnvelope, EventKind};
 use crate::shared::events::{difference, LayoutEvent};
 use crate::shared::layout::{Layout, DOCUMENT};
-use crate::shared::sync::{Clock, Emit, SystemClock};
+use crate::shared::sync::{ChangeError, Clock, Emit, SystemClock};
 
-/// The topic: `{from, events}` with `{event, hooks}` for each event, where `hooks` names the
-/// process that runs the hooks of plugins for it. What goes with a write of the layout has its
+/// The topic: `{from, events}` with `{event, hooks, id}` for each event, where `hooks` names the
+/// process that runs the hooks of plugins for it, and `id` is where they wait in `shared::hooks`. What goes with a write of the layout has its
 /// version in `layout`, also when there is no event. What is too long for one topic comes in
 /// parts, `{from, id, part, parts, text}`: core gives no word that they arrive in order.
 pub(super) const TOPIC: &str = "tui.event";
@@ -26,6 +26,8 @@ struct Told {
     event: EventEnvelope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hooks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
 }
 
 /// The parts of a long message that came, by their number.
@@ -127,6 +129,10 @@ pub(super) fn of_write(document: &str, version: u64, emit: &[Emit]) -> Vec<Value
     messages
 }
 
+fn waiting_ids(told: &[Told]) -> Vec<String> {
+    told.iter().filter_map(|told| told.id.clone()).collect()
+}
+
 impl App {
     /// Whether `emit_event` has to wait for its change.
     pub(super) fn hold_event(&mut self, event: EventEnvelope) -> Option<EventEnvelope> {
@@ -154,7 +160,8 @@ impl App {
             .shared_events()
             .map(|events| std::mem::take(&mut events.outbox))
             .unwrap_or_default();
-        let staged = self.with_hooks(events);
+        let version = self.shared_layout().map(|(_, version)| version + 1);
+        let staged = self.with_hooks(events, version);
         let emits = self.messages(&staged);
         if let Some(events) = self.shared_events() {
             events.staged = staged;
@@ -164,15 +171,22 @@ impl App {
 
     /// The change is written, and the other processes got its events with it; or it never
     /// happened.
-    pub(super) fn settle_events(&mut self, written: bool) {
+    pub(super) fn settle_events<R>(&mut self, result: &Result<R, ChangeError>) {
         let staged = self
             .shared_events()
             .map(|events| std::mem::take(&mut events.staged))
             .unwrap_or_default();
-        if written {
-            for told in staged {
-                self.note_heard(&told.event);
-                self.told(told);
+        match result {
+            Ok(_) => {
+                for told in staged {
+                    self.note_heard(&told.event);
+                    self.told(told);
+                }
+            }
+            // Its answer can be lost. The hooks wait until the layout says whether it happened.
+            Err(ChangeError::Store(_)) => {}
+            Err(_) => {
+                self.note_hooks(&waiting_ids(&staged), &[]);
             }
         }
     }
@@ -186,7 +200,7 @@ impl App {
         if events.is_empty() {
             return;
         }
-        let events = self.with_hooks(events);
+        let events = self.with_hooks(events, None);
         if let Some(core) = self.core() {
             for message in self.messages(&events) {
                 let message = json!({"topic": message.topic, "data": message.data});
@@ -199,14 +213,30 @@ impl App {
         events.into_iter().for_each(|told| self.told(told));
     }
 
-    fn with_hooks(&mut self, events: Vec<EventEnvelope>) -> Vec<Told> {
-        events
+    /// Says who runs the hooks for these events, and notes that they wait. What an earlier round
+    /// of the change noted is over. `layout` is the version that the events come with.
+    fn with_hooks(&mut self, events: Vec<EventEnvelope>, layout: Option<u64>) -> Vec<Told> {
+        let over = self
+            .shared_events()
+            .map(|events| waiting_ids(&std::mem::take(&mut events.staged)))
+            .unwrap_or_default();
+        let mut waiting = Vec::new();
+        let mut told: Vec<_> = events
             .into_iter()
-            .map(|event| Told {
-                hooks: self.who_runs_hooks(&event),
-                event,
+            .map(|event| {
+                let hooks = self.who_runs_hooks(&event);
+                let id = hooks.as_ref().map(|owner| {
+                    let (id, hooks) = self.waiting_hooks(owner, layout, Some(&event));
+                    waiting.push((id.clone(), hooks));
+                    id
+                });
+                Told { event, hooks, id }
             })
-            .collect()
+            .collect();
+        if !self.note_hooks(&over, &waiting) {
+            told.iter_mut().for_each(|told| told.id = None);
+        }
+        told
     }
 
     fn messages(&self, events: &[Told]) -> Vec<Emit> {
@@ -225,21 +255,16 @@ impl App {
 
     /// Subscribers here hear an event that this process or another one told.
     fn told(&mut self, told: Told) {
-        let runs_hooks = told.hooks.is_some() && told.hooks == self.my_name();
-        self.hear(told.event, runs_hooks);
+        if told.hooks.is_some() && told.hooks == self.my_name() {
+            self.run_waiting_hooks(told.id.as_deref(), Some(&told.event));
+        }
+        self.event_hub.push(told.event);
     }
 
     fn note_heard(&mut self, event: &EventEnvelope) {
         if let Some(events) = self.shared_events() {
             events.heard.push(subject(event));
         }
-    }
-
-    fn hear(&mut self, event: EventEnvelope, runs_hooks: bool) {
-        if runs_hooks {
-            self.run_plugin_event_hooks(&event);
-        }
-        self.event_hub.push(event);
     }
 
     /// A process told something.
@@ -309,12 +334,16 @@ impl App {
     }
 
     /// Some news were lost: gives subscribers here what the layout says about them. Every
-    /// process does this for itself.
+    /// process does this for itself. The hooks for them wait in a document, unless core started
+    /// again.
     pub(super) fn catch_up(&mut self) {
         let events = self.unheard();
-        let runs_hooks = self.holds_hooks();
+        let runs_hooks = self.holds_hooks() && self.is_new_core();
         for event in events {
-            self.hear(event, runs_hooks);
+            if runs_hooks {
+                self.run_plugin_event_hooks(&event);
+            }
+            self.event_hub.push(event);
         }
         self.all_heard();
         let version = self.shared_layout().map_or(0, |(_, version)| version);
@@ -322,6 +351,8 @@ impl App {
             events.found = version;
             events.parts.clear();
         }
+        self.run_start_hooks();
+        self.run_left_hooks(true);
     }
 
     fn layout_event_list(&self, events: &[LayoutEvent]) -> Vec<EventEnvelope> {

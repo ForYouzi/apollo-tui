@@ -11,6 +11,7 @@ use super::agent_watch::AgentWatch;
 use super::dismissed::DISMISSED;
 use super::followed_agents::Agents;
 use super::followed_seen::Seen;
+use super::plugins_on_core::PluginHooks;
 use super::recovery::Recovery;
 use super::shared_events::{of_write, SharedEvents, TOPIC as EVENT_TOPIC};
 use super::window_title::TITLE;
@@ -29,7 +30,7 @@ use crate::shared::apply::{Applied, Channels};
 use crate::shared::events::LayoutEvent;
 use crate::shared::given_names;
 use crate::shared::layout::{Layout, DOCUMENT};
-use crate::shared::lease::{self, Holder};
+use crate::shared::lease;
 use crate::shared::metadata;
 use crate::shared::names;
 use crate::shared::records;
@@ -59,8 +60,7 @@ pub(crate) struct OnCore {
     pub(super) agents: Agents,
     pub(super) watch: AgentWatch,
     pub(super) seen: Seen,
-    /// Whether this process runs the hooks of plugins for all.
-    pub(super) hooks: Holder,
+    pub(super) hooks: PluginHooks,
     store: Arc<dyn Store>,
     /// What happens now is told by every process itself.
     only_here: bool,
@@ -300,7 +300,7 @@ impl App {
             agents: Agents::default(),
             watch: AgentWatch::new(&me),
             seen: Seen::default(),
-            hooks: Holder::new(super::plugins_on_core::HOOKS_LEASE, &me),
+            hooks: PluginHooks::new(&me),
             store,
             only_here: false,
             repair_at: Instant::now() + REPAIR_EVERY,
@@ -511,7 +511,7 @@ impl App {
 
     /// The end of a change: its events count, or never happened.
     fn settle<R>(&mut self, result: Result<R, ChangeError>) -> Result<R, ChangeError> {
-        self.settle_events(result.is_ok());
+        self.settle_events(&result);
         if let Err(error) = &result {
             tracing::warn!(%error, "the shared layout was not changed");
         }
@@ -539,6 +539,7 @@ impl App {
             self.tidy_names();
         }
         self.help();
+        self.look_after_hooks();
         self.repair_when_due();
     }
 

@@ -33,6 +33,7 @@ pub(crate) mod clock;
 pub(crate) mod conversation;
 pub(crate) mod events;
 pub(crate) mod given_names;
+pub(crate) mod hooks;
 pub(crate) mod layout;
 pub(crate) mod lease;
 pub(crate) mod metadata;

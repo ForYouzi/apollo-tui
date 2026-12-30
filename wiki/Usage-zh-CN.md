@@ -62,10 +62,12 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 插件是包含 `apollo-plugin.toml` 的文件夹。`apollo plugin install OWNER/REPO` 从 GitHub 获取插件，`apollo plugin link FOLDER` 使用你自己的文件夹。所有会话共享已安装的插件。`plugin link`、`list`、`install`、`update` 和 `uninstall` 在 core 未运行时也能使用，并且不会启动 core。Apollo 把列表保存在设置文件夹的 `plugins/registry.json` 中；core 中有一份副本。
 
 - **操作**立即在后台运行。窗口关闭后，操作会继续运行。
-- **事件钩子**对每个事件运行一次，没有打开窗口时也会运行：`apollo workspace create` 会运行 `workspace.created` 钩子。Apollo 与 core 的连接中断期间发生的事件，其钩子可能不会运行。
+- **事件钩子**对每个事件运行一次，没有打开窗口时也会运行：`apollo workspace create` 会运行 `workspace.created` 钩子。
 - **启动钩子**在 core 每次启动后运行一次，由第一个使用它的窗口或命令触发。
 
-`apollo plugin log list` 显示最近的运行及其输出和退出码。每次运行是一个文件，即状态文件夹中的 `plugin-logs/<plugin>/<number>.json`；具名会话则位于其中的 `sessions/<name>/plugin-logs/`。Apollo 为每个插件保留最近 200 次运行，输出和错误各保留 64 KiB。最多同时运行 32 个插件命令。
+core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进程结束或崩溃，另一个进程会运行它：窗口或辅助进程会在约 10 秒内运行，否则由下一个命令运行。如果无法确定某个钩子是否运行过，它会再运行一次。因此崩溃后一个钩子可能运行两次；编写钩子时请确保重复运行不会造成损害。辅助进程运行有关智能体的钩子。如果它有一段时间不在，`pane.agent_detected` 和 `pane.agent_status_changed` 钩子之后只会收到每个智能体当时的状态。只有 core 本身结束时，等待中的钩子才会丢失。
+
+`apollo plugin log list` 显示最近的运行及其输出和退出码。每次运行是一个文件，即状态文件夹中的 `plugin-logs/<plugin>/<number>.json`；具名会话则位于其中的 `sessions/<name>/plugin-logs/`。Apollo 为每个插件保留最近 200 次运行，输出和错误各保留 64 KiB。最多同时运行 32 个插件命令。命令结束时，运行也随之结束。命令留在后台的程序会继续运行，但它之后输出的内容不会进入日志。
 
 插件命令在插件的文件夹中运行，并获得以下变量：
 

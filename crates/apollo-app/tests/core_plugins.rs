@@ -864,29 +864,25 @@ mv "$APOLLO_PLUGIN_ROOT/result-$kind.tmp" "$APOLLO_PLUGIN_ROOT/result-$kind"
 }
 
 /// Keeps every command of a plugin from starting while this is there.
-struct NoStart(std::fs::File);
+fn no_start(world: &World) -> std::fs::File {
+    let state = world.root.join("s/apollo-dev/sessions");
+    let runs = state.join(&world.session).join("plugin-logs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let mut counter = std::fs::OpenOptions::new();
+    let counter = counter.create(true).truncate(false).write(true);
+    let counter = counter.open(runs.join(".next")).unwrap();
+    counter.lock().unwrap();
+    counter
+}
 
-impl NoStart {
-    fn new(world: &World) -> Self {
-        let state = world.root.join("s/apollo-dev/sessions");
-        let runs = state.join(&world.session).join("plugin-logs");
-        std::fs::create_dir_all(&runs).unwrap();
-        let mut counter = std::fs::OpenOptions::new();
-        let counter = counter.create(true).truncate(false).write(true);
-        let counter = counter.open(runs.join(".next")).unwrap();
-        counter.lock().unwrap();
-        Self(counter)
-    }
-
-    /// Kills a command that is about to start the command of a plugin.
-    fn kill(self, world: &World, args: &[&str]) {
-        let mut command = world.apollo(args).stdout(Stdio::null()).spawn().unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        assert!(command.try_wait().unwrap().is_none(), "it didn't wait");
-        command.kill().unwrap();
-        command.wait().unwrap();
-        drop(self.0);
-    }
+/// Whether hooks wait for the process with this number.
+fn waits_for(world: &World, pid: u32) -> bool {
+    let hooks = world.call("doc.get", json!({"name": "tui.hooks"}));
+    let waiting = hooks["value"]["waiting"].as_object();
+    waiting.into_iter().flatten().any(|(_, waiting)| {
+        let owner = waiting["owner"].as_str().unwrap();
+        owner.starts_with(&format!("{pid}-"))
+    })
 }
 
 fn events_of(logs: &[Value]) -> Vec<&str> {
@@ -901,51 +897,129 @@ fn a_hook_runs_although_the_process_that_had_it_died() {
         return;
     };
     link(&world, "example.died", HOOKS);
-    let quiet = || std::thread::sleep(std::time::Duration::from_secs(2));
+    let count = |event: &str| {
+        let logs = logs(&world);
+        let events = events_of(&logs);
+        events.iter().filter(|name| **name == event).count()
+    };
+    let create = || world.api("workspace.create", json!({"cwd": world.root}));
+    world.call("server.status", json!({}));
 
-    // The first command on this core dies before the start hook runs.
-    NoStart::new(&world).kill(&world, &["workspace", "list"]);
+    // The first command on this core dies while it starts the start hook.
+    let blocked = no_start(&world);
+    let mut command = world.apollo(&["workspace", "list"]);
+    let mut command = command.stdout(Stdio::null()).spawn().unwrap();
+    wait_until("the start hooks wait", || waits_for(&world, command.id()));
+    command.kill().unwrap();
+    command.wait().unwrap();
+    drop(blocked);
     world.json(&["workspace", "list"]);
     assert_eq!(events_of(&finished(&world, 1)), ["startup"]);
 
-    // The one that made a workspace dies before the hook for it runs.
-    let folder = world.root.to_str().unwrap();
-    let create = ["workspace", "create", "--cwd", folder, "--no-focus"];
-    NoStart::new(&world).kill(&world, &create);
-    world.json(&["workspace", "list"]);
-    finished(&world, 2);
+    // The helper dies while it starts a hook, and no window is open.
+    let helper = helper_with_hooks(&world);
+    let blocked = no_start(&world);
+    create();
+    assert!(waits_for(&world, helper as u32));
+    // SAFETY: the helper of this test's own core.
+    unsafe { libc::kill(helper, libc::SIGKILL) };
+    drop(blocked);
+    wait_until("the next command runs the hook", || {
+        world.json(&["workspace", "list"]);
+        count("workspace.created") == 1
+    });
 
-    // The helper dies before it hears about a workspace that is its to tell.
+    // The next helper dies before it hears about a workspace, and a window is there.
     let window = Window::open_known(&world);
-    let helper = || {
-        let terminals = world.call("terminal.list", json!({}));
-        let mut terminals = terminals["terminals"].as_array().unwrap().iter();
-        let helper = terminals.find(|one| one["labels"]["tui.helper"] == "1")?;
-        Some(helper["pid"].as_i64()? as i32)
-    };
+    let next = helper_with_hooks(&world);
+    assert_ne!(next, helper);
+    // SAFETY: as above.
+    unsafe { libc::kill(next, libc::SIGSTOP) };
+    create();
+    assert!(waits_for(&world, next as u32));
+    // SAFETY: as above.
+    unsafe { libc::kill(next, libc::SIGKILL) };
+    wait_until("another one runs its hooks", || {
+        count("workspace.created") >= 2
+    });
+    assert_ne!(helper_with_hooks(&world), next, "there is a new helper");
+    drop(window);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(count("workspace.created"), 2);
+    assert_eq!(count("startup"), 1);
+}
+
+/// Waits until the helper runs the hooks, and gives its process.
+fn helper_with_hooks(world: &World) -> i32 {
+    let mut found = 0;
     wait_until("the helper takes the hooks", || {
+        let terminals = world.call("terminal.list", json!({}));
+        let terminals = terminals["terminals"].as_array().unwrap();
+        let mut terminals = terminals.iter();
+        let Some(helper) = terminals.find(|one| one["labels"]["tui.helper"] == "1") else {
+            return false;
+        };
+        found = helper["pid"].as_i64().unwrap_or_default() as i32;
         let lease = world.call("doc.get", json!({"name": "tui.lease.hooks"}));
         let holder = lease["value"]["holder"].as_str().unwrap_or_default();
-        helper().is_some_and(|helper| holder.starts_with(&format!("{helper}-")))
+        holder.starts_with(&format!("{found}-"))
     });
-    let before = logs(&world).len();
-    let helper = helper().unwrap();
-    // SAFETY: the helper of this test's own core.
-    unsafe { libc::kill(helper, libc::SIGSTOP) };
-    world.json(&create);
-    // SAFETY: as above.
-    unsafe { libc::kill(helper, libc::SIGKILL) };
-    finished(&world, before + 1);
-    drop(window);
-    quiet();
-    let logs = logs(&world);
-    let events = events_of(&logs);
-    let created = events.iter().filter(|event| **event == "workspace.created");
-    assert_eq!(created.count(), 2, "{logs:#?}");
-    assert_eq!(
-        events.iter().filter(|event| **event == "startup").count(),
-        1
+    found
+}
+
+#[test]
+fn hooks_hear_what_an_agent_did_while_there_was_no_helper() {
+    let Some(world) = World::new("gap") else {
+        return;
+    };
+    link(
+        &world,
+        "example.gap",
+        r#"
+[[events]]
+on = "pane.agent_status_changed"
+command = ["sh", "-c", "echo \"$APOLLO_PLUGIN_EVENT_JSON\""]
+"#,
     );
+    let made = world.api("workspace.create", json!({"cwd": world.root}));
+    let pane = made["root_pane"]["pane_id"].as_str().unwrap().to_owned();
+    let agent = write(
+        &world,
+        "h/bin/pi",
+        "#!/bin/sh\nwhile read -r state; do printf '\\033]7501;state=%s:app=pi\\007' $state; done\n",
+    );
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(agent, mode).unwrap();
+    let report = |state: &str| {
+        works(&world, &["pane", "run", &pane, state]);
+    };
+    let heard = || -> Vec<String> {
+        logs(&world)
+            .iter()
+            .filter_map(|log| serde_json::from_str::<Value>(log["stdout"].as_str()?).ok())
+            .map(|event| event["data"]["agent_status"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let window = Window::open_known(&world);
+    let helper = helper_with_hooks(&world);
+    report("pi");
+    wait_until("the agent is known", || {
+        world.run(&["agent", "get", &pane]).status.success()
+    });
+    report("working");
+    wait_until("the hook runs", || heard() == ["working"]);
+    wait_until("the next helper can know it", || {
+        let hooks = world.call("doc.get", json!({"name": "tui.hooks"}));
+        let agents = hooks["value"]["agents"].as_object().cloned();
+        agents.is_some_and(|agents| agents.values().any(|agent| agent["status"] == "working"))
+    });
+    // SAFETY: the helper of this test's own core.
+    unsafe { libc::kill(helper, libc::SIGKILL) };
+    report("blocked");
+    wait_until("the next helper tells it", || heard().len() >= 2);
+    drop(window);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(heard(), ["working", "blocked"]);
 }
 
 #[test]
