@@ -95,6 +95,10 @@ build:
 bench-render-scale:
     cargo test --release --locked --bin apollo render_scale_profile -- --ignored --nocapture --test-threads=1
 
+# What 1 and 15 busy panes cost the window, core and the helper. APOLLO_TEST_CORE is core's folder.
+bench-panes:
+    cargo test --release --locked -p apollo --test core_load -- --ignored --nocapture
+
 # Profile terminal target name resolution at increasing pane counts.
 bench-terminal-targets:
     cargo test --release --locked --bin apollo terminal_target_lookup_profile -- --ignored --nocapture --test-threads=1
