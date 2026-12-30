@@ -269,7 +269,9 @@ impl App {
             return Ok(intent(self));
         }
         self.send_events();
+        let begun = std::time::Instant::now();
         let result = shared.change(self, intent);
+        tracing::debug!(ms = begun.elapsed().as_millis() as u64, "changed the shared layout");
         self.settle(result)
     }
 
