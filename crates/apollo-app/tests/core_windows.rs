@@ -9,6 +9,10 @@ use serde_json::Value;
 mod world;
 use world::{wait_until, Window, World};
 
+#[path = "support/slow_line.rs"]
+mod slow_line;
+use slow_line::slow_line;
+
 /// The leader key of control mode, which `esc` leaves.
 const CONTROL: &str = "\x11";
 
@@ -352,6 +356,105 @@ fn what_is_typed_while_core_restarts_arrives_whole_and_once() {
         wait_until("the line arrived", || read().lines().count() > round.into());
         assert_eq!(read(), lines, "round {round}");
     }
+}
+
+/// The programs that carry the connections of the window with this process.
+fn lines(window: u32) -> Vec<i32> {
+    let pid = window.to_string();
+    let mut list = std::process::Command::new("pgrep");
+    let output = list
+        .args(["-P", &pid, "-f", "apollo-core connect"])
+        .output();
+    let text = String::from_utf8(output.unwrap().stdout).unwrap();
+    text.split_whitespace()
+        .map(|pid| pid.parse().unwrap())
+        .collect()
+}
+
+/// Ends the connections of a window, and waits until it tries to get others.
+fn cut(window: u32) {
+    let lost = lines(window);
+    assert!(!lost.is_empty());
+    for pid in &lost {
+        // SAFETY: a program of this test.
+        unsafe { libc::kill(*pid, libc::SIGKILL) };
+    }
+    wait_until("another connection", || {
+        let now = lines(window);
+        !now.is_empty() && now.iter().all(|pid| !lost.contains(pid))
+    });
+}
+
+/// Each new connection ends too, always a little later: while core opens the pane, while the window
+/// asks which program it has, and while what waited goes in.
+#[test]
+fn typing_goes_on_when_each_new_connection_ends_too() {
+    let Some(mut world) = World::new("cuts") else {
+        return;
+    };
+    slow_line(&mut world, Duration::from_millis(100));
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let file = world.root.join("lines");
+    window.types(&format!("cat >'{}'\r", file.display()));
+    wait_until("cat runs", || file.exists());
+    let line = |number: u32| format!("line {number} of sixty\n");
+    let pid = window.child.process_id().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for later in 0..6 {
+                cut(pid);
+                std::thread::sleep(Duration::from_millis(300 + 50 * later));
+            }
+        });
+        for number in 1..=60 {
+            window.types(&line(number).replace('\n', "\r"));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let typed = || std::fs::read_to_string(&file).unwrap_or_default();
+    let end = Instant::now() + Duration::from_secs(15);
+    while !typed().ends_with(&line(60)) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(typed(), (1..=60).map(line).collect::<String>());
+}
+
+/// A window that lives long sees many connections.
+#[test]
+fn a_new_connection_costs_a_window_no_thread() {
+    let Some(world) = World::new("threads") else {
+        return;
+    };
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let pid = window.child.process_id().unwrap();
+    let threads = || {
+        let list = if cfg!(target_os = "macos") {
+            "-M"
+        } else {
+            "-L"
+        };
+        let mut threads = std::process::Command::new("ps");
+        let output = threads
+            .args([list, "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).lines().count()
+    };
+    let cuts = |count: u32| {
+        for _ in 0..count {
+            cut(pid);
+            // It opens its streams again, and what works only for a moment is over.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        threads()
+    };
+    let first = cuts(1);
+    let last = cuts(5);
+    // One thread waits ten seconds after each cut, and may tell the person then. One more for each
+    // stream would make it 20 on top.
+    assert!(last <= first + 8, "{first} threads became {last}");
 }
 
 #[test]
