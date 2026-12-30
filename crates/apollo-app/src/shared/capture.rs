@@ -9,7 +9,7 @@ use super::layout::{
     Closing, Detached, Extra, Layout, Pane, Plugin, Space, Split, Spot, Tab, Tree, Worktree,
 };
 use super::unseen;
-use crate::app::state::AppState;
+use crate::app::state::{AppState, PluginPaneRecord};
 use crate::layout::{Node, PaneId};
 use crate::workspace::{
     public_pane_id_for_number, public_tab_id_for_number, public_workspace_number, Workspace,
@@ -43,6 +43,7 @@ pub(crate) fn capture(
             let terminal = detached.terminal_id.as_str();
             let old = last.detached.iter().find(|old| old.terminal == terminal);
             let known = state.terminals.get(&detached.terminal_id);
+            let (_, had) = last_pane(last, terminal).unwrap_or_default();
             // An entry without a folder stays so while it means the same.
             let implied = old
                 .filter(|old| old.cwd.is_none())
@@ -53,17 +54,16 @@ pub(crate) fn capture(
                 workspace: detached.origin_workspace_id.clone(),
                 tab_name: detached.origin_tab_label.clone(),
                 since_ms: detached.detached_at_unix_ms,
-                app: old.and_then(|old| old.app.clone()),
+                app: had.app,
                 label: known.and_then(|terminal| terminal.manual_label.clone()),
-                right_click: old
-                    .map_or_else(|| Pane::default().right_click, |old| old.right_click.clone()),
-                plugin: old.and_then(|old| old.plugin.clone()),
+                right_click: right_click(&had.right_click, detached.was.right_click_passthrough),
+                plugin: plugin(detached.was.plugin.as_ref(), had.plugin.as_ref()),
                 cwd: known
                     .map(|terminal| text(&terminal.cwd))
                     .filter(|cwd| implied.as_ref() != Some(cwd)),
                 argv: known.and_then(|terminal| terminal.launch_argv.clone()),
-                resume: old.and_then(|old| old.resume.clone()),
-                extra: old.map(|old| old.extra.clone()).unwrap_or_default(),
+                resume: had.resume,
+                extra: had.extra,
             }
         })
         .collect();
@@ -244,6 +244,49 @@ fn same_name(old: &Option<String>, new: &Option<String>) -> Option<String> {
     if name_is(old, new) { old } else { new }.clone()
 }
 
+/// The pane of a terminal in `last`, and its workspace. For an agent without one it is what that
+/// kept of its pane, in no workspace.
+fn last_pane<'a>(last: &'a Layout, terminal: &str) -> Option<(Option<&'a Space>, Pane)> {
+    let mut panes = last.panes();
+    let placed = panes.find(|(_, _, _, pane)| pane.has(terminal));
+    if let Some((space, _, _, pane)) = placed {
+        return Some((Some(space), pane.clone()));
+    }
+    let one = last.detached.iter().find(|one| one.terminal == terminal)?;
+    let pane = Pane {
+        terminal: Some(one.terminal.clone()),
+        app: one.app.clone(),
+        number: 0,
+        label: one.label.clone(),
+        right_click: one.right_click.clone(),
+        plugin: one.plugin.clone(),
+        cwd: Some(detached_cwd(last, one)),
+        argv: one.argv.clone(),
+        resume: one.resume.clone(),
+        extra: one.extra.clone(),
+    };
+    Some((None, pane))
+}
+
+/// Keeps a value that this version doesn't know while it means the same.
+fn right_click(old: &str, passes_through: bool) -> String {
+    match (old == "pane") == passes_through {
+        true => old.to_owned(),
+        false if passes_through => "pane".into(),
+        false => Pane::default().right_click,
+    }
+}
+
+fn plugin(record: Option<&PluginPaneRecord>, old: Option<&Plugin>) -> Option<Plugin> {
+    let record = record?;
+    let old = old.filter(|old| old.plugin_id == record.plugin_id);
+    Some(Plugin {
+        plugin_id: record.plugin_id.clone(),
+        entrypoint: record.entrypoint.clone(),
+        extra: old.map(|old| old.extra.clone()).unwrap_or_default(),
+    })
+}
+
 fn capture_pane(
     state: &AppState,
     pane_id: PaneId,
@@ -255,30 +298,33 @@ fn capture_pane(
     let terminal_id = &pane.attached_terminal_id;
     let known = state.terminals.get(terminal_id);
     // A pane that moved has a new id, but still its terminal.
-    let old = last
-        .panes()
-        .find(|(_, _, _, old)| old.has(terminal_id.as_str()))
-        .or_else(|| last.panes().find(|(_, _, id, _)| *id == name));
-    let mut entry = Pane::new(terminal_id.to_string());
-    if let Some((old_space, _, _, old)) = old {
-        entry.extra = old.extra.clone();
-        entry.resume = old.resume.clone();
-        entry.label = old.label.clone();
-        if old_space.id == space_id {
-            entry.number = old.number;
+    let old = last_pane(last, terminal_id.as_str()).or_else(|| {
+        let (space, _, _, old) = last.panes().find(|(_, _, id, _)| *id == name)?;
+        Some((Some(space), old.clone()))
+    });
+    let (home, old) = old.unwrap_or_default();
+    let mut entry = Pane {
+        terminal: Some(terminal_id.to_string()),
+        app: old.app,
+        number: 0,
+        label: old.label,
+        right_click: right_click(&old.right_click, pane.right_click_passthrough),
+        plugin: plugin(state.plugin_panes.get(&pane_id), old.plugin.as_ref()),
+        cwd: old.cwd,
+        argv: None,
+        resume: old.resume,
+        extra: old.extra,
+    };
+    match home {
+        Some(home) => {
+            if home.id == space_id {
+                entry.number = old.number;
+            }
+            if entry.cwd.is_none() && home.cwd != space_cwd {
+                entry.cwd = Some(home.cwd.clone());
+            }
         }
-        // Keep a value this version doesn't know while it means the same.
-        if (old.right_click == "pane") == pane.right_click_passthrough {
-            entry.right_click = old.right_click.clone();
-        } else if pane.right_click_passthrough {
-            entry.right_click = "pane".into();
-        }
-        entry.cwd = old.cwd.clone();
-        if entry.cwd.is_none() && old_space.cwd != space_cwd {
-            entry.cwd = Some(old_space.cwd.clone());
-        }
-    } else if pane.right_click_passthrough {
-        entry.right_click = "pane".into();
+        None => entry.cwd = entry.cwd.filter(|cwd| cwd != space_cwd),
     }
     if let Some(terminal) = known {
         let cwd = text(&terminal.cwd);
@@ -288,15 +334,6 @@ fn capture_pane(
         entry.label = same_name(&entry.label, &terminal.manual_label);
         entry.argv = terminal.launch_argv.clone();
     }
-    entry.plugin = state.plugin_panes.get(&pane_id).map(|record| Plugin {
-        plugin_id: record.plugin_id.clone(),
-        entrypoint: record.entrypoint.clone(),
-        extra: old
-            .and_then(|(_, _, _, old)| old.plugin.as_ref())
-            .filter(|old| old.plugin_id == record.plugin_id)
-            .map(|old| old.extra.clone())
-            .unwrap_or_default(),
-    });
     entry
 }
 
