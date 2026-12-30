@@ -115,8 +115,9 @@ impl BridgeEndpoint {
 #[cfg(unix)]
 impl Drop for BridgeEndpoint {
     fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
         if let Some(folder) = self.path.parent() {
-            let _ = std::fs::remove_dir_all(folder);
+            let _ = std::fs::remove_dir(folder);
         }
     }
 }
