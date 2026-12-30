@@ -864,6 +864,7 @@ impl crate::core::Viewer for PaneViewer {
         // The paint that follows has the history too.
         const RESET: &[u8] = b"\x1bc\x1b[3J";
         let _ = self.read(RESET);
+        self.terminal.ghostty.take_colors_again();
     }
 
     fn closed(&mut self, reason: serde_json::Value) {

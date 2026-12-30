@@ -1567,6 +1567,23 @@ impl GhosttyPaneTerminal {
         }
     }
 
+    /// The terminal was reset, so the program has no colors of its own any more and those of the
+    /// window are gone.
+    pub(super) fn take_colors_again(&self) {
+        let theme = {
+            let Ok(mut core) = self.core.lock() else {
+                return;
+            };
+            core.child_default_foreground_changed = false;
+            core.child_default_background_changed = false;
+            core.transient_default_color_owner_pgid = None;
+            core.default_color_tracker = DefaultColorOscTracker::default();
+            core.default_color_event_tracker = DefaultColorEventTracker::default();
+            core.host_terminal_theme
+        };
+        self.apply_host_terminal_theme(theme);
+    }
+
     /// Shows a snapshot of core in place of everything before, with the settings of this pane.
     /// Without a word of core, the program told what it told before. Gives the folder that the
     /// program told.
@@ -7047,6 +7064,34 @@ mod tests {
         assert_eq!(result.terminal_responses.len(), 1);
         assert!(String::from_utf8_lossy(&result.terminal_responses[0]).contains('R'));
         assert!(rx.try_recv().is_err());
+    }
+
+    /// The connection is back, and what comes is no snapshot: core has another version there.
+    #[test]
+    fn a_terminal_that_begins_anew_has_the_colors_of_the_window() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let color = |r| crate::terminal_theme::RgbColor { r, g: 2, b: 3 };
+        pane.apply_host_terminal_theme(crate::terminal_theme::TerminalTheme {
+            foreground: Some(color(1)),
+            background: Some(color(9)),
+            ..Default::default()
+        });
+        let colors = || {
+            let core = pane.core.lock().unwrap();
+            let foreground = core.terminal.effective_foreground_color().unwrap();
+            let background = core.terminal.effective_background_color().unwrap();
+            (foreground.map(|color| color.r), background.map(|color| color.r))
+        };
+        assert_eq!(colors(), (Some(1), Some(9)));
+        // The program chose one, and has to say so again.
+        let id = PaneId::from_raw(1);
+        pane.process_pty_bytes(id, 0, b"\x1b]10;rgb:44/44/44\x07", &tx);
+        assert_eq!(colors(), (Some(0x44), Some(9)));
+        pane.process_pty_bytes(id, 0, b"\x1bc\x1b[3J", &tx);
+        pane.take_colors_again();
+        assert_eq!(colors(), (Some(1), Some(9)));
     }
 
     /// Nobody prints them again for somebody who comes later.

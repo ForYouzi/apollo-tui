@@ -402,6 +402,8 @@ impl Viewer for Watcher {
 
     fn reopened(&mut self, answer: &Value) {
         if !self.picture.lock().cut_off {
+            // Another core can answer now, whose snapshots this one can't read.
+            self.whole = answer["paint"] == "snapshot";
             self.viewer.reopened(answer);
         }
     }
