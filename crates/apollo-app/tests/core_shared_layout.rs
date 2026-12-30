@@ -627,7 +627,7 @@ fn a_dragged_border_is_written_with_pauses_and_ends_where_it_was_left() {
     };
     let window = Window::open_known(&world);
     window.wait_for("$");
-    window.types(&format!("{CONTROL}\\"));
+    window.types(&format!("{CONTROL}|"));
     leave_control_mode(&window);
     let mut app = Other::open(&world);
     world::wait_until("two panes", || {
