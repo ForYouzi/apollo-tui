@@ -51,7 +51,11 @@ fn a_layout_that_fits_stays_as_it_is() {
     let mut others = all();
     others.push(live("t50", 100_000, &[]));
     others.push(live("t51", 100_000, &[("apollo.name", "x")]));
-    others.push(live("t52", 100_000, &[("tui.popup", "1"), ("tui.pane", "w1:p5")]));
+    others.push(live(
+        "t52",
+        100_000,
+        &[("tui.popup", "1"), ("tui.pane", "w1:p5")],
+    ));
     others.push(live("t53", 100_000, &[("tui.helper", "1")]));
     let repaired = repair(&layout(), &others, NOW);
     assert_eq!(repaired.layout, layout());
@@ -101,7 +105,11 @@ fn a_new_pane_of_a_process_that_died_is_finished_or_removed() {
     pending(&mut old, "op-a", "w1:p5", 59_000);
     pending(&mut old, "op-b", "w7:p1", 59_000);
     let mut living = all();
-    living.push(live("t5", 59_000, &[("tui.pane", "w1:p5"), ("tui.op", "op-a")]));
+    living.push(live(
+        "t5",
+        59_000,
+        &[("tui.pane", "w1:p5"), ("tui.op", "op-a")],
+    ));
     assert_eq!(repair(&old, &living, NOW).layout, old, "still going on");
 
     let later = NOW + 1_000;
@@ -113,7 +121,11 @@ fn a_new_pane_of_a_process_that_died_is_finished_or_removed() {
     assert_eq!(repaired.workspaces.len(), 1);
 
     // A workspace whose first pane was being made.
-    living.push(live("t6", 59_000, &[("tui.pane", "w7:p1"), ("tui.op", "op-b")]));
+    living.push(live(
+        "t6",
+        59_000,
+        &[("tui.pane", "w7:p1"), ("tui.op", "op-b")],
+    ));
     let repaired = repair(&old, &living, later).layout;
     let space = repaired.space("w7").unwrap();
     assert_eq!((space.cwd.as_str(), space.next_pane), ("/there", 2));
@@ -139,6 +151,17 @@ fn a_terminal_in_closing_is_killed_after_a_minute() {
 }
 
 #[test]
+fn a_terminal_of_somebody_else_is_never_killed() {
+    let mut old = layout();
+    old.closing.insert("t8".into(), NOW - 90_000);
+    let mut living = all();
+    living.push(live("t8", 100_000, &[("apollo.name", "somebody's agent")]));
+    let repaired = repair(&old, &living, NOW);
+    assert_eq!(repaired.kill, []);
+    assert!(repaired.layout.closing.is_empty());
+}
+
+#[test]
 fn a_terminal_that_nothing_names_gets_a_pane() {
     let mut living = all();
     living.push(live("t10", 59_999, &[("tui.pane", "w1:p5")]));
@@ -148,10 +171,16 @@ fn a_terminal_that_nothing_names_gets_a_pane() {
     // Its id belongs to another pane by now.
     living.push(live("t12", 80_000, &[("tui.pane", "w1:p2")]));
     living.push(live("t13", 70_000, &[("tui.pane", "nonsense")]));
-    living.push(live("t14", 60_000, &[("tui.pane", "w1:pA"), ("tui.detached", "1")]));
+    living.push(live(
+        "t14",
+        60_000,
+        &[("tui.pane", "w1:pA"), ("tui.detached", "1")],
+    ));
     let repaired = repair(&layout(), &living, NOW).layout;
     let place = |terminal: &str| {
-        let pane = repaired.panes().find(|(_, _, _, pane)| pane.terminal == terminal);
+        let pane = repaired
+            .panes()
+            .find(|(_, _, _, pane)| pane.terminal == terminal);
         pane.map(|(_, _, id, _)| id.to_owned())
     };
     assert_eq!(place("t11").as_deref(), Some("w1:p5"));
@@ -189,7 +218,9 @@ fn one_process_repairs_and_the_other_follows() {
     let workspace = a.new_workspace("one");
     a.split(&workspace, Direction::Horizontal, "two");
     b.refresh();
-    let gone = b.app.state.workspaces[0].terminal_id(b.pane("w1:p2")).cloned();
+    let gone = b.app.state.workspaces[0]
+        .terminal_id(b.pane("w1:p2"))
+        .cloned();
     fake.terminals
         .lock()
         .unwrap()
@@ -207,9 +238,16 @@ fn one_process_repairs_and_the_other_follows() {
         .collect();
     assert_eq!(topics.len(), 2, "{topics:?}");
     b.repair();
-    assert_eq!(fake.log(), Vec::<String>::new(), "the second finds nothing to do");
+    assert_eq!(
+        fake.log(),
+        Vec::<String>::new(),
+        "the second finds nothing to do"
+    );
     for process in [&mut a, &mut b] {
-        let ended = process.applied.iter().flat_map(|applied| applied.ended.clone());
+        let ended = process
+            .applied
+            .iter()
+            .flat_map(|applied| applied.ended.clone());
         assert_eq!(ended.collect::<Vec<_>>(), [gone.clone().unwrap()]);
         process.check();
     }

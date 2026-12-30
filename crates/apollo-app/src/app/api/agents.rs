@@ -136,7 +136,9 @@ impl App {
     }
 
     pub(super) fn handle_agent_rename(&mut self, id: String, params: AgentRenameParams) -> String {
-        let agent = match self.rename_agent_target(&params.target, params.name) {
+        let renamed =
+            self.change_names(|app| app.rename_agent_target(&params.target, params.name.clone()));
+        let agent = match renamed {
             Ok(agent) => agent,
             Err(err) => return encode_error_body(id, self.agent_rename_error_body(err)),
         };

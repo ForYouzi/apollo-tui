@@ -910,7 +910,7 @@ mod tests {
                 .map(|worktree| worktree.checkout_path.as_str()),
             Some(worktree.path.as_str())
         );
-        assert!(app.state.plugin_command_logs.iter().any(|log| {
+        assert!(app.plugin_runs.list(None, 200).iter().any(|log| {
             log.event.as_deref() == Some("worktree.created")
                 && log.status == crate::api::schema::PluginCommandStatus::Running
         }));
@@ -2276,7 +2276,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![EventKind::WorkspaceClosed, EventKind::WorktreeRemoved]
         );
-        assert!(app.state.plugin_command_logs.iter().any(|log| {
+        assert!(app.plugin_runs.list(None, 200).iter().any(|log| {
             log.event.as_deref() == Some("worktree.removed")
                 && log.status == crate::api::schema::PluginCommandStatus::Running
         }));

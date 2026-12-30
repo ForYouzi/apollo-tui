@@ -62,16 +62,17 @@ while [ $# -gt 0 ]; do
         -O) exit 255 ;;
         -[BbcDEeFIiJLlmoPpQRSWw]) shift 2 ;;
         -[BbcDEeFIiJLlmoPpQRSWw]?*) shift ;;
-        --) shift; host=$1; shift; break ;;
         -*) shift ;;
-        *) host=$1; shift; break ;;
+        # Options can stand behind the host too.
+        *) [ -z "$host" ] || break; host=$1; shift ;;
     esac
 done
 [ "$host" = demo-host ] || { echo "ssh: connect to host $host: Connection refused" >&2; exit 255; }
 [ -z "$query" ] || exit 0
 [ $# -gt 0 ] || exit 255
 cd 'REMOTE' || exit 255
-exec /usr/bin/env -i ENVIRONMENT /bin/sh -c "$*"
+# No exec: when a connection breaks, its program there only sees the end of its input.
+/usr/bin/env -i ENVIRONMENT /bin/sh -c "$*"
 "#;
 
 /// Where `apollo-core` is: `APOLLO_FRAMES_CORE` or `APOLLO_TEST_CORE`, else in `PATH`. Without it, and with

@@ -261,12 +261,6 @@ impl EndpointCatalog {
         self.ssh.iter().any(|profile| profile.enabled)
     }
 
-    pub(crate) fn contains_enabled_target_session(&self, target: &str, session: &str) -> bool {
-        self.ssh.iter().any(|profile| {
-            profile.enabled && profile.target == target && profile.session == session
-        })
-    }
-
     pub(crate) fn set_enabled(&mut self, id: &ProfileId, enabled: bool) -> bool {
         let Some(profile) = self.ssh.iter_mut().find(|profile| &profile.id == id) else {
             return false;
@@ -507,16 +501,6 @@ mod tests {
         assert!(catalog
             .add_ssh("Build", "ssh://dev@[::1]:2222", "default")
             .is_ok());
-    }
-
-    #[test]
-    fn interactive_bootstrap_matches_only_enabled_target_and_session() {
-        let mut catalog = EndpointCatalog::default();
-        let id = catalog.add_ssh("Build", "build", "agents").unwrap();
-        assert!(catalog.contains_enabled_target_session("build", "agents"));
-        assert!(!catalog.contains_enabled_target_session("build", "default"));
-        assert!(catalog.set_enabled(&id, false));
-        assert!(!catalog.contains_enabled_target_session("build", "agents"));
     }
 
     #[test]

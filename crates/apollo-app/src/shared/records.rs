@@ -1,0 +1,195 @@
+//! What core knows about the terminals: a copy that follows its events.
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde_json::Value;
+
+use crate::detect::AgentState;
+
+/// The `status_by` of a status that the program printed itself.
+pub(crate) const BY_PROGRAM: &str = "terminal";
+/// The source of a status that was read off the screen.
+pub(crate) const BY_SCREEN: &str = "tui.screen";
+
+/// The leader of what is in front in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Front {
+    pub pid: u32,
+    pub name: String,
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Status {
+    pub state: AgentState,
+    /// The program's name for machines, such as `claude`.
+    pub app: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Record {
+    pub pid: Option<u32>,
+    pub front: Option<Front>,
+    pub status: Option<Status>,
+    pub status_by: Option<String>,
+    /// When the status last changed.
+    pub status_ms: u64,
+    /// The program of the status is stopped behind the shell.
+    pub suspended: bool,
+    /// Goes up when the status leaves `working`.
+    pub turn: u64,
+    pub title: String,
+    /// What the program sent as progress, after `9;`.
+    pub progress: String,
+    pub labels: BTreeMap<String, String>,
+}
+
+fn text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn number(value: &Value) -> Option<u32> {
+    value.as_u64()?.try_into().ok()
+}
+
+fn front(value: &Value) -> Option<Front> {
+    Some(Front {
+        pid: number(&value["pid"])?,
+        name: value["name"].as_str().unwrap_or_default().to_owned(),
+        cwd: value["cwd"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+/// The words of a report as the screens know them. An error waits for the next message, as after
+/// the end of a turn.
+fn state(word: &str) -> Option<AgentState> {
+    match word {
+        "working" => Some(AgentState::Working),
+        "blocked" => Some(AgentState::Blocked),
+        "idle" | "done" | "error" => Some(AgentState::Idle),
+        _ => None,
+    }
+}
+
+impl Record {
+    pub(crate) fn read(value: &Value) -> Self {
+        let mut record = Self {
+            pid: number(&value["pid"]),
+            front: front(&value["foreground"]),
+            suspended: value["suspended"] == true,
+            turn: value["turn"].as_u64().unwrap_or(0),
+            title: value["title"].as_str().unwrap_or_default().to_owned(),
+            progress: value["progress"]["raw"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            labels: serde_json::from_value(value["labels"].clone()).unwrap_or_default(),
+            ..Self::default()
+        };
+        record.read_status(value);
+        record
+    }
+
+    fn read_status(&mut self, value: &Value) {
+        let status = &value["status"];
+        self.status = status["state"].as_str().and_then(state).map(|state| Status {
+            state,
+            app: text(&status["app"]),
+            message: text(&status["msg"]),
+        });
+        self.status_by = self
+            .status
+            .is_some()
+            .then(|| text(&value["status_by"]).unwrap_or_else(|| BY_PROGRAM.to_owned()));
+        self.status_ms = value["status_ms"].as_u64().unwrap_or(0);
+    }
+
+    /// Takes over an event about this terminal. False when it says nothing that is kept here.
+    fn apply(&mut self, kind: &str, data: &Value) -> bool {
+        match kind {
+            "status" => self.read_status(data),
+            "suspended" => self.suspended = data["suspended"] == true,
+            "turn" => self.turn = data["turn"].as_u64().unwrap_or(self.turn),
+            "title" => self.title = data["title"].as_str().unwrap_or_default().to_owned(),
+            "progress" => {
+                self.progress = data["raw"].as_str().unwrap_or_default().to_owned();
+            }
+            "labels" => {
+                self.labels = serde_json::from_value(data["labels"].clone()).unwrap_or_default();
+            }
+            "foreground" => self.front = front(data),
+            "lost" | "finished" => {
+                self.pid = None;
+                self.front = None;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether the terminal's own program, its shell, is in front.
+    pub(crate) fn shell_in_front(&self) -> bool {
+        self.front.as_ref().map(|front| front.pid) == self.pid
+    }
+
+    pub(crate) fn label(&self, name: &str) -> Option<&str> {
+        self.labels
+            .get(name)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    }
+}
+
+/// The terminals of this core, by address. Those of other machines are left out.
+#[derive(Debug, Default)]
+pub(crate) struct Records(HashMap<String, Record>);
+
+impl Records {
+    /// Starts again from a snapshot.
+    pub(crate) fn replace(&mut self, terminals: &Value) {
+        self.0 = terminals
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| Some((address(&value["address"])?, Record::read(value))))
+            .collect();
+    }
+
+    pub(crate) fn get(&self, terminal: &str) -> Option<&Record> {
+        self.0.get(terminal)
+    }
+
+    /// Takes over the whole record that an answer or an event has.
+    pub(crate) fn put(&mut self, value: &Value) {
+        if let Some(id) = address(&value["address"]) {
+            self.0.insert(id, Record::read(value));
+        }
+    }
+
+    /// Takes over an event. False when nothing changed.
+    pub(crate) fn apply(&mut self, terminal: &str, kind: &str, data: &Value) -> bool {
+        match kind {
+            "created" | "restarted" => {
+                self.put(data);
+                true
+            }
+            "removed" => self.0.remove(terminal).is_some(),
+            _ => self
+                .0
+                .get_mut(terminal)
+                .is_some_and(|record| {
+                    let before = record.clone();
+                    record.apply(kind, data) && *record != before
+                }),
+        }
+    }
+}
+
+/// The address of a terminal of this core.
+pub(crate) fn address(value: &Value) -> Option<String> {
+    text(value).filter(|address| !address.contains('/'))
+}

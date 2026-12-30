@@ -260,6 +260,32 @@ impl App {
         changed
     }
 
+    /// The variables that tell the program of a pane, or of a detached agent, where it is.
+    pub(super) fn launch_env_of(
+        &self,
+        pane_id: crate::layout::PaneId,
+    ) -> Option<crate::pane::PaneLaunchEnv> {
+        if let Some((ws_idx, _)) = self.find_pane(pane_id) {
+            return self.pane_launch_env(ws_idx, pane_id, Vec::new());
+        }
+        let detached = self
+            .state
+            .detached_terminals
+            .iter()
+            .find(|detached| detached.pane_id == pane_id)?;
+        let env = detached.origin_public_pane_id.as_deref().map(|public_pane_id| {
+            crate::pane::PaneLaunchEnv::from_extra(Vec::new()).with_identity(
+                detached
+                    .origin_workspace_id
+                    .clone()
+                    .unwrap_or_else(|| "detached".to_string()),
+                "detached".to_string(),
+                public_pane_id.to_string(),
+            )
+        });
+        Some(env.unwrap_or_default())
+    }
+
     fn start_pending_agent_resume(
         &mut self,
         pane_id: crate::layout::PaneId,
@@ -284,33 +310,11 @@ impl App {
             );
             return false;
         };
-        let Some(launch_env) = self
-            .find_pane(pane_id)
-            .and_then(|(ws_idx, _)| self.pane_launch_env(ws_idx, pane_id, Vec::new()))
-            .or_else(|| {
-                let detached = self
-                    .state
-                    .detached_terminals
-                    .iter()
-                    .find(|detached| detached.pane_id == pane_id)?;
-                Some(
-                    detached
-                        .origin_public_pane_id
-                        .as_deref()
-                        .map(|public_pane_id| {
-                            crate::pane::PaneLaunchEnv::from_extra(Vec::new()).with_identity(
-                                detached
-                                    .origin_workspace_id
-                                    .clone()
-                                    .unwrap_or_else(|| "detached".to_string()),
-                                "detached".to_string(),
-                                public_pane_id.to_string(),
-                            )
-                        })
-                        .unwrap_or_default(),
-                )
-            })
-        else {
+        if self.on_core.is_some() {
+            self.recover_agent(&terminal_id);
+            return true;
+        }
+        let Some(launch_env) = self.launch_env_of(pane_id) else {
             return false;
         };
 
@@ -413,7 +417,7 @@ fn stable_terminal_inner_rect(pane_inner: Rect) -> Rect {
     )
 }
 
-fn shell_command_from_argv(argv: &[String]) -> Option<String> {
+pub(super) fn shell_command_from_argv(argv: &[String]) -> Option<String> {
     let mut parts = argv.iter();
     let first = shell_quote(parts.next()?);
     let mut command = first;

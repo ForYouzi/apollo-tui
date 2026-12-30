@@ -242,10 +242,7 @@ impl App {
     }
 
     pub(crate) fn custom_command_env(&self) -> (Vec<(String, String)>, Option<std::path::PathBuf>) {
-        let mut env = vec![(
-            crate::api::SOCKET_PATH_ENV_VAR.to_string(),
-            crate::api::socket_path().display().to_string(),
-        )];
+        let mut env: Vec<_> = crate::api::socket_env().into_iter().collect();
         if let Ok(current_exe) = std::env::current_exe() {
             env.push((
                 "APOLLO_BIN_PATH".to_string(),
@@ -546,9 +543,9 @@ impl App {
     }
 }
 
-/// A popup or an overlay is on the screen of one window. A command has none.
+/// A popup or an overlay is on the screen of one window. A command and the helper have none.
 pub(super) fn needs_open_window() -> io::Result<()> {
-    if crate::engine::role() == Some(crate::engine::Role::Command) {
+    if crate::engine::role().is_some() && !crate::engine::has_window() {
         return Err(io::Error::other("no apollo window is open"));
     }
     Ok(())

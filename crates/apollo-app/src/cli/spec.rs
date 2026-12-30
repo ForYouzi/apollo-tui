@@ -51,6 +51,15 @@ pub(super) fn command() -> Command {
         .subcommand(pane_command())
         .subcommand(terminal_command())
         .subcommand(session_command())
+        .subcommand(
+            Command::new("import")
+                .about("Make the workspaces of the old Apollo server again on apollo-core")
+                .arg(
+                    option("from", "OLD-SESSION")
+                        .help("The old session, if it has another name than this one"),
+                )
+                .arg(flag("check").help("Only say what would be made")),
+        )
         .subcommand(integration_command())
         .subcommand(plugin_command());
     configure_help(command, 0)
@@ -571,7 +580,7 @@ mod tests {
             .filter(|line| !line.starts_with('#'))
             .skip(1)
         {
-            let [method, command, fate, _test] = line.split('\t').collect::<Vec<_>>()[..] else {
+            let [method, command, fate, test] = line.split('\t').collect::<Vec<_>>()[..] else {
                 panic!("not four columns: {line}");
             };
             assert!(methods.iter().any(|m| m == method), "no method: {line}");
@@ -583,6 +592,12 @@ mod tests {
                 fate == "stays" || fate.starts_with("gone: "),
                 "neither stays nor gone: {line}"
             );
+            if test != "-" {
+                let (file, name) = test.split_once("::").unwrap();
+                let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                assert!(text.contains(&format!("fn {name}(")), "no such test: {line}");
+            }
             assert!(!listed.contains(&method), "listed twice: {line}");
             listed.push(method);
         }

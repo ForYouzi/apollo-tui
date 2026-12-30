@@ -1,17 +1,20 @@
-#![cfg(all(unix, not(target_os = "macos")))]
+//! How `apollo --machine` reaches another computer: through a fake `ssh`, to a fake `apollo`
+//! that notes each request and gives a prepared answer. `core_remote.rs` has the real one.
+#![cfg(unix)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use base64::Engine as _;
+
+#[path = "support/own_folders.rs"]
+mod own_folders;
 
 const PROFILE_ID: &str = "0123456789abcdef0123456789abcdef";
 const SSH: &str = r#"#!/bin/sh
@@ -71,11 +74,31 @@ case "$last" in
 esac
 "#;
 
+/// Stands for `apollo` there. It answers from `answer` and `protocol`, and notes in `requests`
+/// what it was asked. Without `answer`, the connection just ends.
+const REMOTE_APOLLO: &str = r#"#!/bin/sh
+case "$*" in
+    *'--check')
+        if IFS= read -r request; then
+            echo 'capability check consumed API stdin' >&2
+            exit 2
+        fi
+        exec "$TEST_REMOTE_APOLLO" "$@" ;;
+esac
+IFS= read -r request || exit 1
+printf '%s\n' "$request" >>"$TEST_ROOT/requests"
+id=$(printf '%s' "$request" | sed 's/^{"id":"\([^"]*\)".*/\1/')
+case "$request" in
+    *'"method":"ping"'*)
+        printf '{"id":"%s","result":{"type":"pong","version":"test","protocol":%s}}\n' \
+            "$id" "$(cat "$TEST_ROOT/protocol")" ;;
+    *) [ ! -f "$TEST_ROOT/answer" ] || sed "s/@ID@/$id/" "$TEST_ROOT/answer" ;;
+esac
+"#;
+
 struct Harness {
     root: PathBuf,
     state: PathBuf,
-    remote: UnixListener,
-    local: UnixListener,
     protocol: u64,
 }
 
@@ -93,51 +116,32 @@ impl Harness {
             "apollo"
         };
         let state = root.join("state").join(app).join("client");
-        let session = root.join("config").join(app).join("sessions/fleet");
         fs::create_dir_all(&state).unwrap();
-        fs::create_dir_all(&session).unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::write(root.join("bin/ssh"), SSH).unwrap();
         fs::set_permissions(root.join("bin/ssh"), fs::Permissions::from_mode(0o700)).unwrap();
-        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_apollo"), root.join("remote apollo"))
-            .unwrap();
-        fs::create_dir_all(root.join("remote bin")).unwrap();
-        let remote_wrapper = root.join("remote bin/apollo");
-        fs::write(
-            &remote_wrapper,
-            r#"#!/bin/sh
-if [ "$TEST_MODE" = old ]; then printf 'apollo-api-bridge-v1\n'; exit 2; fi
-case "$*" in
-    *'--check')
-        if IFS= read -r request; then
-            echo 'capability check consumed API stdin' >&2
-            exit 2
-        fi ;;
-esac
-exec "$TEST_REMOTE_APOLLO" "$@"
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(&remote_wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        for (name, script) in [
+            ("remote apollo", REMOTE_APOLLO),
+            (
+                "remote bin/apollo",
+                "#!/bin/sh\nif [ \"$TEST_MODE\" = old ]; then printf 'apollo-api-bridge-v1\\n'; exit 2; fi\nexec \"$TEST_ROOT/remote apollo\" \"$@\"\n",
+            ),
+        ] {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         fs::write(state.join("endpoints.json"), serde_json::to_vec(&json!({
             "version": 1,
             "ssh": [{"id": PROFILE_ID, "label": "mac", "target": "fake-mac", "session": "fleet", "enabled": true}]
         })).unwrap()).unwrap();
-        let remote = UnixListener::bind(session.join("apollo.sock")).unwrap();
-        remote.set_nonblocking(true).unwrap();
-        let local = UnixListener::bind(root.join("local.sock")).unwrap();
-        local.set_nonblocking(true).unwrap();
-        let status = Command::new(env!("CARGO_BIN_EXE_apollo"))
-            .args(["status", "client", "--json"])
-            .output()
-            .unwrap();
-        let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+        let schema = include_str!("../../../schema/apollo-api.schema.json");
+        let schema: Value = serde_json::from_str(schema).unwrap();
         Self {
             root,
             state,
-            remote,
-            local,
-            protocol: status["protocol"].as_u64().unwrap(),
+            protocol: schema["protocol"].as_u64().unwrap(),
         }
     }
 
@@ -154,12 +158,7 @@ exec "$TEST_REMOTE_APOLLO" "$@"
             .env("XDG_STATE_HOME", self.root.join("state"))
             .env("XDG_RUNTIME_DIR", &self.root)
             .env("TEST_ROOT", &self.root)
-            .env("TEST_REMOTE_APOLLO", self.root.join("remote apollo"))
-            .env("APOLLO_SOCKET_PATH", self.root.join("local.sock"))
-            .env(
-                "APOLLO_CLIENT_SOCKET_PATH",
-                self.root.join("never-client.sock"),
-            )
+            .env("TEST_REMOTE_APOLLO", env!("CARGO_BIN_EXE_apollo"))
             .env("APOLLO_SESSION", "wrong-inherited-session")
             .env("APOLLO_PANE_ID", "wrong-local-pane")
             .env_remove("APOLLO_CONFIG_PATH")
@@ -167,59 +166,42 @@ exec "$TEST_REMOTE_APOLLO" "$@"
         command
     }
 
-    fn serve(&self, result: Value, protocol: u64) -> std::thread::JoinHandle<Value> {
-        let listener = self.remote.try_clone().unwrap();
-        std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(60);
-            loop {
-                let (mut stream, _) = match listener.accept() {
-                    Ok(connection) => connection,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(
-                            Instant::now() < deadline,
-                            "remote API request did not arrive"
-                        );
-                        std::thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                    Err(error) => panic!("{error}"),
-                };
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut line = String::new();
-                BufReader::new(stream.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .unwrap();
-                let request: Value = serde_json::from_str(&line).unwrap();
-                let ping = request["method"] == "ping";
-                if !ping && result.is_null() {
-                    return request;
-                }
-                let response = if ping {
-                    json!({"id": request["id"], "result": {"type": "pong", "version": "test", "protocol": protocol}})
-                } else {
-                    std::thread::sleep(Duration::from_millis(50));
-                    let mut response = result.clone();
-                    response["id"] = request["id"].clone();
-                    response
-                };
-                writeln!(stream, "{response}").unwrap();
-                if !ping || protocol == 0 {
-                    return request;
-                }
-            }
-        })
+    /// Prepares the next answers there. Null ends the connection without one.
+    fn serve(&self, mut answer: Value, protocol: u64) {
+        fs::write(self.root.join("protocol"), protocol.to_string()).unwrap();
+        let file = self.root.join("answer");
+        if answer.is_null() {
+            let _ = fs::remove_file(file);
+        } else {
+            answer["id"] = "@ID@".into();
+            fs::write(file, format!("{answer}\n")).unwrap();
+        }
+    }
+
+    /// The last request that came there.
+    fn request(&self) -> Value {
+        let requests = fs::read_to_string(self.root.join("requests")).unwrap();
+        serde_json::from_str(requests.lines().last().unwrap()).unwrap()
+    }
+
+    /// Adds an `apollo` there that is not in `PATH`.
+    fn install_in_home(&self) {
+        fs::create_dir_all(self.root.join(".local/bin")).unwrap();
+        std::os::unix::fs::symlink(
+            self.root.join("remote apollo"),
+            self.root.join(".local/bin/apollo"),
+        )
+        .unwrap();
     }
 
     fn warm_metadata(&self) {
-        let server = self.serve(json!({}), 0);
+        self.serve(json!({}), 0);
         success(
             self.command(&["--machine", "mac", "status", "server", "--json"])
                 .output()
                 .unwrap(),
         );
-        assert_eq!(server.join().unwrap()["method"], "ping");
+        assert_eq!(self.request()["method"], "ping");
     }
 
     fn ssh_calls(&self) -> usize {
@@ -236,11 +218,8 @@ exec "$TEST_REMOTE_APOLLO" "$@"
     }
 
     fn assert_local_untouched(&self) {
-        assert_eq!(
-            self.local.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        assert!(!self.root.join("never-client.sock").exists());
+        // A command for this computer starts its core.
+        assert!(!self.root.join("state/apollo-core").exists());
         assert!(!fs::read_dir(&self.root).unwrap().any(|entry| entry
             .unwrap()
             .file_name()
@@ -267,7 +246,7 @@ fn success(output: Output) -> Value {
 #[test]
 fn machine_api_routes_structured_payload_and_remote_errors_without_local_fallback() {
     let harness = Harness::new();
-    let server = harness.serve(
+    harness.serve(
         json!({"error":{"code":"test_remote_error","message":"remote rejected prompt"}}),
         harness.protocol,
     );
@@ -280,7 +259,7 @@ fn machine_api_routes_structured_payload_and_remote_errors_without_local_fallbac
     let error: Value = serde_json::from_slice(&output.stderr)
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
     assert_eq!(error["error"]["code"], "test_remote_error");
-    let request = server.join().unwrap();
+    let request = harness.request();
     assert_eq!(request["method"], "agent.prompt");
     assert_eq!(request["params"]["text"], prompt);
     let ssh_args = fs::read_to_string(harness.root.join("ssh-args")).unwrap();
@@ -312,7 +291,7 @@ fn machine_api_routes_structured_payload_and_remote_errors_without_local_fallbac
 fn machine_api_profile_id_routes_large_list_responses() {
     let harness = Harness::new();
     let data = "remote data ".repeat(20_000);
-    let server = harness.serve(
+    harness.serve(
         json!({"result":{"type":"agent_list","agents":[],"test_data":data}}),
         harness.protocol,
     );
@@ -323,7 +302,7 @@ fn machine_api_profile_id_routes_large_list_responses() {
             .unwrap(),
     );
     assert_eq!(response["result"]["test_data"], data);
-    assert_eq!(server.join().unwrap()["method"], "agent.list");
+    assert_eq!(harness.request()["method"], "agent.list");
     assert_eq!(
         fs::read_to_string(harness.root.join("ssh-calls"))
             .unwrap()
@@ -338,13 +317,8 @@ fn machine_api_profile_id_routes_large_list_responses() {
 #[test]
 fn machine_api_bootstrap_falls_back_from_an_old_path_binary() {
     let harness = Harness::new();
-    fs::create_dir_all(harness.root.join(".local/bin")).unwrap();
-    std::os::unix::fs::symlink(
-        env!("CARGO_BIN_EXE_apollo"),
-        harness.root.join(".local/bin/apollo"),
-    )
-    .unwrap();
-    let server = harness.serve(
+    harness.install_in_home();
+    harness.serve(
         json!({"result":{"type":"agent_list","agents":[]}}),
         harness.protocol,
     );
@@ -355,7 +329,7 @@ fn machine_api_bootstrap_falls_back_from_an_old_path_binary() {
             .output()
             .unwrap(),
     );
-    assert_eq!(server.join().unwrap()["method"], "agent.list");
+    assert_eq!(harness.request()["method"], "agent.list");
     harness.assert_local_untouched();
 }
 
@@ -365,7 +339,7 @@ fn machine_api_reuses_discovery_across_commands_without_rewriting_profiles() {
     let catalog_before = fs::read(harness.state.join("endpoints.json")).unwrap();
     for expected_calls in [None, Some(2)] {
         let before = harness.ssh_calls();
-        let server = harness.serve(
+        harness.serve(
             json!({"result":{"type":"agent_list","agents":[]}}),
             harness.protocol,
         );
@@ -375,7 +349,7 @@ fn machine_api_reuses_discovery_across_commands_without_rewriting_profiles() {
                 .output()
                 .unwrap(),
         );
-        assert_eq!(server.join().unwrap()["method"], "agent.list");
+        assert_eq!(harness.request()["method"], "agent.list");
         if let Some(expected) = expected_calls {
             assert_eq!(
                 harness.ssh_calls() - before,
@@ -385,14 +359,14 @@ fn machine_api_reuses_discovery_across_commands_without_rewriting_profiles() {
         }
     }
     let before = harness.ssh_calls();
-    let server = harness.serve(json!({}), 0);
+    harness.serve(json!({}), 0);
     success(
         harness
             .command(&["--machine", "mac", "status", "server", "--json"])
             .output()
             .unwrap(),
     );
-    assert_eq!(server.join().unwrap()["method"], "ping");
+    assert_eq!(harness.request()["method"], "ping");
     assert_eq!(
         harness.ssh_calls() - before,
         1,
@@ -410,21 +384,16 @@ fn machine_api_recovers_a_stale_path_before_sending_a_mutation() {
     let harness = Harness::new();
     harness.warm_metadata();
     fs::remove_file(harness.root.join("remote bin/apollo")).unwrap();
-    fs::create_dir_all(harness.root.join(".local/bin")).unwrap();
-    std::os::unix::fs::symlink(
-        env!("CARGO_BIN_EXE_apollo"),
-        harness.root.join(".local/bin/apollo"),
-    )
-    .unwrap();
+    harness.install_in_home();
     let before = harness.ssh_calls();
-    let server = harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
+    harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
     success(
         harness
             .command(&["--machine", "mac", "pane", "close", "w4:p1"])
             .output()
             .unwrap(),
     );
-    assert_eq!(server.join().unwrap()["method"], "pane.close");
+    assert_eq!(harness.request()["method"], "pane.close");
     assert_eq!(
         harness.ssh_calls() - before,
         5,
@@ -445,13 +414,13 @@ fn machine_api_never_replays_a_mutation_when_its_response_is_lost() {
     let harness = Harness::new();
     harness.warm_metadata();
     let before = harness.ssh_calls();
-    let server = harness.serve(Value::Null, harness.protocol);
+    harness.serve(Value::Null, harness.protocol);
     let output = harness
         .command(&["--machine", "mac", "pane", "close", "w4:p1"])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert_eq!(server.join().unwrap()["method"], "pane.close");
+    assert_eq!(harness.request()["method"], "pane.close");
     assert_eq!(
         harness.ssh_calls() - before,
         2,
@@ -497,7 +466,7 @@ fn machine_api_recovers_a_ping_timeout_without_child_exit_before_one_mutation() 
     let (control, listener) = harness.managed_control();
     // The first bridge stays alive without forwarding Ping. Recovery may only
     // recreate that read-only connection; the mutation is sent afterwards.
-    let server = harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
+    harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
     success(
         harness
             .command(&["--machine", "mac", "pane", "close", "w4:p1"])
@@ -506,7 +475,7 @@ fn machine_api_recovers_a_ping_timeout_without_child_exit_before_one_mutation() 
             .output()
             .unwrap(),
     );
-    assert_eq!(server.join().unwrap()["method"], "pane.close");
+    assert_eq!(harness.request()["method"], "pane.close");
     assert!(!control.exists());
     assert_eq!(fs::read(metadata).unwrap(), before);
     drop(listener);
@@ -525,17 +494,16 @@ fn machine_api_cold_discovery_recovery_consumes_the_command_retry() {
             .join(format!("{PROFILE_ID}.json"));
         fs::remove_file(metadata).unwrap();
         let before = harness.ssh_calls();
-        let server = (mode == "cold")
-            .then(|| harness.serve(json!({"result":{"type":"ok"}}), harness.protocol));
+        harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
         let output = harness
             .command(&["--machine", "mac", "pane", "close", "w4:p1"])
             .env("TEST_MODE", mode)
             .env("TEST_CONTROL", &control)
             .output()
             .unwrap();
-        if let Some(server) = server {
+        if mode == "cold" {
             success(output);
-            assert_eq!(server.join().unwrap()["method"], "pane.close");
+            assert_eq!(harness.request()["method"], "pane.close");
         } else {
             assert!(!output.status.success());
             assert!(
@@ -603,14 +571,14 @@ fn machine_api_bad_or_unwritable_metadata_does_not_block_commands() {
 #[test]
 fn machine_api_never_inherits_the_callers_pane() {
     let harness = Harness::new();
-    let server = harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
+    harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
     success(
         harness
             .command(&["--machine=mac", "pane", "current"])
             .output()
             .unwrap(),
     );
-    let request = server.join().unwrap();
+    let request = harness.request();
     assert_eq!(request["method"], "pane.current");
     assert!(request["params"]["caller_pane_id"].is_null());
     harness.assert_local_untouched();
@@ -648,10 +616,10 @@ fn machine_api_remote_paths_and_wait_parameters_reach_the_server() {
         ),
     ] {
         let harness = Harness::new();
-        let server = harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
+        harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
         let mut command = harness.command(&["--machine", "mac"]);
         success(command.args(args).output().unwrap());
-        let request = server.join().unwrap();
+        let request = harness.request();
         assert_eq!(request["method"], method);
         for (key, value) in expected.as_object().unwrap() {
             assert_eq!(&request["params"][key], value);
@@ -663,7 +631,7 @@ fn machine_api_remote_paths_and_wait_parameters_reach_the_server() {
 #[test]
 fn machine_api_status_reports_remote_identity_not_local_installation_state() {
     let harness = Harness::new();
-    let server = harness.serve(json!({}), 0);
+    harness.serve(json!({}), 0);
     let status = success(
         harness
             .command(&["--machine", "mac", "status", "server", "--json"])
@@ -673,7 +641,7 @@ fn machine_api_status_reports_remote_identity_not_local_installation_state() {
     assert_eq!(status["session"], "fleet");
     assert_eq!(status["socket"], format!("machine:{PROFILE_ID}/fleet"));
     assert!(status["server_binary_stale"].is_null());
-    assert_eq!(server.join().unwrap()["method"], "ping");
+    assert_eq!(harness.request()["method"], "ping");
     assert_eq!(
         fs::read_to_string(harness.root.join("ssh-calls"))
             .unwrap()
@@ -746,13 +714,9 @@ fn machine_api_rejects_old_bridges_and_disconnected_machines() {
 #[test]
 fn machine_api_server_stop_is_sent_only_to_the_selected_machine() {
     let harness = Harness::new();
-    let server = harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
+    harness.serve(json!({"result":{"type":"ok"}}), harness.protocol);
     let output = harness
         .command(&["--machine", "mac", "server", "stop"])
-        .env(
-            "APOLLO_SOCKET_PATH",
-            harness.root.join("missing-local.sock"),
-        )
         .output()
         .unwrap();
     assert!(
@@ -764,7 +728,7 @@ fn machine_api_server_stop_is_sent_only_to_the_selected_machine() {
         harness.root.join("ssh-args").exists(),
         "server stop bypassed machine routing"
     );
-    assert_eq!(server.join().unwrap()["method"], "server.stop");
+    assert_eq!(harness.request()["method"], "server.stop");
     harness.assert_local_untouched();
 }
 
@@ -772,13 +736,13 @@ fn machine_api_server_stop_is_sent_only_to_the_selected_machine() {
 fn machine_api_protocol_mismatch_never_sends_the_mutation() {
     let harness = Harness::new();
     harness.warm_metadata();
-    let server = harness.serve(json!({}), 0);
+    harness.serve(json!({}), 0);
     let output = harness
         .command(&["--machine", "mac", "pane", "close", "w4:p1"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(server.join().unwrap()["method"], "ping");
+    assert_eq!(harness.request()["method"], "ping");
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("protocol_mismatch"), "{error}");
     assert!(error.contains("machine 'mac'"), "{error}");

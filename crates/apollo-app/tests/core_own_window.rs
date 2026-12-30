@@ -484,6 +484,16 @@ fn the_history_in_an_editor_leaves_no_file() {
     window.command("e");
     window.waits_for("the editor has:");
     assert_eq!((private(&world).len(), files()), (1, 1));
+    let told = world.call("doc.list", json!({"prefix": "tui.window."}));
+    let told = world.call("doc.get", json!({"name": told["docs"][0]["name"]}));
+    world.json(&["pane", "close", told["value"]["private"][0].as_str().unwrap()]);
+    wait_until("closing it leaves nothing", || {
+        private(&world).is_empty() && files() == 0
+    });
+
+    window.command("e");
+    window.waits_for("the editor has:");
+    assert_eq!((private(&world).len(), files()), (1, 1));
     window.signal(libc::SIGKILL);
     window.ends();
     world.json(&["pane", "list"]);

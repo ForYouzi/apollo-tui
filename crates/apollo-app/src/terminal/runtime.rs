@@ -667,6 +667,10 @@ impl TerminalRuntime {
         self.0.core_id().map(super::TerminalId::of_core)
     }
 
+    pub(crate) fn watch_screen(&self, watched: Option<crate::pane::Watched>) {
+        self.0.watch_screen(watched);
+    }
+
     pub fn child_pid(&self) -> Option<u32> {
         self.0.child_pid()
     }

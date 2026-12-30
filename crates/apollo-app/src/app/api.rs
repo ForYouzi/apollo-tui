@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 mod agent_view;
+pub(super) use agent_view::AGENT_VIEW;
 mod agents;
 mod env;
 mod integrations;
@@ -104,6 +105,25 @@ impl App {
             self.handle_core_news(news);
             return Vec::new();
         }
+        if self.on_core.is_some() {
+            // What a pane sees goes to core, and comes back to all processes from there.
+            match ev {
+                AppEvent::StateChanged {
+                    pane_id,
+                    agent,
+                    state,
+                    ..
+                } => {
+                    self.screen_changed(pane_id, agent, state);
+                    return Vec::new();
+                }
+                AppEvent::CodexPromptObserved { pane_id, ready } => {
+                    self.prompt_seen(pane_id, ready);
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
         // A popup or an overlay is not in the layout.
         let private = matches!(ev, AppEvent::PaneDied { pane_id, .. }
             if self.overlay_panes.contains_key(&pane_id)
@@ -118,6 +138,9 @@ impl App {
         {
             return self
                 .change_layout(|app| {
+                    if !app.still_ended(pane_id) {
+                        return Vec::new();
+                    }
                     app.handle_internal_event_now(AppEvent::PaneDied {
                         pane_id,
                         exit_reason,
@@ -207,37 +230,6 @@ impl App {
         } = ev
         {
             let _ = self.handle_tab_bar_command_finished(generation, segment_index, result);
-            return Vec::new();
-        }
-
-        if let AppEvent::PluginCommandFinished {
-            log_id,
-            finished_unix_ms,
-            exit_code,
-            stdout,
-            stderr,
-            error,
-        } = ev
-        {
-            self.state.plugin_commands_in_flight =
-                self.state.plugin_commands_in_flight.saturating_sub(1);
-            if let Some(log) = self
-                .state
-                .plugin_command_logs
-                .iter_mut()
-                .find(|log| log.log_id == log_id)
-            {
-                log.finished_unix_ms = Some(finished_unix_ms);
-                log.exit_code = exit_code;
-                log.stdout = Some(stdout);
-                log.stderr = Some(stderr);
-                log.error = error;
-                log.status = if log.error.is_none() && log.exit_code == Some(0) {
-                    crate::api::schema::PluginCommandStatus::Succeeded
-                } else {
-                    crate::api::schema::PluginCommandStatus::Failed
-                };
-            }
             return Vec::new();
         }
 
@@ -520,9 +512,6 @@ impl App {
 
         self.sync_toast_deadline(previous_toast);
         self.shutdown_detached_terminal_runtimes();
-        if !self.mailbox.is_empty() {
-            self.sweep_mailbox(Instant::now());
-        }
         pane_updates.extend(worktree_restore_updates);
         pane_updates
     }
@@ -916,17 +905,12 @@ impl App {
 
     pub(super) fn emit_event(&mut self, event: crate::api::schema::EventEnvelope) {
         if let Some(event) = self.hold_event(event) {
-            self.deliver_event(event);
+            // Every process finds out these events by itself; one runs the hooks for all.
+            if self.runs_own_hooks(&event) {
+                self.run_plugin_event_hooks(&event);
+            }
+            self.event_hub.push(event);
         }
-    }
-
-    pub(super) fn deliver_event(&mut self, event: crate::api::schema::EventEnvelope) {
-        // Token updates bypass plugin hooks so a hook cannot refresh its own
-        // token and recursively trigger workspace.updated.
-        if event.event != crate::api::schema::EventKind::WorkspaceMetadataUpdated {
-            self.run_plugin_event_hooks(&event);
-        }
-        self.event_hub.push(event);
     }
 
     pub(crate) fn emit_pane_updated(&mut self, ws_idx: usize, pane_id: crate::layout::PaneId) {
@@ -948,6 +932,16 @@ impl App {
     }
 
     pub(crate) fn sync_focus_events(&mut self) {
+        if crate::engine::role().is_some_and(|role| role != crate::engine::Role::Window) {
+            // Nobody looks at this process.
+            self.accept_current_focus_without_events();
+            return;
+        }
+        self.sync_focus_events_with_outer_event(None);
+    }
+
+    /// Tells where a command went.
+    pub(crate) fn tell_focus_of_command(&mut self) {
         if self.points_window() {
             // The window that goes there tells it.
             self.accept_current_focus_without_events();
@@ -1084,13 +1078,6 @@ impl App {
                     id: request.id,
                     result: ResponseResult::Ok {},
                 }
-            }
-            Method::ServerSshAgentRegister(_) => {
-                return responses::encode_error(
-                    request.id,
-                    "connection_local_only",
-                    "SSH agent registration requires a persistent local JSON API connection",
-                );
             }
             Method::ServerLiveHandoff(_) => {
                 let response = ErrorResponse {

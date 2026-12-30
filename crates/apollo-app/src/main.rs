@@ -29,6 +29,8 @@ mod engine;
 mod events;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
+mod helper;
+mod import;
 mod input;
 mod integration;
 mod ipc;
@@ -44,6 +46,7 @@ mod platform;
 mod plugin_command;
 mod plugin_installations;
 mod plugin_paths;
+mod plugin_runs;
 mod popup_size;
 mod product_announcements;
 mod protocol;
@@ -417,7 +420,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 [session]
 # Resume supported AI-agent panes into their native conversation sessions after
-# a Apollo server restart. Requires official integrations that report session refs.
+# a restart of the computer or of apollo-core. Requires official integrations that report session refs.
 # resume_agents_on_restore = true
 # Milliseconds between automatic agent restores; 0 starts them without spacing.
 # startup_per_agent_delay_ms = 100
@@ -436,8 +439,6 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 [experimental]
 # Allow launching apollo from inside a apollo-managed pane.
 # allow_nested = false
-# Save recent pane screen history across full server restarts.
-pane_history = false
 # While prefix mode is active, temporarily switch the host input source to
 # an ASCII-capable mode so prefix commands register even when an IME is
 # active, then restore the previous input source when prefix mode exits. On
@@ -702,24 +703,36 @@ fn main() -> io::Result<()> {
 
     finish_cli(cli::maybe_run(&args))?;
 
+    // Started for each command of a plugin.
+    if args.get(1).map(String::as_str) == Some(plugin_runs::COMMAND) {
+        return plugin_runs::run_from_input();
+    }
+
     if args.get(1).map(String::as_str) == Some("remote-api-bridge") {
-        return remote::run_remote_api_bridge(&args[2..]);
+        if let Err(err) = remote::run_remote_api_bridge(&args[2..]) {
+            eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
+            std::process::exit(1);
+        }
+        return Ok(());
     }
 
     // Subcommands and flags (no TUI, no logging needed)
     if args.get(1).map(|s| s.as_str()) == Some("remote-client-bridge") {
-        return match remote::run_remote_client_bridge(&args[2..]) {
-            // Print the install command as is; a returned error would escape its quotes.
-            Err(err) if brand::is_no_server(&err) => {
-                eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
-                std::process::exit(1);
-            }
-            result => result,
-        };
+        if let Err(err) = remote::run_remote_client_bridge(&args[2..]) {
+            // The other computer shows this line. A returned error would escape its quotes.
+            eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
+            std::process::exit(1);
+        }
+        return Ok(());
     }
 
     if args.get(1).map(|s| s.as_str()) == Some("server") {
         return server::headless::run_server();
+    }
+
+    // Started by a window or a command, in a terminal of core.
+    if args.get(1).map(|s| s.as_str()) == Some(helper::COMMAND) {
+        return helper::run();
     }
 
     // Hidden client mode: connect to an existing server's client socket.
@@ -782,6 +795,7 @@ fn main() -> io::Result<()> {
         println!("       apollo pane <subcommand> ...");
         println!("       apollo session <subcommand> ...");
         println!("       apollo integration <subcommand> ...");
+        println!("       apollo import [--from <old-session>] [--check]");
         println!();
         let on_core = core::in_use();
         println!("Common commands:");
@@ -857,6 +871,10 @@ fn main() -> io::Result<()> {
             (
                 "apollo session <subcommand>",
                 "Manage named persistent sessions",
+            ),
+            (
+                "apollo import",
+                "Make the workspaces of the old server again on apollo-core",
             ),
             (
                 "apollo integration <subcommand>",

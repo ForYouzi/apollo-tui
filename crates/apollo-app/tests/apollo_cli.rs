@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 #[cfg(unix)]
 #[path = "support/apollo_temp.rs"]
 mod apollo_temp;
@@ -93,7 +96,6 @@ const INSTALL: &str =
     "curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh";
 #[cfg(windows)]
 const INSTALL: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex\"";
-const NO_SERVER: &str = "apollo-server was not found next to apollo; reinstall Apollo with: ";
 
 /// Autostart (here through the remote bridge, which needs no terminal) runs
 /// the sibling `apollo-server`; with no sibling there, apollo fails and never
@@ -115,7 +117,7 @@ fn apollo_autostart_without_apollo_on_path_fails() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(
-        stderr.contains(&format!("{NO_SERVER}{INSTALL}")),
+        stderr.contains("apollo-core is not installed; install it with: "),
         "{stderr}"
     );
     assert!(

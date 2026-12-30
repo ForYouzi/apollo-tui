@@ -11,6 +11,7 @@ use crate::api::schema::{Method, PaneTarget, Request};
 use crate::engine::Role;
 use crate::shared::apply::{restore_view, view, View};
 use crate::shared::sync::{Clock, SystemClock};
+use crate::terminal::TerminalId;
 
 /// Before the name of a window: the document that tells about it.
 const WINDOW: &str = "tui.window.";
@@ -42,11 +43,20 @@ struct OpenWindow {
     /// The part of its screen that has panes: x, y, width, height.
     #[serde(default)]
     area: [u16; 4],
+    /// Whether its terminal has the focus, if the terminal says so.
+    #[serde(default)]
+    focused: Option<bool>,
     /// When a person last used it.
     #[serde(default)]
     used_ms: u64,
     #[serde(default)]
     expires_ms: u64,
+}
+
+impl OpenWindow {
+    fn shows(&self, terminal: &str) -> bool {
+        self.shows.iter().any(|shown| shown == terminal)
+    }
 }
 
 /// This process's window, or the one that this command asks.
@@ -85,7 +95,6 @@ fn needs_window(method: &Method) -> bool {
             | "client.window_title.clear"
             | "server.reload_config"
             | "workspace.focus"
-            | "workspace.report_metadata"
             | "tab.focus"
             | "tab.detach_close"
             | "pane.zoom"
@@ -99,18 +108,12 @@ fn needs_window(method: &Method) -> bool {
             | "pane.input.set"
             | "pane.link.activate"
             | "pane.link.resolve"
-            | "pane.report_agent"
-            | "pane.report_agent_session"
-            | "pane.report_metadata"
-            | "pane.clear_agent_authority"
-            | "pane.release_agent"
             | "popup.close"
-            | "plugin.action.invoke"
             | "plugin.pane.open"
             | "plugin.pane.focus"
             | "plugin.pane.close"
-    ) || name.starts_with("agent.")
-        || name.starts_with("team.")
+            | "agent.focus"
+    )
 }
 
 /// The pane that a request is about.
@@ -131,7 +134,7 @@ fn saved_view() -> View {
         .unwrap_or_default()
 }
 
-fn save_view(view: &View) {
+pub(crate) fn save_view(view: &View) {
     let file = view_file();
     // Another window may write at the same time: each writes a file of its own first.
     let new = file.with_extension(format!("json.{}", std::process::id()));
@@ -153,7 +156,7 @@ impl App {
     /// Goes to where a person looks: the open window for a command, else where the last one was.
     pub(super) fn find_place(&mut self) {
         let window = (crate::engine::role() == Some(Role::Command))
-            .then(|| self.window_to_ask())
+            .then(|| self.window_to_ask(&std::env::var("APC_TERMINAL_ID").unwrap_or_default()))
             .flatten();
         let place = match window {
             Some((name, window)) => {
@@ -174,15 +177,26 @@ impl App {
         }
     }
 
-    /// The window that shows the pane of this command, else the one used last.
-    fn window_to_ask(&self) -> Option<(String, OpenWindow)> {
-        let core = self.core()?;
+    /// The window that shows this terminal, such as that of a command, else the one used last.
+    fn window_to_ask(&self, terminal: &str) -> Option<(String, OpenWindow)> {
+        self.open_windows()
+            .into_iter()
+            .max_by_key(|(_, window)| (window.shows(terminal), window.used_ms))
+    }
+
+    /// The windows that are open now, by the name of their document.
+    fn open_windows(&self) -> Vec<(String, OpenWindow)> {
+        let Some(core) = self.core() else {
+            return Vec::new();
+        };
         let now = SystemClock.now_ms();
-        let own = std::env::var("APC_TERMINAL_ID").unwrap_or_default();
-        let names = core.call("doc.list", json!({"prefix": WINDOW})).ok()?;
+        let names = core
+            .call("doc.list", json!({"prefix": WINDOW}))
+            .unwrap_or_default();
         names["docs"]
-            .as_array()?
-            .iter()
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter_map(|doc| {
                 let name = doc["name"].as_str()?;
                 let mut doc = core.call("doc.get", json!({"name": name})).ok()?;
@@ -190,7 +204,7 @@ impl App {
                 let open = window.expires_ms > now && crate::platform::process_exists(window.pid);
                 open.then(|| (name.to_owned(), window))
             })
-            .max_by_key(|(_, window)| (window.shows.contains(&own), window.used_ms))
+            .collect()
     }
 
     /// Whether this is a command and a window follows it.
@@ -212,8 +226,10 @@ impl App {
             return;
         }
         let now = Instant::now();
+        let focused = self.state.outer_terminal_focus;
         let due = self.windows().is_some_and(|windows| {
             changed
+                || focused != windows.told.focused
                 || windows.renew_at.is_none_or(|at| now >= at)
                 || (windows.used
                     && windows
@@ -226,7 +242,12 @@ impl App {
         let area = self.state.view.terminal_area;
         let mut window = OpenWindow {
             pid: std::process::id(),
-            shows: self.shown_terminals(),
+            shows: self
+                .terminals_in_front()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            focused,
             private: self.private_panes(),
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
@@ -299,14 +320,31 @@ impl App {
         panes
     }
 
-    fn shown_terminals(&self) -> Vec<String> {
+    /// The terminals of the tab in front.
+    pub(super) fn terminals_in_front(&self) -> Vec<TerminalId> {
         self.state
             .active
             .and_then(|at| self.state.workspaces.get(at)?.active_tab())
             .into_iter()
             .flat_map(|tab| tab.panes.values())
-            .map(|pane| pane.attached_terminal_id.to_string())
+            .map(|pane| pane.attached_terminal_id.clone())
             .collect()
+    }
+
+    /// Whether a person sees this terminal in this window.
+    pub(super) fn looks_at(&self, id: &TerminalId) -> bool {
+        crate::engine::has_window()
+            && self.state.outer_terminal_focus != Some(false)
+            && self.terminals_in_front().contains(id)
+    }
+
+    /// Whether a person sees this terminal in any window.
+    pub(super) fn is_looked_at(&self, id: &TerminalId) -> bool {
+        self.looks_at(id)
+            || self.open_windows().iter().any(|(_, window)| {
+                window.focused != Some(false)
+                    && window.shows.iter().any(|shown| shown == id.as_str())
+            })
     }
 
     /// Hands a request that needs a window to the open one. Without a window it comes back.
@@ -317,15 +355,26 @@ impl App {
         let about = self.windows_seen().is_some_and(|windows| {
             pane_of(&message.request.method).is_some_and(|pane| windows.asks_about.contains(&pane))
         });
-        if !about && !needs_window(&message.request.method) {
-            return Some(message);
-        }
-        let asks = self.windows().and_then(|windows| windows.asks.clone());
+        let asks = if about || needs_window(&message.request.method) {
+            self.windows().and_then(|windows| windows.asks.clone())
+        } else if let Some(pane) = crate::api::asks_for_scroll(&message.request) {
+            // A subscriber goes on while windows open and close.
+            self.window_that_shows(pane)
+        } else {
+            None
+        };
         let Some(window) = asks else {
             return Some(message);
         };
         self.ask(&window, message);
         None
+    }
+
+    fn window_that_shows(&self, pane: &str) -> Option<String> {
+        let (ws_idx, pane_id) = self.parse_pane_id(pane)?;
+        let terminal = self.state.terminal_id_for_pane(ws_idx, pane_id)?;
+        let (name, window) = self.window_to_ask(terminal.as_str())?;
+        window.shows(terminal.as_str()).then_some(name)
     }
 
     fn ask(&mut self, window: &str, message: crate::api::ApiRequestMessage) {

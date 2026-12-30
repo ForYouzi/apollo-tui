@@ -7,11 +7,11 @@ use serde_json::{json, Value};
 
 use super::App;
 
-pub(super) const SEEN: &str = "tui.seen";
+pub(super) const DISMISSED: &str = "tui.seen";
 const TRIES: usize = 8;
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
-struct Seen {
+struct Dismissed {
     /// Versions.
     #[serde(default)]
     release_notes: BTreeSet<String>,
@@ -39,15 +39,15 @@ impl App {
     }
 
     /// Hides the announcement that a person dismissed, here or in another window.
-    pub(super) fn follow_seen(&mut self) {
+    pub(super) fn follow_dismissed(&mut self) {
         let Some(shown) = &self.state.product_announcement else {
             return;
         };
         let Some(core) = self.core().filter(|_| !shown.preview) else {
             return;
         };
-        let seen: Seen = core
-            .call("doc.get", json!({"name": SEEN}))
+        let seen: Dismissed = core
+            .call("doc.get", json!({"name": DISMISSED}))
             .ok()
             .and_then(|mut doc| serde_json::from_value(doc["value"].take()).ok())
             .unwrap_or_default();
@@ -56,25 +56,27 @@ impl App {
             .contains(&announcement(&shown.version, &shown.id))
         {
             self.state.product_announcement = None;
+            self.render_dirty.request_generic();
+            self.render_notify.notify_one();
         }
     }
 
     /// `add` says whether something is new.
-    fn note_seen(&self, add: impl Fn(&mut Seen) -> bool) -> std::io::Result<()> {
+    fn note_seen(&self, add: impl Fn(&mut Dismissed) -> bool) -> std::io::Result<()> {
         let Some(core) = self.core() else {
             return Ok(());
         };
         let mut result = Ok(());
         for _ in 0..TRIES {
-            let mut doc = core.call("doc.get", json!({"name": SEEN}))?;
-            let mut seen: Seen = match doc["value"].take() {
-                Value::Null => Seen::default(),
+            let mut doc = core.call("doc.get", json!({"name": DISMISSED}))?;
+            let mut seen: Dismissed = match doc["value"].take() {
+                Value::Null => Dismissed::default(),
                 value => serde_json::from_value(value)?,
             };
             if !add(&mut seen) {
                 return Ok(());
             }
-            let write = json!({"name": SEEN, "value": seen, "version": doc["version"]});
+            let write = json!({"name": DISMISSED, "value": seen, "version": doc["version"]});
             match core.call("doc.set", write) {
                 Ok(_) => return Ok(()),
                 // Another window wrote it meanwhile.
@@ -93,8 +95,8 @@ mod tests {
     #[test]
     fn what_was_seen_keeps_fields_it_does_not_know() {
         let value = json!({"release_notes": ["1.0.0"], "announcements": ["1.0.0/keys"], "later": 1});
-        let seen: Seen = serde_json::from_value(value.clone()).unwrap();
+        let seen: Dismissed = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&seen).unwrap(), value);
-        assert_eq!(serde_json::from_value::<Seen>(json!({})).unwrap(), Seen::default());
+        assert_eq!(serde_json::from_value::<Dismissed>(json!({})).unwrap(), Dismissed::default());
     }
 }

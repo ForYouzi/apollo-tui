@@ -31,6 +31,8 @@ pub(crate) mod pane;
 pub(crate) mod plugin;
 pub(crate) mod projection;
 mod protocol_guard;
+#[cfg(all(test, unix))]
+mod request_tests;
 mod server;
 mod server_not_running;
 mod spec;
@@ -146,6 +148,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
         "plugin" => plugin::run_plugin_command(&args[2..])?,
         "integration" => integration::run_integration_command(&args[2..])?,
         "session" => run_session_command(&args[2..])?,
+        "import" => crate::import::run(&args[2..])?,
         _ => return Ok(CommandOutcome::NotCli),
     };
 

@@ -8,25 +8,34 @@ mod agent_resume;
 #[cfg(test)]
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
+mod agent_watch;
 mod agents;
 pub(crate) use agents::{current_unix_ms, validate_agent_name};
+pub(crate) use windows::save_view;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
 #[cfg(test)]
 pub(crate) use api::test_support::exiting_test_command;
 mod api_helpers;
-pub(crate) use api_helpers::limit_snapshot_lines;
+pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
 mod creation;
 mod custom_commands;
+mod dismissed;
+mod followed_agents;
+mod followed_metadata;
+mod followed_seen;
+pub(crate) use followed_seen::LABEL as SEEN_LABEL;
 mod git_refresh;
 mod ids;
 mod layout_events;
 pub(crate) mod mailbox;
 pub(crate) mod on_core;
+mod plugins_on_core;
 mod popup;
+pub(crate) mod recovery;
 mod runtime;
-mod seen;
 mod session;
+mod shared_events;
 pub mod state;
 mod tab_bar_status;
 mod terminal_targets;
@@ -134,8 +143,6 @@ pub struct App {
     pub(crate) last_focus: Option<(usize, crate::layout::PaneId)>,
     pub(crate) policy: AppPolicy,
     pub(crate) agent_server_id: String,
-    pub(crate) mailbox: mailbox::MailboxState,
-    pub(crate) mailbox_deadline: Option<Instant>,
     pub(crate) config_diagnostic_deadline: Option<Instant>,
     /// Startup recovery provenance survives later configuration reloads.
     pub(crate) session_recovery_diagnostic: Option<String>,
@@ -194,8 +201,10 @@ pub struct App {
     pub(crate) config_reloaded_from_disk: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
-    // Drop after terminal runtimes have shut down their processes. Command
-    // workers retain their own references until completion.
+    /// The commands of plugins, of all processes of this session.
+    pub(crate) plugin_runs: crate::plugin_runs::Runs,
+    // Drop after terminal runtimes have shut down their processes. Commands
+    // of plugins hold their own until they end.
     // ponytail: server-lifetime pins defer reclamation until restart; use
     // per-pane leases only if reclamation during long-running sessions matters.
     pub(crate) plugin_installation_leases: crate::plugin_installations::Leases,
@@ -625,9 +634,6 @@ impl App {
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
             detached_terminals: restored_detached,
-            plugin_command_logs: Vec::new(),
-            next_plugin_command_log_id: 1,
-            plugin_commands_in_flight: 0,
             host_terminal_theme: crate::terminal_theme::TerminalTheme::default(),
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
@@ -673,6 +679,11 @@ impl App {
             custom_commands::EndpointCommandRegistry::new(&state.keybinds.custom_commands);
 
         let mut app = Self {
+            plugin_runs: if policy.persist_plugin_registry {
+                crate::plugin_runs::Runs::of_session()
+            } else {
+                crate::plugin_runs::Runs::private()
+            },
             plugin_installation_leases,
             plugin_installation_cleanup_allowed,
             config_diagnostic_deadline: None,
@@ -744,8 +755,6 @@ impl App {
             overlay_panes: HashMap::new(),
             config_reloaded_from_disk: false,
             agent_server_id: crate::terminal::TerminalId::alloc().to_string(),
-            mailbox: mailbox::MailboxState::default(),
-            mailbox_deadline: None,
             client_shell_keybindings_profile,
             endpoint_commands,
         };
@@ -1014,6 +1023,9 @@ impl App {
                     .into(),
             );
         }
+        if !invalid_section("session") {
+            self.set_resumes_agents(config.session.resume_agents_on_restore);
+        }
 
         let graphics_config_valid = !invalid_section("terminal")
             && (config.terminal.kitty_graphics.is_some() || !invalid_section("experimental"));
@@ -1035,9 +1047,10 @@ impl App {
             self.state.cjk_ime_cursor_shape =
                 config.experimental.cjk_ime_cursor_shape.to_decscusr();
             self.persist_pane_history = config.experimental.pane_history;
-            if !self.persist_pane_history {
+            if self.policy.persist_session && !self.persist_pane_history {
                 crate::persist::clear_history();
             }
+            diagnostics.extend(config.pane_history_diagnostic());
         }
 
         if !invalid_section("server") {

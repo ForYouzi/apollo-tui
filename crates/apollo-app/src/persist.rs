@@ -2,7 +2,7 @@
 //!
 //! Stored at `~/.config/apollo/session.json`.
 //! Optional pane screen history is stored separately at `session-history.json`.
-//! Installed plugins are persisted separately at `plugins.json`.
+//! Installed plugins are persisted separately, see `plugin_registry`.
 
 mod io;
 pub mod plugin_registry;
@@ -10,7 +10,9 @@ mod restore;
 mod snapshot;
 mod writer;
 
-pub(crate) use self::io::load_with_provenance;
+pub(crate) use self::io::{load_with_provenance, read_saved};
+#[cfg(test)]
+pub(crate) use self::snapshot::parse_snapshot;
 pub use self::io::{clear_history, load_history};
 #[cfg(test)]
 pub use self::io::load;
@@ -23,7 +25,7 @@ pub(crate) use self::restore::{restore_with_detached, restored_worktree_space_me
 pub use self::snapshot::capture;
 pub(crate) use self::snapshot::{capture_history_with_detached, capture_with_detached};
 pub use self::snapshot::{
-    DirectionSnapshot, LayoutSnapshot, SessionHistorySnapshot, SessionSnapshot, TabSnapshot,
-    WorkspaceSnapshot,
+    DetachedAgentSnapshot, DirectionSnapshot, LayoutSnapshot, PaneSnapshot,
+    SessionHistorySnapshot, SessionSnapshot, TabSnapshot, WorkspaceSnapshot,
 };
 pub(crate) use self::writer::SessionWriter;

@@ -3,6 +3,9 @@ use crate::app::App;
 
 use super::responses::{encode_error, encode_success};
 
+/// The document with the view of the sidebar.
+pub(in crate::app) const AGENT_VIEW: &str = "tui.agent-view";
+
 impl App {
     pub(super) fn handle_agent_view_set(
         &mut self,
@@ -85,7 +88,33 @@ impl App {
         }
     }
 
+    /// Takes over the view that all processes show.
+    pub(crate) fn follow_agent_view(&mut self) {
+        let Some(Ok((value, _))) = self.store().map(|store| store.get(AGENT_VIEW)) else {
+            return;
+        };
+        let view = crate::shared::agents::read(AGENT_VIEW, value);
+        if self.state.agent_view_override != view {
+            self.show_agent_view(view);
+        }
+    }
+
     fn replace_agent_view_override(&mut self, view: Option<AgentViewSetParams>) {
+        if let Some(store) = self.store() {
+            // The last one who sets a view decides, so somebody else's write is no conflict.
+            let written = (0..8).any(|_| {
+                store.get(AGENT_VIEW).is_ok_and(|(_, version)| {
+                    store.set(AGENT_VIEW, serde_json::json!(view), version, &[]).is_ok()
+                })
+            });
+            if !written {
+                tracing::warn!("the view of the agents was not saved");
+            }
+        }
+        self.show_agent_view(view);
+    }
+
+    fn show_agent_view(&mut self, view: Option<AgentViewSetParams>) {
         self.state.agent_view_override = view;
     }
 }

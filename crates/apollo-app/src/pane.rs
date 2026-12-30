@@ -33,6 +33,7 @@ mod cursor;
 mod input;
 mod kitty_keyboard;
 mod osc;
+mod screen_watch;
 mod state;
 mod terminal;
 mod xtgettcap;
@@ -59,6 +60,7 @@ pub use self::{
     terminal::{ScrollMetrics, TerminalCursorState},
 };
 
+pub(crate) use self::screen_watch::Watched;
 #[cfg(unix)]
 pub(crate) use self::terminal::ProgramStatusReport;
 
@@ -205,6 +207,22 @@ impl PaneLaunchEnv {
         self
     }
 
+    /// Which workspace, tab and pane a program is in.
+    pub(crate) fn identity_variables(&self) -> Vec<(&'static str, String)> {
+        match &self.identity {
+            PaneLaunchIdentity::Managed {
+                workspace_id,
+                tab_id,
+                pane_id,
+            } => vec![
+                (crate::integration::APOLLO_WORKSPACE_ID_ENV_VAR, workspace_id.clone()),
+                (crate::integration::APOLLO_TAB_ID_ENV_VAR, tab_id.clone()),
+                (crate::integration::APOLLO_PANE_ID_ENV_VAR, pane_id.clone()),
+            ],
+            PaneLaunchIdentity::Inherit | PaneLaunchIdentity::OmitPane => Vec::new(),
+        }
+    }
+
     pub(crate) fn without_pane_identity(mut self) -> Self {
         self.identity = PaneLaunchIdentity::OmitPane;
         self
@@ -212,8 +230,6 @@ impl PaneLaunchEnv {
 }
 
 fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
-    #[cfg(unix)]
-    crate::platform::ssh_agent::apply_pane_env(cmd);
     // A new pane is not a child agent of the process that started the server.
     // Explicit launch env below can opt back into an intentional child session.
     for key in PARENT_AGENT_VARIABLES {
@@ -225,20 +241,11 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     cmd.env(crate::APOLLO_ENV_VAR, crate::APOLLO_ENV_VALUE);
     crate::integration::apply_pane_base_env(cmd);
     crate::platform::apply_pane_runtime_marker(cmd);
-    match &launch_env.identity {
-        PaneLaunchIdentity::Inherit => {}
-        PaneLaunchIdentity::Managed {
-            workspace_id,
-            tab_id,
-            pane_id,
-        } => {
-            cmd.env(crate::integration::APOLLO_WORKSPACE_ID_ENV_VAR, workspace_id);
-            cmd.env(crate::integration::APOLLO_TAB_ID_ENV_VAR, tab_id);
-            cmd.env(crate::integration::APOLLO_PANE_ID_ENV_VAR, pane_id);
-        }
-        PaneLaunchIdentity::OmitPane => {
-            cmd.env_remove(crate::integration::APOLLO_PANE_ID_ENV_VAR);
-        }
+    for (name, value) in launch_env.identity_variables() {
+        cmd.env(name, value);
+    }
+    if launch_env.identity == PaneLaunchIdentity::OmitPane {
+        cmd.env_remove(crate::integration::APOLLO_PANE_ID_ENV_VAR);
     }
 }
 
@@ -1280,6 +1287,18 @@ fn probe_foreground_process_from_jobs(
     }
 }
 
+/// The agent in a job and its process, which need not lead the job.
+pub(crate) fn agent_in_job(job: &crate::platform::ForegroundJob) -> Option<(Agent, u32)> {
+    let result = probe_foreground_process_from_jobs(
+        job.process_group_id,
+        None,
+        None,
+        || Some(job.clone()),
+        crate::platform::process_agent_hint,
+    );
+    result.agent.zip(result.agent_pid)
+}
+
 fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessProbeResult {
     probe_foreground_process_from_jobs(
         pid,
@@ -1962,6 +1981,8 @@ pub struct PaneRuntime {
     detect_reset_notify: Arc<Notify>,
     pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
     preserve_processes_on_drop: bool,
+    /// The agent whose screen this process reads.
+    watched: tokio::sync::watch::Sender<Option<Watched>>,
     // Task handles for deterministic shutdown
     compression: TerminalCompressionTask,
     detect_handle: Option<tokio::task::AbortHandle>,
@@ -2065,7 +2086,7 @@ impl PaneRuntimeIo {
             }
             // Core tells the program about its size and answers for it. Only a window has a say.
             PaneRuntimeIo::Core(terminal) => {
-                if crate::engine::role() != Some(crate::engine::Role::Command) {
+                if crate::engine::has_window() {
                     terminal.resize(cols, rows, (cell_width_px, cell_height_px));
                 }
             }
@@ -2168,6 +2189,47 @@ pub enum WheelRouting {
     AlternateScroll,
 }
 
+/// The shell of a pane, with the variables that every pane has.
+fn shell_command(
+    cwd: &std::path::Path,
+    shell_config: PaneShellConfig<'_>,
+    launch_env: &PaneLaunchEnv,
+) -> std::io::Result<CommandBuilder> {
+    let mut cmd = pane_shell_command_builder(shell_config)?;
+    cmd.cwd(crate::platform::normalize_cwd_for_launch(cwd));
+    apply_pane_terminal_env(&mut cmd);
+    apply_pane_launch_env(&mut cmd, launch_env);
+    Ok(cmd)
+}
+
+/// The variables that a program must not take over from core.
+fn variables_of_core() -> Vec<&'static str> {
+    HOST_TERMINAL_VARIABLES
+        .into_iter()
+        .chain(PARENT_AGENT_VARIABLES)
+        .collect()
+}
+
+/// Starts the shell of a pane without showing it, and gives the record of its terminal.
+pub(crate) fn run_shell_on_core(
+    core: &Arc<crate::core::Core>,
+    cwd: &std::path::Path,
+    shell_config: PaneShellConfig<'_>,
+    launch_env: &PaneLaunchEnv,
+    scrollback_bytes: usize,
+    view: &crate::core::Attach,
+    labels: std::collections::BTreeMap<&'static str, String>,
+) -> std::io::Result<serde_json::Value> {
+    let launch = crate::core::Launch {
+        command: &shell_command(cwd, shell_config, launch_env)?,
+        unset: &variables_of_core(),
+        scrollback_bytes,
+        labels,
+        temporary: false,
+    };
+    Ok(crate::core::run(core, &launch, view)?)
+}
+
 /// What a new pane shows.
 enum PaneProgram {
     Start(CommandBuilder),
@@ -2177,16 +2239,13 @@ enum PaneProgram {
 
 /// Starts what `cmd` describes in a terminal of core and gives its record.
 fn run_on_core(
-    core: &crate::core::Core,
+    core: &Arc<crate::core::Core>,
     cmd: &CommandBuilder,
     scrollback_bytes: usize,
     agent_detection: AgentDetection,
     view: &crate::core::Attach,
 ) -> std::io::Result<serde_json::Value> {
-    let unset: Vec<_> = HOST_TERMINAL_VARIABLES
-        .into_iter()
-        .chain(PARENT_AGENT_VARIABLES)
-        .collect();
+    let unset = variables_of_core();
     // A pane without agents is a popup or the like: it belongs to its window only.
     let temporary = is_temporary(agent_detection);
     let run = |labels: std::collections::BTreeMap<&'static str, String>| {
@@ -2216,18 +2275,18 @@ fn run_on_core(
     else {
         return Ok(run([].into())?);
     };
-    let pane_label = (crate::shared::repair::PANE_LABEL, pane.clone());
+    let pane_labels = [
+        (crate::shared::repair::PANE_LABEL, pane.clone()),
+        (crate::app::SEEN_LABEL, "0".to_owned()),
+    ];
     let Some(shared) = crate::engine::shared().filter(|shared| shared.is_changing()) else {
-        return Ok(run([pane_label].into())?);
+        return Ok(run(pane_labels.into())?);
     };
     let what = format!("{:?} {:?}", cmd.get_argv(), cmd.get_cwd());
     let mut record = None;
     let terminal = shared.start(&pane, &what, |op| {
-        let started = run([
-            pane_label.clone(),
-            (crate::shared::repair::OP_LABEL, op.to_owned()),
-        ]
-        .into())?;
+        let op = (crate::shared::repair::OP_LABEL, op.to_owned());
+        let started = run(pane_labels.clone().into_iter().chain([op]).collect())?;
         let id = started["address"].as_str().map(crate::terminal::TerminalId::of_core);
         record = Some(started);
         id.ok_or_else(|| std::io::Error::other("apollo-core gave no terminal"))
@@ -2319,12 +2378,18 @@ impl crate::core::Viewer for PaneViewer {
     }
 
     fn closed(&mut self, reason: serde_json::Value) {
+        if reason["reason"].is_null() {
+            // This process looked away.
+            return;
+        }
         let ended = matches!(reason["reason"].as_str(), Some("exited" | "killed" | "removed"));
         if ended && self.temporary {
             crate::engine::owns_no_more(self.id.as_str());
         }
-        if !ended && !self.temporary && crate::engine::shared().is_some() {
-            let _ = self.events.blocking_send(AppEvent::Core(CoreNews::Lost(self.id.clone())));
+        if !self.temporary && crate::engine::shared().is_some() {
+            let id = self.id.clone();
+            let news = if ended { CoreNews::Ended(id) } else { CoreNews::Lost(id) };
+            let _ = self.events.blocking_send(AppEvent::Core(news));
             return;
         }
         let exit_reason = if ended {
@@ -3065,10 +3130,7 @@ impl PaneRuntime {
     ) -> std::io::Result<Self> {
         let windows_powershell_prompt_cwd_reporting =
             uses_windows_powershell_pane_shell(shell_config);
-        let mut cmd = pane_shell_command_builder(shell_config)?;
-        cmd.cwd(crate::platform::normalize_cwd_for_launch(&cwd));
-        apply_pane_terminal_env(&mut cmd);
-        apply_pane_launch_env(&mut cmd, launch_env);
+        let cmd = shell_command(&cwd, shell_config, launch_env)?;
         Self::spawn_command_builder(
             pane_id,
             rows,
@@ -3423,6 +3485,7 @@ impl PaneRuntime {
             detect_reset_notify,
             pending_release,
             preserve_processes_on_drop: true,
+            watched: tokio::sync::watch::Sender::new(None),
             compression,
             detect_handle: Some(detect_handle),
         })
@@ -3559,6 +3622,7 @@ impl PaneRuntime {
             });
         }
 
+        let shown_by_core = on_core.is_some();
         let pane_terminal = terminal.clone();
         let size_content_seq = content_seq.clone();
         let size_content_write_lock = content_write_lock.clone();
@@ -3592,7 +3656,9 @@ impl PaneRuntime {
                 compression_wake.wake();
                 publish_terminal_bells(pane_id, result.terminal_bells, &events);
                 if agent_detection == AgentDetection::Enabled {
-                    terminal.queue_program_status_reports(result.program_status_reports);
+                    if !shown_by_core {
+                        terminal.queue_program_status_reports(result.program_status_reports);
+                    }
                     observe_detection_content_change(bytes, &detection_content_seq);
                 }
                 let title_requested =
@@ -3647,7 +3713,7 @@ impl PaneRuntime {
                         core,
                         id,
                         &view,
-                        crate::engine::role() == Some(crate::engine::Role::Command),
+                        !crate::engine::has_window(),
                         temporary,
                         Box::new(viewer),
                     )?)
@@ -3671,9 +3737,27 @@ impl PaneRuntime {
         let preserve_processes_on_drop = matches!(io, PaneRuntimeIo::Core(_));
 
         // --- Detection task ---
-        let (detect_handle, detect_reset_notify, pending_release) = if agent_detection
-            == AgentDetection::Enabled
-        {
+        let watched = tokio::sync::watch::Sender::new(None);
+        let (detect_handle, detect_reset_notify, pending_release) = if preserve_processes_on_drop {
+            // Core tells about the processes, and one process of Apollo about the screens.
+            let watch = screen_watch::ScreenWatch {
+                pane_id,
+                shell_pid: child_pid.clone(),
+                terminal: terminal.clone(),
+                content_seq: content_seq.clone(),
+                detection_content_seq: detection_content_seq.clone(),
+                events: events.clone(),
+                render_notify: render_notify.clone(),
+                render_dirty: render_dirty.clone(),
+                watched: watched.subscribe(),
+            };
+            let handle = tokio::spawn(watch.run());
+            (
+                Some(handle.abort_handle()),
+                Arc::new(Notify::new()),
+                Arc::new(Mutex::new(None)),
+            )
+        } else if agent_detection == AgentDetection::Enabled {
             use crate::detect;
             use std::time::{Duration, Instant};
 
@@ -4161,6 +4245,7 @@ impl PaneRuntime {
             detect_reset_notify,
             pending_release,
             preserve_processes_on_drop,
+            watched,
             compression,
             detect_handle,
         })
@@ -4178,6 +4263,19 @@ impl PaneRuntime {
 
     pub fn reset_agent_detection(&self) {
         self.detect_reset_notify.notify_one();
+        self.watched.send_modify(|_| {});
+    }
+
+    /// Reads the screen for this agent from now on, or for none.
+    pub(crate) fn watch_screen(&self, watched: Option<Watched>) {
+        self.watched.send_if_modified(|now| {
+            let other = now.map(|now| now.agent) != watched.map(|watched| watched.agent)
+                || watched.is_some_and(|watched| watched.appeared.is_some() && Some(watched) != *now);
+            if other {
+                *now = watched;
+            }
+            other
+        });
     }
 
     #[cfg(test)]
@@ -5065,6 +5163,7 @@ impl PaneRuntime {
                 detect_reset_notify: Arc::new(Notify::new()),
                 pending_release: Arc::new(Mutex::new(None)),
                 preserve_processes_on_drop: true,
+                watched: tokio::sync::watch::Sender::new(None),
                 compression,
                 detect_handle: Some(tokio::spawn(async {}).abort_handle()),
             },
@@ -6477,6 +6576,7 @@ mod tests {
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
+            watched: tokio::sync::watch::Sender::new(None),
             compression,
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
         };
@@ -6518,6 +6618,7 @@ mod tests {
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
+            watched: tokio::sync::watch::Sender::new(None),
             compression,
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
         };
