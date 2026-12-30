@@ -14,5 +14,10 @@ rustup toolchain install "$rust" --profile minimal --no-self-update
 unset ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
 (cd "$source" && cargo "+$rust" build --release --locked -p apollo-core)
 mkdir -p "$programs"
-cp "$source/target/release/apollo-core" "$programs/"
+if [ "${RUNNER_OS:-}" = Windows ]; then
+  cp "$source/target/release/apollo-core.exe" "$programs/"
+  powershell -NoProfile -ExecutionPolicy Bypass -File "$source/scripts/fetch-conpty.ps1" -Dest "$(cygpath -w "$programs")"
+else
+  cp "$source/target/release/apollo-core" "$programs/"
+fi
 "$programs/apollo-core" --version

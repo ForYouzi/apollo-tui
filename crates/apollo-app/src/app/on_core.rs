@@ -12,6 +12,7 @@ use crate::api::schema::{EventEnvelope, Method};
 use crate::app::state::AppState;
 use crate::core::sessions::STOP_TOPIC;
 use crate::core::{Core, Viewer};
+use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::shared::apply::{Applied, Channels};
@@ -29,6 +30,9 @@ pub(crate) const CONFIG_TOPIC: &str = "tui.config";
 /// The rules that find agents on a screen changed.
 pub(crate) const MANIFESTS_TOPIC: &str = "tui.manifests";
 
+/// How long a command waits for programs that it ended.
+const ENDING: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(crate) struct OnCore {
     core: Arc<Core>,
     shared: Shared,
@@ -41,16 +45,32 @@ pub(crate) struct OnCore {
     /// Events of the change that is going on. They count once it is written.
     staged: Vec<EventEnvelope>,
     windows: Windows,
+    /// No other repair before this.
+    repaired: Option<std::time::Instant>,
+    /// Programs that a command ends, and what tells that they are gone.
+    ending: Vec<(TerminalId, std::sync::mpsc::Receiver<bool>)>,
 }
 
-struct Documents(Arc<Core>);
+struct Documents {
+    core: Arc<Core>,
+    /// The connection on which each document was read. Its version means nothing on another one.
+    read: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+}
 
 impl Store for Documents {
+    fn connection(&self) -> u64 {
+        self.core.connection()
+    }
+
     fn get(&self, name: &str) -> Result<(Value, u64), String> {
+        let connection = self.core.connection();
         let mut answer = self
-            .0
-            .call("doc.get", json!({"name": name}))
+            .core
+            .call_on(connection, "doc.get", json!({"name": name}))
             .map_err(|error| error.to_string())?;
+        if let Ok(mut read) = self.read.lock() {
+            read.insert(name.to_owned(), connection);
+        }
         let version = answer["version"].as_u64().unwrap_or(0);
         Ok((answer["value"].take(), version))
     }
@@ -67,7 +87,17 @@ impl Store for Documents {
             "emit": emit,
             "ephemeral": names::is_ephemeral(name),
         });
-        match self.0.call("doc.set", params) {
+        let now = self.core.connection();
+        let read = self
+            .read
+            .lock()
+            .ok()
+            .and_then(|read| read.get(name).copied());
+        let connection = read.unwrap_or(now);
+        if connection != now {
+            return Err(SetError::Conflict);
+        }
+        match self.core.call_on(connection, "doc.set", params) {
             Ok(answer) => Ok(answer["version"].as_u64().unwrap_or(version + 1)),
             Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
             Err(error) => Err(SetError::Failed(error.to_string())),
@@ -76,18 +106,27 @@ impl Store for Documents {
 }
 
 /// Turns what core tells into events of the main loop.
-struct News(tokio::sync::mpsc::Sender<AppEvent>);
+struct News {
+    events: tokio::sync::mpsc::Sender<AppEvent>,
+    /// The start of a line whose end has not come yet.
+    line: Vec<u8>,
+}
 
 impl News {
     fn tell(&self, news: CoreNews) {
-        let _ = self.0.blocking_send(AppEvent::Core(news));
+        let _ = self.events.blocking_send(AppEvent::Core(news));
     }
 }
 
 impl Viewer for News {
     fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
-        // Several events can come at once, one in each line.
-        for line in bytes.split(|byte| *byte == b'\n') {
+        // One event is one line. Several can come at once, and one in several pieces.
+        self.line.extend_from_slice(bytes);
+        let Some(end) = self.line.iter().rposition(|byte| *byte == b'\n') else {
+            return Vec::new();
+        };
+        let lines: Vec<u8> = self.line.drain(..=end).collect();
+        for line in lines.split(|byte| *byte == b'\n') {
             let Ok(mut message) = serde_json::from_slice::<Value>(line) else {
                 continue;
             };
@@ -119,7 +158,8 @@ impl Viewer for News {
     }
 
     fn reopened(&mut self, _answer: &Value) {
-        self.tell(CoreNews::Missed);
+        self.line.clear();
+        self.tell(CoreNews::Reconnected);
     }
 }
 
@@ -163,27 +203,13 @@ fn changes_layout(method: &Method) -> bool {
 impl App {
     /// Takes over the layout of core, and follows it from now on.
     pub(crate) fn join_core(&mut self, core: &Arc<Core>) -> std::io::Result<()> {
-        let status = core.call("server.status", json!({}))?;
-        let why = status["documents_why"].as_str().unwrap_or_default();
-        let told = match status["documents"].as_str() {
-            Some("unreadable") => {
-                return Err(std::io::Error::other(format!(
-                    "apollo-core can't read its saved layout: {why}"
-                )));
-            }
-            Some("recovered") => Some(format!(
-                "the saved layout was damaged; the one before the last change is back: {why}"
-            )),
-            Some("lost") => Some(format!("the saved layout was damaged and is lost: {why}")),
-            _ => None,
-        };
-        if told.is_some() {
-            self.state.config_diagnostic =
-                super::with_recovery_diagnostic(self.state.config_diagnostic.take(), told.as_deref());
-        }
+        self.check_documents(core)?;
 
         let me = format!("{}-{:x}", std::process::id(), SystemClock.random());
-        let store = Arc::new(Documents(core.clone()));
+        let store = Arc::new(Documents {
+            core: core.clone(),
+            read: std::sync::Mutex::default(),
+        });
         let shared = Shared::new(store, Arc::new(SystemClock), me.clone());
         crate::engine::share(shared.clone());
         self.on_core = Some(OnCore {
@@ -194,9 +220,14 @@ impl App {
             outbox: Vec::new(),
             staged: Vec::new(),
             windows: Windows::default(),
+            repaired: None,
+            ending: Vec::new(),
         });
         // Listen first: what changes after the first read is told.
-        let news = News(self.event_tx.clone());
+        let news = News {
+            events: self.event_tx.clone(),
+            line: Vec::new(),
+        };
         core.open(
             "events.subscribe",
             json!({"docs": [DOCUMENT], "topics": [
@@ -208,6 +239,27 @@ impl App {
         self.repair_layout().map_err(other)?;
         self.find_place();
         self.request_git_identity_refresh(std::time::Instant::now());
+        Ok(())
+    }
+
+    /// Says it when core could not keep the saved layout.
+    fn check_documents(&mut self, core: &Core) -> std::io::Result<()> {
+        let status = core.call("server.status", json!({}))?;
+        let why = status["documents_why"].as_str().unwrap_or_default();
+        let told = match status["documents"].as_str() {
+            Some("unreadable") => {
+                return Err(std::io::Error::other(format!(
+                    "apollo-core can't read its saved layout: {why}"
+                )));
+            }
+            Some("recovered") => format!(
+                "the saved layout was damaged; the one before the last change is back: {why}"
+            ),
+            Some("lost") => format!("the saved layout was damaged and is lost: {why}"),
+            _ => return Ok(()),
+        };
+        self.state.config_diagnostic =
+            super::with_recovery_diagnostic(self.state.config_diagnostic.take(), Some(&told));
         Ok(())
     }
 
@@ -272,7 +324,10 @@ impl App {
         self.send_events();
         let begun = std::time::Instant::now();
         let result = shared.change(self, intent);
-        tracing::debug!(ms = begun.elapsed().as_millis() as u64, "changed the shared layout");
+        tracing::debug!(
+            ms = begun.elapsed().as_millis() as u64,
+            "changed the shared layout"
+        );
         self.settle(result)
     }
 
@@ -285,7 +340,9 @@ impl App {
             .unwrap_or_default();
         match &result {
             // The other processes got them with the layout.
-            Ok(_) => staged.into_iter().for_each(|event| self.deliver_event(event)),
+            Ok(_) => staged
+                .into_iter()
+                .for_each(|event| self.deliver_event(event)),
             Err(error) => tracing::warn!(%error, "the shared layout was not changed"),
         }
         result
@@ -331,6 +388,29 @@ impl App {
         let changed = self.write_changed_layout();
         self.tell_window(changed);
         self.expire_asks();
+        self.repair_when_due();
+    }
+
+    /// Settles what a process left half done, once it is old enough to be sure.
+    fn repair_when_due(&mut self) {
+        let Some(on) = &mut self.on_core else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if crate::engine::role() == Some(Role::Command) || on.repaired.is_some_and(|at| now < at) {
+            return;
+        }
+        let limit = crate::shared::repair::LIMIT_MS;
+        let due = on
+            .shared
+            .unsettled_since()
+            .is_some_and(|since| SystemClock.now_ms().abs_diff(since) >= limit);
+        if due {
+            on.repaired = Some(now + std::time::Duration::from_millis(limit));
+            if let Err(error) = self.repair_layout() {
+                tracing::warn!(%error, "could not settle the shared layout");
+            }
+        }
     }
 
     /// Writes what changed in the state outside of [`Self::change_layout`], such as a folder.
@@ -367,6 +447,14 @@ impl App {
     pub(crate) fn handle_core_news(&mut self, news: CoreNews) {
         let result = match news {
             CoreNews::Layout => self.follow_layout().map(drop),
+            CoreNews::Reconnected => {
+                if let Some(core) = self.core() {
+                    if let Err(error) = self.check_documents(&core) {
+                        self.state.config_diagnostic = Some(error.to_string());
+                    }
+                }
+                return self.handle_core_news(CoreNews::Missed);
+            }
             CoreNews::Missed => self
                 .follow_layout()
                 .map(|events| self.emit_layout_events(&events))
@@ -381,6 +469,10 @@ impl App {
                 self.hear_reply(*message);
                 return;
             }
+            CoreNews::Gone(terminal) => match self.on_core.as_ref().map(|on| on.shared.clone()) {
+                Some(shared) => shared.ended(self, &[terminal]),
+                None => Ok(()),
+            },
             CoreNews::Lost(terminal) => {
                 self.recover_terminal(&terminal);
                 Ok(())
@@ -435,14 +527,16 @@ impl App {
         let Some(pane_id) = crate::shared::apply::pane_of_terminal(&self.state, terminal) else {
             return;
         };
-        let Some(cwd) = self.state.terminals.get(terminal).map(|terminal| terminal.cwd.clone())
+        let Some(cwd) = self
+            .state
+            .terminals
+            .get(terminal)
+            .map(|terminal| terminal.cwd.clone())
         else {
             return;
         };
-        let shell = crate::pane::PaneShellConfig::new(
-            &self.state.default_shell,
-            self.state.shell_mode,
-        );
+        let shell =
+            crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode);
         let argv = match crate::pane::shell_argv(shell) {
             Ok(argv) => argv,
             Err(error) => {
@@ -454,7 +548,11 @@ impl App {
         if let Some(argv) = argv {
             params["argv"] = json!(argv);
         }
-        match core.call_for("terminal.recover", params, std::time::Duration::from_secs(30)) {
+        match core.call_for(
+            "terminal.recover",
+            params,
+            std::time::Duration::from_secs(30),
+        ) {
             Ok(_) => {}
             // Another process was faster.
             Err(error) if error.kind == "refused" => {}
@@ -468,6 +566,9 @@ impl App {
             Ok(record) => self.show_terminal(terminal, pane_id, record),
             Err(error) => {
                 tracing::warn!(%error, terminal = terminal.as_str(), "a pane has no terminal");
+                if error.kind == "not_found" {
+                    self.pane_ended(pane_id);
+                }
             }
         }
     }
@@ -496,8 +597,10 @@ impl App {
                 .position(|record| record["address"] == terminal.as_str());
             match found {
                 Some(at) => self.show_terminal(terminal, *pane_id, records.swap_remove(at)),
+                // Core lists every terminal that isn't over.
                 None => {
                     tracing::warn!(terminal = terminal.as_str(), "a pane has no terminal");
+                    self.pane_ended(*pane_id);
                 }
             }
         }
@@ -513,7 +616,7 @@ impl App {
             return self.shutdown_terminal_runtime(terminal);
         };
         let events = self.event_tx.clone();
-        crate::core::kill(&on.core, terminal.as_str(), move || {
+        crate::core::kill(&on.core, terminal.as_str(), move |_| {
             let _ = events.blocking_send(AppEvent::PaneDied {
                 pane_id,
                 exit_reason: crate::platform::ChildExitReason::Exited,
@@ -522,9 +625,20 @@ impl App {
         self.terminal_runtimes.remove(&terminal);
     }
 
+    fn pane_ended(&self, pane_id: PaneId) {
+        let _ = self.event_tx.try_send(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+    }
+
     /// Gives a pane its terminal of core, from core's record.
     fn show_terminal(&mut self, terminal: &TerminalId, pane_id: PaneId, record: Value) {
         if self.terminal_runtimes.get(terminal).is_some() {
+            return;
+        }
+        if record["state"] == "finished" {
+            self.pane_ended(pane_id);
             return;
         }
         if record["waiting"] == true {
@@ -569,11 +683,13 @@ fn other(error: ChangeError) -> std::io::Error {
 }
 
 fn live_terminal(record: &Value) -> Option<LiveTerminal> {
-    if record["state"] != "live" {
+    let id = record["address"].as_str()?;
+    // The terminals of other machines are in the list too. Their own layout names them.
+    if record["state"] != "live" || id.contains('/') {
         return None;
     }
     Some(LiveTerminal {
-        id: record["address"].as_str()?.to_owned(),
+        id: id.to_owned(),
         created_ms: record["created_ms"].as_u64().unwrap_or(0),
         cwd: record["foreground"]["cwd"]
             .as_str()
@@ -651,8 +767,79 @@ impl Host for App {
     }
 
     fn kill(&mut self, terminal: &TerminalId) {
-        if let Some(on) = &self.on_core {
-            crate::core::kill(&on.core, terminal.as_str(), || {});
+        let Some(on) = &mut self.on_core else {
+            return;
+        };
+        let id = terminal.clone();
+        if crate::engine::role() == Some(Role::Command) {
+            let (done, ended) = std::sync::mpsc::channel();
+            on.ending.push((id, ended));
+            crate::core::kill(&on.core, terminal.as_str(), move |gone| {
+                let _ = done.send(gone);
+            });
+            return;
         }
+        let events = self.event_tx.clone();
+        crate::core::kill(&on.core, terminal.as_str(), move |gone| {
+            if gone {
+                let _ = events.blocking_send(AppEvent::Core(CoreNews::Gone(id)));
+            }
+        });
+    }
+
+    fn gone(&mut self, _killed: Vec<TerminalId>) -> Vec<TerminalId> {
+        let Some(on) = &mut self.on_core else {
+            return Vec::new();
+        };
+        // The process of a command ends soon, so it waits for the programs that it ended.
+        let until = std::time::Instant::now() + ENDING;
+        std::mem::take(&mut on.ending)
+            .into_iter()
+            .filter(|(_, ended)| {
+                ended
+                    .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap_or(false)
+            })
+            .map(|(terminal, _)| terminal)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_in_two_pieces_is_one_event() {
+        let (events, mut told) = tokio::sync::mpsc::channel(8);
+        let mut news = News {
+            events,
+            line: Vec::new(),
+        };
+        let layout =
+            json!({"method": "event", "params": {"type": "doc", "data": {"name": DOCUMENT}}});
+        let missed = json!({"method": "missed", "params": {}});
+        let text = format!("{layout}\n{missed}\n{layout}\n");
+        let (first, rest) = text.as_bytes().split_at(30);
+        let (second, third) = rest.split_at(rest.len() - 5);
+        for piece in [first, second, third] {
+            news.data(piece);
+        }
+        let mut heard = Vec::new();
+        while let Ok(AppEvent::Core(news)) = told.try_recv() {
+            heard.push(format!("{news:?}"));
+        }
+        assert_eq!(heard, ["Layout", "Missed", "Layout"]);
+    }
+
+    #[test]
+    fn the_terminals_of_other_machines_are_not_repaired_here() {
+        let record = |address: &str, state: &str| {
+            json!({"address": address, "state": state, "created_ms": 5, "cwd": "/a",
+                   "labels": {"tui.pane": "w1:p1"}})
+        };
+        assert_eq!(live_terminal(&record("t7", "live")).unwrap().id, "t7");
+        assert!(live_terminal(&record("box/t7", "live")).is_none());
+        assert!(live_terminal(&record("t7", "finished")).is_none());
     }
 }
