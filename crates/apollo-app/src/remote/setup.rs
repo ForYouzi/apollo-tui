@@ -114,6 +114,7 @@ struct Setup {
 /// Adds a machine to core, which keeps it only when the window asked for that.
 pub(crate) fn guided_add(target: &str, label: Option<&str>, session: Option<&str>) -> i32 {
     run(target, |setup| {
+        machines::make_room(&*machines::home()?, target, session, super::same_target)?;
         let machine = setup.add(target, label, session)?;
         let kept = setup
             .emit(&SetupStep::Ready)

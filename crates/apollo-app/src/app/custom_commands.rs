@@ -9,7 +9,8 @@ use super::{App, Mode};
 use crate::place::{place, Place, Run};
 
 const WRITE_THERE: Duration = Duration::from_secs(20);
-const START_THERE: Duration = Duration::from_secs(10);
+/// The most that core takes.
+const MOST_THERE: Duration = Duration::from_secs(3600);
 
 /// Names a command by what it does, so that the next window knows it again: each has a registry
 /// of its own. A command with another definition never gets the same id.
@@ -320,7 +321,7 @@ impl App {
         Ok(())
     }
 
-    /// Starts it there and leaves it alone, as here.
+    /// Runs it there. Core ends it with this window, and after an hour.
     fn spawn_custom_command_there(&self, command: &str) -> io::Result<()> {
         let command = command.to_owned();
         let (env, cwd) = self.custom_command_env();
@@ -333,18 +334,18 @@ impl App {
                 argv: &[
                     "/bin/sh",
                     "-c",
-                    r#"nohup /bin/sh -lc "$1" >/dev/null 2>&1 </dev/null &"#,
+                    r#"exec /bin/sh -lc "$1" >/dev/null 2>&1"#,
                     "sh",
                     &command,
                 ],
                 cwd: cwd.as_deref(),
                 env: &env,
-                limit: START_THERE,
+                limit: MOST_THERE,
                 ..Run::default()
             });
             if let Err(error) = ended {
                 tracing::error!(
-                    "a custom command did not start: {}",
+                    "a custom command on another machine failed: {}",
                     crate::logging::known(&error)
                 );
             }

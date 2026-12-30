@@ -130,6 +130,23 @@ pub(crate) fn reach(
     known(all(core)?).ok_or_else(|| std::io::Error::other(format!("{target} was not added")))
 }
 
+/// Core has a machine only once, and one that `--remote` opened is in no list. Forgets that one,
+/// so that a person can add it. Its open window says then how to open it again.
+pub(crate) fn make_room(
+    core: &Core,
+    target: &str,
+    session: Option<&str>,
+    is_same: impl Fn(&str, &str) -> bool,
+) -> Result<(), CoreError> {
+    let hidden = all(core)?.into_iter().find(|machine| {
+        machine.temporary
+            && !machine.via
+            && machine.session.as_deref() == session
+            && is_same(&machine.target, target)
+    });
+    hidden.map_or(Ok(()), |machine| remove(core, &machine.name))
+}
+
 /// Runs `apollo-core machine <arguments>`, which asks in this terminal and says there what is
 /// wrong.
 pub(crate) fn in_this_terminal(arguments: &[&str]) -> std::io::Result<bool> {

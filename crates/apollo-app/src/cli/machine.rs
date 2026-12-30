@@ -313,6 +313,12 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         ));
     }
     let core = machines::home()?;
+    machines::make_room(
+        &core,
+        &add.target,
+        add.session.as_deref(),
+        crate::remote::same_target,
+    )?;
     let Some(machine) = add_in_this_terminal(&core, &add.target, name.as_deref(), add.session.as_deref())?
     else {
         return Ok(1);
