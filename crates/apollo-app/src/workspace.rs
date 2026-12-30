@@ -194,19 +194,19 @@ pub(crate) fn reserve_workspace_ids_with_detached(
     else {
         return;
     };
+    NEXT_WORKSPACE_ID.fetch_max(next, Ordering::Relaxed);
+}
 
-    let mut current = NEXT_WORKSPACE_ID.load(Ordering::Relaxed);
-    while current < next {
-        match NEXT_WORKSPACE_ID.compare_exchange_weak(
-            current,
-            next,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => break,
-            Err(observed) => current = observed,
-        }
-    }
+/// Give no workspace a number below `next` from now on.
+pub(crate) fn reserve_workspace_number(next: usize) {
+    NEXT_WORKSPACE_ID.fetch_max(next as u64, Ordering::Relaxed);
+}
+
+/// Stand in for another process, which has a counter of its own. Returns the
+/// counter of this one.
+#[cfg(test)]
+pub(crate) fn swap_workspace_counter_for_test(next: u64) -> u64 {
+    NEXT_WORKSPACE_ID.swap(next, Ordering::Relaxed)
 }
 
 /// A named workspace containing tabs.

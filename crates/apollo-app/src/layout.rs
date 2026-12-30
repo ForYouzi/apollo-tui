@@ -352,7 +352,21 @@ impl TileLayout {
         &self.root
     }
 
-    /// Reconstruct a layout from a saved tree.
+    pub(crate) fn into_root(self) -> Node {
+        self.root
+    }
+
+    /// Take over another tree. The focus and its history stay on panes that
+    /// are still there; else the focus goes to `fallback`.
+    pub(crate) fn replace_tree(&mut self, root: Node, fallback: PaneId) {
+        self.root = root;
+        let ids = self.pane_ids();
+        if !ids.contains(&self.focus) {
+            self.focus = fallback;
+        }
+        self.prev_focus = self.prev_focus.filter(|pane| ids.contains(pane));
+    }
+
     /// Reconstruct a layout from a saved tree.
     pub fn from_saved(root: Node, focus: PaneId) -> Self {
         Self {

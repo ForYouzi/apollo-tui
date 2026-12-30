@@ -9,7 +9,7 @@ mod agent_resume;
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
 mod agents;
-pub(crate) use agents::validate_agent_name;
+pub(crate) use agents::{current_unix_ms, validate_agent_name};
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
 #[cfg(test)]
@@ -20,6 +20,7 @@ mod creation;
 mod custom_commands;
 mod git_refresh;
 mod ids;
+mod layout_events;
 pub(crate) mod mailbox;
 mod popup;
 mod runtime;

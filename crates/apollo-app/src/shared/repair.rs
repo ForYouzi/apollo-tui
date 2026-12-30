@@ -1,0 +1,224 @@
+//! Bring the layout and the living terminals together again.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::layout::{split_pane_id, Detached, Extra, Layout, Pane, Space, Tab, Tree};
+use crate::terminal::TerminalId;
+use crate::workspace::encode_public_number;
+
+/// The label with the id of the pane that a terminal belongs to.
+pub(crate) const PANE_LABEL: &str = "tui.pane";
+/// The label with the entry of `pending` that a terminal was started for.
+pub(crate) const OP_LABEL: &str = "tui.op";
+pub(crate) const DETACHED_LABEL: &str = "tui.detached";
+const POPUP_LABEL: &str = "tui.popup";
+const HELPER_LABEL: &str = "tui.helper";
+
+/// An operation that is younger may still be going on in another process.
+const LIMIT_MS: u64 = 60_000;
+
+/// A terminal that core has and that isn't finished. One that waits for
+/// `terminal.recover` counts too.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LiveTerminal {
+    pub id: String,
+    pub created_ms: u64,
+    pub cwd: String,
+    pub labels: BTreeMap<String, String>,
+}
+
+impl LiveTerminal {
+    fn label(&self, name: &str) -> Option<&str> {
+        self.labels.get(name).map(String::as_str)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Repaired {
+    pub layout: Layout,
+    /// Kill these. Each stays in `closing` until it is gone.
+    pub kill: Vec<TerminalId>,
+}
+
+fn is_old(since_ms: u64, now_ms: u64) -> bool {
+    // A time far ahead comes from a wrong clock: don't wait for it.
+    now_ms.abs_diff(since_ms) >= LIMIT_MS
+}
+
+/// The labels to change after a write: `None` removes one. Every pane that is
+/// new or has another id gets `tui.pane`, a detached agent `tui.detached`.
+pub(crate) fn label_changes(
+    before: &Layout,
+    after: &Layout,
+) -> Vec<(TerminalId, BTreeMap<&'static str, Option<String>>)> {
+    let places = |layout: &Layout| -> BTreeMap<String, (Option<String>, bool)> {
+        let panes = layout
+            .panes()
+            .map(|(_, _, id, pane)| (pane.terminal.clone(), (Some(id.to_owned()), false)));
+        let detached = layout
+            .detached
+            .iter()
+            .map(|entry| (entry.terminal.clone(), (entry.pane.clone(), true)));
+        panes.chain(detached).collect()
+    };
+    let before = places(before);
+    places(after)
+        .into_iter()
+        .filter(|(terminal, place)| before.get(terminal) != Some(place))
+        .map(|(terminal, (pane, detached))| {
+            let labels = BTreeMap::from([
+                (PANE_LABEL, pane),
+                (DETACHED_LABEL, detached.then(|| "1".to_owned())),
+            ]);
+            (TerminalId::from(terminal.as_str()), labels)
+        })
+        .collect()
+}
+
+/// The terminals must have been listed after the layout was read. Otherwise a
+/// terminal that started in between would look gone.
+pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Repaired {
+    let mut layout = layout.clone();
+    let alive: HashMap<&str, &LiveTerminal> = live
+        .iter()
+        .map(|terminal| (terminal.id.as_str(), terminal))
+        .collect();
+    let by_op: HashMap<&str, &LiveTerminal> = live
+        .iter()
+        .filter_map(|terminal| Some((terminal.label(OP_LABEL)?, terminal)))
+        .collect();
+
+    for (op, entry) in layout.pending.clone() {
+        if !is_old(entry.since_ms, now_ms) {
+            continue;
+        }
+        layout.pending.remove(&op);
+        let Some(terminal) = by_op.get(op.as_str()) else {
+            continue;
+        };
+        if is_named(&layout, &terminal.id) {
+            continue;
+        }
+        let replaced = layout
+            .pane_mut(&entry.pane)
+            .filter(|pane| !alive.contains_key(pane.terminal.as_str()));
+        match replaced {
+            Some(pane) => pane.terminal.clone_from(&terminal.id),
+            None => adopt(&mut layout, terminal, &entry.pane, now_ms),
+        }
+    }
+
+    let starting: HashSet<String> = layout
+        .pending
+        .values()
+        .map(|entry| entry.pane.clone())
+        .collect();
+    let gone: HashSet<String> = layout
+        .panes()
+        .filter(|(_, _, id, pane)| {
+            !alive.contains_key(pane.terminal.as_str()) && !starting.contains(*id)
+        })
+        .map(|(_, _, id, _)| id.to_owned())
+        .collect();
+    for pane in &gone {
+        layout.remove_pane(pane);
+    }
+    let (kept, ended): (Vec<_>, Vec<_>) = std::mem::take(&mut layout.detached)
+        .into_iter()
+        .partition(|entry| alive.contains_key(entry.terminal.as_str()));
+    layout.detached = kept;
+    let gone = gone
+        .into_iter()
+        .chain(ended.into_iter().filter_map(|entry| entry.pane))
+        .collect();
+    layout.drop_moved_to(&gone);
+
+    let mut kill = Vec::new();
+    layout.closing.retain(|terminal, since_ms| {
+        if !is_old(*since_ms, now_ms) {
+            return true;
+        }
+        let lives = alive.contains_key(terminal.as_str());
+        if lives {
+            kill.push(TerminalId::from(terminal.as_str()));
+        }
+        lives
+    });
+
+    let mut lost: Vec<&LiveTerminal> = live
+        .iter()
+        .filter(|terminal| {
+            is_old(terminal.created_ms, now_ms)
+                && terminal.label(POPUP_LABEL).is_none()
+                && terminal.label(HELPER_LABEL).is_none()
+                && !is_named(&layout, &terminal.id)
+                && !terminal
+                    .label(OP_LABEL)
+                    .is_some_and(|op| layout.pending.contains_key(op))
+                && terminal
+                    .label(PANE_LABEL)
+                    .is_some_and(|pane| !starting.contains(pane))
+        })
+        .collect();
+    lost.sort_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)));
+    for terminal in lost {
+        if let Some(pane) = terminal.label(PANE_LABEL) {
+            adopt(&mut layout, terminal, pane, now_ms);
+        }
+    }
+    Repaired { layout, kill }
+}
+
+fn is_named(layout: &Layout, terminal: &str) -> bool {
+    layout.terminals().contains(terminal) || layout.closing.contains_key(terminal)
+}
+
+/// Give a terminal that nothing names a pane in its workspace. It keeps its
+/// id, which its program knows as `APOLLO_PANE_ID`, unless a pane has it.
+fn adopt(layout: &mut Layout, terminal: &LiveTerminal, pane: &str, now_ms: u64) {
+    let home = split_pane_id(pane).map(|(workspace, _)| workspace.to_owned());
+    let cwd = (!terminal.cwd.is_empty()).then(|| terminal.cwd.clone());
+    if terminal.label(DETACHED_LABEL).is_some() {
+        layout.reserve(pane);
+        layout.detached.push(Detached {
+            terminal: terminal.id.clone(),
+            pane: home.is_some().then(|| pane.to_owned()),
+            workspace: home,
+            tab_name: None,
+            since_ms: now_ms,
+            label: None,
+            cwd,
+            argv: None,
+            extra: Extra::new(),
+        });
+        return;
+    }
+    let home = home.unwrap_or_else(|| format!("w{}", encode_public_number(layout.next_ws)));
+    let taken = layout.pane_ids().contains(pane)
+        || layout.moved.contains_key(pane)
+        || split_pane_id(pane).is_none();
+    if layout.space(&home).is_none() {
+        let folder = cwd.clone().unwrap_or_else(|| "/".into());
+        layout.workspaces.push(Space::new(home.clone(), folder));
+    }
+    let Some(space) = layout.space_mut(&home) else {
+        return;
+    };
+    let id = if taken {
+        space.take_pane_id()
+    } else {
+        pane.to_owned()
+    };
+    let tab = space.take_tab_id();
+    let mut entry = Pane::new(terminal.id.clone());
+    entry.cwd = cwd.filter(|cwd| *cwd != space.cwd);
+    space.tabs.push(Tab {
+        id: tab,
+        name: None,
+        root: id.clone(),
+        layout: Tree::leaf(id.clone()),
+        panes: BTreeMap::from([(id.clone(), entry)]),
+        extra: Extra::new(),
+    });
+    layout.reserve(&id);
+}

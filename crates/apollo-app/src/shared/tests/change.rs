@@ -1,0 +1,570 @@
+use super::super::sync::LEASE;
+use super::*;
+use crate::detect::{Agent, AgentState};
+
+fn two() -> (Arc<Fake>, Process, Process) {
+    let fake = Fake::new();
+    let (a, b) = (Process::new(&fake, "a"), Process::new(&fake, "b"));
+    (fake, a, b)
+}
+
+/// One of 50 changes. Each makes something with a name of its own.
+fn make(process: &mut Process, name: &str, number: usize) {
+    let target = process.app.state.workspaces.last().map(|ws| ws.id.clone());
+    match (number % 5, target) {
+        (0, _) | (_, None) => {
+            process.new_workspace(name);
+        }
+        (1, Some(workspace)) => process.new_tab(&workspace, name),
+        (2, Some(workspace)) => process.split(&workspace, Direction::Horizontal, name),
+        (3, Some(workspace)) => process.split(&workspace, Direction::Vertical, name),
+        (_, Some(_)) => {
+            let first = process.app.state.workspaces[0].id.clone();
+            process.new_tab(&first, name);
+        }
+    }
+}
+
+#[test]
+fn a_hundred_changes_of_two_processes_all_survive() {
+    let runs = [1, 2, 3, 4, 5].map(hundred_changes);
+    let moved: usize = runs.iter().sum();
+    assert!(moved > 0, "some program was placed only when its change ran again");
+}
+
+/// Returns how many panes got another id than their program knows.
+fn hundred_changes(seed: u64) -> usize {
+    let (fake, mut a, b) = two();
+    fake.random.store(seed, Ordering::Relaxed);
+    let b = Arc::new(Mutex::new((b, 0)));
+    for number in 0..50 {
+        // B works in the middle of A's change, at another place each time:
+        // before or after A's reads and writes, while A holds the lease.
+        let mut calls = fake.random() % 9;
+        let (other, core) = (b.clone(), fake.clone());
+        fake.on_call(move |_, _| {
+            calls = calls.wrapping_sub(1);
+            let (process, done) = &mut *other.lock().unwrap();
+            if calls == 0 && *done < 50 {
+                for _ in 0..1 + core.random() % 2 {
+                    make(process, &format!("b{done}"), *done);
+                    *done += 1;
+                }
+            }
+        });
+        make(&mut a, &format!("a{number}"), number);
+        *fake.hook.lock().unwrap() = None;
+    }
+    let (b, done) = &mut *b.lock().unwrap();
+    assert!(*done > 20, "B worked while A did: {done}");
+    for number in *done..50 {
+        make(b, &format!("b{number}"), number);
+    }
+
+    let layout = fake.layout();
+    let text = serde_json::to_string(&layout).unwrap();
+    for name in ["a", "b"] {
+        for number in 0..50 {
+            assert!(text.contains(&format!("\"{name}{number}\"")), "{name}{number}");
+        }
+    }
+    let started = fake.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 100, "every program was started once");
+    assert_eq!(started.iter().collect::<HashSet<_>>().len(), 100);
+    let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();
+    assert_eq!(named, fake.alive());
+    assert!(layout.pending.is_empty() && layout.closing.is_empty());
+    // A program that knows an older id of its pane still finds it.
+    for terminal in fake.live() {
+        let pane = layout.panes().find(|(_, _, _, pane)| pane.terminal == terminal.id);
+        assert_eq!(terminal.labels["tui.pane"], pane.unwrap().2);
+    }
+    for pane in &started {
+        assert!(layout.pane_ids().contains(layout.resolve(pane)), "{pane}");
+    }
+    for process in [&mut a, b] {
+        process.refresh();
+        assert_eq!(process.shared.layout().0, layout);
+        process.check();
+    }
+    layout.moved.len()
+}
+
+#[test]
+fn a_crashed_holder_blocks_nobody_longer_than_its_lease() {
+    let (fake, mut a, _) = two();
+    let start = fake.now_ms();
+    fake.put(
+        LEASE,
+        json!({"holder": "gone", "epoch": 4, "expires_ms": start + 15_000, "later": 1}),
+    );
+    a.new_workspace("one");
+    let waited = fake.now_ms() - start;
+    assert!((15_000..16_000).contains(&waited), "{waited}");
+    let (lease, _) = fake.doc(LEASE);
+    assert_eq!(lease, json!({"holder": "a", "epoch": 5, "expires_ms": 0, "later": 1}));
+
+    // A holder with a clock that runs ahead.
+    let start = fake.now_ms();
+    fake.put(
+        LEASE,
+        json!({"holder": "gone", "epoch": 9, "expires_ms": start + 3_600_000}),
+    );
+    a.new_workspace("two");
+    let waited = fake.now_ms() - start;
+    assert!((15_000..16_000).contains(&waited), "{waited}");
+    assert_eq!(fake.layout().workspaces.len(), 2);
+
+    // The next holder doesn't wait, and the same one keeps its epoch.
+    let start = fake.now_ms();
+    a.new_workspace("three");
+    assert_eq!(fake.now_ms(), start);
+    assert_eq!(fake.doc(LEASE).0["epoch"], 10);
+}
+
+#[test]
+fn a_long_change_renews_its_lease() {
+    let (fake, mut a, _) = two();
+    a.new_workspace("one");
+    let core = fake.clone();
+    a.change(|process| {
+        let at = process.app.state.workspaces[0].test_add_tab(Some("slow"));
+        let pane = process.app.state.workspaces[0].tabs[at].root_pane;
+        core.sleep_ms(8_000);
+        process.fill(0, pane, "slow").unwrap();
+        let (lease, _) = core.doc(LEASE);
+        assert_eq!(lease["expires_ms"], core.now_ms() + 15_000);
+        assert_eq!(lease["holder"], "a");
+    })
+    .unwrap();
+    assert_eq!(fake.layout().workspaces[0].tabs.len(), 2);
+}
+
+#[test]
+fn a_program_is_started_once_even_when_the_change_runs_again() {
+    let (fake, mut a, b) = two();
+    let workspace = a.new_workspace("one");
+    let b = Arc::new(Mutex::new(b));
+    let (other, home) = (b.clone(), workspace.clone());
+    let mut once = true;
+    let core = fake.clone();
+    fake.on_call(move |call, name| {
+        // After A's program started, and before A writes its pane.
+        let started = core.started.lock().unwrap().contains(&format!("{home}:p2"));
+        if call == "set" && name == DOCUMENT && started && std::mem::take(&mut once) {
+            let mut b = other.lock().unwrap();
+            b.refresh();
+            b.split(&home, Direction::Vertical, "from b");
+        }
+    });
+    fake.log();
+    a.split(&workspace, Direction::Horizontal, "from a");
+    let layout = fake.layout();
+    let labels: HashMap<&str, &str> = layout
+        .panes()
+        .filter_map(|(_, _, id, pane)| Some((pane.label.as_deref()?, id)))
+        .collect();
+    let (from_a, from_b) = (labels["from a"], labels["from b"]);
+    assert_ne!(from_a, from_b);
+    // A's program knows `w1:p2`, which was taken for it before it started.
+    assert_eq!(from_b, format!("{workspace}:p3"));
+    assert_eq!(from_a, format!("{workspace}:p4"));
+    assert_eq!(layout.resolve(&format!("{workspace}:p2")), from_a);
+    assert_eq!(fake.started.lock().unwrap().len(), 3);
+    assert!(layout.pending.is_empty());
+    assert!(!fake.log().iter().any(|line| line.starts_with("kill")));
+    a.check();
+    assert_eq!(
+        a.pane(&format!("{workspace}:p2")),
+        a.pane(from_a),
+        "a hook with the old id finds the pane"
+    );
+}
+
+#[test]
+fn eight_conflicts_take_the_change_back() {
+    let (fake, mut a, _) = two();
+    let workspace = a.new_workspace("one");
+    let before = fake.layout();
+    let core = fake.clone();
+    fake.on_call(move |call, name| {
+        // Somebody who ignores the lease and writes before every write.
+        if call == "set" && name == DOCUMENT && core.started.lock().unwrap().len() > 1 {
+            let (value, _) = core.doc(DOCUMENT);
+            core.put(DOCUMENT, value);
+        }
+    });
+    let mut runs = 0;
+    let result = a.change(|process| {
+        runs += 1;
+        let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
+        if process.fill(0, pane, "x").is_err() {
+            process.app.state.workspaces[0].close_pane(pane);
+        }
+        process
+            .call("workspace.rename", json!({"workspace_id": workspace, "label": "changed"}))
+            .to_string()
+    });
+    assert_eq!(result, Err(ChangeError::Busy));
+    assert_eq!(runs, 8);
+    *fake.hook.lock().unwrap() = None;
+    assert_eq!(fake.started.lock().unwrap().len(), 2, "started once");
+    assert_eq!(fake.alive().len(), 1, "and killed");
+    a.refresh();
+    a.check();
+    assert_eq!(a.app.state.workspaces[0].tabs[0].layout.pane_count(), 1);
+    assert_eq!(a.app.state.workspaces[0].custom_name.as_deref(), Some("one"));
+    let after = fake.layout();
+    assert_eq!(after.workspaces[0].tabs, before.workspaces[0].tabs);
+    // The entry could not be removed here. A repair does it.
+    fake.sleep_ms(60_000);
+    a.repair();
+    assert!(fake.layout().pending.is_empty());
+}
+
+#[test]
+fn a_new_pane_is_pending_before_its_program_starts() {
+    let (fake, mut a, _) = two();
+    let workspace = a.new_workspace("one");
+    assert_eq!(
+        fake.log(),
+        [
+            "write pending=1 closing=0",
+            &format!("run {workspace}:p1"),
+            "write pending=0 closing=0"
+        ]
+    );
+    // A program that doesn't start leaves nothing behind.
+    let failed = a
+        .change(|process| {
+            let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
+            let shared = process.shared.clone();
+            let result = shared.start(&format!("{workspace}:p2"), "x", |_| {
+                Err(io::Error::other("no such program"))
+            });
+            process.app.state.workspaces[0].close_pane(pane);
+            result.is_err()
+        })
+        .unwrap();
+    assert!(failed);
+    let layout = fake.layout();
+    assert!(layout.pending.is_empty());
+    assert_eq!(layout.workspaces[0].next_pane, 3, "w1:p2 is used up");
+    a.check();
+    // Nor does one that started in a change that gave its pane up.
+    a.change(|process| {
+        process.start(&format!("{workspace}:p3"), "y").unwrap();
+    })
+    .unwrap();
+    assert_eq!(fake.alive().len(), 1);
+    assert!(fake.layout().pending.is_empty());
+    assert!(a.start("w1:p9", "z").is_err(), "only inside a change");
+}
+
+#[test]
+fn a_closed_pane_is_written_before_its_program_ends() {
+    let (fake, mut a, mut b) = two();
+    let workspace = a.new_workspace("one");
+    a.split(&workspace, Direction::Horizontal, "two");
+    b.refresh();
+    let ended = b.app.state.workspaces[0].tabs[0].layout.pane_ids()[0];
+    let ended = b.app.state.workspaces[0].terminal_id(ended).cloned().unwrap();
+    fake.log();
+    a.call("pane.close", json!({"pane_id": format!("{workspace}:p1")}));
+    assert_eq!(
+        fake.log(),
+        [
+            "write pending=0 closing=1",
+            &format!("kill {ended}"),
+            "write pending=0 closing=0"
+        ]
+    );
+    let topics: Vec<String> = fake
+        .emitted
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|emit| emit.topic.clone())
+        .collect();
+    assert!(topics.iter().any(|topic| topic.contains("pane_closed")), "{topics:?}");
+    let applied = b.refresh();
+    assert_eq!(applied.ended, [ended]);
+    assert_eq!(applied.added, []);
+    a.check();
+    b.check();
+}
+
+#[test]
+fn closing_the_last_pane_closes_its_tab_and_workspace_for_everybody() {
+    let (fake, mut a, mut b) = two();
+    let (one, two) = (a.new_workspace("one"), a.new_workspace("two"));
+    a.new_tab(&two, "second");
+    a.new_tab(&two, "third");
+    b.refresh();
+    b.call("tab.focus", json!({"tab_id": format!("{two}:t2")}));
+    assert_eq!(b.focus(&two), format!("{two}:p2"));
+
+    a.call("pane.close", json!({"pane_id": format!("{two}:p2")}));
+    b.refresh();
+    assert_eq!(b.focus(&two), format!("{two}:p1"), "the tab before it, as today");
+    a.call("pane.close", json!({"pane_id": format!("{two}:p1")}));
+    b.refresh();
+    assert_eq!(b.focus(&two), format!("{two}:p3"));
+    let applied = {
+        a.call("pane.close", json!({"pane_id": format!("{two}:p3")}));
+        b.refresh()
+    };
+    assert_eq!(
+        applied.events,
+        [
+            LayoutEvent::PaneClosed { pane: format!("{two}:p3"), workspace: two.clone() },
+            LayoutEvent::TabClosed { tab: format!("{two}:t3"), workspace: two.clone() },
+            LayoutEvent::WorkspaceClosed { workspace: two.clone() },
+        ]
+    );
+    assert_eq!(b.app.state.active, Some(b.at(&one)));
+    a.call("workspace.close", json!({"workspace_id": one}));
+    b.refresh();
+    for process in [&mut a, &mut b] {
+        assert!(process.app.state.workspaces.is_empty());
+        process.check();
+    }
+    assert!(fake.alive().is_empty());
+    // Their numbers don't come back.
+    assert_eq!(b.new_workspace("next"), "w3");
+}
+
+#[test]
+fn a_moved_pane_has_a_new_id_and_the_old_one_finds_it() {
+    let (fake, mut a, mut b) = two();
+    let (one, two, three) = (
+        a.new_workspace("one"),
+        a.new_workspace("two"),
+        a.new_workspace("three"),
+    );
+    a.split(&one, Direction::Horizontal, "guest");
+    b.refresh();
+    let raw = b.pane("w1:p2");
+    let terminal = b.app.state.workspaces[0].terminal_id(raw).cloned().unwrap();
+    let to = |workspace: &str| {
+        json!({"type": "tab", "tab_id": format!("{workspace}:t1"), "split": "down"})
+    };
+    a.call("pane.move", json!({"pane_id": "w1:p2", "destination": to(&two), "focus": false}));
+    let applied = b.refresh();
+    assert_eq!((applied.added, applied.ended), (vec![], vec![]));
+    assert!(applied.events.contains(&LayoutEvent::PaneMoved {
+        previous_pane: "w1:p2".into(),
+        previous_workspace: one.clone(),
+        previous_tab: "w1:t1".into(),
+        pane: "w2:p2".into(),
+        created_workspace: None,
+        created_tab: None,
+        closed_workspace: None,
+        closed_tab: None,
+    }));
+    b.publish(&applied.events);
+    assert_eq!(b.take_emits().len(), applied.events.len(), "each has its event");
+    a.call("pane.move", json!({"pane_id": "w1:p2", "destination": to(&three), "focus": false}));
+    b.refresh();
+    for process in [&mut a, &mut b] {
+        for id in ["w1:p2", "w2:p2", "w3:p2"] {
+            assert_eq!(process.pane(id), process.pane("w3:p2"));
+        }
+        process.check();
+    }
+    assert_eq!(b.pane("w1:p2"), raw, "the pane stays the same here");
+    let label = fake.terminals.lock().unwrap()[terminal.as_str()].labels["tui.pane"].clone();
+    assert_eq!(label, "w3:p2");
+    assert_eq!(b.focus(&two), "w2:p1");
+
+    // An old id is forgotten with its pane.
+    a.call("pane.close", json!({"pane_id": "w1:p2"}));
+    assert!(fake.layout().moved.is_empty());
+    b.refresh();
+    assert!(b.app.parse_pane_id("w1:p2").is_none());
+    b.check();
+}
+
+#[test]
+fn swap_resize_reorder_and_rename_reach_the_other_process() {
+    let (_, mut a, mut b) = two();
+    let (one, two, three) = (
+        a.new_workspace("one"),
+        a.new_workspace("two"),
+        a.new_workspace("three"),
+    );
+    a.split(&one, Direction::Horizontal, "right");
+    a.new_tab(&one, "second");
+    b.refresh();
+    let raw = (b.pane("w1:p1"), b.pane("w1:p2"));
+    let order = |process: &Process| -> Vec<String> {
+        let workspaces = process.app.state.workspaces.iter();
+        workspaces.map(|workspace| workspace.id.clone()).collect()
+    };
+    a.call("pane.swap", json!({"source_pane_id": "w1:p1", "target_pane_id": "w1:p2"}));
+    a.call("layout.set_split_ratio", json!({"tab_id": "w1:t1", "path": [], "ratio": 0.7}));
+    a.call("tab.move", json!({"tab_id": "w1:t1", "insert_index": 2}));
+    a.call("workspace.move", json!({"workspace_id": one, "insert_index": 3}));
+    assert_eq!(order(&a), [two.clone(), three.clone(), one.clone()]);
+    a.call(
+        "workspace.move_block",
+        json!({"workspace_ids": [&one, &two], "before_workspace_id": &three}),
+    );
+    a.call("workspace.rename", json!({"workspace_id": one, "label": "first"}));
+    a.call("tab.rename", json!({"tab_id": "w1:t1", "label": "main"}));
+    a.call("pane.rename", json!({"pane_id": "w1:p1", "label": "shell"}));
+    a.call("pane.input.set", json!({"pane_id": "w1:p1", "right_click": "pane"}));
+    let applied = b.refresh();
+    assert_eq!((applied.added, applied.ended), (vec![], vec![]));
+    b.publish(&applied.events);
+    assert_eq!(b.take_emits().len(), applied.events.len(), "each has its event");
+
+    assert_eq!(order(&b), [one, two, three]);
+    let workspace = &b.app.state.workspaces[0];
+    assert_eq!(workspace.custom_name.as_deref(), Some("first"));
+    assert_eq!(workspace.tabs.iter().map(|tab| tab.number).collect::<Vec<_>>(), [2, 1]);
+    let tab = &workspace.tabs[1];
+    assert_eq!(tab.custom_name.as_deref(), Some("main"));
+    assert_eq!(tab.layout.pane_ids(), [raw.1, raw.0]);
+    assert!(matches!(tab.layout.root(), crate::layout::Node::Split { ratio, .. } if *ratio == 0.7));
+    assert!(tab.panes[&raw.0].right_click_passthrough);
+    let terminal = &b.app.state.terminals[&tab.panes[&raw.0].attached_terminal_id];
+    assert_eq!(terminal.manual_label.as_deref(), Some("shell"));
+    a.check();
+    b.check();
+}
+
+#[test]
+fn an_agent_is_detached_and_reattached_for_everybody() {
+    let (fake, mut a, mut b) = two();
+    let workspace = a.new_workspace("one");
+    a.split(&workspace, Direction::Horizontal, "bot");
+    b.refresh();
+    let raw = b.pane("w1:p2");
+    let terminal = b.app.state.workspaces[0].terminal_id(raw).cloned().unwrap();
+    let agent = a.app.state.terminals.get_mut(&terminal).unwrap();
+    agent.set_detected_state(Some(Agent::OpenCode), AgentState::Working);
+    agent.set_agent_name("bot".into());
+    a.call("agent.detach", json!({"target": "bot"}));
+    let applied = b.refresh();
+    assert_eq!((applied.added, applied.ended), (vec![], vec![]), "it runs on");
+    for process in [&mut a, &mut b] {
+        let detached = &process.app.state.detached_terminals[0];
+        assert_eq!(detached.terminal_id, terminal);
+        assert_eq!(detached.origin_public_pane_id.as_deref(), Some("w1:p2"));
+        assert_eq!(process.app.state.workspaces[0].tabs[0].layout.pane_count(), 1);
+        process.check();
+    }
+    assert_eq!(b.app.state.detached_terminals[0].pane_id, raw);
+    let labels = fake.terminals.lock().unwrap()[terminal.as_str()].labels.clone();
+    assert_eq!(labels["tui.detached"], "1");
+
+    a.call(
+        "agent.reattach",
+        json!({"target": "w1:p2", "tab_id": "w1:t1", "split": "down", "focus": true}),
+    );
+    b.refresh();
+    let labels = fake.terminals.lock().unwrap()[terminal.as_str()].labels.clone();
+    assert!(!labels.contains_key("tui.detached"));
+    for process in [&mut a, &mut b] {
+        assert!(process.app.state.detached_terminals.is_empty());
+        assert_eq!(process.pane("w1:p2"), process.pane("w1:p3"));
+        process.check();
+    }
+    assert_eq!(b.pane("w1:p3"), raw);
+    assert_eq!(b.focus(&workspace), "w1:p1", "the focus of this window stays");
+
+    a.call("agent.detach", json!({"target": "bot"}));
+    a.call("agent.stop", json!({"target": "w1:p2"}));
+    assert_eq!(b.refresh().ended, [terminal]);
+    assert_eq!(fake.alive().len(), 1);
+    b.check();
+}
+
+#[test]
+fn focus_and_zoom_belong_to_each_window() {
+    let (fake, mut a, mut b) = two();
+    let (one, two) = (a.new_workspace("one"), a.new_workspace("two"));
+    a.split(&one, Direction::Horizontal, "right");
+    a.new_tab(&one, "second");
+    b.refresh();
+    b.call("pane.focus", json!({"pane_id": "w1:p2"}));
+    b.call("pane.zoom", json!({"pane_id": "w1:p2", "mode": "on"}));
+    let version = fake.doc(DOCUMENT).1;
+    a.call("workspace.focus", json!({"workspace_id": two}));
+    b.call("pane.focus", json!({"pane_id": "w1:p2"}));
+    let (layout, _) = b.shared.layout();
+    assert_eq!(fake.layout(), layout);
+
+    a.new_workspace("three");
+    a.call("workspace.move", json!({"workspace_id": two, "insert_index": 0}));
+    a.call("pane.rename", json!({"pane_id": "w1:p1", "label": "x"}));
+    a.new_tab(&one, "third");
+    b.refresh();
+    assert!(fake.doc(DOCUMENT).1 > version);
+    assert_eq!(b.app.state.active, Some(b.at(&one)));
+    assert_eq!(b.focus(&one), "w1:p2");
+    assert!(b.app.state.workspaces[b.at(&one)].tabs[0].zoomed);
+    assert_eq!(a.app.state.active, Some(a.at(&two)));
+    // Another pane in the zoomed tab doesn't end the zoom; the zoomed one does.
+    let at = a.at(&one);
+    a.app.state.workspaces[at].active_tab = 0;
+    a.split(&one, Direction::Vertical, "low");
+    b.refresh();
+    assert!(b.app.state.workspaces[b.at(&one)].tabs[0].zoomed);
+    a.call("pane.close", json!({"pane_id": "w1:p2"}));
+    b.refresh();
+    let tab = &b.app.state.workspaces[b.at(&one)].tabs[0];
+    assert!(!tab.zoomed);
+    assert_eq!(tab.layout.pane_count(), 2);
+    a.check();
+    b.check();
+}
+
+#[test]
+fn an_overlay_stays_out_of_the_layout_and_in_its_window() {
+    let (fake, mut a, mut b) = two();
+    let workspace = a.new_workspace("one");
+    b.refresh();
+    // The change only takes the id of the overlay's pane.
+    let overlay = b
+        .change(|process| {
+            let pane = process.app.state.workspaces[0].test_split(Direction::Horizontal);
+            process.app.state.ensure_test_terminals();
+            process.app.state.workspaces[0].tabs[0].zoomed = true;
+            process.hidden = HashSet::from([pane]);
+            pane
+        })
+        .unwrap();
+    let layout = fake.layout();
+    assert_eq!(layout.panes().count(), 1);
+    assert_eq!(layout.workspaces[0].next_pane, 3);
+    assert!(layout.closing.is_empty());
+
+    a.split(&workspace, Direction::Vertical, "low");
+    b.refresh();
+    let tab = &b.app.state.workspaces[0].tabs[0];
+    assert_eq!(tab.layout.focused(), overlay);
+    assert!(tab.zoomed);
+    assert_eq!(tab.layout.pane_count(), 3);
+    b.check();
+    let terminal = b.app.state.workspaces[0].terminal_id(overlay).cloned().unwrap();
+    a.call("workspace.close", json!({"workspace_id": workspace}));
+    assert!(b.refresh().ended.contains(&terminal));
+    b.check();
+}
+
+#[test]
+fn a_change_that_changes_nothing_writes_nothing() {
+    let (fake, mut a, _) = two();
+    a.new_workspace("one");
+    fake.log();
+    let nested = a
+        .change(|process| {
+            let count = process.app.state.workspaces.len();
+            process.change(|process| process.app.state.workspaces.len()).unwrap() + count
+        })
+        .unwrap();
+    assert_eq!(nested, 2);
+    assert_eq!(fake.log(), Vec::<String>::new());
+}
