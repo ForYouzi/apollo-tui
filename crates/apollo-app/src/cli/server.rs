@@ -68,7 +68,9 @@ fn server_stop(args: &[String]) -> std::io::Result<i32> {
     };
 
     if super::target::is_remote() {
-        return super::send_ok_request(Method::ServerStop(EmptyParams::default()));
+        crate::core::sessions::stop_there()?;
+        println!("Ended what Apollo ran there. apollo-core goes on.");
+        return Ok(0);
     }
     if on_core {
         return stop_on_core(all);

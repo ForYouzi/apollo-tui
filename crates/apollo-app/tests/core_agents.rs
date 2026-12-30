@@ -934,9 +934,7 @@ fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
 #[test]
 fn a_person_is_told_about_what_has_no_pane() {
     let Some(world) = world("behind") else { return };
-    world.configure(
-        "onboarding = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n",
-    );
+    world.configure("onboarding = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n");
     let (first, _) = pane(&world);
     works(&world, &["workspace", "rename", "w1", "shop"]);
     let split = world.result(&["pane", "split", &first, "--direction", "right"]);

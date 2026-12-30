@@ -456,34 +456,39 @@ fn connect_once(
             "connection attempt cancelled",
         ));
     }
-    let (mut stream, lifetime): (_, Box<dyn Send>) = match target {
+    let (mut stream, bridge) = match target {
         ConnectTarget::Local(path) => {
             let stream = crate::ipc::connect_local_stream_cancellable(
                 path,
                 &cancelled,
                 Instant::now() + super::super::handshake::LOCAL_HANDSHAKE_READ_TIMEOUT,
-            )
-            .map_err(|error| {
-                // An absent Local socket is transient, unlike a missing SSH install.
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    std::io::Error::new(
-                        std::io::ErrorKind::ConnectionRefused,
-                        "Local is unavailable; start its server to reconnect",
-                    )
-                } else {
-                    error
+            );
+            match stream {
+                Ok(stream) => (stream, None),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    // The engine of this window ended with its session. Another one follows when
+                    // somebody started the session again; the window doesn't start it.
+                    if !crate::core::sessions::is_running()? {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionRefused,
+                            "Local is unavailable; start its server to reconnect",
+                        ));
+                    }
+                    let connected = crate::remote::connect_here(Arc::clone(&cancelled))?;
+                    (connected.stream, Some(connected.bridge))
                 }
-            })?;
-            (stream, Box::new(()))
+                Err(error) => return Err(error),
+            }
         }
         ConnectTarget::Ssh(profile) => {
-            let connected = crate::remote::connect_saved_ssh(
-                profile.id.as_str(),
-                &profile.target,
-                &profile.session,
-                Arc::clone(&cancelled),
-            )?;
-            (connected.stream, Box::new(connected.bridge))
+            let connected =
+                crate::remote::connect_machine(profile.id.as_str(), Arc::clone(&cancelled))?;
+            (connected.stream, Some(connected.bridge))
         }
     };
     let handshake = super::super::do_handshake(
@@ -503,7 +508,11 @@ fn connect_once(
         matches!(target, ConnectTarget::Local(_)),
         &cancelled,
     )
-    .map_err(handshake_error)?;
+    .map_err(|error| {
+        // Its process says more than a closed connection does.
+        let said = bridge.as_ref().and_then(|bridge| bridge.reported_failure());
+        said.unwrap_or_else(|| handshake_error(error))
+    })?;
     if cancelled.load(Ordering::Acquire) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::ConnectionAborted,
@@ -531,7 +540,7 @@ fn connect_once(
     }
     let reader = stream.try_clone()?;
     // The completion barrier follows the bridge through queued and active transports.
-    let writer = NativeEndpointTransport::with_lifetime(stream, (lifetime, completion))?;
+    let writer = NativeEndpointTransport::with_lifetime(stream, (bridge, completion))?;
     Ok(EndpointSupervisorEvent::Connected {
         endpoint_id,
         generation,

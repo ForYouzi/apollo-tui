@@ -1,6 +1,8 @@
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::traits::Stream as _;
@@ -176,6 +178,22 @@ pub fn active_restart_after_update_guidance() -> String {
     restart_after_update_guidance(&local_stop_command(), Some(&local_attach_command()))
 }
 
+/// The name after `--session`, which this process doesn't use for itself: its own session is the
+/// one from before.
+pub(crate) fn take_explicit_name() -> Option<String> {
+    if !EXPLICIT_SESSION_REQUESTED.swap(false, Ordering::Relaxed) {
+        return None;
+    }
+    let name = active_name();
+    for (variable, value) in BEFORE.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
+        match value {
+            Some(value) => std::env::set_var(variable, value),
+            None => std::env::remove_var(variable),
+        }
+    }
+    name
+}
+
 pub fn explicit_session_requested() -> bool {
     EXPLICIT_SESSION_REQUESTED.load(Ordering::Relaxed)
 }
@@ -187,6 +205,9 @@ pub(crate) fn clear_explicit_session_for_test() {
 }
 
 pub fn data_dir() -> PathBuf {
+    if let Some(machine) = crate::core::machines::elsewhere() {
+        return crate::config::config_dir().join("machines").join(&machine.id);
+    }
     data_dir_for(active_name().as_deref())
 }
 
@@ -621,8 +642,17 @@ fn set_name(session: Option<String>) {
     }
 }
 
+/// What named the session before `--session` did.
+static BEFORE: Mutex<Vec<(&str, Option<OsString>)>> = Mutex::new(Vec::new());
+
 fn apply_explicit_name(name: &str) -> Result<(), String> {
-    set_name(normalize_name(name)?);
+    let name = normalize_name(name)?;
+    *BEFORE.lock().unwrap_or_else(PoisonError::into_inner) = variables()
+        .iter()
+        .chain([&crate::core::SOCKET_VARIABLE])
+        .map(|variable| (*variable, std::env::var_os(variable)))
+        .collect();
+    set_name(name);
     if crate::core::in_use() {
         // It would win over the name.
         std::env::remove_var(crate::core::SOCKET_VARIABLE);
@@ -644,7 +674,6 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use interprocess::local_socket::traits::Listener as _;
-    use std::sync::Mutex;
 
     fn env_lock() -> &'static Mutex<()> {
         crate::config::test_config_env_lock()
@@ -1207,6 +1236,20 @@ mod tests {
         assert_eq!(std::env::var(SESSION_ENV_VAR).as_deref(), Ok("nearer"));
 
         std::env::remove_var(SESSION_ENV_VAR);
+        clear_explicit_session_for_test();
+    }
+
+    #[test]
+    fn a_name_for_another_machine_leaves_the_session_here() {
+        let _guard = env_lock().lock().unwrap();
+        let variable = crate::core::SESSION_VARIABLE;
+        clear_explicit_session_for_test();
+        std::env::set_var(variable, "mine");
+        let args = ["apollo", "--session", "far"].map(str::to_owned);
+        configure_from_args(&args).unwrap();
+        assert_eq!(take_explicit_name().as_deref(), Some("far"));
+        assert_eq!(active_name().as_deref(), Some("mine"));
+        assert_eq!(take_explicit_name(), None);
         clear_explicit_session_for_test();
     }
 

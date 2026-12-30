@@ -1,22 +1,32 @@
 use std::fs;
 use std::io::{self, Write};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ratatui::layout::Direction;
 
 use super::{App, Mode};
+use crate::place::{place, Place, Run};
 
-static NEXT_COMMAND_NAMESPACE: AtomicU64 = AtomicU64::new(1);
+const WRITE_THERE: Duration = Duration::from_secs(20);
+/// The most that core takes.
+const MOST_THERE: Duration = Duration::from_secs(3600);
 
-pub(super) fn new_command_namespace() -> String {
-    let counter = NEXT_COMMAND_NAMESPACE.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    format!("{}-{nanos}-{counter}", std::process::id())
+/// Names a command by what it does, so that the next window knows it again: each has a registry
+/// of its own. A command with another definition never gets the same id.
+fn command_id(binding: &crate::config::CustomCommandKeybind) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let does = (
+        binding.action,
+        &binding.command,
+        binding.width,
+        binding.height,
+    );
+    let hash = Sha256::digest(format!("{does:?}"));
+    hash.iter()
+        .take(16)
+        .fold("cmd_".to_owned(), |id, byte| format!("{id}{byte:02x}"))
 }
 
 #[derive(Debug)]
@@ -33,16 +43,19 @@ struct EndpointCommand {
 
 impl EndpointCommandRegistry {
     pub(super) fn new(bindings: &[crate::config::CustomCommandKeybind]) -> Self {
-        let namespace = new_command_namespace();
-        let entries = bindings
-            .iter()
-            .enumerate()
-            .map(|(index, binding)| EndpointCommand {
+        let mut entries = Vec::<EndpointCommand>::with_capacity(bindings.len());
+        for binding in bindings {
+            let mut id = command_id(binding);
+            // The same command can have two entries.
+            while entries.iter().any(|entry| entry.id == id) {
+                id.push('+');
+            }
+            entries.push(EndpointCommand {
                 action: binding.action.into(),
-                id: format!("cmd_{namespace}_{index}"),
+                id,
                 binding: binding.clone(),
-            })
-            .collect();
+            });
+        }
         Self { entries }
     }
 }
@@ -242,12 +255,16 @@ impl App {
     }
 
     pub(crate) fn custom_command_env(&self) -> (Vec<(String, String)>, Option<std::path::PathBuf>) {
-        let mut env: Vec<_> = crate::api::socket_env().into_iter().collect();
-        if let Ok(current_exe) = std::env::current_exe() {
-            env.push((
-                "APOLLO_BIN_PATH".to_string(),
-                current_exe.display().to_string(),
-            ));
+        let mut env = Vec::new();
+        // Apollo is not on another machine.
+        if place().is_here() {
+            env.extend(crate::api::socket_env());
+            if let Ok(current_exe) = std::env::current_exe() {
+                env.push((
+                    "APOLLO_BIN_PATH".to_string(),
+                    current_exe.display().to_string(),
+                ));
+            }
         }
 
         let mut cwd = None;
@@ -272,7 +289,7 @@ impl App {
                             "APOLLO_ACTIVE_PANE_CWD".to_string(),
                             pane_cwd.display().to_string(),
                         ));
-                        if pane_cwd.is_dir() {
+                        if place().may_be_folder(&pane_cwd) {
                             cwd = Some(pane_cwd);
                         }
                     }
@@ -286,6 +303,9 @@ impl App {
         &mut self,
         binding: &crate::config::CustomCommandKeybind,
     ) -> std::io::Result<()> {
+        if !place().is_here() {
+            return self.spawn_custom_command_there(&binding.command);
+        }
         let mut command = crate::platform::detached_custom_command_process(&binding.command);
         command
             .stdin(Stdio::null())
@@ -299,6 +319,38 @@ impl App {
         let child = command.spawn()?;
         self.detached_process_children.push(child);
         Ok(())
+    }
+
+    /// Runs it there. Core ends it with this window, and after an hour.
+    fn spawn_custom_command_there(&self, command: &str) -> io::Result<()> {
+        let command = command.to_owned();
+        let (env, cwd) = self.custom_command_env();
+        crate::thread_spawn::spawn_named("apollo-command-there", move || {
+            let env: Vec<_> = env
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            let ended = place().run(&Run {
+                argv: &[
+                    "/bin/sh",
+                    "-c",
+                    r#"exec /bin/sh -lc "$1" >/dev/null 2>&1"#,
+                    "sh",
+                    &command,
+                ],
+                cwd: cwd.as_deref(),
+                env: &env,
+                limit: MOST_THERE,
+                ..Run::default()
+            });
+            if let Err(error) = ended {
+                tracing::error!(
+                    "a custom command on another machine failed: {}",
+                    crate::logging::known(&error)
+                );
+            }
+        })
+        .map(drop)
     }
 
     pub(crate) fn open_focused_scrollback_in_editor(&mut self) -> std::io::Result<()> {
@@ -321,20 +373,26 @@ impl App {
             .recent_unwrapped_text_snapshot(usize::MAX)
             .text;
 
-        let path = write_scrollback_temp_file(&scrollback)?;
-
+        let path = match place() {
+            Place::Here(_) => write_scrollback_temp_file(&scrollback)?,
+            there => write_scrollback_there(there, &scrollback)?,
+        };
+        // There the editor's own command removes it.
+        let mine = Some(path.clone()).filter(|_| place().is_here());
+        let forget = || mine.iter().for_each(|path| drop(fs::remove_file(path)));
         let argv = match crate::platform::scrollback_editor_argv(&path) {
             Ok(argv) => argv,
             Err(err) => {
-                let _ = fs::remove_file(&path);
+                forget();
                 return Err(err);
             }
         };
         let (env, _) = self.custom_command_env();
-        let new_pane = match self.spawn_overlay_argv_command(&argv, None, env, vec![path.clone()]) {
+        let files = mine.iter().cloned().collect();
+        let new_pane = match self.spawn_overlay_argv_command(&argv, None, env, files) {
             Ok((_, new_pane)) => new_pane,
             Err(err) => {
-                let _ = fs::remove_file(&path);
+                forget();
                 return Err(err);
             }
         };
@@ -551,6 +609,24 @@ pub(super) fn needs_open_window() -> io::Result<()> {
     Ok(())
 }
 
+/// The same on another machine.
+fn write_scrollback_there(place: &Place, content: &str) -> io::Result<std::path::PathBuf> {
+    let ended = place.run(&Run {
+        argv: &[
+            "/bin/sh",
+            "-c",
+            r#"umask 077; file=$(mktemp) && cat >"$file" && echo "$file""#,
+        ],
+        input: Some(content.as_bytes()),
+        limit: WRITE_THERE,
+        ..Run::default()
+    })?;
+    if !ended.succeeded() {
+        return Err(io::Error::other(ended.failure("writing the scrollback")));
+    }
+    Ok(ended.text().into())
+}
+
 fn write_scrollback_temp_file(content: &str) -> io::Result<std::path::PathBuf> {
     let mut last_collision = None;
     for attempt in 0..16 {
@@ -710,6 +786,26 @@ mod tests {
         );
         let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(error.error.code, "command_not_found");
+    }
+
+    #[test]
+    fn the_command_palette_of_the_next_window_finds_the_same_custom_commands() {
+        let shell = binding(crate::config::CustomCommandAction::Shell);
+        let popup = binding(crate::config::CustomCommandAction::Popup);
+        let ids = |bindings: &[crate::config::CustomCommandKeybind]| {
+            let mut app = test_app();
+            app.endpoint_commands = super::EndpointCommandRegistry::new(bindings);
+            app.client_shell_command_manifest()
+                .into_iter()
+                .map(|command| command.command_id)
+                .collect::<Vec<_>>()
+        };
+        let first = ids(&[shell.clone(), popup.clone(), shell.clone()]);
+        assert_eq!(ids(&[shell.clone(), popup.clone(), shell.clone()]), first);
+        let different: std::collections::HashSet<_> = first.iter().collect();
+        assert_eq!(different.len(), 3, "{first:?}");
+        // Another place in the config changes nothing.
+        assert_eq!(ids(&[popup, shell]), [first[1].clone(), first[0].clone()]);
     }
 
     #[tokio::test]

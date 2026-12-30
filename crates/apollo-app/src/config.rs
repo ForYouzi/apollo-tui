@@ -16,7 +16,8 @@ pub(crate) use apollo::apollo_prefix_combo;
 pub use self::{
     apollo::{
         ApolloConfig, ApolloPillConfig, ApolloPillKind, ApolloTabStyle, ApolloUiConfig,
-        HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig, SidebarIconsConfig, SidebarSideConfig,
+        HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig, SidebarIconsConfig,
+        SidebarSideConfig,
     },
     io::{
         config_diagnostic_summary, config_dir, config_path, load_live_config,
@@ -33,8 +34,8 @@ pub use self::{
         validated_sidebar_bounds, AgentPanelSortConfig, Config, ConfigReloadReport,
         ConfigReloadStatus, HostCursorModeConfig, LoadedConfig, NewTerminalCwdConfig,
         PaneBordersConfig, ShellModeConfig, SidebarCollapsedModeConfig, StatusIndicatorStyle,
-        TabBarPositionConfig, ToastClipboardPosition, ToastConfig, ToastDelivery,
-        ToastApolloPosition, UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
+        TabBarPositionConfig, ToastApolloPosition, ToastClipboardPosition, ToastConfig,
+        ToastDelivery, UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
     },
     sidebar::{
         AgentSidebarToken, AgentsSidebarConfig, SidebarConfig, SidebarTokenStyle,
@@ -48,9 +49,9 @@ pub use self::{
 
 #[cfg(test)]
 pub(crate) use self::io::config_with_apollo_for_test;
+pub(crate) use self::io::log_setting;
 #[cfg(test)]
 pub(crate) use self::io::CONFIG_READS;
-pub(crate) use self::io::log_setting;
 pub(crate) use self::keybinds::{format_key_combo, parse_key_combo};
 pub(crate) use self::write::{update_file_at, write_edit, ConfigEdit};
 pub(crate) use self::{
@@ -64,7 +65,7 @@ pub(crate) use self::{
     window_title::{sanitize_window_title_text, window_title_diagnostics},
 };
 
-pub(crate) use self::{keybinds::CommandKeybindType, model::KeysConfig};
+pub(crate) use self::{io::keys_in, keybinds::CommandKeybindType, model::KeysConfig};
 
 pub const CONFIG_PATH_ENV_VAR: &str = "APOLLO_CONFIG_PATH";
 
@@ -92,7 +93,6 @@ pub const DEFAULT_MOBILE_WIDTH_THRESHOLD: u16 = 64;
 pub const DEFAULT_HEADLESS_COLS: u16 = 120;
 pub const DEFAULT_HEADLESS_ROWS: u16 = 40;
 
-#[cfg(test)]
 pub(crate) fn app_dir_name() -> &'static str {
     io::app_dir_name()
 }
