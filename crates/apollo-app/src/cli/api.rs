@@ -96,6 +96,12 @@ fn who_answers(method: &str) -> Answers {
     }
 }
 
+/// The methods that `api call` takes.
+pub(super) fn callable_methods() -> Vec<&'static str> {
+    let names = Method::OPERATIONS.iter().map(|known| known.name);
+    names.filter(|name| matches!(who_answers(name), Answers::Api | Answers::Stop)).collect()
+}
+
 /// The parameters on the command line; none is an empty object.
 fn parse_params(text: Option<&String>) -> Result<serde_json::Value, serde_json::Error> {
     text.map_or_else(
@@ -315,6 +321,19 @@ mod tests {
                 Method::OPERATIONS.iter().any(|known| known.name == name),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn help_and_completions_offer_what_can_be_called() {
+        let command = super::super::spec::command();
+        let call = command.find_subcommand("api").and_then(|api| api.find_subcommand("call"));
+        let method = call.unwrap().get_arguments().find(|argument| argument.get_id() == "method");
+        let offered = method.unwrap().get_possible_values();
+        assert!(offered.len() > 50, "{}", offered.len());
+        for name in offered.iter().map(clap::builder::PossibleValue::get_name) {
+            let who = who_answers(name);
+            assert!(matches!(who, Answers::Api | Answers::Stop), "{name}: {who:?}");
         }
     }
 
