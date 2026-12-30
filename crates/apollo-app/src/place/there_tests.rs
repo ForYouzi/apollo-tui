@@ -20,6 +20,19 @@ pub(crate) struct Machine {
 impl Machine {
     /// Makes it the place of this process. `None` without a core to test with.
     pub(crate) fn work_there(name: &str) -> Option<Self> {
+        let machine = Self::new(name)?;
+        let core = Core::connect(machine.command(&["connect"])).unwrap();
+        let facts = Facts {
+            os: std::env::consts::OS.into(),
+            home: machine.root.join("h"),
+            shell: "/opt/there/fish".into(),
+            ..Facts::default()
+        };
+        work_at(Place::There { core, facts }).unwrap();
+        Some(machine)
+    }
+
+    fn new(name: &str) -> Option<Self> {
         let folder = std::env::var_os("APOLLO_TEST_CORE")?;
         // The path of a socket has to be short.
         let root = PathBuf::from(format!("/var/tmp/ap-{name}-{}", std::process::id()));
@@ -33,14 +46,6 @@ impl Machine {
             program: PathBuf::from(folder).join("apollo-core"),
         };
         machine.write_git();
-        let core = Core::connect(machine.command(&["connect"])).unwrap();
-        let facts = Facts {
-            os: std::env::consts::OS.into(),
-            home: machine.root.join("h"),
-            shell: "/opt/there/fish".into(),
-            ..Facts::default()
-        };
-        work_at(Place::There { core, facts }).unwrap();
         Some(machine)
     }
 
@@ -291,4 +296,103 @@ fn a_shell_of_another_machine_is_not_looked_for_here() {
     assert_eq!(crate::workspace::fallback_label_from_cwd(&home), "~");
     assert_eq!(place().home().as_ref(), Some(&home));
     assert_eq!(place().start_folder(), home);
+}
+
+/// Notes whether core said that news were lost.
+struct Missed(Arc<std::sync::atomic::AtomicBool>);
+
+impl crate::core::Viewer for Missed {
+    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
+        if bytes.windows(8).any(|part| part == b"\"missed\"") {
+            self.0.store(true, std::sync::atomic::Ordering::Release);
+        }
+        Vec::new()
+    }
+}
+
+/// One core is this computer, the other one the machine that this process works on.
+#[test]
+fn a_document_that_somebody_deletes_on_another_machine_is_gone_here() {
+    let (Some(here), Some(there)) = (Machine::new("dhere"), Machine::new("dthere")) else {
+        return;
+    };
+    let home = Core::connect(here.command(&["connect"])).unwrap();
+    let machine = json!({"id": "there", "name": "there", "target": "box"});
+    crate::core::machines::work_on(&home, serde_json::from_value(machine).unwrap()).unwrap();
+    // The line, which this test holds up later. Its shell says the number and becomes the program.
+    let pid = there.root.join("line");
+    let mut line = there.command(&[]);
+    let script = format!("echo $$ >'{}'; exec \"$0\" connect", pid.display());
+    let program = line.get_program().to_owned();
+    let environment: Vec<_> = line
+        .get_envs()
+        .map(|(name, value)| (name.to_owned(), value.unwrap().to_owned()))
+        .collect();
+    line = Command::new("/bin/sh");
+    line.args(["-c", &script]).arg(program).env_clear().envs(environment);
+    let core = Core::connect(line).unwrap();
+    let other = Core::connect(there.command(&["connect"])).unwrap();
+    let write = |core: &Core, name: &str, value: Value, version: u64| {
+        let write = json!({"name": name, "value": value, "version": version});
+        core.call("doc.set", write).map(|answer| answer["version"].as_u64().unwrap())
+    };
+    let read = |name: &str| core.call("doc.get", json!({"name": name})).unwrap();
+    let names = || {
+        let list = core.call("doc.list", json!({"prefix": "a."})).unwrap();
+        let docs = list["docs"].as_array().unwrap().iter();
+        let mut names: Vec<_> = docs.map(|doc| doc["name"].as_str().unwrap().to_owned()).collect();
+        names.sort();
+        names
+    };
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    write(&other, "a.old", json!("x"), 0).unwrap();
+    write(&other, "a.old", Value::Null, 1).unwrap();
+    for name in ["a.brief", "a.long"] {
+        write(&other, name, json!("x"), 0).unwrap();
+    }
+    let missed = Arc::<std::sync::atomic::AtomicBool>::default();
+    let viewer = Missed(missed.clone());
+    let follow = json!({"docs": ["a.*"], "topics": ["much"]});
+    let (_, _stream) = core
+        .open("events.subscribe", follow, |_, _| Box::new(viewer))
+        .unwrap();
+
+    // It was deleted before anybody here heard of it, and a write needs its version.
+    let old = read("a.old");
+    assert!(old["value"].is_null(), "{old}");
+    let written = write(&core, "a.old", json!("y"), old["version"].as_u64().unwrap());
+    assert_eq!(written.unwrap(), 3);
+
+    assert_eq!(read("a.brief")["value"], "x");
+    write(&other, "a.brief", Value::Null, 1).unwrap();
+    wait("it is gone", &|| read("a.brief")["value"].is_null());
+    assert_eq!(names(), ["a.long", "a.old"]);
+
+    // The line stands still, and core has more to tell than it keeps.
+    assert_eq!(read("a.long")["value"], "x");
+    let pid: i32 = std::fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+    // SAFETY: a program that this test started.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    let much = "x".repeat(60_000);
+    let tell = || {
+        for _ in 0..200 {
+            let emit = json!({"topic": "much", "data": much});
+            other.call("events.emit", emit).unwrap();
+        }
+    };
+    tell();
+    write(&other, "a.long", Value::Null, 1).unwrap();
+    tell();
+    // SAFETY: the same.
+    unsafe { libc::kill(pid, libc::SIGCONT) };
+    wait("core says that news were lost", &|| missed.load(std::sync::atomic::Ordering::Acquire));
+    wait("it is gone too", &|| read("a.long")["value"].is_null());
+    assert_eq!(names(), ["a.old"]);
 }
