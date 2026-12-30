@@ -544,6 +544,11 @@ impl Core {
         }
     }
 
+    /// Whether the connection is lost and not back yet.
+    pub(crate) fn is_away(&self) -> bool {
+        lock(&self.shared).lost
+    }
+
     /// Which connection this is. The next one can be to a core that started again and has not
     /// kept everything.
     pub(crate) fn connection(&self) -> u64 {
