@@ -797,8 +797,8 @@ fn read_frame(reader: &mut impl Read) -> std::io::Result<(u32, u8, Vec<u8>)> {
 fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) {
     let mut snapshot = Vec::new();
     for item in received {
-        // Another kind of frame before the end of a snapshot: it was cut short.
-        if !matches!(item, Item::Snapshot(_)) {
+        // Something of the screen before the end of a snapshot: it was cut short.
+        if !matches!(item, Item::Snapshot(_) | Item::Reattached(..)) {
             snapshot.clear();
         }
         match item {
@@ -1014,6 +1014,42 @@ mod tests {
         };
         lock(&core.shared).streams.insert(channel, open);
         stream
+    }
+
+    /// The line to another machine is cut and back while a picture comes.
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_goes_on_after_a_cut_but_not_after_other_output() {
+        struct Pictures(mpsc::Sender<Vec<u8>>);
+        impl Viewer for Pictures {
+            fn data(&mut self, _bytes: &[u8]) -> Vec<bytes::Bytes> {
+                Vec::new()
+            }
+            fn snapshot(&mut self, snapshot: &[u8]) {
+                self.0.send(snapshot.to_vec()).unwrap();
+            }
+        }
+        let core = greeting_core();
+        let stream = stream_on(&core, 5);
+        let whole = [&4_u32.to_le_bytes()[..], b"seen"].concat();
+        for (between, seen) in [
+            (Item::Reattached(vec![0; 12], Some(0)), true),
+            (Item::Data(b"new".to_vec()), false),
+        ] {
+            let (items, received) = mpsc::channel();
+            let (first, rest) = whole.split_at(6);
+            for item in [
+                Item::Snapshot(first.to_vec()),
+                between,
+                Item::Snapshot(rest.to_vec()),
+                Item::Close(Value::Null),
+            ] {
+                items.send(item).unwrap();
+            }
+            let (tell, pictures) = mpsc::channel();
+            view(received, Box::new(Pictures(tell)), &stream);
+            assert_eq!(pictures.try_iter().collect::<Vec<_>>().contains(&b"seen".to_vec()), seen);
+        }
     }
 
     #[cfg(unix)]
