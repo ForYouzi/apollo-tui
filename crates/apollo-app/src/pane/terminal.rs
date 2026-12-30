@@ -206,6 +206,33 @@ impl GhosttyPaneCore {
                 .observe(format!("\x1b]2;{title}\x07").as_bytes());
         }
     }
+
+    fn show(&mut self, told: &Told) {
+        self.show_title(&told.title);
+        let progress: String = told.progress.chars().filter(|c| !c.is_control()).collect();
+        if self.agent_osc_state.latest_progress() != progress {
+            self.agent_osc_state
+                .observe(format!("\x1b]9;{progress}\x07").as_bytes());
+        }
+    }
+}
+
+/// What the program told about itself. It is on no screen, so core says it.
+#[derive(Debug, Default)]
+pub(super) struct Told {
+    pub(super) title: String,
+    /// What came after `9;`.
+    pub(super) progress: String,
+}
+
+impl Told {
+    pub(super) fn of(record: &serde_json::Value) -> Self {
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+        Self {
+            title: text(&record["title"]),
+            progress: text(&record["progress"]["raw"]),
+        }
+    }
 }
 
 pub(crate) struct PaneTerminal {
@@ -1534,12 +1561,19 @@ impl GhosttyPaneTerminal {
         }
     }
 
+    pub(super) fn show(&self, told: &Told) {
+        if let Ok(mut core) = self.core.lock() {
+            core.show(told);
+        }
+    }
+
     /// Shows a snapshot of core in place of everything before, with the settings of this pane.
-    /// Gives the folder that the program told.
+    /// Without a word of core, the program told what it told before. Gives the folder that the
+    /// program told.
     pub(super) fn load_snapshot(
         &self,
         snapshot: &[u8],
-        title: &str,
+        told: Option<Told>,
     ) -> std::io::Result<Option<std::path::PathBuf>> {
         let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
         let terminal = {
@@ -1551,14 +1585,14 @@ impl GhosttyPaneTerminal {
             .pwd()
             .ok()
             .and_then(|pwd| parse_reported_cwd(&pwd));
-        self.replace_terminal(terminal, title)?;
+        self.replace_terminal(terminal, told)?;
         Ok(cwd)
     }
 
     /// Lets go of the screen and its history.
     pub(super) fn forget(&self) -> std::io::Result<()> {
         let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
-        let (terminal, title) = {
+        let terminal = {
             let core = self.lock()?;
             let old = &core.terminal;
             let terminal = crate::ghostty::Terminal::new(
@@ -1566,10 +1600,9 @@ impl GhosttyPaneTerminal {
                 old.rows().map_err(failed)?,
                 old.max_scrollback(),
             );
-            let title = core.agent_osc_state.terminal_title().map(str::to_owned);
-            (terminal.map_err(failed)?, title)
+            terminal.map_err(failed)?
         };
-        self.replace_terminal(terminal, &title.unwrap_or_default())
+        self.replace_terminal(terminal, None)
     }
 
     fn lock(&self) -> std::io::Result<std::sync::MutexGuard<'_, GhosttyPaneCore>> {
@@ -1581,7 +1614,7 @@ impl GhosttyPaneTerminal {
     fn replace_terminal(
         &self,
         mut terminal: crate::ghostty::Terminal,
-        title: &str,
+        told: Option<Told>,
     ) -> std::io::Result<()> {
         let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
         let mut core = self.lock()?;
@@ -1617,8 +1650,12 @@ impl GhosttyPaneTerminal {
         core.default_color_event_tracker = DefaultColorEventTracker::default();
         core.c1_xtgettcap_tracker = C1XtgettcapQueryTracker::default();
         core.cursor_settle_state = CursorPositionSettleState::default();
+        let told = told.unwrap_or_else(|| Told {
+            title: core.agent_osc_state.terminal_title().unwrap_or_default().to_owned(),
+            progress: core.agent_osc_state.latest_progress().to_owned(),
+        });
         core.agent_osc_state = AgentOscStateTracker::default();
-        core.show_title(title);
+        core.show(&told);
 
         let mut render_state = crate::ghostty::RenderState::new().map_err(failed)?;
         render_state.update(&terminal).map_err(failed)?;
@@ -7010,6 +7047,24 @@ mod tests {
         assert_eq!(result.terminal_responses.len(), 1);
         assert!(String::from_utf8_lossy(&result.terminal_responses[0]).contains('R'));
         assert!(rx.try_recv().is_err());
+    }
+
+    /// Nobody prints them again for somebody who comes later.
+    #[test]
+    fn a_new_picture_comes_with_what_the_program_told() {
+        let (tx, _rx) = mpsc::channel(4);
+        let new = || crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(new(), tx).unwrap();
+        let record = serde_json::json!({"title": "work", "progress": {"raw": "4;1;-1"}});
+        pane.replace_terminal(new(), Some(Told::of(&record))).unwrap();
+        let told = || (pane.agent_osc_title(), pane.agent_osc_progress());
+        let both = ("work".to_owned(), "4;1;-1".to_owned());
+        assert_eq!(told(), both);
+        pane.forget().unwrap();
+        assert_eq!(told(), both, "core said nothing");
+        let record = serde_json::json!({"title": "", "progress": null});
+        pane.replace_terminal(new(), Some(Told::of(&record))).unwrap();
+        assert_eq!(told(), Default::default());
     }
 
     #[test]
