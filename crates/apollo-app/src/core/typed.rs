@@ -1,0 +1,244 @@
+//! What a person types into a terminal of core, also while the connection is away.
+//!
+//! Core confirms what it passed on to the program. Each byte is kept until then. When the
+//! connection is back and the same program still runs, the rest goes in, once and in order. When
+//! that is not possible any more nothing of it goes in: a part of a line could be a command of
+//! its own.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// How much is typed while the connection is away, and how long that may take.
+const MOST: usize = 64 * 1024;
+const LONGEST: Duration = Duration::from_secs(10);
+
+/// What one viewer types into one terminal, over all its streams.
+#[derive(Default)]
+pub(super) struct Typing {
+    /// The connection is away, or its stream is over. This and the next are beside the lock, as
+    /// one who types holds that while a write goes on, and core may wait for its reader then.
+    away: AtomicBool,
+    /// Confirmed bytes that are still in `waits`.
+    passed: AtomicU64,
+    typed: Mutex<Typed>,
+}
+
+impl Typing {
+    fn lock(&self) -> MutexGuard<'_, Typed> {
+        let mut typed = self.typed.lock().unwrap_or_else(PoisonError::into_inner);
+        let passed = self.passed.swap(0, Ordering::AcqRel);
+        typed.passed(usize::try_from(passed).unwrap_or(usize::MAX));
+        typed
+    }
+
+    /// Types these bytes, or keeps them. `write` gives them to core if there is a connection.
+    pub(super) fn add(&self, bytes: &[u8], write: impl FnOnce(&[u8]) -> bool) {
+        let mut typed = self.lock();
+        let away = self.away.load(Ordering::Acquire) || typed.since.is_some();
+        if away || !write(bytes) {
+            typed.keep(bytes, Instant::now());
+        } else if typed.confirms {
+            typed.waits.extend_from_slice(bytes);
+        }
+    }
+
+    pub(super) fn lost(&self) {
+        self.away.store(true, Ordering::Release);
+    }
+
+    pub(super) fn passed(&self, bytes: u32) {
+        self.passed.fetch_add(bytes.into(), Ordering::AcqRel);
+    }
+
+    /// There is a stream again. `program` says which program the terminal has now. It is asked
+    /// only when something waits, and nobody who types waits for the answer.
+    pub(super) fn attached(
+        &self,
+        confirms: Option<bool>,
+        program: impl FnOnce() -> Option<Program>,
+        write: impl FnOnce(&[u8]) -> bool,
+    ) {
+        let mut typed = self.lock();
+        if typed.since.is_some() || !typed.waits.is_empty() {
+            drop(typed);
+            let program = program();
+            typed = self.lock();
+            typed.settle(program, Instant::now());
+            if !typed.waits.is_empty() {
+                write(&typed.waits);
+            }
+        }
+        typed.confirms = confirms.unwrap_or(typed.confirms);
+        if !typed.confirms {
+            typed.waits.clear();
+        }
+        self.away.store(false, Ordering::Release);
+    }
+
+    /// The program that gets what is typed from now on.
+    pub(super) fn is_for(&self, program: impl FnOnce() -> Option<Program> + Send + 'static) {
+        self.lock().program = Some(Box::new(program));
+    }
+}
+
+/// The process of a terminal, and which start of it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Program(Value, Value);
+
+impl Program {
+    pub(super) fn of(record: &Value) -> Option<Self> {
+        (!record["pid"].is_null()).then(|| Self(record["pid"].clone(), record["instance"].clone()))
+    }
+}
+
+type Ask = Box<dyn FnOnce() -> Option<Program> + Send>;
+
+#[derive(Default)]
+struct Typed {
+    /// What core did not confirm, and what was typed since.
+    waits: Vec<u8>,
+    /// Whether core confirms at all.
+    confirms: bool,
+    /// When the first byte was typed that core did not take, and how many there are.
+    since: Option<Instant>,
+    away: usize,
+    program: Option<Ask>,
+}
+
+impl Typed {
+    fn passed(&mut self, bytes: usize) {
+        self.waits.drain(..bytes.min(self.waits.len()));
+    }
+
+    fn keep(&mut self, bytes: &[u8], now: Instant) {
+        self.since.get_or_insert(now);
+        self.away += bytes.len();
+        if self.away <= MOST {
+            self.waits.extend_from_slice(bytes);
+        }
+    }
+
+    /// Drops what waits if not all of it can still go in.
+    fn settle(&mut self, now: Option<Program>, at: Instant) {
+        let in_time = self.since.take().is_none_or(|since| at - since <= LONGEST);
+        let whole = std::mem::take(&mut self.away) <= MOST && in_time;
+        let before = self.program.take().and_then(|before| before());
+        if !whole || before.is_none() || before != now {
+            tracing::debug!("what was typed while core was away is dropped");
+            self.waits.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn program(pid: u32) -> Option<Program> {
+        Program::of(&json!({"pid": pid, "instance": "a"}))
+    }
+
+    fn typing(confirms: bool) -> Typing {
+        let typing = Typing::default();
+        typing.attached(Some(confirms), || panic!("asked"), |_| panic!("typed"));
+        typing.is_for(|| program(7));
+        typing
+    }
+
+    /// The connection ends at every byte of a line, and is back at every later one. Of what was
+    /// written before, the last bytes never reached core.
+    #[test]
+    fn a_line_typed_across_a_loss_arrives_whole_and_once() {
+        let line: Vec<u8> = (0..60).map(|at| b'a' + at % 26).chain(*b"\r").collect();
+        for ends_at in 0..=line.len() {
+            for unread in 0..=ends_at.min(5) {
+                for back_at in ends_at..=line.len() {
+                    let typing = typing(true);
+                    let mut got = Vec::new();
+                    let back = |got: &mut Vec<u8>| {
+                        typing.attached(None, || program(7), |bytes| {
+                            got.extend_from_slice(bytes);
+                            true
+                        });
+                    };
+                    for (at, byte) in line.iter().enumerate() {
+                        if at == ends_at {
+                            typing.lost();
+                        }
+                        if at == back_at {
+                            back(&mut got);
+                        }
+                        typing.add(&[*byte], |bytes| {
+                            if at < ends_at - unread {
+                                typing.passed(1);
+                            }
+                            if at < ends_at - unread || at >= back_at {
+                                got.extend_from_slice(bytes);
+                            }
+                            at < ends_at || at >= back_at
+                        });
+                    }
+                    if back_at == line.len() {
+                        back(&mut got);
+                    }
+                    assert_eq!(got, line, "{ends_at} {unread} {back_at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_cannot_go_in_whole_does_not_go_in_at_all() {
+        for (bytes, now) in [(10, program(8)), (10, None), (MOST + 1, program(7))] {
+            let typing = typing(true);
+            typing.add(b"unconfirmed", |_| true);
+            typing.lost();
+            for piece in vec![b'x'; bytes].chunks(1000) {
+                typing.add(piece, |_| panic!("typed"));
+            }
+            typing.attached(None, || now, |_| panic!("typed a part"));
+            // What comes now is new.
+            let mut got = Vec::new();
+            typing.add(b"new", |bytes| {
+                got.extend_from_slice(bytes);
+                true
+            });
+            assert_eq!(got, b"new");
+        }
+    }
+
+    #[test]
+    fn it_waits_only_for_a_while() {
+        let now = Instant::now();
+        for (later, whole) in [(LONGEST, true), (LONGEST + Duration::from_millis(1), false)] {
+            let mut typed = Typed {
+                program: Some(Box::new(|| program(7))),
+                ..Typed::default()
+            };
+            typed.keep(b"rm x\r", now);
+            typed.settle(program(7), now + later);
+            assert_eq!(!typed.waits.is_empty(), whole);
+        }
+    }
+
+    /// A core that confirms nothing: what was written counts as typed.
+    #[test]
+    fn an_older_core_gets_only_what_was_typed_while_it_was_away() {
+        let typing = typing(false);
+        typing.add(b"ec", |_| true);
+        typing.lost();
+        typing.add(b"ho", |_| panic!("typed"));
+        let mut got = Vec::new();
+        typing.attached(None, || program(7), |bytes| {
+            got.extend_from_slice(bytes);
+            true
+        });
+        assert_eq!(got, b"ho");
+        assert!(typing.lock().waits.is_empty());
+    }
+}

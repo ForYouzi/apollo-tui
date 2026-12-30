@@ -8,6 +8,7 @@ mod connection;
 mod find;
 pub(crate) mod sessions;
 mod terminal;
+mod typed;
 
 use std::sync::{Arc, OnceLock};
 
