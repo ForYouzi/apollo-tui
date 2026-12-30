@@ -1,7 +1,6 @@
 use super::command::*;
 use super::config_edit::*;
 use super::env::*;
-use super::file_ops::*;
 use super::registry::*;
 use super::targets::*;
 #[cfg(windows)]

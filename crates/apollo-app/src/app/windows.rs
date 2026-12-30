@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::App;
 use crate::api::schema::{Method, PaneTarget, Request};
 use crate::engine::Role;
+use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::shared::apply::{has_pane, restore_view, view, View};
 use crate::shared::sync::{Clock, SystemClock};
@@ -86,8 +87,9 @@ impl OpenWindow {
 pub(super) struct Windows {
     told: OpenWindow,
     version: u64,
-    /// The last write. Nobody waits for it, as only this process writes its document.
-    written: Option<crate::core::Asked>,
+    /// Writes whose answers may still come. Nobody waits for them, as only this process writes its
+    /// document.
+    written: std::collections::VecDeque<crate::core::Asked>,
     renew_at: Option<Instant>,
     used: bool,
     used_at: Option<Instant>,
@@ -99,6 +101,8 @@ pub(super) struct Windows {
     waiting: Vec<Waiting>,
     /// The other open windows, by their documents.
     others: std::collections::HashMap<String, OpenWindow>,
+    /// The versions of their documents that came last.
+    heard: std::collections::HashMap<String, u64>,
     /// Whether this process hears of every change of those.
     follows: bool,
     next_id: u64,
@@ -316,16 +320,39 @@ impl App {
         self.lead_left_panes();
     }
 
-    /// Another window told something, or closed.
-    pub(super) fn hear_window(&mut self, name: &str) {
-        if self.window_document().as_deref() == Some(name) {
+    /// Another window told something, or closed. Nothing on this screen waits for what it says.
+    pub(super) fn ask_about_window(&self, name: String) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        if self.window_document().as_ref() == Some(&name) {
             return;
         }
-        let window = self.open_window(name);
+        let events = self.event_tx.clone();
+        let asked = crate::thread_spawn::spawn_named("apollo-window", move || {
+            if let Ok(doc) = core.call("doc.get", json!({"name": name})) {
+                let news = CoreNews::Window(name, Box::new(doc));
+                let _ = events.blocking_send(AppEvent::Core(news));
+            }
+        });
+        if let Err(error) = asked {
+            tracing::debug!("cannot ask about a window: {error}");
+        }
+    }
+
+    pub(super) fn hear_window(&mut self, name: &str, mut doc: Value) {
         let Some(windows) = self.windows() else {
             return;
         };
-        match window {
+        // Two answers may come in the wrong order.
+        let version = doc["version"].as_u64().unwrap_or(0);
+        let last = windows.heard.entry(name.to_owned()).or_default();
+        if version < *last {
+            return;
+        }
+        *last = version;
+        let window = serde_json::from_value::<OpenWindow>(doc["value"].take());
+        match window.ok().filter(OpenWindow::is_open) {
             Some(window) => drop(windows.others.insert(name.to_owned(), window)),
             None => {
                 windows.others.remove(name);
@@ -410,6 +437,7 @@ impl App {
         window.used_ms = windows.told.used_ms;
         window.expires_ms = windows.told.expires_ms;
         let moved = window.view != windows.told.view;
+        let first = windows.renew_at.is_none();
         let renew = windows.renew_at.is_none_or(|at| now >= at);
         if window == windows.told && !windows.used && !renew {
             return;
@@ -422,16 +450,17 @@ impl App {
         window.expires_ms = now_ms + EXPIRES_MS;
         windows.renew_at = Some(now + RENEW);
         let last = std::mem::replace(&mut windows.told, window.clone());
-        let written = windows.written.take();
         if moved {
             windows
                 .saved
                 .follow(last.view, window.view.clone(), &just_ended());
             save(&windows.saved);
         }
-        if renew {
-            // One that crashed told nothing.
+        if first {
             self.find_other_windows();
+        } else if renew {
+            // One that crashed told nothing.
+            self.lead_left_panes();
         }
         let Some(core) = self.core().filter(|_| crate::engine::tells_window(&name)) else {
             return;
@@ -439,14 +468,20 @@ impl App {
         let Some(windows) = self.windows() else {
             return;
         };
-        if written.is_some_and(|written| core.hear(&written).is_err()) {
+        let mut failed = false;
+        while let Some(answer) = windows.written.front().and_then(|write| core.heard(write)) {
+            failed |= answer.is_err();
+            windows.written.pop_front();
+        }
+        if failed {
+            windows.written.clear();
             // It has another version than this window thinks.
             let doc = core.call("doc.get", json!({"name": name})).ok();
             windows.version = doc.and_then(|doc| doc["version"].as_u64()).unwrap_or(0);
         }
         let write = json!({"name": name, "value": window, "version": windows.version,
                            "ephemeral": true});
-        windows.written = core.ask("doc.set", write).ok();
+        windows.written.extend(core.ask("doc.set", write));
         windows.version += 1;
     }
 
@@ -455,7 +490,8 @@ impl App {
         if let Some(windows) = self.windows() {
             windows.renew_at = None;
             windows.version = 0;
-            windows.written = None;
+            windows.written.clear();
+            windows.heard.clear();
         }
     }
 

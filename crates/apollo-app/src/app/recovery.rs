@@ -504,15 +504,45 @@ fn agree(
         give_shell(core, lost, shell);
     }
     let mut keeps = decision.keeps;
-    // Its files are read only on this computer.
-    let home = std::env::home_dir().filter(|_| place().is_here());
-    if let (Some(conversation), Some(home)) = (&mut keeps, home) {
-        // In another folder it can have messages, and a new one there would have other rights.
-        if conversation.folder {
-            options::leave_out_empty(&mut conversation.plan, &home);
+    // In another folder it can have messages, and a new one there would have other rights.
+    if let Some(conversation) = keeps.as_mut().filter(|keeps| keeps.folder) {
+        let plan = &mut conversation.plan;
+        if !place().is_here() {
+            options::leave_out_empty(plan, &place().facts().home, has_message_there);
+        } else if let Some(home) = std::env::home_dir() {
+            options::leave_out_empty(plan, &home, options::has_message);
         }
     }
     Ok(keeps)
+}
+
+/// Whether a conversation of Claude Code has a message of the person, on another machine. `None`:
+/// it can't be read.
+fn has_message_there(folder: &std::path::Path, id: &str) -> Option<bool> {
+    // Whatever can't be looked into ends it: the message can be there.
+    const LOOK: &str = r#"
+        ls "$1/projects" >/dev/null 2>&1 || exit 1
+        for project in "$1"/projects/*/; do
+            [ -d "$project" ] || continue
+            [ -x "$project" ] || exit 1
+            file=$project$2.jsonl
+            [ -e "$file" ] || continue
+            [ -f "$file" ] || exit 1
+            grep -Eq '"type": ?"user"' "$file" 2>/dev/null
+            case $? in 0) echo yes; exit;; 1) ;; *) exit 1;; esac
+        done
+        echo no"#;
+    if place().facts().is_windows() {
+        return None;
+    }
+    let folder = folder.to_string_lossy();
+    let ended = place().run(&crate::place::Run {
+        argv: &["/bin/sh", "-c", LOOK, "sh", &folder, id],
+        limit: Duration::from_secs(20),
+        ..Default::default()
+    });
+    let ended = ended.ok().filter(crate::place::Ended::succeeded)?;
+    Some(ended.text() == "yes")
 }
 
 /// Notes with what options the agent of a document was started, as long as it runs: nobody can
@@ -548,8 +578,7 @@ fn note_options(core: &Arc<Core>, terminal: &str, document: &str) -> Result<(), 
     let (pid, _, argv) = if runs { known } else { one.unwrap_or(known) };
     let folder = options::folder_variable(agent)
         .zip(u32::try_from(*pid).ok())
-        .filter(|_| place().is_here())
-        .and_then(|(name, pid)| crate::platform::process_variable(pid, name));
+        .and_then(|(name, pid)| place().process_variable(pid, name, argv));
     let start = options::start_again(agent, argv, folder.as_deref());
     conversation::note_options(&mut value, start, folder.is_some());
     match store.set(document, value, version, &[]) {
@@ -726,5 +755,43 @@ impl Viewer for Agents {
     fn reopened(&mut self, answer: &Value) {
         self.lines = Lines::default();
         self.give_all(&answer["docs"]);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::place::there_tests::Machine;
+
+    #[test]
+    fn a_conversation_there_is_empty_only_when_all_can_be_read() {
+        let Some(machine) = Machine::work_there("empty") else {
+            return;
+        };
+        let folder = machine.root.join("h/it's .claude");
+        let has_message = |id: &str| has_message_there(&folder, id);
+        assert_eq!(has_message("one"), None, "there is no such folder");
+        let projects = folder.join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert_eq!(has_message("one"), Some(false));
+        for (project, id, kind) in [("a", "one", "summary"), ("b", "two", "user")] {
+            std::fs::create_dir(projects.join(project)).unwrap();
+            let file = projects.join(project).join(format!("{id}.jsonl"));
+            std::fs::write(file, format!("{{\"type\":\"{kind}\"}}\n")).unwrap();
+        }
+        assert_eq!((has_message("one"), has_message("two")), (Some(false), Some(true)));
+
+        let allow = |path: &std::path::Path, mode| {
+            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        };
+        for path in [projects.join("a/one.jsonl"), projects.join("b"), projects] {
+            let before = std::fs::metadata(&path).unwrap().permissions().mode();
+            allow(&path, 0);
+            let seen = has_message("one");
+            allow(&path, before);
+            assert_eq!(seen, None, "{path:?}");
+        }
     }
 }
