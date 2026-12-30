@@ -240,6 +240,8 @@ fn after(window: &Window, begun: Instant, what: &str, is_there: impl Fn() -> boo
 
 /// On its own: with the next byte, Escape would be another key.
 fn leave_control_mode(window: &Window) {
+    // Nothing may be typed right behind the escape, or both are one key. So its end has to be seen.
+    window.wait_for("Control Mode");
     window.types("\x1b");
     world::wait_until("the end of the control mode", || {
         !window.screen().contains("Control Mode")

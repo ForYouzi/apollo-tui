@@ -282,6 +282,10 @@ pub enum ResponseResult {
         projection_revision: u64,
     },
     Ok {},
+    AgentInterrupted {
+        /// `stopped`, `exited`, `still_working`, or `unknown` when it did not work before.
+        outcome: String,
+    },
     AgentResolved {
         identity: super::agents::AgentIdentity,
         native_name: Option<String>,

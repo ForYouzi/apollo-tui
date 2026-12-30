@@ -407,7 +407,8 @@ impl App {
             .idle_shell(&terminal_id, runtime)
             .ok_or_else(|| AgentStartError::TargetBusy(params.pane_id.clone()))?;
 
-        let mut argv = vec![crate::detect::interactive_agent_executable(kind).to_string()];
+        let os = apollo_agents::Os::read(&crate::place::place().facts().os);
+        let mut argv = vec![kind.command(os).to_owned()];
         argv.extend(params.args);
         let command = crate::platform::interactive_shell_command(&argv, &shell_name)
             .ok_or(AgentStartError::InvalidArgument)?;

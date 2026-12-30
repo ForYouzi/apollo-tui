@@ -4,7 +4,7 @@
 
 ## 启动
 
-在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。Apollo 应用显示同样的工作区和标签页；apollo-core 的[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)页面说明它们如何保存。
+在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`（Windows 上为 `%LOCALAPPDATA%\Programs\apollo-core`）；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。Apollo 应用显示同样的工作区和标签页；apollo-core 的[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)页面说明它们如何保存。
 
 ## 关于 Apollo
 
@@ -178,7 +178,7 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 
 右键点击正在工作的智能体并选择 `Interrupt`，或按 `prefix+shift+i` 中断当前智能体。智能体会停下手中的工作并等待你，如同你按了它自己的中断键。Apollo 不会先询问。只有智能体在工作时才有这一项。
 
-在脚本中运行 `apollo agent interrupt <target>`。会报告状态的智能体收到 `Esc`，其他的收到 `Ctrl+c`。
+在脚本中运行 `apollo agent interrupt <target>`。所有智能体都收到 `Esc`。回答中的 `outcome` 说明结果：`stopped`、`exited`、`still_working`；如果之前没有看到智能体在工作，则为 `unknown`。
 
 ## 后台智能体
 

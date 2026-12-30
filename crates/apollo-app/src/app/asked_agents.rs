@@ -180,11 +180,19 @@ impl App {
             Err(error) => return drop(respond_to.send(encode_error_body(request, error))),
         };
         let name = self.name_of(&id).unwrap_or_else(|| target.to_owned());
-        // Core says after this whether it saw an effect, which the status shows as well.
-        let about = json!({"terminal": id.as_str(), "timeout": 1});
+        // Every agent stops at Esc, whatever it does now. Without a key core takes the one for a job.
+        let terminal = self.state.terminals.get(&id);
+        let key = terminal.and_then(|terminal| terminal.effective_agent_label().map(|_| "esc"));
+        let mut about = json!({"terminal": id.as_str(), "timeout": 1});
+        if let Some(key) = key {
+            about["key"] = key.into();
+        }
         let title = format!("{name} was not interrupted");
         self.do_beside(request, title, respond_to, move || {
-            answer_of(core.call_for("terminal.interrupt", about, ANSWERS))
+            let done = core.call_for("terminal.interrupt", about, ANSWERS);
+            let done = done.map_err(|error| error.to_string())?;
+            let outcome = done["outcome"].as_str().unwrap_or("unknown").to_owned();
+            Ok(ResponseResult::AgentInterrupted { outcome })
         });
     }
 
@@ -194,19 +202,19 @@ impl App {
         request: String,
         title: String,
         respond_to: Sender<String>,
-        work: impl FnOnce() -> Result<(), String> + Send + 'static,
+        work: impl FnOnce() -> Result<ResponseResult, String> + Send + 'static,
     ) {
         let goes_on = goes_on();
         let events = self.event_tx.clone();
         let (id, waiting) = (request.clone(), respond_to.clone());
         let started =
             crate::thread_spawn::spawn_named("apollo-core-ask", move || match (work(), goes_on) {
-                (Ok(()), true) => {}
+                (Ok(_), true) => {}
                 (Err(why), true) => {
                     let _ = events.blocking_send(AppEvent::NotDone { title, why });
                 }
-                (Ok(()), false) => {
-                    let _ = waiting.send(encode_success(id, ResponseResult::Ok {}));
+                (Ok(done), false) => {
+                    let _ = waiting.send(encode_success(id, done));
                 }
                 (Err(why), false) => {
                     let why = format!("{title}: {why}");
@@ -230,8 +238,4 @@ impl App {
         let number = self.own_notice.as_ref().map_or(1, |last| last.number + 1);
         self.own_notice = Some(OwnNotice { number, title, why });
     }
-}
-
-fn answer_of(done: Result<Value, CoreError>) -> Result<(), String> {
-    done.map(drop).map_err(|error| error.to_string())
 }

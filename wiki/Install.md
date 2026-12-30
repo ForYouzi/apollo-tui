@@ -72,7 +72,7 @@ Apollo sees by itself which agents run. A hook tells more: the conversation, so 
 - `apollo integration uninstall <agent>` removes it.
 - `apollo integration status` shows every hook. With `--outdated-only` it shows only those that are out of date.
 
-Agent hooks report to apollo-core with `apc`; they need no program of Apollo. After any upgrade, `apollo integration status` lists the hooks that are out of date. Run `apollo integration install <agent>` again for each of them.
+Agent hooks report to apollo-core and need no program of Apollo. After any upgrade, `apollo integration status` lists the hooks that are out of date. Run `apollo integration install <agent>` again for each of them.
 
 ## Download
 

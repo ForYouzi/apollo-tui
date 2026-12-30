@@ -307,10 +307,12 @@ fn a_window_whose_terminal_goes_leaves_nothing_behind() {
         .into_iter()
         .filter(|folder| !before.contains(folder))
         .collect();
-    let Window { mut child, .. } = window.hang_up();
-    wait_until("the window ends", || child.try_wait().unwrap().is_some());
+    let mut window = window.hang_up();
+    wait_until("the window ends", || {
+        window.child.try_wait().unwrap().is_some()
+    });
     assert!(!new.is_empty());
-    let pid = child.process_id();
+    let pid = window.child.process_id();
     assert!(
         new.iter().any(|folder| !folder.exists()),
         "{new:?} of {pid:?} is still there"

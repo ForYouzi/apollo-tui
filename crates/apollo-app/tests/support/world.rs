@@ -308,6 +308,14 @@ pub struct Window {
     pub _master: Box<dyn portable_pty::MasterPty + Send>,
 }
 
+impl Drop for Window {
+    /// It ends before its input closes: that sends ctrl+d, which would end the shell in front.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl Window {
     pub fn open(world: &World, args: &[&str]) -> Self {
         Self::sized(world, args, (120, 30))

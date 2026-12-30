@@ -340,22 +340,6 @@ impl Place {
         }
     }
 
-    /// Writes a file that is ours as a whole. With `program`, everybody may run it.
-    pub(crate) fn put(&self, path: &Path, bytes: &[u8], program: bool) -> io::Result<()> {
-        if self.is_here() {
-            if let Some(folder) = path.parent() {
-                std::fs::create_dir_all(folder)?;
-            }
-            std::fs::write(path, bytes)?;
-        } else {
-            self.write(path, bytes)?;
-        }
-        if program {
-            self.make_executable(path)?;
-        }
-        Ok(())
-    }
-
     /// Whether [`Self::write`] can take the place of this file, which is there. A new file would
     /// only take the place of one of its names.
     pub(crate) fn may_replace(&self, path: &Path) -> io::Result<()> {

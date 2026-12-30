@@ -4,6 +4,7 @@ use super::machine_form::{Edited, Filled, Form, Mistake, HOST};
 use super::machine_list::{selected_row, Choice, ListRow, THIS_COMPUTER};
 use super::*;
 use crate::client::machine_setup::{self as lane, MachineEvent, Setup};
+use crate::detect::Agent;
 use crate::remote::{QuestionKind, SetupInput, SetupStep, TypedMachine};
 use crate::secret::Secret;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -137,12 +138,8 @@ impl Progress {
     }
 }
 
-/// Choices once a new machine is connected: label and agent kind.
-pub(super) const LAUNCHES: [(&str, Option<&str>); 3] = [
-    ("Claude Code", Some("claude")),
-    ("Codex", Some("codex")),
-    ("Just a terminal", None),
-];
+/// Choices once a new machine is connected. `None` is just a terminal.
+pub(super) const LAUNCHES: [Option<Agent>; 3] = [Some(Agent::Claude), Some(Agent::Codex), None];
 
 /// What the keys at the bottom of the box do. A click on one does the same.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1228,7 +1225,7 @@ impl ClientShellState {
                 }
             }
             Stage::Ready { machine, selected } => {
-                let (machine, kind) = (machine.clone(), LAUNCHES[*selected].1);
+                let (machine, kind) = (machine.clone(), LAUNCHES[*selected].map(Agent::label));
                 let label = view.name.clone();
                 self.overlay = None;
                 if let Some(kind) = kind {
