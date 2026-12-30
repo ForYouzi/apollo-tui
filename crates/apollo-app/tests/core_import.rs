@@ -185,7 +185,9 @@ fn a_saved_session_is_made_again_once() {
     // The app starts what an import parked, but not what a person parks later.
     world.until("what runs is of no import any more", || {
         let records = world.records();
-        records.iter().all(|record| record["pid"].is_null() == of_import(record))
+        records
+            .iter()
+            .all(|record| record["pid"].is_null() == of_import(record))
     });
     let mut starts = world.starts();
     starts.sort();
