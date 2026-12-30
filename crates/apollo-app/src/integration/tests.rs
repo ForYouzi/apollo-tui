@@ -90,9 +90,13 @@ fn a_hook_is_written_updated_and_removed() {
     );
     #[cfg(unix)]
     assert!(programs::is_program(&hook));
-    assert!(fs::read_to_string(&settings)
-        .unwrap()
-        .contains("apollo-agent-state"));
+    // In Windows the line of the hook is encoded, whatever its folder is called.
+    let line = if cfg!(windows) {
+        "-EncodedCommand"
+    } else {
+        "apollo-agent-state"
+    };
+    assert!(fs::read_to_string(&settings).unwrap().contains(line));
 
     // One of an earlier version.
     let text = fs::read_to_string(&hook).unwrap();
