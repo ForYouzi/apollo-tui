@@ -515,7 +515,8 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
 
     // A shell that marks its prompt shows what a person has typed there.
     let (third, _) = pane(&world);
-    let marked = r"PS1='\033]133;A\007ready> \033]133;B\007'";
+    // Not every `sh` knows \033 in a prompt.
+    let marked = r#"PS1="$(printf '\033]133;A\007ready> \033]133;B\007')""#;
     types(&world, &third, marked);
     let screen = || world.says(&["pane", "read", &third]);
     // What comes before the prompt stands before it on the screen.
