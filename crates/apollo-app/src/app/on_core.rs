@@ -932,6 +932,7 @@ impl App {
                 return self.ask_about_window(name);
             }
             CoreNews::Window(name, doc) => return self.hear_window(&name, *doc),
+            CoreNews::Lease(doc) => return self.hear_lease(*doc),
             CoreNews::Document(name) if name.starts_with(super::held_terminal::LEASE) => {
                 if let Some(leases) = self.on_core.as_mut().and_then(|on| on.leases.as_mut()) {
                     leases.insert(name);

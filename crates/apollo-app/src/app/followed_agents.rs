@@ -181,7 +181,7 @@ impl App {
         } else if name == super::api::AGENT_VIEW {
             self.follow_agent_view();
         } else if name == lease::document(super::agent_watch::LEASE) {
-            self.hear_lease();
+            self.ask_about_lease();
         } else if name.starts_with(agents::PREFIX) {
             if let Some(terminal) = self.read_agent(name) {
                 let id = TerminalId::of_core(&terminal);

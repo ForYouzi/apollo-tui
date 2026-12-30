@@ -27,6 +27,7 @@ impl HeadlessServer {
             | CoreNews::Event(_)
             | CoreNews::Gone(_)
             | CoreNews::Silent(_)
+            | CoreNews::Lease(_)
             | CoreNews::Window(..) => {
                 self.app.handle_core_news(news);
                 false
