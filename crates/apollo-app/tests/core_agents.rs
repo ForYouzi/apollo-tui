@@ -484,6 +484,41 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
     world.json(&["agent", "rename", &first, "asker"]);
 }
 
+/// A program that gets whole lines from the system would lose the end of a longer one.
+#[test]
+fn a_line_that_a_program_cannot_read_whole_is_refused_and_not_typed() {
+    let Some(world) = world("long") else { return };
+    let (pane, _) = pane(&world);
+    let long = "x".repeat(5000);
+    let says = |args: &[&str]| {
+        let (code, said) = world.fails(args);
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(code, 1, "{said}");
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(message.contains("bytes"), "{message}");
+        answer["error"]["code"].as_str().unwrap().to_owned()
+    };
+    let start = ["agent", "start", "reviewer", "--kind", "claude", "--pane", &pane];
+
+    // This shell leaves its line to the system.
+    types(&world, &pane, "PS1='plain> ' exec bash --norc --noediting");
+    let shown = || String::from_utf8(world.run(&["pane", "read", &pane]).stdout).unwrap();
+    wait_until("the other shell is there", || shown().contains("plain> \n") || shown().ends_with("plain> "));
+    let started = says(&[&start[..], &["--", &long]].concat());
+    assert_eq!(started, "agent_start_input_failed");
+    assert!(!world.run(&["agent", "get", &pane]).status.success());
+
+    types(&world, &pane, "cat");
+    assert_eq!(says(&["pane", "run", &pane, &long]), "pane_send_failed");
+    assert_eq!(says(&["pane", "send-text", &pane, &long]), "pane_send_failed");
+    assert!(!shown().contains("xx"), "{}", shown());
+    works(&world, &["pane", "send-keys", &pane, "ctrl+d"]);
+
+    // Nothing is left of it: the name is free, and the shell has an empty line.
+    let started = world.result(&start);
+    assert_eq!(started["agent"]["name"], "reviewer");
+}
+
 #[test]
 fn a_prompt_is_typed_as_each_agent_needs_it_and_waits_for_its_turn() {
     let Some(world) = world("prompt") else { return };
