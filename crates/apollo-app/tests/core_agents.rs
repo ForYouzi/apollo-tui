@@ -713,16 +713,24 @@ fn a_reported_agent_stays_in_a_plain_shell_and_goes_with_its_process() {
     let (pane, terminal) = pane(&world);
     let report = |state: &str| {
         let args = ["--source", "someone", "--agent", "pi", "--state", state];
-        works(&world, &[&["pane", "report-agent", &pane], &args[..]].concat());
+        works(
+            &world,
+            &[&["pane", "report-agent", &pane], &args[..]].concat(),
+        );
     };
     report("working");
     // Core forgets the state of a shell that is in front.
-    wait_until("core forgot it", || world.terminal(&terminal)["status"].is_null());
+    wait_until("core forgot it", || {
+        world.terminal(&terminal)["status"].is_null()
+    });
     assert_eq!(status(&world, &pane), "working");
     world.json(&["agent", "rename", &pane, "worker"]);
     // It takes that back: then nobody knows, but the name stays.
     let clear = json!({"pane_id": pane, "source": "someone"}).to_string();
-    works(&world, &["api", "call", "pane.clear_agent_authority", &clear]);
+    works(
+        &world,
+        &["api", "call", "pane.clear_agent_authority", &clear],
+    );
     assert_eq!(status(&world, "worker"), "unknown");
     report("blocked");
     assert_eq!(status(&world, "worker"), "blocked");
@@ -731,11 +739,17 @@ fn a_reported_agent_stays_in_a_plain_shell_and_goes_with_its_process() {
     program(&world, "pi", AGENT);
     run(&world, &pane, "pi working");
     wait_for_status(&world, &pane, "working");
-    wait_until("its process is known", || document(&world, &terminal)["owner"]["pid"].is_u64());
-    let pid = document(&world, &terminal)["owner"]["pid"].as_u64().unwrap();
+    wait_until("its process is known", || {
+        document(&world, &terminal)["owner"]["pid"].is_u64()
+    });
+    let pid = document(&world, &terminal)["owner"]["pid"]
+        .as_u64()
+        .unwrap();
     // SAFETY: the agent that this test started.
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    wait_until("it is gone", || !world.run(&["agent", "get", &pane]).status.success());
+    wait_until("it is gone", || {
+        !world.run(&["agent", "get", &pane]).status.success()
+    });
 }
 
 #[test]

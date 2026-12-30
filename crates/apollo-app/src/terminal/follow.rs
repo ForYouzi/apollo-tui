@@ -91,11 +91,7 @@ impl Facts<'_> {
             let hook = hook.filter(|hook| {
                 hook.program == self.record.pid && (self.agent.kind.is_none() || !self.is_over())
             })?;
-            // Core's end of a status says enough about agents that nobody knows.
-            let state = hook.state.filter(|state| {
-                *state == AgentState::Unknown || parse_agent_label(&hook.agent).is_some()
-            })?;
-            Some((hook.source.clone(), hook.agent.clone(), state))
+            Some((hook.source.clone(), hook.agent.clone(), hook.state?))
         };
         let (source, agent, state) = match (by, hook) {
             (Some(BY_PROGRAM | BY_SCREEN), _) => return None,
@@ -767,10 +763,10 @@ mod tests {
         world.core(shell.clone());
         assert_eq!(world.shown(), (None, AgentState::Unknown));
 
-        // An agent that nobody knows is over when its shell is back.
+        // Also one that nobody knows.
         world.hook(state("someone", "my-bot", AgentState::Working, 4));
         world.core(shell);
-        assert_eq!(world.shown().0, None);
+        assert_eq!(world.shown(), (Some("my-bot"), AgentState::Working));
     }
 
     #[test]
