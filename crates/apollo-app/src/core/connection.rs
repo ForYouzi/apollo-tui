@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::kept::{about, About, Kept};
 use super::typed::{Program, Typing};
 
 /// The protocol generation of core that Apollo speaks.
@@ -273,6 +274,7 @@ struct Waiting {
     reply: Sender<Reply>,
     /// Receives the channel that the answer opens.
     stream: Option<Open>,
+    about: Option<About>,
 }
 
 #[derive(Default)]
@@ -301,6 +303,8 @@ pub(crate) struct Core {
     next_id: AtomicU64,
     hello: Value,
     ahead: Mutex<Ahead>,
+    /// Only on another machine: here a call takes no time.
+    kept: Option<Mutex<Kept>>,
 }
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -396,6 +400,7 @@ impl Core {
             next_id: AtomicU64::new(1),
             hello,
             ahead: Mutex::default(),
+            kept: super::machines::elsewhere().map(|_| Mutex::default()),
         });
         core.read_from(reader)?;
         Ok(core)
@@ -522,9 +527,17 @@ impl Core {
         good.then_some(reply)
     }
 
+    /// The answer, when it is here already.
+    fn known(&self, method: &str, params: &Value) -> Option<Reply> {
+        self.take_ahead(method, params).or_else(|| {
+            let kept = self.kept.as_ref()?;
+            lock(kept).answer(method, params).map(Ok)
+        })
+    }
+
     /// Calls a method and waits for its answer.
     pub(crate) fn call(&self, method: &str, params: Value) -> Reply {
-        if let Some(reply) = self.take_ahead(method, &params) {
+        if let Some(reply) = self.known(method, &params) {
             return reply;
         }
         self.call_for(method, params, CALL_TIMEOUT)
@@ -548,7 +561,7 @@ impl Core {
 
     /// The same as `call`, but only on this connection.
     pub(crate) fn call_on(&self, connection: u64, method: &str, params: Value) -> Reply {
-        if let Some(reply) = self.take_ahead(method, &params) {
+        if let Some(reply) = self.known(method, &params) {
             return reply;
         }
         let (id, answer) = self.send(Way::Calls(Some(connection)), method, params, None)?;
@@ -672,7 +685,15 @@ impl Core {
             if shared.lost {
                 return Err(lost());
             }
-            shared.waiting.insert(id, Waiting { reply, stream });
+            let about = self.kept.as_ref().and_then(|_| about(method, &params));
+            shared.waiting.insert(
+                id,
+                Waiting {
+                    reply,
+                    stream,
+                    about,
+                },
+            );
         }
         let call = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         if let Err(error) = self.write(way, DATA, call.to_string().as_bytes()) {
@@ -736,6 +757,12 @@ impl Core {
             _ => return,
         };
         let mut shared = lock(&self.shared);
+        if let (Some(kept), Item::Data(news)) = (&self.kept, &item) {
+            let stream = shared.streams.get(&channel);
+            if stream.is_some_and(|stream| stream.method == "events.subscribe") {
+                lock(kept).news(channel, news);
+            }
+        }
         if kind == CLOSE {
             if let Some(stream) = shared.streams.remove(&channel) {
                 stream.typing.lost();
@@ -764,6 +791,9 @@ impl Core {
         } else {
             Err(CoreError::from_reply(&message["error"]))
         };
+        if let (Some(kept), Some(about)) = (&self.kept, waiting.about) {
+            lock(kept).came(about, &reply);
+        }
         // Before the next frame is read: that can be on the new channel already.
         if let (Some(stream), Some(channel)) =
             (waiting.stream, reply.as_ref().ok().and_then(channel_of))

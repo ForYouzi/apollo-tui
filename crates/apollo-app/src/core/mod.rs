@@ -6,6 +6,7 @@
 
 mod connection;
 mod find;
+mod kept;
 pub(crate) mod machines;
 pub(crate) mod sessions;
 mod terminal;

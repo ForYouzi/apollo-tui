@@ -75,6 +75,10 @@ impl Recovery {
     }
 }
 
+pub(super) fn about_conversations() -> Value {
+    json!({"docs": [format!("{PREFIX}*")]})
+}
+
 impl App {
     /// Follows what the agents say about their conversations.
     pub(super) fn follow_conversations(&mut self, core: &Arc<Core>) -> std::io::Result<()> {
@@ -95,7 +99,7 @@ impl App {
         let first = agents.clone();
         let (answer, _) = core.open(
             "events.subscribe",
-            json!({"docs": [format!("{PREFIX}*")]}),
+            about_conversations(),
             |_, _| Box::new(agents),
         )?;
         crate::thread_spawn::spawn_named("apollo-agent-commands", move || {

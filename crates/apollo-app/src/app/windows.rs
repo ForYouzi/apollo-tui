@@ -1,6 +1,8 @@
 //! The open windows: each tells where it looks, and a command asks one of them for what only a
 //! window can do.
 
+use std::sync::mpsc::{channel, SendError, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +10,7 @@ use serde_json::{json, Value};
 
 use super::App;
 use crate::api::schema::{Method, PaneTarget, Request};
+use crate::core::Core;
 use crate::engine::Role;
 use crate::layout::PaneId;
 use crate::shared::apply::{has_pane, restore_view, view, View};
@@ -20,6 +23,7 @@ pub(super) const WINDOW: &str = "tui.window.";
 pub(super) const ASK_TOPIC: &str = "tui.ask";
 /// `{to, id, response, part, parts}`: a part of the answer, as the API gives it.
 pub(super) const REPLY_TOPIC: &str = "tui.reply";
+const TELL_TRIES: usize = 3;
 const EXPIRES_MS: u64 = 60_000;
 const RENEW: Duration = Duration::from_secs(20);
 const USED_EVERY: Duration = Duration::from_secs(1);
@@ -85,6 +89,48 @@ pub(super) struct Windows {
     /// The other open windows, by their documents.
     others: std::collections::HashMap<String, OpenWindow>,
     next_id: u64,
+    later: Later,
+}
+
+/// Writes the document about this window beside its other work, as the line to another machine
+/// takes its time.
+#[derive(Default)]
+struct Later(Option<Sender<Value>>);
+
+impl Later {
+    fn tell(&mut self, core: Arc<Core>, name: String, window: Value) {
+        let Err(SendError(window)) = (match &self.0 {
+            Some(writer) => writer.send(window),
+            None => Err(SendError(window)),
+        }) else {
+            return;
+        };
+        let (writer, windows) = channel::<Value>();
+        let _ = writer.send(window);
+        let started = crate::thread_spawn::spawn_named("apollo-window-document", move || {
+            while let Ok(mut window) = windows.recv() {
+                while let Ok(newer) = windows.try_recv() {
+                    window = newer;
+                }
+                for _ in 0..TELL_TRIES {
+                    let known = core.call("doc.get", json!({"name": name}));
+                    let version = known.map_or(Value::Null, |doc| doc["version"].clone());
+                    if !crate::engine::tells_window(&name) {
+                        return;
+                    }
+                    let write = json!({"name": name, "value": window, "version": version,
+                                       "ephemeral": true});
+                    let written = core.call("doc.set", write);
+                    if !written.is_err_and(|error| error.kind == "conflict") {
+                        break;
+                    }
+                }
+            }
+        });
+        if started.is_ok() {
+            self.0 = Some(writer);
+        }
+    }
 }
 
 struct Waiting {
@@ -398,6 +444,12 @@ impl App {
         let Some(core) = self.core().filter(|_| crate::engine::tells_window(&name)) else {
             return;
         };
+        if crate::core::machines::elsewhere().is_some() {
+            if let Some(windows) = self.windows() {
+                windows.later.tell(core, name, json!(window));
+            }
+            return;
+        }
         let written = core.call(
             "doc.set",
             json!({"name": name, "value": window, "version": version, "ephemeral": true}),

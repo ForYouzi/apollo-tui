@@ -287,6 +287,8 @@ fn about_documents() -> Value {
         format!("{}*", metadata::PREFIX),
         lease::document(super::agent_watch::LEASE),
         format!("{}*", super::held_terminal::LEASE),
+        crate::shared::hooks::DOCUMENT.to_owned(),
+        TITLE.to_owned(),
     ];
     if crate::engine::has_window() {
         docs.push(format!("{WINDOW}*"));
@@ -322,9 +324,13 @@ pub(crate) fn ask_ahead(core: &Core) {
         list(WINDOW),
         get(TITLE),
         get(&lease::document(super::agent_watch::LEASE)),
+        get(crate::shared::hooks::DOCUMENT),
     ]);
     core.open_ahead("events.subscribe", about_documents());
     core.open_ahead("events.subscribe", about_terminals());
+    if crate::engine::role() != Some(Role::Command) {
+        core.open_ahead("events.subscribe", super::recovery::about_conversations());
+    }
 }
 
 impl App {
