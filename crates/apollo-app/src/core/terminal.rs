@@ -76,7 +76,11 @@ pub(crate) struct Launch<'a> {
 }
 
 /// Starts a program in a new terminal and gives its record.
-pub(crate) fn run(core: &Core, launch: &Launch<'_>, view: &Attach) -> Result<Value, CoreError> {
+pub(crate) fn run(
+    core: &Arc<Core>,
+    launch: &Launch<'_>,
+    view: &Attach,
+) -> Result<Value, CoreError> {
     let text = |value: &std::ffi::OsStr| value.to_string_lossy().into_owned();
     let argv: Vec<_> = launch
         .command
@@ -111,7 +115,15 @@ pub(crate) fn run(core: &Core, launch: &Launch<'_>, view: &Attach) -> Result<Val
         params["keep"] = json!(true);
         params["recovery"] = json!("manual");
     }
-    core.call("terminal.run", params)
+    core.call("terminal.run", params).inspect_err(|error| {
+        // A kept terminal stays although its program never ran.
+        if let (Some(id), true) = (
+            error.data["terminal"].as_str(),
+            error.data["started"].is_null(),
+        ) {
+            kill(core, id, |_| {});
+        }
+    })
 }
 
 /// An attached terminal. Dropping it detaches; the program runs on.
@@ -234,10 +246,12 @@ pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce(bool) + Send +
     let ending = crate::thread_spawn::spawn_named("apollo-core-kill", move || {
         let terminal = json!({"terminal": id});
         let gone = match core.call("terminal.kill", terminal.clone()) {
-            Ok(_) => {
+            // Core gives up on a program that doesn't end, and says so in the record.
+            Ok(record) if record["state"] == "finished" => {
                 let _ = core.call("terminal.rm", terminal);
                 true
             }
+            Ok(_) => false,
             Err(error) if error.kind == "not_found" => true,
             Err(error) => {
                 tracing::warn!(%error, id, "could not end a terminal");

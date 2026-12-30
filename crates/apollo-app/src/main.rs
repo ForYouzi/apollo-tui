@@ -29,6 +29,7 @@ mod engine;
 mod events;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
+mod helper;
 mod input;
 mod integration;
 mod ipc;
@@ -720,6 +721,11 @@ fn main() -> io::Result<()> {
 
     if args.get(1).map(|s| s.as_str()) == Some("server") {
         return server::headless::run_server();
+    }
+
+    // Started by a window or a command, in a terminal of core.
+    if args.get(1).map(|s| s.as_str()) == Some(helper::COMMAND) {
+        return helper::run();
     }
 
     // Hidden client mode: connect to an existing server's client socket.

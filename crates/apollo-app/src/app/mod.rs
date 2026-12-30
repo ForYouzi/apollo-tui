@@ -8,6 +8,7 @@ mod agent_resume;
 #[cfg(test)]
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
+mod agent_watch;
 mod agents;
 pub(crate) use agents::{current_unix_ms, validate_agent_name};
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
@@ -15,9 +16,13 @@ mod api;
 #[cfg(test)]
 pub(crate) use api::test_support::exiting_test_command;
 mod api_helpers;
-pub(crate) use api_helpers::limit_snapshot_lines;
+pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
 mod creation;
 mod custom_commands;
+mod followed_agents;
+mod followed_metadata;
+mod followed_seen;
+pub(crate) use followed_seen::LABEL as SEEN_LABEL;
 mod git_refresh;
 mod ids;
 mod layout_events;
