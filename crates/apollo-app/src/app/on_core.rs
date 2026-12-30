@@ -388,6 +388,7 @@ impl App {
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
         let shared = Shared::new(store.clone(), Arc::new(SystemClock));
         crate::engine::share(shared.clone());
+        crate::core::set_pane_shell(self.clean_shell());
         self.on_core = Some(OnCore {
             core: core.clone(),
             shared: shared.clone(),
@@ -1193,6 +1194,10 @@ impl App {
             for (terminal, pane_id, record) in known {
                 self.follow_fresh(&terminal);
                 self.give_terminal(&terminal, pane_id, record);
+                let runtime = self.terminal_runtimes.get(&terminal);
+                if let Some(terminal) = runtime.and_then(|runtime| runtime.shared_terminal()) {
+                    terminal.leave_size_to_others(true);
+                }
             }
             return;
         }
@@ -1233,7 +1238,7 @@ impl App {
             self.tell_ended(terminal);
             return;
         }
-        if record["waiting"] == true {
+        if record["pid"].is_null() {
             self.terminal_lost(terminal.clone());
             return;
         }

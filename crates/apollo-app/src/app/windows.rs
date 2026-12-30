@@ -14,8 +14,9 @@ use crate::shared::apply::{has_pane, restore_view, view, View};
 use crate::shared::sync::{Clock, SystemClock};
 use crate::terminal::TerminalId;
 
-/// Before the name of a window: the document that tells about it.
-pub(super) const WINDOW: &str = "tui.window.";
+/// Before the name of a window: the document that tells about it. The windows of the Apollo app
+/// write `shows`, `focused`, `used_ms` and `expires_ms` of it.
+pub(super) const WINDOW: &str = "apollo.window.";
 /// `{window, from, request}`: one process asks one window.
 pub(super) const ASK_TOPIC: &str = "tui.ask";
 /// `{to, id, response, part, parts}`: a part of the answer, as the API gives it.
@@ -31,7 +32,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// What a window tells the other processes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct OpenWindow {
-    /// `engine::mark` of its process.
+    /// `engine::mark` of its process. A window of the app has none.
     #[serde(default)]
     process: String,
     /// The terminals on its screen.
@@ -54,13 +55,25 @@ struct OpenWindow {
     /// When a person last used it.
     #[serde(default)]
     used_ms: u64,
+    /// Whether it calls a person with a sound or a notification of the system.
+    #[serde(default = "yes")]
+    rings: bool,
     #[serde(default)]
     expires_ms: u64,
 }
 
+fn yes() -> bool {
+    true
+}
+
 impl OpenWindow {
     fn is_open(&self) -> bool {
-        self.expires_ms > SystemClock.now_ms() && crate::engine::runs(&self.process)
+        self.expires_ms > SystemClock.now_ms()
+            && (self.is_of_app() || crate::engine::runs(&self.process))
+    }
+
+    fn is_of_app(&self) -> bool {
+        self.process.is_empty()
     }
 
     fn shows(&self, terminal: &str) -> bool {
@@ -245,6 +258,7 @@ impl App {
     fn window_to_ask(&self, terminal: &str) -> Option<(String, OpenWindow)> {
         self.open_windows()
             .into_iter()
+            .filter(|(_, window)| !window.is_of_app())
             .max_by_key(|(_, window)| (window.shows(terminal), window.used_ms))
     }
 
@@ -313,7 +327,10 @@ impl App {
         };
         match window {
             Some(window) => drop(windows.others.insert(name.to_owned(), window)),
-            None => drop(windows.others.remove(name)),
+            None => {
+                windows.others.remove(name);
+                self.take_left_sizes();
+            }
         }
         self.lead_left_panes();
     }
@@ -381,6 +398,7 @@ impl App {
             private: self.private_panes(),
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
+            rings: self.rings(),
             ..OpenWindow::default()
         };
         let Some(name) = self.window_document() else {
@@ -439,6 +457,12 @@ impl App {
             windows.version = 0;
             windows.written = None;
         }
+    }
+
+    fn rings(&self) -> bool {
+        use crate::config::ToastDelivery;
+        let delivery = self.state.toast_config.delivery;
+        self.state.sound.enabled || !matches!(delivery, ToastDelivery::Off | ToastDelivery::Apollo)
     }
 
     fn private_panes(&self) -> Vec<String> {
@@ -532,14 +556,19 @@ impl App {
     }
 
     /// Whether this is the window that acts for all: the one with the focus, else the one used
-    /// last, of those that show `terminal` if any does.
+    /// last, of those that show `terminal` if any does. Without a terminal it is about calling a
+    /// person, which some windows don't do. The app hears of a terminal's effects only
+    /// where it shows that terminal.
     pub(crate) fn acts_for_all(&self, terminal: Option<&str>) -> bool {
-        let shows = |window: &OpenWindow| {
-            terminal.is_some_and(|terminal| window.shows.iter().any(|shown| shown == terminal))
-        };
+        let shows =
+            |window: &OpenWindow| terminal.is_some_and(|terminal| window.shows(terminal));
         let first = self
             .open_windows()
             .into_iter()
+            .filter(|(_, window)| match terminal {
+                None => window.rings,
+                Some(_) => !window.is_of_app() || shows(window),
+            })
             .max_by_key(|(name, window)| {
                 let place = (window.focused == Some(true), shows(window), window.used_ms);
                 (place, name.clone())

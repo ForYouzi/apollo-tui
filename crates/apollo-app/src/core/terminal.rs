@@ -151,6 +151,17 @@ pub(crate) fn end_own(core: &Arc<Core>, (name, value): (&str, &str)) {
     }
 }
 
+static PANE_SHELL: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn pane_shell() -> MutexGuard<'static, Vec<String>> {
+    PANE_SHELL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What core starts in every terminal from here on that loses its program, by the config.
+pub(crate) fn set_pane_shell(argv: Vec<String>) {
+    *pane_shell() = argv;
+}
+
 /// Starts a program in a new terminal and gives its record.
 pub(crate) fn run(
     core: &Arc<Core>,
@@ -201,9 +212,8 @@ pub(crate) fn run(
         params["rm"] = json!(true);
     } else {
         params["keep"] = json!(true);
-        params["recovery"] = json!("manual");
     }
-    core.call("terminal.run", params).inspect_err(|error| {
+    let started = core.call("terminal.run", params).inspect_err(|error| {
         // A kept terminal stays although its program never ran.
         if let (Some(id), true) = (
             error.data["terminal"].as_str(),
@@ -211,7 +221,16 @@ pub(crate) fn run(
         ) {
             kill(core, id, |_| {});
         }
-    })
+    })?;
+    let shell = pane_shell().clone();
+    if !launch.temporary && !shell.is_empty() {
+        // What the program says itself comes later, and counts then.
+        core.post(
+            "terminal.resume",
+            json!({"terminal": started["address"], "argv": shell, "how": "direct"}),
+        );
+    }
+    Ok(started)
 }
 
 /// Puts a file beside a terminal, where it stays as long as the terminal, and gives its path.
@@ -326,7 +345,12 @@ impl Viewer for Watcher {
 
     fn size(&mut self, cols: u16, rows: u16, leads: bool) {
         if !self.picture.lock().cut_off {
-            *lock(&self.grid) = Grid { cols, rows, leads };
+            *lock(&self.grid) = Grid {
+                cols,
+                rows,
+                leads,
+                of_others: false,
+            };
             self.viewer.size(cols, rows, leads);
         }
     }
@@ -362,6 +386,8 @@ struct Grid {
     cols: u16,
     rows: u16,
     leads: bool,
+    /// Another client gave it this size while this one didn't follow it.
+    of_others: bool,
 }
 
 struct Attached {
@@ -418,6 +444,7 @@ impl CoreTerminal {
                 cols: view.cols,
                 rows: view.rows,
                 leads: false,
+                of_others: false,
             })),
             attached: Mutex::default(),
             typing: Arc::default(),
@@ -513,13 +540,20 @@ impl CoreTerminal {
     /// Core told the size of a terminal that isn't followed.
     pub(crate) fn has_size(&self, cols: u16, rows: u16) {
         let mut grid = lock(&self.grid);
+        grid.of_others |= (grid.cols, grid.rows) != (cols, rows);
         (grid.cols, grid.rows) = (cols, rows);
     }
 
-    /// Whether the terminal has another size than this viewer would give it.
+    /// Whether the size is that of another client, which may show the terminal now.
+    pub(crate) fn leave_size_to_others(&self, leave: bool) {
+        lock(&self.grid).of_others = leave;
+    }
+
+    /// Whether the terminal has another size than this viewer would give it, and nobody else gave
+    /// it that size.
     pub(crate) fn wants_size(&self) -> bool {
         let (view, grid) = (*lock(&self.view), *lock(&self.grid));
-        (view.cols, view.rows) != (grid.cols, grid.rows)
+        !grid.of_others && (view.cols, view.rows) != (grid.cols, grid.rows)
     }
 
     /// Gives the terminal the size of this viewer, which a person uses now.

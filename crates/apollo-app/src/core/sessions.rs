@@ -183,10 +183,6 @@ fn split(all: Vec<Value>) -> Terminals {
     found
 }
 
-fn is_our_document(name: &str) -> bool {
-    name.starts_with(OURS) || name == crate::shared::layout::DOCUMENT
-}
-
 /// The list of a core has the terminals of its machines too. They belong to the sessions there.
 fn only_here(all: Vec<Value>) -> Vec<Value> {
     all.into_iter()
@@ -220,11 +216,11 @@ fn in_words(terminal: &Value) -> String {
     )
 }
 
-/// Ends terminals. Those that core keeps wait to come back with `park`.
-fn end(core: &Core, terminals: &[Value], park: bool) -> Result<(), CoreError> {
+/// Ends terminals. Those that core keeps wait to come back.
+fn end(core: &Core, terminals: &[Value]) -> Result<(), CoreError> {
     // The helper doesn't come back by itself: the next window that needs it starts one.
     let (parked, killed): (Vec<_>, Vec<_>) = terminals.iter().partition(|terminal| {
-        park && terminal["keep"] == true && !has_label(terminal, HELPER_LABEL)
+        terminal["keep"] == true && !has_label(terminal, HELPER_LABEL)
     });
     for terminal in killed {
         let terminal = json!({"terminal": terminal["address"]});
@@ -256,7 +252,7 @@ fn park_ours(core: &Core) -> Result<(), CoreError> {
         if ours.is_empty() {
             return Ok(());
         }
-        match end(core, &ours, true) {
+        match end(core, &ours) {
             // One is just being started, or has ended by itself: core touched none.
             Err(error) if matches!(error.kind.as_str(), "refused" | "not_found") => {
                 std::thread::sleep(LOOK_AGAIN);
@@ -266,83 +262,6 @@ fn park_ours(core: &Core) -> Result<(), CoreError> {
         }
     }
     Err(last.unwrap_or_else(|| CoreError::new("refused", "new terminals start all the time")))
-}
-
-/// Whether a program of a person runs in it.
-fn runs(terminal: &Value) -> bool {
-    terminal["waiting"] != true && !has_label(terminal, HELPER_LABEL)
-}
-
-/// Whether this one came after the core started: such a terminal doesn't live through a stop.
-fn is_new(terminal: &Value) -> bool {
-    terminal["keep"] != true
-}
-
-/// Ends the terminals of ours that wait to come back. Refuses when one runs, also one that
-/// starts meanwhile.
-fn end_waiting(core: &Core, session: &str) -> Result<(), CoreError> {
-    for _ in 0..TRIES {
-        let ours = terminals(core)?.ours;
-        if ours.iter().any(runs) {
-            return Err(CoreError::new(
-                "refused",
-                format!("session {session} is running; stop it before deleting"),
-            ));
-        }
-        if ours.is_empty() {
-            return Ok(());
-        }
-        end(core, &ours, false)?;
-    }
-    Err(CoreError::new(
-        "refused",
-        "new terminals start all the time",
-    ))
-}
-
-/// Deletes the documents of Apollo.
-fn forget(core: &Core) -> Result<(), CoreError> {
-    let mut last = None;
-    for _ in 0..TRIES {
-        let answer = core.call("doc.list", json!({}))?;
-        let all = answer["docs"].as_array().into_iter().flatten();
-        let docs: Vec<_> = all.filter(|doc| is_our_document(text(doc, "name"))).collect();
-        if docs.is_empty() {
-            return Ok(());
-        }
-        for doc in docs {
-            let deleted = core.call(
-                "doc.set",
-                json!({
-                    "name": doc["name"],
-                    "value": null,
-                    "version": doc["version"],
-                    "ephemeral": doc["ephemeral"] == true,
-                }),
-            );
-            match deleted {
-                Err(error) if error.kind == "conflict" => last = Some(error),
-                done => drop(done?),
-            }
-        }
-    }
-    Err(last.unwrap_or_else(|| CoreError::new("conflict", "documents change all the time")))
-}
-
-/// Whether a core holds anything that isn't Apollo's.
-fn has_others(core: &Core) -> Result<bool, CoreError> {
-    if !terminals(core)?.others.is_empty() {
-        return Ok(true);
-    }
-    let docs = core.call("doc.list", json!({}))?;
-    let machines = core.call("machine.list", json!({}))?;
-    let network = core.call("network.status", json!({}))?;
-    let foreign = |doc: &Value| !is_our_document(text(doc, "name"));
-    Ok(docs["docs"].as_array().into_iter().flatten().any(foreign)
-        || machines["machines"]
-            .as_array()
-            .is_some_and(|machines| !machines.is_empty())
-        || network["joined"] == true)
 }
 
 /// Stops a core and waits for its end.
@@ -416,41 +335,25 @@ impl Running {
     }
 }
 
-/// What a deletion left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Deleted {
-    Session,
-    /// The session stays, for what other programs have in it.
-    Ours,
-}
-
-/// Deletes what Apollo has in a session, and the session when nothing else is in it.
-pub(crate) fn delete(name: &str) -> Result<Deleted, CoreError> {
+/// Deletes a stopped session: the workspaces, which the Apollo app shows too, and everything else
+/// that core has in it. Core refuses while the session runs.
+pub(crate) fn delete(name: &str) -> Result<(), CoreError> {
     let Some(found) = look_up(Some(name))? else {
-        return Ok(Deleted::Session);
+        return Ok(());
     };
     if found.state == State::Unknown {
         return Err(unsure(&found));
     }
-    // Only its core can say what is in it, so one that is stopped starts for a moment.
-    // Somebody can open it at any time, so what is there now counts, not what was found.
-    let core = Core::connect(find::command(Some(name))?)?;
-    end_waiting(&core, name)?;
-    forget(&core)?;
     if found.state == State::Running {
-        return Ok(Deleted::Ours);
+        return Err(CoreError::new(
+            "refused",
+            format!("session {name} is running; stop it before deleting"),
+        ));
     }
-    if terminals(&core)?.others.iter().any(is_new) {
-        return Ok(Deleted::Ours);
-    }
-    let others = has_others(&core)?;
-    stop_core(&core, Some(name))?;
-    if others {
-        return Ok(Deleted::Ours);
-    }
-    match find::ask(None, &["server", "rm", name]) {
+    // Its panes wait to come back, which is no reason to keep them.
+    match find::ask(None, &["server", "rm", name, "--force"]) {
         Err(error) if error.kind != "not_found" => Err(error),
-        _ => Ok(Deleted::Session),
+        _ => Ok(()),
     }
 }
 
@@ -464,15 +367,6 @@ mod tests {
 
     fn addresses(terminals: &[Value]) -> Vec<&str> {
         terminals.iter().map(|one| text(one, "address")).collect()
-    }
-
-    #[test]
-    fn a_session_with_a_running_program_is_not_deleted() {
-        let mut waits = terminal("t1", None, json!({"apollo.pane": "w1:p1"}));
-        waits["waiting"] = json!(true);
-        assert!(!runs(&waits));
-        assert!(runs(&terminal("t2", None, json!({"apollo.pane": "w1:p2"}))));
-        assert!(!runs(&terminal("t3", None, json!({"tui.helper": "1"}))));
     }
 
     #[test]
