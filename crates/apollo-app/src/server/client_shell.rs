@@ -1077,7 +1077,6 @@ mod tests {
                 label: "claude",
                 command: "claude",
                 available: true,
-                path: std::path::PathBuf::from("claude-hook"),
                 state: crate::integration::IntegrationStatusKind::NotInstalled,
             }];
 

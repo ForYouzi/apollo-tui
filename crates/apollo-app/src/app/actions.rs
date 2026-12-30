@@ -1642,6 +1642,10 @@ impl AppState {
                 }
                 Vec::new()
             }
+            AppEvent::HooksSeen(now) => {
+                self.integration_recommendations = now;
+                Vec::new()
+            }
             AppEvent::WorktreeAsked(_) | AppEvent::WorktreeTurn(_) => Vec::new(),
             AppEvent::WorktreeAddFinished(_) => Vec::new(),
             AppEvent::WorktreeRemoveFinished(_) => Vec::new(),
@@ -4534,7 +4538,7 @@ mod tests {
         let updates = state.handle_app_event(AppEvent::AgentDetectionManifestsUpdated {
             updated: vec![crate::detect::manifest_update::ManifestUpdateCommit {
                 agent: Agent::Codex,
-                version: crate::detect::manifest_update::ManifestVersion::parse("2026.06.10.1")
+                version: apollo_agents::rules::ManifestVersion::parse("2026.06.10.1")
                     .unwrap(),
             }],
             activated: Vec::new(),

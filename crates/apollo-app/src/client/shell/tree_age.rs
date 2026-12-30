@@ -95,7 +95,7 @@ mod tests {
         let mut shot = super::super::tests::snapshot();
         let mut ages = Ages::default();
         let start = Instant::now();
-        let mut see = |ages: &mut Ages, agent, kept: bool, minutes| {
+        let mut see = |ages: &mut Ages, agent, kept: bool, minutes: u64| {
             let starter = Starter { id: "w1:p1".into(), name: "claude".into() };
             let of = KeptAgent { terminal: "t3".into(), starter };
             let facts = SessionFacts {

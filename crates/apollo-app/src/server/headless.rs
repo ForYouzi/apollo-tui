@@ -226,6 +226,8 @@ pub struct HeadlessServer {
     server_keybindings: crate::config::LiveKeybindConfig,
     /// Full server config warning shown to clients that use server keybindings.
     server_config_diagnostic: Option<String>,
+    /// What its window says while the machine of this process is out of reach.
+    away: Option<String>,
     /// Server config warning with keybinding diagnostics removed for local-keybinding clients.
     server_config_diagnostic_without_keybindings: Option<String>,
     /// Writable direct attach owner per terminal id string.
@@ -387,6 +389,7 @@ impl HeadlessServer {
             api_window_title: None,
             server_keybindings,
             server_config_diagnostic,
+            away: None,
             server_config_diagnostic_without_keybindings,
             terminal_attach_owners: HashMap::new(),
             pending_alt_screen_reads: Vec::new(),
@@ -3085,6 +3088,16 @@ impl HeadlessServer {
                 .app
                 .handle_deferred_agent_api_request(msg.request, msg.respond_to);
             return changed | deferred_changed;
+        }
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::IntegrationList(_)
+                | api::schema::Method::IntegrationInstall(_)
+                | api::schema::Method::IntegrationUninstall(_)
+        ) && !crate::place::place().is_here()
+        {
+            self.app.integrate_there(msg.request, msg.respond_to);
+            return changed;
         }
         if matches!(
             &msg.request.method,

@@ -34,7 +34,16 @@ impl Lookup for Agents<'_> {
 
     fn agent(&self, terminal: &str) -> Result<Option<CurrentIdentity>, String> {
         let document = agents::document(terminal);
-        let agent: Agent = agents::read(&document, self.store.get(&document)?.0);
+        let mut agent: Agent = agents::read(&document, self.store.get(&document)?.0);
+        let ask = |method| self.core.call(method, json!({"terminal": terminal}));
+        let is_gone = |kind: &str| matches!(kind, "finished" | "not_found");
+        let answer = match ask("terminal.get") {
+            Ok(answer) => answer,
+            Err(error) if is_gone(&error.kind) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let record = Record::read(&answer);
+        agent.hear_labels(&record.labels, record.pid);
         if agent.session.is_none() {
             return Ok(None);
         }
@@ -42,23 +51,17 @@ impl Lookup for Agents<'_> {
             given_names::DOCUMENT,
             self.store.get(given_names::DOCUMENT)?.0,
         );
-        let ask = |method| self.core.call(method, json!({"terminal": terminal}));
         let runs = if agent.owner.is_some() {
             ask("terminal.processes").map(|answer| lives(&agent, &Processes::read(&answer)))
         } else {
             // Nobody knows its process, as with a hook of one's own.
-            ask("terminal.get").map(|answer| {
-                let record = Record::read(&answer);
-                let over = record.status.is_none() && !record.suspended && record.shell_in_front();
-                answer["state"] == "live" && !over
-            })
+            let over = record.status.is_none() && !record.suspended && record.shell_in_front();
+            Ok(answer["state"] == "live" && !over)
         };
         match runs {
             Ok(true) => {}
             Ok(false) => return Ok(None),
-            Err(error) if matches!(error.kind.as_str(), "finished" | "not_found") => {
-                return Ok(None)
-            }
+            Err(error) if is_gone(&error.kind) => return Ok(None),
             Err(error) => return Err(error.to_string()),
         }
         let status = self
@@ -76,7 +79,7 @@ fn lives(agent: &Agent, processes: &Processes) -> bool {
     let (Some(kind), Some(owner)) = (kind, agent.owner) else {
         return false;
     };
-    match processes.look_for(Some((kind, owner))) {
+    match processes.look_for(Some((kind, owner)), &crate::detect::Here) {
         // The group stays when the first process of an agent hands over to the next.
         Sight::InFront(seen, by) => {
             seen == kind && (by == owner || by.group.is_some() && by.group == owner.group)
@@ -88,14 +91,6 @@ fn lives(agent: &Agent, processes: &Processes) -> bool {
 
 fn current(terminal: &str, core: &str, agent: &Agent, names: &Names) -> Option<CurrentIdentity> {
     let session = agent.session.as_ref()?;
-    if agent
-        .kind
-        .as_ref()
-        .is_some_and(|kind| *kind != session.agent)
-    {
-        // The conversation belongs to the agent that ran here before.
-        return None;
-    }
     let alias = names.shown(
         terminal,
         Some(&session.agent),
@@ -123,8 +118,7 @@ mod tests {
 
     fn claude() -> Value {
         json!({
-            "terminal": "t7", "kind": "claude", "incarnation": 3,
-            "session": {"kind": "id", "value": "s1", "source": "apollo:claude", "agent": "claude"},
+            "terminal": "t7", "kind": "claude", "incarnation": 3, "about": "claude/s1",
             "name": "its own title", "name_seq": 4,
             "owner": {"pid": 20, "started_ms": 5, "group": 20},
         })
@@ -137,11 +131,14 @@ mod tests {
             "Other": {"terminal": "t8", "kind": "claude"},
         }}))
         .unwrap();
-        let now = |document: Value| {
-            let agent = serde_json::from_value(document).unwrap();
+        let now = |document: Value, conversation: &str| {
+            let mut agent: Agent = serde_json::from_value(document).unwrap();
+            let record = json!({"pid": 10, "labels": {
+                "apollo.conversation": conversation, "apollo.conversation-pid": "20"}});
+            agent.hear_labels(&Record::read(&record).labels, Some(10));
             current("t7", "core", &agent, &names)
         };
-        let found = now(claude()).unwrap();
+        let found = now(claude(), "claude/s1").unwrap();
         assert_eq!(found.alias.as_deref(), Some("Author"));
         assert_eq!(
             serde_json::to_value(&found.identity).unwrap(),
@@ -151,9 +148,12 @@ mod tests {
         // The name of another kind of agent doesn't count, and nobody has to have one.
         let mut other = claude();
         other["kind"] = json!("codex");
-        assert_eq!(now(other.clone()), None, "a session of the agent before");
-        other["session"]["agent"] = json!("codex");
-        let found = now(other).unwrap();
+        assert_eq!(
+            now(other.clone(), "claude/s1"),
+            None,
+            "a session of the agent before"
+        );
+        let found = now(other, "codex/s1").unwrap();
         assert_eq!(
             (found.identity.agent.as_str(), found.alias),
             ("codex", None)

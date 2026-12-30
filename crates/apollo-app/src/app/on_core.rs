@@ -381,9 +381,6 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
     ]);
     core.open_ahead("events.subscribe", about_documents());
     core.open_ahead("events.subscribe", about_terminals());
-    if crate::engine::role() != Some(Role::Command) {
-        core.open_ahead("events.subscribe", super::recovery::about_conversations());
-    }
 }
 
 impl App {
@@ -417,7 +414,7 @@ impl App {
             look_for_orphans: true,
             homes: HashMap::new(),
             agents: Agents::default(),
-            watch: AgentWatch::new(&me),
+            watch: AgentWatch::new(&me, resumes_agents),
             seen: Seen::default(),
             hooks: PluginHooks::new(&me),
             background: Default::default(),
@@ -426,6 +423,10 @@ impl App {
             repair_at: Instant::now() + REPAIR_EVERY,
         });
         let window = crate::engine::role() == Some(Role::Window);
+        let events = self.event_tx.clone();
+        crate::core::machines::when_away(move || {
+            let _ = events.blocking_send(AppEvent::Core(CoreNews::Away));
+        });
         // Listen first: what changes after the first read is told.
         let news = News {
             events: self.event_tx.clone(),
@@ -1001,7 +1002,7 @@ impl App {
                 Ok(())
             }
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) => return,
+            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) | CoreNews::Away => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;

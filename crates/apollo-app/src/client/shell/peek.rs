@@ -165,7 +165,7 @@ impl PeekView<'_> {
         let sign = base.add_modifier(Modifier::DIM);
         let x = put_cells(buffer, x, outer.y, right, families::SIGN, sign);
         let x = put_cells(buffer, x, outer.y, right, " ", base);
-        let x = put_cells(buffer, x, outer.y, right, icon, base.fg(ink));
+        let x = put_cells(buffer, x, outer.y, right, &icon, base.fg(ink));
         let title = format!(
             " {} · {} · from {} ",
             self.peek.name,

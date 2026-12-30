@@ -82,8 +82,8 @@ pane.send_text	pane send-text	stays	tests/core_reading.rs::a_wrong_key_types_not
 pane.send_keys	pane send-keys	stays	tests/core_reading.rs::a_wrong_key_types_nothing_and_text_goes_in_with_its_keys
 pane.send_input	pane run	stays	tests/core_reading.rs::a_wrong_key_types_nothing_and_text_goes_in_with_its_keys
 pane.read	pane read	stays	tests/core_reading.rs::a_command_reads_styles_wide_characters_and_wrapped_lines
-pane.report_agent	pane report-agent	stays	tests/core_agents.rs::every_hook_reports_with_no_window_open
-pane.report_agent_session	pane report-agent-session	stays	tests/core_agents.rs::every_hook_reports_with_no_window_open
+pane.report_agent	pane report-agent	stays	tests/core_agents.rs::a_reported_agent_stays_in_a_plain_shell_and_goes_with_its_process
+pane.report_agent_session	pane report-agent-session	stays	tests/core_agents.rs::an_agent_whose_hook_speaks_at_once_starts_and_keeps_its_conversation
 pane.report_metadata	pane report-metadata	stays	tests/core_agents.rs::metadata_has_an_order_and_an_end
 pane.clear_agent_authority	api call	stays	tests/cli/api.rs::pane_clear_agent_authority_restores_fallback_state
 pane.release_agent	pane release-agent	stays	tests/cli/api.rs::official_release_waits_for_confirmed_process_exit
