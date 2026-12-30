@@ -242,14 +242,14 @@ fn children(apollo: &Path) -> Result<Stage, String> {
     stage.frame("peek-keys", "back to the text")?;
     stage.typed("idle Ready")?;
     stage.keys("enter tab")?;
-    stage.resize(50, 24)?;
+    stage.host.resize(50, 24)?;
     stage.frame("peek-narrow", "its screen")?;
     stage.keys("esc")?;
     stage.gone("its screen")?;
     stage.click_on("switch")?;
     stage.frame("switcher", "docs")?;
     stage.keys("esc")?;
-    stage.resize(LOOK.cols, LOOK.rows)?;
+    stage.host.resize(LOOK.cols, LOOK.rows)?;
     stage.see("docs")?;
     stage.right_click_on("↳")?;
     stage.click_on("Keep as a tab")?;
@@ -276,9 +276,9 @@ fn start_agent(apollo: &Path) -> Result<Stage, String> {
     stage.typed("open")?;
     stage.frame("not-installed", "opencode")?;
     stage.keys("ctrl+u backspace backspace backspace backspace")?;
-    stage.resize(50, 24)?;
+    stage.host.resize(50, 24)?;
     stage.frame("list-narrow", "new workspace")?;
-    stage.resize(LOOK.cols, LOOK.rows)?;
+    stage.host.resize(LOOK.cols, LOOK.rows)?;
     stage.see("in a new workspace")?;
     stage.typed("codex")?;
     stage.keys("enter")?;

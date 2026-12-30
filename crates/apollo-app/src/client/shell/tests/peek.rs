@@ -22,8 +22,8 @@ impl Window {
         let popup = shown.popup.as_mut().unwrap();
         popup.terminal_id = CHILD.into();
         popup.title = "reviewer".into();
-        popup.width = None;
-        popup.height = None;
+        popup.width = Some(crate::protocol::ClientShellPopupSize::Percent(90));
+        popup.height = Some(crate::protocol::ClientShellPopupSize::Percent(90));
         window.shell.set_pane_surface(shown);
         window.draw();
         window

@@ -207,7 +207,8 @@ impl ClientShellState {
                 let Some(id) = self.looked_at_id() else {
                     return;
                 };
-                let shown = self.hits.panes.iter().chain(&self.hits.popup);
+                let panes = self.hits.panes.iter().filter(|h| !h.popup);
+                let shown = panes.chain(&self.hits.popup);
                 let anchor = shown
                     .filter(|h| h.pane_id == id)
                     .map(|h| h.rect)

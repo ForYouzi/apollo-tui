@@ -410,7 +410,10 @@ impl ClientShellState {
             | crate::api::schema::Method::PaneFocusDirection(_) => true,
             // An agent without a pane is only looked at.
             crate::api::schema::Method::PaneFocus(target) => {
-                crate::workspace::public_pane_workspace(&target.pane_id).is_some()
+                let endpoints = &mut self.endpoints.iter();
+                let endpoint = endpoints.find(|e| e.endpoint_id == self.active_endpoint_id);
+                let facts = endpoint.and_then(|endpoint| endpoint.facts.as_deref());
+                !facts.is_some_and(|facts| facts.children.contains_key(&target.pane_id))
             }
             crate::api::schema::Method::WorkspaceCreate(params) => params.focus,
             crate::api::schema::Method::TabCreate(params) => params.focus,

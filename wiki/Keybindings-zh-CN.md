@@ -78,6 +78,9 @@
 | Agents | `previous_agent` | `prefix+up` |
 | Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
 | Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
+| Apollo (agent in the box over the tab) | `end_agent` | `prefix+shift+e` |
+| Apollo (agent in the box over the tab) | `keep_agent` | `prefix+t` |
+| Apollo (agents of this machine) | `start_agent` | `prefix+shift+c` |
 | Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
 | Apollo (control mode) | `command_palette` | `prefix+p` |
 | Apollo (copy mode, visible link) | `copy_link` | `o` |
@@ -96,6 +99,7 @@
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |
 | Apollo (verified Local agent) | `rename_agent` | `prefix+a` |
+| Apollo (working agent) | `interrupt_agent` | `prefix+shift+i` |
 | Global | `detach` | `prefix+d` |
 | Global | `help` | `prefix+?` |
 | Global | `open_notification_target` | `prefix+shift+o` |

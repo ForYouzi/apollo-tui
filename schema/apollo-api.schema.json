@@ -1262,6 +1262,22 @@
           ],
           "type": "object"
         },
+        "AgentLaunchParams": {
+          "description": "Starts an agent in a new pane as soon as the shell there waits for a command.",
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "kind"
+          ],
+          "type": "object"
+        },
         "AgentListScopedParams": {
           "description": "Atomic workspace discovery, separate from the frozen unfiltered method.",
           "properties": {
@@ -1278,6 +1294,22 @@
               ]
             }
           },
+          "type": "object"
+        },
+        "AgentMessageParams": {
+          "description": "Text for an agent, which gets it with Enter. It goes when nobody types there, and never to an\nagent that asks something.",
+          "properties": {
+            "target": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "target",
+            "text"
+          ],
           "type": "object"
         },
         "AgentPromptParams": {
@@ -6835,6 +6867,70 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/TeamAck"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.message",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentMessageParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.interrupt",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.find_installed",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.launch",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentLaunchParams"
             }
           },
           "required": [

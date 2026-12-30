@@ -33,7 +33,8 @@ fn desk(name: &str) -> Option<(World, Window, String, String)> {
 
     let world = World::new(name)?;
     // A login shell could put another `claude` in front of the one below.
-    world.configure("onboarding = false\n[terminal]\nshell_mode = \"non_login\"\n");
+    world.configure("onboarding = false\n[terminal]\nshell_mode = \"non_login\"\n\
+         [ui]\nsidebar_start_collapsed = false\n");
     let folder = world.root.join("h/bin");
     std::fs::create_dir_all(&folder).unwrap();
     for agent in ["claude", "codex"] {
