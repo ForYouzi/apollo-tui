@@ -4,16 +4,16 @@
 
 ## What you need
 
-Apollo TUI is one program, `apollo`. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program of its own that you install once. When core is missing or too old, Apollo says so in one line with the command that helps. On macOS and Linux, install core with:
+Apollo TUI is one program, `apollo`. Your programs run in [apollo-core](https://github.com/apollo-dev-tools/apollo-core), a program of its own that you install once. When core is missing or too old, Apollo says so in one line with the command that helps. On macOS and Linux, install core with:
 
 ```sh
-curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh
 ```
 
 On Windows, run:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.ps1 | iex"
 ```
 
 Apollo keeps its settings and plugins in `~/.config/apollo`, and its state, such as logs, in `~/.local/state/apollo`. On Windows these are `%APPDATA%\apollo` and `%LOCALAPPDATA%\apollo`. Workspaces and their layout are in apollo-core. [Remote](Remote) needs only `apollo-core` on the other machine, and [installs it there](Remote#add-a-machine) only after you confirm the command it shows.
@@ -23,7 +23,7 @@ Apollo keeps its settings and plugins in `~/.config/apollo`, and its state, such
 On a Mac with Apple silicon or on Linux, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh
 ```
 
 It requires Python 3.7 or newer and curl. A Mac needs macOS 11 or newer. Linux also needs glibc 2.28 or newer, as in Ubuntu 20.04, Debian 10 and RHEL 8; releases before 0.5.7 need glibc 2.39. The installer checks the glibc before it downloads. It selects the latest published release, verifies the checksum for this OS and architecture before extraction, installs `apollo` under `~/.local/opt/apollo-<version>-<build>`, and links it into `~/.local/bin`. A link is replaced only when it already points into an Apollo install; any other file there is left alone and reported. If `~/.local/bin` is not on `PATH`, the installer prints the line to add to your shell profile.
@@ -44,7 +44,7 @@ The same script runs from a checkout as `sh ./install.sh`. Reinstalling identica
 On Windows x64 (Windows 10 October 2018 or newer), run this in PowerShell or Command Prompt:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1 | iex"
 ```
 
 It selects the latest published release, verifies the checksum before extraction, and installs `apollo.exe` under `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`. It prints the command to start Apollo and a line that adds it to `PATH` for the current shell. If apollo-core is missing, it also prints the command that installs it. To keep it on `PATH`, add that directory to your user `Path` in Windows Settings. The program is not code-signed, so Windows may show a warning.
@@ -52,7 +52,7 @@ It selects the latest published release, verifies the checksum before extraction
 To pass options, run this in PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 1.0.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1))) -Version 1.0.0
 ```
 
 - `-Version <x.y.z>` selects a published version, from 0.5.0 on.
@@ -66,7 +66,7 @@ From a trusted Git checkout, run `.\install.ps1` without options in PowerShell t
 
 ## Agent hooks
 
-Apollo sees by itself which agents run. A hook tells more: the conversation, so that the agent can go on with it after a restart, and for some agents the state. The page [Agents](https://github.com/ForYouzi/apollo-core/wiki/Agents) of apollo-core lists the agents.
+Apollo sees by itself which agents run. A hook tells more: the conversation, so that the agent can go on with it after a restart, and for some agents the state. The page [Agents](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents) of apollo-core lists the agents.
 
 - `apollo integration install <agent>` adds the hook, for example `apollo integration install claude`.
 - `apollo integration uninstall <agent>` removes it.
@@ -76,7 +76,7 @@ Agent hooks report to apollo-core and need no program of Apollo. After any upgra
 
 ## Download
 
-Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.com/ForYouzi/apollo-tui/releases):
+Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.com/apollo-dev-tools/apollo-tui/releases):
 
 - `apollo-<version>-macos-aarch64.zip` for Apple silicon
 - `apollo-<version>-macos-x86_64.zip` for Intel Macs, up to 0.5.8
@@ -154,13 +154,13 @@ When you need the old server no longer, stop it with its own version and delete 
 To go back, install the last version with `apollo-server`; its saved session is as it was:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh -s -- --version 0.5.8
+curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh -s -- --version 0.5.8
 ```
 
 On Windows, run this in PowerShell, then start it with the command that it prints:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 0.5.8
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1))) -Version 0.5.8
 ```
 
 ## Switch or roll back

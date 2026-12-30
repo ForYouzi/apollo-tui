@@ -53,7 +53,7 @@ pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "  Control Apollo panes, agents, or workspaces:\n",
     "    SKIP if an Apollo skill is already in your context. Otherwise run: apollo --skill\n",
     "  Help a human understand or set up Apollo, or debug a problem with it:\n",
-    "    read the source and docs: https://github.com/ForYouzi/apollo-tui",
+    "    read the source and docs: https://github.com/apollo-dev-tools/apollo-tui",
 );
 
 pub(crate) fn parse_token_assignment(raw: &str) -> Result<(String, Option<String>), String> {

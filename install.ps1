@@ -12,7 +12,7 @@ if ($env:OS -ne 'Windows_NT') { throw 'Use install.sh on macOS and Linux.' }
 if ($BinaryDir -and ($Version -or $FromDir)) { throw 'Use -BinaryDir on its own.' }
 if ($FromDir -and -not $Version) { throw '-FromDir requires -Version.' }
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallRoot)
-$repo = 'ForYouzi/apollo-tui'
+$repo = 'apollo-dev-tools/apollo-tui'
 $number = '(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
 $web = @{ UseBasicParsing = $true; TimeoutSec = 300 }
 # Not Get-FileHash: Windows PowerShell cannot load it when PowerShell 7 is a parent process.
@@ -163,5 +163,5 @@ Write-Output $client, "Run: & '$quoted\apollo.exe'", "For this shell: `$env:Path
 # Where Apollo looks for it too.
 $core = Join-Path $env:LOCALAPPDATA 'Programs\apollo-core\apollo-core.exe'
 if (-not $old -and -not (Get-Command apollo-core.exe -CommandType Application -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $core -PathType Leaf)) {
-    Write-Output 'Apollo needs apollo-core, which is not installed. Install it with:', '  powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"'
+    Write-Output 'Apollo needs apollo-core, which is not installed. Install it with:', '  powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.ps1 | iex"'
 }

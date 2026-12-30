@@ -14,4 +14,4 @@ The other files here are for what is not in `Cargo.lock`:
 
 `scripts/third_party_notices.py` names the versions of Ghostty, Zig, cargo-zigbuild and Rust that these texts belong to, and fails when the repository uses others. Then look at what changed, refresh the texts, and change the versions there. It can't find a native library that somebody links without a word here.
 
-The texts were first collected for [apollo-core](https://github.com/ForYouzi/apollo-core).
+The texts were first collected for [apollo-core](https://github.com/apollo-dev-tools/apollo-core).

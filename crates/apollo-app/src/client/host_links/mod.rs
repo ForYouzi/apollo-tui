@@ -1034,7 +1034,7 @@ mod tests {
         const FRAMES: u32 = 50;
         let lines = [
             "\tmodified:   src/client/state.rs",
-            "see https://github.com/ForYouzi/apollo-tui/issues/1 for details",
+            "see https://github.com/apollo-dev-tools/apollo-tui/issues/1 for details",
             "-rw-r--r--   1 demo  staff  1234 Dec  1 12:34 Cargo.toml",
             "  --> src/client/host_links/mod.rs:12:5",
             "Compiling apollo v0.9.5 (/repo dir) in 1.2s at 12:34",

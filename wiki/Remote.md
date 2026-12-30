@@ -89,7 +89,7 @@ Drop files on a pane of another machine, or paste their full paths and nothing e
 The other machine needs only `apollo-core`, which keeps the programs there running. This installs it on Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh
 ```
 
 Apollo itself is not needed there. If it is installed, a window on your computer does not start it.

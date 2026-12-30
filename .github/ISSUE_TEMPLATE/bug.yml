@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Search existing issues first. Include the shortest reproduction and redact private paths, hostnames and credentials. See the [Apollo contributor guide](https://github.com/ForYouzi/apollo-tui/blob/master/CONTRIBUTING.md).
+        Search existing issues first. Include the shortest reproduction and redact private paths, hostnames and credentials. See the [Apollo contributor guide](https://github.com/apollo-dev-tools/apollo-tui/blob/master/CONTRIBUTING.md).
 
   - type: textarea
     id: current-behavior

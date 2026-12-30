@@ -80,7 +80,7 @@ jobs:
           REF_CREATED: ${{ github.event.created }}
           REF_DELETED: ${{ github.event.deleted }}
         run: |
-          [ "$GITHUB_REPOSITORY" = ForYouzi/apollo-tui ] || { echo "error: not the Apollo fork" >&2; exit 1; }
+          [ "$GITHUB_REPOSITORY" = apollo-dev-tools/apollo-tui ] || { echo "error: not the Apollo fork" >&2; exit 1; }
           brand="$(python3 -I -c 'import tomllib; data = tomllib.load(open("Cargo.toml", "rb")); print((data.get("package") or data["workspace"]["package"])["version"])')"
           if ! [[ "$brand" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "error: APOLLO_VERSION must be a canonical numeric version triplet" >&2
@@ -552,7 +552,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_BODY_B64: ${{ needs.checks.outputs.body_b64 }}
         run: |
-          [ "$GITHUB_REPOSITORY" = ForYouzi/apollo-tui ] || { echo "error: not the Apollo fork" >&2; exit 1; }
+          [ "$GITHUB_REPOSITORY" = apollo-dev-tools/apollo-tui ] || { echo "error: not the Apollo fork" >&2; exit 1; }
           if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || [ "$TAG" != "v$VERSION" ]; then
             echo "error: tag does not match canonical archive version" >&2
             exit 1

@@ -93,9 +93,9 @@ fn empty_path(root: &Path) -> PathBuf {
 
 #[cfg(not(windows))]
 const INSTALL: &str =
-    "curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh";
+    "curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh";
 #[cfg(windows)]
-const INSTALL: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex\"";
+const INSTALL: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1 | iex\"";
 
 /// Here through the remote bridge, which needs no terminal.
 #[test]

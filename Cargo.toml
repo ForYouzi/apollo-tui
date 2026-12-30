@@ -7,13 +7,13 @@ default-members = ["crates/apollo-app", "crates/ghostty-vt"]
 version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/ForYouzi/apollo-tui"
+repository = "https://github.com/apollo-dev-tools/apollo-tui"
 
 [workspace.dependencies]
 # Of apollo-core: what Apollo TUI and the Apollo app share.
-apollo-agents = { git = "https://github.com/ForYouzi/apollo-core", rev = "a0be5d9507fb91f21e80b49de06573e1b713fa21" }
-apollo-hooks = { git = "https://github.com/ForYouzi/apollo-core", rev = "a0be5d9507fb91f21e80b49de06573e1b713fa21" }
-apollo-layout = { git = "https://github.com/ForYouzi/apollo-core", rev = "a0be5d9507fb91f21e80b49de06573e1b713fa21" }
+apollo-agents = { git = "https://github.com/apollo-dev-tools/apollo-core", rev = "a0be5d9507fb91f21e80b49de06573e1b713fa21" }
+apollo-hooks = { git = "https://github.com/apollo-dev-tools/apollo-core", rev = "a0be5d9507fb91f21e80b49de06573e1b713fa21" }
+apollo-layout = { git = "https://github.com/apollo-dev-tools/apollo-core", rev = "a0be5d9507fb91f21e80b49de06573e1b713fa21" }
 
 # Internal
 ghostty-vt = { path = "crates/ghostty-vt" }

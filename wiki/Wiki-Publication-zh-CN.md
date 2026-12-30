@@ -57,7 +57,7 @@ flowchart TD
 ```
 
 - 作业先运行 `python3 scripts/check-wiki.py`；失败时 wiki 保持不变。
-- 它用短期有效的 `GITHUB_TOKEN` 克隆 `ForYouzi/apollo-tui.wiki.git`。令牌只放在单个进程的 HTTP 请求头里，从不出现在网址或 `.git/config` 中；不使用任何长期凭据。
+- 它用短期有效的 `GITHUB_TOKEN` 克隆 `apollo-dev-tools/apollo-tui.wiki.git`。令牌只放在单个进程的 HTTP 请求头里，从不出现在网址或 `.git/config` 中；不使用任何长期凭据。
 - `scripts/publish-wiki.sh` 镜像 `wiki/*.md` 这一组平铺的页面，因此重命名和删除都会同步过去。在写入任何内容之前，它会检查每个页面都是普通文件，并拒绝带有自己的 `.git/info/attributes` 的克隆。
 - Git 属性和过滤器会被中和，每个提交的页面都必须与源文件逐字节相同，提交的页面集合也必须与源集合相同。
 - 只有内容有变化时，它才提交 `Publish wiki from <sha>`，也只有这时才推送到 wiki 的 `master`。浏览器里的修改会被下一次发布覆盖。
@@ -69,7 +69,7 @@ GitHub wiki 在有第一个页面之前没有 Git 仓库，也没有 API 可以�
 1. 在 Settings、General、Features 中启用 Wikis，并勾选 *Restrict editing to collaborators only*。
 2. 在 Wiki 标签页里保存一个 `Home` 页面。
 
-`ForYouzi/apollo-tui` 已于 2026-12-03 完成这一步：wiki 的 `master` 已存在，发布工作流可以克隆它。
+`apollo-dev-tools/apollo-tui` 已于 2026-12-03 完成这一步：wiki 的 `master` 已存在，发布工作流可以克隆它。
 
 在此之前，克隆步骤会失败并给出这条说明。之后重跑失败的运行，或者运行 `gh workflow run publish-wiki.yml --ref master`；任何一次运行都会发布 master 当前的最新提交。
 
@@ -88,7 +88,7 @@ if [ "$conclusion" != success ]; then echo "run $run concluded '$conclusion'"; e
 want="$(git -c core.quotePath=false ls-tree -r "$merge_sha:wiki" | grep -E '\.md"?$' | LC_ALL=C sort || true)"
 if [ -z "$want" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-git clone -q https://github.com/ForYouzi/apollo-tui.wiki.git "$tmp/wiki"
+git clone -q https://github.com/apollo-dev-tools/apollo-tui.wiki.git "$tmp/wiki"
 live="$(git -c core.quotePath=false -C "$tmp/wiki" ls-tree -r HEAD | grep -E '\.md"?$' | LC_ALL=C sort || true)"
 if ! diff <(printf '%s\n' "$want") <(printf '%s\n' "$live"); then
   echo "the live wiki's pages differ from wiki/ at $merge_sha (mode, blob or path)"; exit 1

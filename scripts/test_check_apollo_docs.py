@@ -34,7 +34,7 @@ bg = "#83a598"
 
 Verify `SHA256SUMS`. Start `apollo --session NAME` or use `apollo --remote <host>`.
 """
-WIKI = "https://github.com/ForYouzi/apollo-tui/wiki"
+WIKI = "https://github.com/apollo-dev-tools/apollo-tui/wiki"
 CREDIT = {"README.md": "Apollo is a fork of [herdr](https://github.com/herdrdev/herdr).",
           "README.zh-CN.md": "Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。"}
 TEXT = {"README.md": GOOD + f"[Wiki]({WIKI})\n" + CREDIT["README.md"] + "\n",
@@ -111,7 +111,7 @@ class DocsGateTest(unittest.TestCase):
         # A preview is a pre-release; /releases/latest never lists one.
         self.write("README.md", TEXT["README.md"] + "\n[Download](https://github.com/o/r/releases/latest)\n")
         self.assert_fails("README.md: links releases/latest")
-        core = "https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh"
+        core = "https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh"
         self.write("README.md", TEXT["README.md"] + f"\n`curl -fsSL {core} | sh`\n")
         self.assertEqual(self.gate().returncode, 0, "core has no previews")
 
@@ -197,7 +197,7 @@ class GuidanceTest(unittest.TestCase):
         self.assertIn("[CLAUDE.md](CLAUDE.md)", guide)
         contributing = (PROJECT_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
         for text in (guide, contributing):
-            self.assertIn("ForYouzi/apollo-tui", text)
+            self.assertIn("apollo-dev-tools/apollo-tui", text)
             self.assertIn("python3 scripts/check-wiki.py", text)
         self.assertIn("`wiki/` is the only documentation source", guide)
         self.assertIn("generation-1", guide)

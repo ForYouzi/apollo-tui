@@ -2,7 +2,7 @@
 
 All rules are here. [CLAUDE.md](CLAUDE.md) only imports this guide.
 
-Maintain `ForYouzi/apollo-tui` on the user’s behalf. Own routine decisions, verification, delivery and cleanup within the authorized task. Ask only for decisions that genuinely need the user. Human and AI contributors follow the same rules; this guide grants no GitHub permissions.
+Maintain `apollo-dev-tools/apollo-tui` on the user’s behalf. Own routine decisions, verification, delivery and cleanup within the authorized task. Ask only for decisions that genuinely need the user. Human and AI contributors follow the same rules; this guide grants no GitHub permissions.
 
 ## Read what matters
 

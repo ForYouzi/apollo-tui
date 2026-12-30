@@ -6,9 +6,9 @@
 
 **A tmux-style terminal workspace for coding agents: clickable links, agent tabs, one config.**
 
-[![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/apollo-dev-tools/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/apollo-dev-tools/apollo-tui/releases) [![CI](https://github.com/apollo-dev-tools/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/apollo-dev-tools/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
 
-**[Download](https://github.com/ForYouzi/apollo-tui/releases)** · **[Wiki](https://github.com/ForYouzi/apollo-tui/wiki)**
+**[Download](https://github.com/apollo-dev-tools/apollo-tui/releases)** · **[Wiki](https://github.com/apollo-dev-tools/apollo-tui/wiki)**
 
 <sub>macOS on Apple silicon · Linux x86_64 and arm64 · Windows x86_64</sub>
 
@@ -29,15 +29,15 @@ English · [简体中文](README.zh-CN.md)
 Install on a **Mac with Apple silicon** (macOS 11 or newer) or on **Linux** (x86_64 or arm64) with one line:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh
 ```
 
 It downloads the latest Apollo release, verifies `SHA256SUMS`, installs `apollo` under `~/.local/opt`, and links it into `~/.local/bin`. Pass `-s -- --no-link` to skip the link. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. Version 0.5.8 is the last one for Intel Macs; there the installer says so and changes nothing.
 
-Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), which keeps them alive when every window closes. Install it once:
+Your programs run in [apollo-core](https://github.com/apollo-dev-tools/apollo-core), which keeps them alive when every window closes. Install it once:
 
 ```sh
-curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh
 ```
 
 Then run:
@@ -49,16 +49,16 @@ apollo
 On **Windows x64** (Windows 10 October 2018 or newer), run this instead:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1 | iex"
 ```
 
 It verifies the download the same way, installs `apollo.exe` under `%LOCALAPPDATA%\Apollo\releases`, and prints the commands to run it and add it to `PATH`. Install apollo-core there with:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.ps1 | iex"
 ```
 
-Apollo starts apollo-core when none runs. For a separate session with its own workspaces, run `apollo --session NAME`. See [Install](https://github.com/ForYouzi/apollo-tui/wiki/Install) for a manual install, building on Windows, and agent hooks.
+Apollo starts apollo-core when none runs. For a separate session with its own workspaces, run `apollo --session NAME`. See [Install](https://github.com/apollo-dev-tools/apollo-tui/wiki/Install) for a manual install, building on Windows, and agent hooks.
 
 For a manual install, place the zip and `SHA256SUMS` from the same release in a new directory. Run `shasum -a 256 -c SHA256SUMS --ignore-missing` there and check that your zip is listed as `OK` before extracting it.
 
@@ -127,7 +127,7 @@ bg = "#83a598"
 bold = true
 ```
 
-Icons have built-in defaults. Add only the keys you want to override in `[apollo.ui.tab_icons]` or `[apollo.ui.sidebar_icons]`; omitted keys keep their defaults. See [Configuration](https://github.com/ForYouzi/apollo-tui/wiki/Configuration).
+Icons have built-in defaults. Add only the keys you want to override in `[apollo.ui.tab_icons]` or `[apollo.ui.sidebar_icons]`; omitted keys keep their defaults. See [Configuration](https://github.com/apollo-dev-tools/apollo-tui/wiki/Configuration).
 
 The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml). The capture script sets `sidebar_width = 40` for the gallery; Apollo's built-in default is 40 columns. Captures use a safe icon-only copy of current appearance settings and Rec Mono St.Helens. The script does not read live configuration. It also uses a fixed `apollo` label instead of the host name.
 

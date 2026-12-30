@@ -10,8 +10,8 @@ use serde_json::Value;
 use super::CoreError;
 
 const UNIX_INSTALL_COMMAND: &str =
-    "curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh";
-const WINDOWS_INSTALL_COMMAND: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex\"";
+    "curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh";
+const WINDOWS_INSTALL_COMMAND: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.ps1 | iex\"";
 /// For this computer.
 pub(crate) const INSTALL_COMMAND: &str = install_command(cfg!(windows));
 

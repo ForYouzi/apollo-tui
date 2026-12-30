@@ -57,7 +57,7 @@ flowchart TD
 ```
 
 - The job runs `python3 scripts/check-wiki.py` first; a failure leaves the wiki untouched.
-- It clones `ForYouzi/apollo-tui.wiki.git` with the short-lived `GITHUB_TOKEN`. The token travels only in a per-process HTTP header, never in a URL or `.git/config`; no long-lived credential is used.
+- It clones `apollo-dev-tools/apollo-tui.wiki.git` with the short-lived `GITHUB_TOKEN`. The token travels only in a per-process HTTP header, never in a URL or `.git/config`; no long-lived credential is used.
 - `scripts/publish-wiki.sh` mirrors the flat set of `wiki/*.md` pages, so renames and deletions propagate. Before writing anything it checks that every page is a regular file and refuses a clone that has its own `.git/info/attributes`.
 - Git attributes and filters are neutralised, every committed page must be byte-identical to its source, and the committed page set must equal the source set.
 - It commits `Publish wiki from <sha>` only when something changed, and only then pushes to the wiki's `master`. Browser edits are overwritten by the next publish.
@@ -69,7 +69,7 @@ A GitHub wiki has no Git repository until its first page exists, and no API crea
 1. In Settings, General, Features, enable Wikis and tick *Restrict editing to collaborators only*.
 2. In the Wiki tab, save a `Home` page.
 
-For `ForYouzi/apollo-tui` this was done on 2026-12-03: the wiki's `master` exists and the publish workflow can clone it.
+For `apollo-dev-tools/apollo-tui` this was done on 2026-12-03: the wiki's `master` exists and the publish workflow can clone it.
 
 Until then the clone step fails with that instruction. Afterwards rerun the failed run, or run `gh workflow run publish-wiki.yml --ref master`; any run publishes master's current tip.
 
@@ -88,7 +88,7 @@ if [ "$conclusion" != success ]; then echo "run $run concluded '$conclusion'"; e
 want="$(git -c core.quotePath=false ls-tree -r "$merge_sha:wiki" | grep -E '\.md"?$' | LC_ALL=C sort || true)"
 if [ -z "$want" ]; then echo "no wiki pages at $merge_sha; fetch it first"; exit 1; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-git clone -q https://github.com/ForYouzi/apollo-tui.wiki.git "$tmp/wiki"
+git clone -q https://github.com/apollo-dev-tools/apollo-tui.wiki.git "$tmp/wiki"
 live="$(git -c core.quotePath=false -C "$tmp/wiki" ls-tree -r HEAD | grep -E '\.md"?$' | LC_ALL=C sort || true)"
 if ! diff <(printf '%s\n' "$want") <(printf '%s\n' "$live"); then
   echo "the live wiki's pages differ from wiki/ at $merge_sha (mode, blob or path)"; exit 1

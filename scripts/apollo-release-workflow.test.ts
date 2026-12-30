@@ -96,7 +96,7 @@ const versionStep = (env: Record<string, string>, brand = "0.1.0") =>
     writeTree(dir, brand);
     const out = join(dir, "out");
     writeFileSync(out, "");
-    const result = run(step("checks", "version").run, dir, { GITHUB_REPOSITORY: "ForYouzi/apollo-tui", GITHUB_OUTPUT: out, DRY_RUN_INPUT: "", REF_CREATED: "true", REF_DELETED: "false", ...env });
+    const result = run(step("checks", "version").run, dir, { GITHUB_REPOSITORY: "apollo-dev-tools/apollo-tui", GITHUB_OUTPUT: out, DRY_RUN_INPUT: "", REF_CREATED: "true", REF_DELETED: "false", ...env });
     return { ok: result.status === 0, output: readFileSync(out, "utf8"), stderr: result.stderr };
   });
 
@@ -147,8 +147,8 @@ describe("apollo release workflow", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$2" in
-  repos/ForYouzi/apollo-tui/collaborators/admin-*/permission) echo admin ;;
-  repos/ForYouzi/apollo-tui/collaborators/writer/permission) echo write ;;
+  repos/apollo-dev-tools/apollo-tui/collaborators/admin-*/permission) echo admin ;;
+  repos/apollo-dev-tools/apollo-tui/collaborators/writer/permission) echo write ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
@@ -159,7 +159,7 @@ esac
         ["writer", "admin-one", false],
         ["admin-one", "api-error", false],
       ] as const) {
-        const result = run(gate, dir, { GITHUB_REPOSITORY: "ForYouzi/apollo-tui", GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: trigger }, dir);
+        const result = run(gate, dir, { GITHUB_REPOSITORY: "apollo-dev-tools/apollo-tui", GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: trigger }, dir);
         expect(result.status === 0, `${actor}/${trigger}: ${result.stderr}`).toBe(ok);
       }
     });
@@ -690,7 +690,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n`, { mode: 0o755 });
         const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release.run}`], {
           cwd: fx.dist,
-          env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: version, GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from("metadata fixture").toString("base64") },
+          env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: version, GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "apollo-dev-tools/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from("metadata fixture").toString("base64") },
           encoding: "utf8",
         });
         expect(result.status, result.stderr).toBe(0);
@@ -700,7 +700,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         expect(args).toContain("--verify-tag");
         expect(args[args.indexOf("--title") + 1]).toBe(`apollo ${version}`);
         expect(args[args.indexOf("--notes-file") + 1]).toBe("-");
-        expect(args[args.indexOf("--repo") + 1]).toBe("ForYouzi/apollo-tui");
+        expect(args[args.indexOf("--repo") + 1]).toBe("apollo-dev-tools/apollo-tui");
         expect(args).not.toContain("--prerelease");
         expect(args.filter((a) => a.endsWith(".zip") || a === "SHA256SUMS")).toEqual([...zips(version), "SHA256SUMS"]);
     });
@@ -767,7 +767,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         const attempt = (sha: string, releaseTag = tag) => {
           rmSync(join(dir, "args"), { force: true });
           rmSync(join(dir, "stdin"), { force: true });
-          const env = { ...fx.env, TAG: releaseTag, VERSION: "0.1.0", GITHUB_SHA: sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from(body).toString("base64") };
+          const env = { ...fx.env, TAG: releaseTag, VERSION: "0.1.0", GITHUB_SHA: sha, GITHUB_REPOSITORY: "apollo-dev-tools/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from(body).toString("base64") };
           const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release}`], {
             cwd: fx.dist,
             env: { ...env, PATH: `${dir}:${process.env.PATH}` },

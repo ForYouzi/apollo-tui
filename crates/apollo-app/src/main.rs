@@ -804,7 +804,7 @@ fn main() -> io::Result<()> {
         println!("Config: {}", config::config_path().display());
         println!("Logs:   {}", logging::path().display());
         println!("Env:    APOLLO_CONFIG_PATH overrides config file path");
-        println!("Home:   https://github.com/ForYouzi/apollo-tui");
+        println!("Home:   https://github.com/apollo-dev-tools/apollo-tui");
         println!();
         println!("{}", cli::AGENT_HELP_FOOTER);
         return Ok(());

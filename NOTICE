@@ -7,7 +7,7 @@ licensed under the Apache License, Version 2.0.
 Changes from herdr include, among others: the program, its binaries, paths,
 sockets, environment variables and agent integrations are renamed to Apollo;
 Apollo adds its own client user interface; the programs in its panes now run in
-apollo-core (https://github.com/ForYouzi/apollo-core), a separate program; and
+apollo-core (https://github.com/apollo-dev-tools/apollo-core), a separate program; and
 the upstream self-update, release channels and remote installer are removed.
 
 This product includes third-party code under its own licenses. THIRD-PARTY-NOTICES has the text of

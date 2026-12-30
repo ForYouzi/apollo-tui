@@ -48,9 +48,9 @@ pub fn version_line() -> String {
 /// This computer's one-line installer, shown wherever Apollo tells a user to
 /// install it.
 pub const INSTALL_COMMAND: &str = if cfg!(windows) {
-    "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex\""
+    "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1 | iex\""
 } else {
-    "curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh"
+    "curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh"
 };
 
 /// For an Intel Mac, instead of an installer. `install.sh` says the same there.
