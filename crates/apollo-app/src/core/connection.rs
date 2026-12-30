@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::typed::{Program, Typing};
 
 /// The protocol generation of core that Apollo speaks.
-pub(crate) const GENERATION: u32 = 1;
+pub(crate) const GENERATION: u32 = 2;
 /// What Apollo calls. A core without one of them is too old.
 const METHODS: [&str; 40] = [
     "doc.get",
@@ -177,8 +177,9 @@ pub(crate) trait Viewer: Send {
     fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes>;
     /// The terminal has this size from here on; `leads` when it is the size this viewer asked for.
     fn size(&mut self, _cols: u16, _rows: u16, _leads: bool) {}
-    /// A whole snapshot, in place of everything before.
-    fn snapshot(&mut self, _snapshot: &[u8]) {}
+    /// A whole snapshot, in place of everything before. `record` waits for what core says about
+    /// the terminal.
+    fn snapshot(&mut self, _snapshot: &[u8], _record: &dyn Fn() -> Option<Value>) {}
     /// The connection broke and is back: a new start of the stream follows. `answer` is what core
     /// said to the call that opened it again.
     fn reopened(&mut self, _answer: &Value) {}
@@ -241,6 +242,45 @@ struct Opening {
     open: Open,
     items: Receiver<Item>,
     answer: Receiver<Reply>,
+    record: Record,
+}
+
+/// What core says about the terminal of a stream. It is asked together with the stream, so that
+/// nobody waits for one trip after the other.
+#[derive(Clone, Default)]
+struct Record(Arc<Mutex<Known>>);
+
+#[derive(Default)]
+enum Known {
+    #[default]
+    Nothing,
+    Asked(Weak<Core>, Asked),
+    Heard(Value),
+}
+
+impl Record {
+    fn is_asked(&self) -> bool {
+        matches!(*lock(&self.0), Known::Asked(..))
+    }
+
+    fn ask(&self, core: &Arc<Core>, terminal: &Value) {
+        let asked = core.ask("terminal.get", json!({"terminal": terminal}));
+        *lock(&self.0) = asked.map_or(Known::Nothing, |asked| {
+            Known::Asked(Arc::downgrade(core), asked)
+        });
+    }
+
+    fn hear(&self) -> Option<Value> {
+        let mut known = lock(&self.0);
+        if let Known::Asked(core, asked) = &*known {
+            let heard = core.upgrade().and_then(|core| core.hear(asked).ok());
+            *known = heard.map_or(Known::Nothing, Known::Heard);
+        }
+        match &*known {
+            Known::Heard(record) => Some(record.clone()),
+            _ => None,
+        }
+    }
 }
 
 fn key(method: &str, params: &Value) -> String {
@@ -462,7 +502,7 @@ impl Core {
     }
 
     /// The same for a stream: the next equal [`Self::open`] gets it.
-    pub(crate) fn open_ahead(&self, method: &str, params: Value) {
+    pub(crate) fn open_ahead(self: &Arc<Self>, method: &str, params: Value) {
         let key = key(method, &params);
         if let Ok(opening) = self.begin_open(method, params, Arc::default()) {
             lock(&self.ahead).streams.insert(key, opening);
@@ -545,6 +585,11 @@ impl Core {
         }
     }
 
+    /// Whether the connection is lost and not back yet.
+    pub(crate) fn is_away(&self) -> bool {
+        lock(&self.shared).lost
+    }
+
     /// Which connection this is. The next one can be to a core that started again and has not
     /// kept everything.
     pub(crate) fn connection(&self) -> u64 {
@@ -617,6 +662,7 @@ impl Core {
             open,
             items: received,
             answer,
+            record,
         } = match ahead {
             Some(opening) => opening,
             None => self.begin_open(method, params, typing)?,
@@ -631,6 +677,7 @@ impl Core {
             channel: open.channel,
             params: open.params,
             typing: open.typing,
+            record,
         };
         stream.go_on_typing(answer["input_received"].as_u64());
         let viewer = viewer(&answer, &stream);
@@ -655,12 +702,14 @@ impl Core {
             open,
             items: received,
             answer,
+            record,
         } = self.begin_open(method, params, typing)?;
         let stream = Stream {
             core: self.clone(),
             channel: open.channel.clone(),
             params: open.params.clone(),
             typing: open.typing.clone(),
+            record,
         };
         let used = stream.clone();
         crate::thread_spawn::spawn_named("apollo-core-stream", move || {
@@ -684,7 +733,7 @@ impl Core {
     }
 
     fn begin_open(
-        &self,
+        self: &Arc<Self>,
         method: &str,
         params: Value,
         typing: Arc<Typing>,
@@ -697,11 +746,17 @@ impl Core {
             channel: Arc::default(),
             typing,
         };
+        let terminal = params["terminal"].clone();
         let (_, answer) = self.send_call(method, params, Some(open.clone()))?;
+        let record = Record::default();
+        if !terminal.is_null() {
+            record.ask(self, &terminal);
+        }
         Ok(Opening {
             open,
             items: received,
             answer,
+            record,
         })
     }
 
@@ -908,6 +963,7 @@ impl Core {
                     channel: open.channel.clone(),
                     params: open.params.clone(),
                     typing: open.typing.clone(),
+                    record: Record::default(),
                 };
                 stream.go_on_typing(answer["input_received"].as_u64());
                 let _ = open.items.send(Item::Reopened(answer));
@@ -1063,7 +1119,8 @@ fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) 
                 stream.used(piece.len());
                 if let Some((length, rest)) = snapshot.split_first_chunk::<4>() {
                     if rest.len() >= u32::from_le_bytes(*length) as usize {
-                        viewer.snapshot(&rest[..u32::from_le_bytes(*length) as usize]);
+                        let whole = &rest[..u32::from_le_bytes(*length) as usize];
+                        viewer.snapshot(whole, &|| stream.record.hear());
                         snapshot.clear();
                     }
                 }
@@ -1089,6 +1146,7 @@ pub(crate) struct Stream {
     channel: Arc<AtomicU32>,
     params: Arc<Mutex<Value>>,
     typing: Arc<Typing>,
+    record: Record,
 }
 
 impl Stream {
@@ -1117,11 +1175,11 @@ impl Stream {
         self.typing
             .attached(received, now, |bytes| self.types(bytes));
         // Heard only when somebody needs it, so that nobody waits for it now.
-        if let Ok(asked) = self.core.ask("terminal.get", terminal) {
-            let core = Arc::downgrade(&self.core);
-            self.typing
-                .is_for(move || Program::of(&core.upgrade()?.hear(&asked).ok()?));
+        if !self.record.is_asked() {
+            self.record.ask(&self.core, &terminal["terminal"]);
         }
+        let record = self.record.clone();
+        self.typing.is_for(move || Program::of(&record.hear()?));
     }
 
     fn types(&self, bytes: &[u8]) -> bool {
@@ -1272,6 +1330,7 @@ mod tests {
             channel: open.channel.clone(),
             params: open.params.clone(),
             typing: open.typing.clone(),
+            record: Record::default(),
         };
         lock(&core.shared).streams.insert(channel, open);
         stream
@@ -1286,7 +1345,7 @@ mod tests {
             fn data(&mut self, _bytes: &[u8]) -> Vec<bytes::Bytes> {
                 Vec::new()
             }
-            fn snapshot(&mut self, snapshot: &[u8]) {
+            fn snapshot(&mut self, snapshot: &[u8], _record: &dyn Fn() -> Option<Value>) {
                 self.0.send(snapshot.to_vec()).unwrap();
             }
         }

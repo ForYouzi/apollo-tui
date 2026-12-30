@@ -120,7 +120,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<i32> {
     let left = maker.label_panes().and_then(|()| maker.left_behind());
     match left {
         Ok(left) => print!("{}", left_behind(&left)),
-        Err(error) => tracing::warn!(%error, "imports from before are not looked at"),
+        Err(_) => tracing::debug!("imports from before are not looked at"),
     }
     print!("{}", other_sessions(&saved));
     Ok(0)
@@ -201,7 +201,10 @@ impl OldSession {
                 }
                 Err(error) if is_nobody(&error) => {}
                 Err(error) => {
-                    tracing::debug!(%error, "the old server doesn't answer");
+                    tracing::debug!(
+                        "the old server doesn't answer: {}",
+                        crate::logging::known(&error)
+                    );
                     answer = OldServer::Silent;
                 }
             }
@@ -440,7 +443,10 @@ impl Host for OnCore {
         // It may wait, or be over.
         let _ = self.core.call("terminal.kill", terminal.clone());
         if let Err(error) = self.core.call("terminal.rm", terminal) {
-            tracing::warn!(%error, "a terminal of this import is left");
+            tracing::error!(
+                "a terminal of this import is left: {}",
+                crate::logging::known(&error)
+            );
         }
     }
 }

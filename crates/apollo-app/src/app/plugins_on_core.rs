@@ -92,8 +92,8 @@ impl App {
         match hooks::start(store.as_ref(), &SystemClock, &id, &me) {
             Ok(true) => self.run_waiting_hooks(&id, None, false),
             Ok(false) => return false,
-            Err(error) => {
-                tracing::warn!(error, "could not run the start hooks of plugins");
+            Err(_) => {
+                tracing::error!("the start hooks of plugins do not run: core gave no answer");
                 return false;
             }
         }
@@ -163,9 +163,15 @@ impl App {
             return true;
         }
         match hooks::put(on.store.as_ref(), &SystemClock, over, new) {
-            Ok(()) => over.clear(),
-            Err(error) => {
-                tracing::warn!(error, "could not note which hooks of plugins wait");
+            Ok(()) => {
+                crate::logging::works("hooks of plugins");
+                over.clear();
+            }
+            Err(_) => {
+                crate::logging::failing!(
+                    "hooks of plugins",
+                    "core did not note which hooks of plugins wait"
+                );
                 return false;
             }
         }
@@ -210,11 +216,11 @@ impl App {
         match hooks::take_over(store.as_ref(), &SystemClock, &me, lives, missed) {
             Ok(left) => {
                 for (id, waiting) in left {
-                    tracing::info!(id, "running the hooks that somebody left");
+                    tracing::debug!("runs hooks of plugins that another process left");
                     self.run_waiting_hooks(&id, waiting.event.as_ref(), false);
                 }
             }
-            Err(error) => tracing::warn!(error, "could not look for hooks that wait"),
+            Err(_) => tracing::debug!("cannot look for hooks of plugins that wait"),
         }
     }
 
@@ -322,8 +328,8 @@ impl App {
         }
         let agents = self.has_agent_hooks().then(|| self.agents_by_terminal());
         if let Some(store) = self.store() {
-            if let Err(error) = hooks::note_agents(store.as_ref(), &SystemClock, agents.as_ref()) {
-                tracing::warn!(error, "could not note what hooks know about agents");
+            if hooks::note_agents(store.as_ref(), &SystemClock, agents.as_ref()).is_err() {
+                tracing::debug!("core did not note what hooks of plugins know about agents");
             }
         }
     }

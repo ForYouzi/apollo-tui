@@ -140,7 +140,10 @@ impl App {
                 .map(|item| item.resolved_identity_cwd.clone())
                 .collect();
             if let Err(error) = crate::workspace::ask_git(&folders, crate::git_process::QUESTION) {
-                tracing::debug!(%error, "git did not answer about every workspace");
+                tracing::debug!(
+                    "git did not answer about every workspace: {}",
+                    crate::logging::known(&error)
+                );
             }
             let output =
                 refresh_workspace_git_statuses_with_cache_and_demand(workspaces, &cache, demand);
