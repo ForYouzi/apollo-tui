@@ -3318,9 +3318,6 @@ impl HeadlessServer {
         }
         let mut changed = false;
 
-        if self.app.mailbox_deadline.is_some_and(|deadline| now >= deadline) {
-            self.app.sweep_mailbox(now);
-        }
         // No resize polling needed — server has no terminal.
         // Client resize messages drive size changes instead.
 
