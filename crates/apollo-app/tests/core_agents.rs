@@ -727,7 +727,10 @@ fn a_reported_agent_stays_in_a_plain_shell_and_goes_with_its_process() {
     world.json(&["agent", "rename", &pane, "worker"]);
     // It takes that back: then nobody knows, but the name stays.
     let clear = json!({"pane_id": pane, "source": "someone"}).to_string();
-    works(&world, &["api", "call", "pane.clear_agent_authority", &clear]);
+    works(
+        &world,
+        &["api", "call", "pane.clear_agent_authority", &clear],
+    );
     assert_eq!(status(&world, "worker"), "unknown");
     report("blocked");
     assert_eq!(status(&world, "worker"), "blocked");
