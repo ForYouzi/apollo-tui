@@ -479,7 +479,9 @@ pub(crate) fn create_config_temporary(
         lpSecurityDescriptor: null_mut(),
         bInheritHandle: 0,
     };
-    descriptor.write_to_security_attributes(&mut attributes);
+    // interprocess has another version of windows-sys, with a type of its own.
+    // SAFETY: it points to a SECURITY_ATTRIBUTES that can be written.
+    unsafe { descriptor.write_to_security_attributes_ptr((&raw mut attributes).cast()) };
     let path = extended_length_path(path)?;
     let handle = unsafe {
         CreateFileW(
@@ -925,7 +927,12 @@ pub(crate) fn create_remote_private_dir(path: &std::path::Path) -> std::io::Resu
         lpSecurityDescriptor: null_mut(),
         bInheritHandle: 0,
     };
-    security_descriptor.write_to_security_attributes(&mut security_attributes);
+    // interprocess has another version of windows-sys, with a type of its own.
+    // SAFETY: it points to a SECURITY_ATTRIBUTES that can be written.
+    unsafe {
+        security_descriptor
+            .write_to_security_attributes_ptr((&raw mut security_attributes).cast());
+    }
     let path = extended_length_path(path)?;
     if unsafe { CreateDirectoryW(path.as_ptr(), &security_attributes) } != 0 {
         Ok(())
