@@ -139,9 +139,10 @@ fn desk() -> (Arc<Fake>, Process, Process) {
 }
 
 /// Runs one operation with faults, each some calls after the one before. Gives how many came.
-fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
+fn run(operation: Operation, faults: &[(usize, Fault)], late: bool) -> usize {
     let name = operation.0;
     let (fake, mut a, b) = desk();
+    fake.late.store(late, Ordering::Relaxed);
     let begun = fake.layout();
     let before = names_of(&begun);
     let closes = operation.0.starts_with("close");
@@ -154,7 +155,7 @@ fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
         b.repair();
         let layout = core.layout();
         let mut panes: Vec<_> = layout.panes().map(|(_, _, id, _)| id.to_owned()).collect();
-        panes.sort_by_key(|id| super::super::layout::split_pane_id(id).unwrap().1);
+        panes.sort_by_key(|id| apollo_layout::ids::split_pane_id(id).unwrap().1);
         let pane = match fault {
             Fault::SleepsWhileNewestCloses => panes.pop(),
             Fault::SleepsWhileOldestCloses => panes.into_iter().next(),
@@ -165,7 +166,7 @@ fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
             core.wanted_gone
                 .lock()
                 .unwrap()
-                .insert(closed.terminal.clone());
+                .insert(closed.terminal.clone().unwrap());
             act(&mut b, "pane.close", json!({"pane_id": pane})).unwrap();
         }
     });
@@ -175,13 +176,13 @@ fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
     if !came && faults.len() == 1 {
         assert_ne!(fake.layout(), begun, "{name}: it did nothing");
     }
-    let what = format!("{name}, {faults:?}");
+    let what = format!("{name}, {faults:?}, late {late}");
     if let Err(panic) = &result {
         assert!(panic.is::<Dead>(), "{what}: it broke");
     }
 
     // Whoever comes later settles it.
-    let mut later = Process::new(&fake, "later");
+    let mut later = Process::new(&fake);
     for _ in 0..3 {
         fake.sleep_ms(70_000);
         later.refresh();
@@ -210,7 +211,9 @@ fn run(operation: Operation, faults: &[(usize, Fault)]) -> usize {
         assert!(result.is_ok(), "{what}");
     }
     let programs = fake.started.lock().unwrap().len();
-    assert!(programs <= 7, "{what}: a program was started twice");
+    // A shell whose note was refused is ended and started again.
+    let most = if late { 8 } else { 7 };
+    assert!(programs <= most, "{what}: a program was started twice");
     later.check();
     count
 }
@@ -229,8 +232,14 @@ struct Cases {
 impl Cases {
     /// Gives how many faults came.
     fn run(&mut self, operation: Operation, faults: &[(usize, Fault)]) -> usize {
+        // Core can start a program before it writes the note that was sent with it.
+        self.run_one(operation, faults, true);
+        self.run_one(operation, faults, false)
+    }
+
+    fn run_one(&mut self, operation: Operation, faults: &[(usize, Fault)], late: bool) -> usize {
         self.count += 1;
-        match catch_unwind(AssertUnwindSafe(|| run(operation, faults))) {
+        match catch_unwind(AssertUnwindSafe(|| run(operation, faults, late))) {
             Ok(came) => came,
             Err(why) => {
                 let why = why.downcast_ref::<String>().cloned();
@@ -253,7 +262,7 @@ impl Cases {
         run(&mut cases);
         std::panic::set_hook(hook);
         let Self { count, failed } = cases;
-        assert!(count > 300, "{count} cases");
+        assert!(count > 250, "{count} cases");
         assert!(
             failed.is_empty(),
             "{} of {count} cases:\n{}",

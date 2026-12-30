@@ -6,7 +6,7 @@
 
 Apollo is a client, `apollo`, and its runtime, `apollo-server`. Both come from the same release and live in the same directory. `apollo` attaches to a compatible listener first, even if its build is older than the installed pair. If no listener runs, it starts the `apollo-server` next to its own executable. A missing sibling is an error that shows the install command; an invalid or mismatched sibling is an error too. Installing a new pair does not migrate a running session, and an incompatible listener is not taken over.
 
-Apollo keeps its config, sockets and sessions in `~/.config/apollo` and its state in `~/.local/state/apollo`. [Remote](Remote) uses the Apollo that is installed on the other machine. Apollo never uploads itself, and [installs itself there](Remote#add-a-machine) only after you confirm the command it shows.
+Apollo keeps its config, sockets and sessions in `~/.config/apollo` and its state in `~/.local/state/apollo`. [Remote](Remote) needs only `apollo-core` on the other machine, and [installs it there](Remote#add-a-machine) only after you confirm the command it shows.
 
 ## One-line install
 
@@ -52,7 +52,7 @@ To pass options, run this in PowerShell:
 
 ### Build on Windows
 
-From a trusted Git checkout, run `.\install.ps1` without options in PowerShell to build and install the pair. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.96.1), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. The script uses Cargo and installs to the same place as a download.
+From a trusted Git checkout, run `.\install.ps1` without options in PowerShell to build and install the pair. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.101.0), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. The script uses Cargo and installs to the same place as a download.
 
 Agent hooks run the `apollo` command to report to Apollo. After any upgrade, `apollo integration status` lists the hooks that are out of date. Run `apollo integration install <agent>` again for each of them.
 
@@ -128,7 +128,8 @@ If an old server runs when you open the first window, Apollo says once what is i
 `apollo import` makes the workspaces of the old server again on apollo-core: tabs, splits, folders, names, background agents, and the conversations of agents. It reads the old saved files and changes none of them. It never touches a running old server.
 
 - `apollo import --check` changes nothing. It only says what would be made, and what can't come along: the running programs, the text on the screens, and folders that are gone.
-- If the old server has ended, its agents go on with their conversations in the next window. If it still runs, the panes get a shell, and the import prints the command of each conversation. End the agent in the old server before you use it. Options that you typed to start an agent don't come along: the old server did not save them. If the old server doesn't answer, the import says so and does the same: its agents may still run there.
+- Run the import while the old server still runs, if you can. Then it reads how each agent was started, and prints the command that goes on with the conversation with the same options, such as the permission mode. End the agent in the old server, then start it in its new pane.
+- No agent gets more rights by the import. If Apollo can't read how an agent was started, because it has ended or the old server doesn't answer, its pane gets a shell. The import prints the command without the options: check what the agent may do, then start it yourself. Only an agent whose command the old server saved goes on by itself in the next window, and only when the old server has ended.
 - You can run the import again. What it made before is not made twice, also when you closed it since. If an import was cut off, run it again after 15 seconds. It ends no program that it didn't start itself. If the one before left terminals that no pane shows, it prints the commands to remove them.
 - `apollo --session NAME import` imports a named session. apollo-core allows 1 to 32 of `a-z 0-9 - _ .` in a name. For an old name that doesn't fit, choose a new one: `apollo --session NEW import --from OLD`.
 

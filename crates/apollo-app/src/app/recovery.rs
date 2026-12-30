@@ -455,7 +455,10 @@ fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, Strin
     // Its files are read only on this computer.
     let home = std::env::home_dir().filter(|_| place().is_here());
     if let (Some(conversation), Some(home)) = (&mut keeps, home) {
-        options::leave_out_empty(&mut conversation.plan, &home);
+        // In another folder it can have messages, and a new one there would have other rights.
+        if conversation.folder {
+            options::leave_out_empty(&mut conversation.plan, &home);
+        }
     }
     Ok(keeps)
 }
@@ -471,21 +474,32 @@ fn note_options(core: &Arc<Core>, terminal: &str, document: &str) -> Result<(), 
     let processes = core
         .call("terminal.processes", json!({"terminal": terminal}))
         .map_err(|error| error.to_string())?;
-    let argv = processes["processes"]
+    let processes: Vec<(u64, bool, Vec<String>)> = processes["processes"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|process| process["pid"] == pid && process["started_ms"] == started_ms)
-        .and_then(|process| serde_json::from_value::<Vec<String>>(process["argv"].clone()).ok());
-    let folder = options::folder_variable(agent)
-        .zip(u32::try_from(pid).ok())
-        .filter(|_| place().is_here())
-        .and_then(|(name, pid)| crate::platform::process_variable(pid, name));
-    let (Some(argv), Some(folder)) = (argv, folder) else {
+        .filter_map(|process| {
+            let known = process["pid"] == pid && process["started_ms"] == started_ms;
+            let argv = serde_json::from_value(process["argv"].clone()).ok()?;
+            Some((process["pid"].as_u64()?, known, argv))
+        })
+        .collect();
+    let Some(known) = processes.iter().find(|(_, known, _)| *known) else {
         return Err("its process can't be read".into());
     };
-    let start = options::start_again(agent, &argv, &folder);
-    conversation::note_options(&mut value, start);
+    // The one that is known can be a launcher, such as `npx claude`: then its child tells more.
+    let mut agents = processes
+        .iter()
+        .filter(|(_, _, argv)| options::runs(agent, argv));
+    let one = agents.next().filter(|_| agents.next().is_none());
+    let runs = options::runs(agent, &known.2);
+    let (pid, _, argv) = if runs { known } else { one.unwrap_or(known) };
+    let folder = options::folder_variable(agent)
+        .zip(u32::try_from(*pid).ok())
+        .filter(|_| place().is_here())
+        .and_then(|(name, pid)| crate::platform::process_variable(pid, name));
+    let start = options::start_again(agent, argv, folder.as_deref());
+    conversation::note_options(&mut value, start, folder.is_some());
     match store.set(document, value, version, &[]) {
         // Who wrote meanwhile brings the document here again.
         Ok(_) | Err(SetError::Conflict) => Ok(()),

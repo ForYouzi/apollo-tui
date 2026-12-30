@@ -153,7 +153,7 @@ impl App {
             return;
         };
         // One that core brought back is as old as its pane.
-        if record["labels"]["tui.pane"].is_null() || !ended_at_once(&record) {
+        if record["labels"][crate::shared::repair::PANE_LABEL].is_null() || !ended_at_once(&record) {
             return;
         }
         let text = core
