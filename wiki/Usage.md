@@ -172,7 +172,7 @@ The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+
 
 Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list.
 
-Apollo asks the shell of your settings each time the list opens, so it knows the programs that your shell knows. On another machine it asks the shell there. Apollo starts the agent as soon as the new shell waits for a command. When something else runs there for 15 seconds, it types nothing and says so.
+Apollo asks the shell of your settings each time the list opens, so it knows the programs that your shell knows. On another machine it asks the shell there. On Windows it looks in the `PATH` that new panes start with, whatever the shell, and not in what a PowerShell profile adds. Apollo starts the agent as soon as the new shell waits for a command. When something else runs there for 15 seconds, it types nothing and says so.
 
 ## Interrupt an agent
 

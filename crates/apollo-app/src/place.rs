@@ -87,6 +87,8 @@ pub(crate) struct Run<'a> {
     pub(crate) cwd: Option<&'a Path>,
     /// On top of the variables of this process here, and of those that programs get there.
     pub(crate) env: &'a [(&'a str, &'a str)],
+    /// Here too it gets the variables that core gives to panes, not those of this process.
+    pub(crate) as_in_panes: bool,
     pub(crate) input: Option<&'a [u8]>,
     /// After this time it is ended.
     pub(crate) limit: Duration,
@@ -213,7 +215,8 @@ impl Place {
             Self::Here(_) => match crate::core::active() {
                 Some(core) => {
                     // Core has other variables than this process.
-                    let own = std::env::vars_os();
+                    let own = (!run.as_in_panes).then(std::env::vars_os);
+                    let own = own.into_iter().flatten();
                     let own = own.filter_map(|(name, value)| {
                         Some((name.into_string().ok()?, value.into_string().ok()?))
                     });
