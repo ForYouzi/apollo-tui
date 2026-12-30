@@ -39,6 +39,7 @@ mod installed_agents;
 mod git_refresh;
 mod ids;
 mod layout_events;
+mod news_in_order;
 pub(crate) mod mailbox;
 pub(crate) mod on_core;
 mod plugins_on_core;
@@ -47,6 +48,7 @@ mod popup;
 pub(crate) mod recovery;
 mod runtime;
 mod session;
+mod settings_watch;
 mod shared_events;
 pub mod state;
 mod tab_bar_status;
@@ -831,9 +833,6 @@ impl App {
 
         if !invalid_section("session") {
             self.set_resumes_agents(config.session.resume_agents_on_restore);
-            if let Some(on) = &mut self.on_core {
-                on.watch.returns = config.session.resume_agents_on_restore;
-            }
         }
 
         let graphics_config_valid = !invalid_section("terminal")
@@ -906,6 +905,7 @@ impl App {
             self.state.default_shell = config.terminal.default_shell.clone();
             self.state.shell_mode = config.terminal.shell_mode;
             crate::core::set_pane_shell(self.clean_shell());
+            self.tell_recovery_settings();
             self.state.new_terminal_cwd = config.terminal.new_cwd.clone();
         }
 

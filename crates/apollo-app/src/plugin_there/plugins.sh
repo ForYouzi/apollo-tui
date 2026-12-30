@@ -91,8 +91,12 @@ goes_on() {
         kill -0 "$pid" 2>/dev/null && [ "$(started "$pid")" = "$when" ]
         return
     fi
-    # It is just starting.
-    read -r when 2>/dev/null <"$1/started" && [ $(($(date +%s) - when)) -lt 10 ]
+    # It is just starting, and may not have noted when.
+    if read -r when 2>/dev/null <"$1/started"; then
+        [ $(($(date +%s) - when)) -lt 10 ]
+    else
+        [ -n "$(find "$1" -prune -mmin -1 2>/dev/null)" ]
+    fi
 }
 
 # The numbers of the runs, the last first.
@@ -148,7 +152,8 @@ start() {
         echo "limit $mine $since"
         return
     fi
-    said=$(carry "$once" "$run" "$root" "$@" 3>&1 >/dev/null 2>&1 </dev/null &)
+    # In a subshell: for a function dash keeps the old output open, and this would wait for the end.
+    said=$( (carry "$once" "$run" "$root" "$@") 3>&1 >/dev/null 2>&1 </dev/null &)
     if [ "$said" = begun ]; then
         echo "started $mine $since"
         return
@@ -350,10 +355,10 @@ in_use() {
 # PLUGINS FOLDER...: removes the plugins in PLUGINS/installations in which none of the folders is,
 # and that no session uses. Also forgets old runs.
 clean() {
-    plugins=$(cd -P "$1" 2>/dev/null && pwd -P) || return 0
-    shift
     find "$base"/sessions/*/runs -mindepth 1 -maxdepth 1 -name '[0-9]*' -mtime +30 2>/dev/null |
         while read -r run; do goes_on "$run" || rm -rf "$run"; done
+    plugins=$(cd -P "$1" 2>/dev/null && pwd -P) || return 0
+    shift
     find "$plugins/.new" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} + 2>/dev/null
     used=$(in_use) || return 0
     for run in "$base"/sessions/*/runs/[0-9]*; do

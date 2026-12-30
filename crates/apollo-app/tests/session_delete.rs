@@ -41,11 +41,11 @@ fn a_name_that_core_does_not_take_is_refused_and_deletes_nothing() {
 }
 
 #[test]
-fn a_session_that_is_not_there_can_be_deleted_again() {
-    for _ in 0..2 {
-        let output = delete("missing");
-        assert!(output.status.success(), "{output:?}");
-        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(answer["deleted"], true);
-    }
+fn a_session_that_is_not_there_is_not_said_to_be_deleted() {
+    let output = delete("missing");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "session_delete_failed");
+    assert_eq!(error["error"]["message"], "there is no session missing");
 }

@@ -99,6 +99,8 @@ pub(crate) enum CoreNews {
     Window(String, Box<serde_json::Value>),
     /// The lease of who looks at the agents, as core has it now.
     Lease(Box<serde_json::Value>),
+    /// The answer that the first of the waiting news needs is here.
+    Came,
     /// A terminal changed: its address, what happened, and core's data about it.
     Terminal(String, String, Box<serde_json::Value>),
     /// The processes of a terminal, or none when core couldn't tell.
@@ -132,6 +134,8 @@ pub(crate) enum CoreNews {
     Lost(crate::terminal::TerminalId),
     /// What came of a terminal that waited.
     Recovered(crate::terminal::TerminalId, crate::app::recovery::Outcome),
+    /// The settings have another text now, and whether agents come back by it, if that is known.
+    Settings(Option<bool>),
 }
 
 /// An event from a background task to the main loop.

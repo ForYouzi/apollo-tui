@@ -54,12 +54,19 @@ impl World {
     }
 
     /// The runs of the other machine, once `count` of them are over.
+    #[track_caller]
     fn finished(&self, count: usize) -> Vec<Value> {
-        wait("the commands of plugins end", || {
+        let end = std::time::Instant::now() + PATIENCE;
+        loop {
             let logs = self.logs_there();
             let over = logs.iter().filter(|log| log["status"] != "running");
-            (over.count() >= count).then_some(logs)
-        })
+            if over.count() >= count {
+                return logs;
+            }
+            let in_time = std::time::Instant::now() < end;
+            assert!(in_time, "not {count} are over: {logs:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Runs a command of core on the other machine.
@@ -627,6 +634,54 @@ command = ["sh", "-c", "printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"; echo $APOLLO_TA
     assert_eq!(logs.len(), 3, "{logs:?}");
 }
 
+/// Each reads the list, adds its own and writes all of it.
+#[test]
+fn plugins_that_several_link_at_the_same_moment_are_all_there() {
+    let Some(world) = World::new("pl-many") else {
+        return;
+    };
+    world.add_machine();
+    let ids: Vec<_> = (0..8)
+        .map(|number| format!("example.many{number}"))
+        .collect();
+    let hook = "[[events]]\non = \"workspace.created\"\ncommand = [\"true\"]\n";
+    let links: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let path = format!("there/h/plugins/{id}/apollo-plugin.toml");
+            let file = world.write(&path, &manifest(id, hook));
+            let folder = file.parent().unwrap().canonicalize().unwrap();
+            let mut link = world.command("here", "apollo");
+            link.args(["--machine", "office", "plugin", "link"])
+                .arg(folder);
+            link.stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for link in links {
+        let output = link.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let list = world.there(&["plugin", "list", "--json"]);
+    let list = list["result"]["plugins"].as_array().unwrap();
+    let mut linked: Vec<_> = list
+        .iter()
+        .map(|one| one["plugin_id"].as_str().unwrap())
+        .collect();
+    linked.sort_unstable();
+    assert_eq!(linked, ids);
+    // Their hooks are all in the list of the script too, once each.
+    world.there(&["workspace", "create"]);
+    let mut ran: Vec<_> = of(&world.finished(8), "workspace.created")
+        .iter()
+        .map(|log| log["plugin_id"].as_str().unwrap().to_owned())
+        .collect();
+    ran.sort_unstable();
+    assert_eq!(ran, ids);
+}
+
 #[test]
 fn at_most_32_commands_of_plugins_run_there_at_once() {
     let Some(world) = World::new("pl-most") else {
@@ -639,13 +694,22 @@ fn at_most_32_commands_of_plugins_run_there_at_once() {
     );
     // This test stands for 32 commands that go on.
     let me = std::process::id().to_string();
-    let since = std::process::Command::new("ps")
-        .args(["-o", "lstart=", "-p", &me])
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC0")
-        .output()
-        .unwrap();
-    let since = String::from_utf8(since.stdout).unwrap();
+    // When it began, as the script there notes it.
+    let since = match std::fs::read_to_string(format!("/proc/{me}/stat")) {
+        Ok(stat) => {
+            let after_name = stat.rsplit(") ").next().unwrap();
+            after_name.split(' ').nth(19).unwrap().to_owned()
+        }
+        Err(_) => {
+            let ps = std::process::Command::new("ps")
+                .args(["-o", "lstart=", "-p", &me])
+                .env("LC_ALL", "C")
+                .env("TZ", "UTC0")
+                .output()
+                .unwrap();
+            String::from_utf8(ps.stdout).unwrap()
+        }
+    };
     let runs = format!("there/s/apollo.plugins/sessions/{}/runs", world.session);
     for number in 1..=32 {
         let run = format!("{runs}/{number}");

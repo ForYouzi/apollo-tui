@@ -140,6 +140,11 @@ pub(super) fn read_optional_config(path: &Path) -> std::io::Result<Option<String
     }
 }
 
+/// The settings as they are written. `None` without a file.
+pub(crate) fn text() -> std::io::Result<Option<String>> {
+    read_optional_config(&config_path())
+}
+
 /// The setting `log`, for a process that needs nothing else yet.
 pub(crate) fn log_setting() -> Option<String> {
     let content = read_optional_config(&config_path()).ok()??;
@@ -1013,6 +1018,12 @@ fn apollo_live(
 
 /// Swap stock's "unknown `[apollo]`" line for apollo's own read of it. A bad
 /// `[apollo]` value falls back alone; every stock setting is kept.
+/// Test helper: what a window says about `content`.
+#[cfg(test)]
+pub(crate) fn mistakes_for_test(content: &str) -> Vec<String> {
+    apollo_startup(load_from_str(content), content).diagnostics
+}
+
 /// Test helper: `content` parsed as the apollo bin parses it (stock
 /// sections, then `[apollo]` on its own), whatever bin the test runs in.
 #[cfg(test)]

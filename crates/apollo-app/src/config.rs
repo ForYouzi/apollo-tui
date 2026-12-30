@@ -48,8 +48,8 @@ pub use self::{
 };
 
 #[cfg(test)]
-pub(crate) use self::io::config_with_apollo_for_test;
-pub(crate) use self::io::log_setting;
+pub(crate) use self::io::{config_with_apollo_for_test, mistakes_for_test};
+pub(crate) use self::io::{log_setting, text};
 #[cfg(test)]
 pub(crate) use self::io::CONFIG_READS;
 pub(crate) use self::keybinds::{format_key_combo, parse_key_combo};

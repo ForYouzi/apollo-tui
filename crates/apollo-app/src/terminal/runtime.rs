@@ -351,7 +351,7 @@ impl TerminalRuntime {
         self.0.encode_terminal_key(key)
     }
 
-    pub fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+    pub fn try_send_bytes(&self, bytes: Bytes) -> std::io::Result<()> {
         self.0.try_send_bytes(bytes)
     }
 
@@ -366,7 +366,7 @@ impl TerminalRuntime {
             .queue_user_input_submission(text, enter, delay, deadline)
     }
 
-    pub fn try_send_paste(&self, text: String) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+    pub fn try_send_paste(&self, text: String) -> std::io::Result<()> {
         self.0.try_send_paste(text)
     }
 

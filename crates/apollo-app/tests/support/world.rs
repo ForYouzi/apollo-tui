@@ -210,6 +210,9 @@ impl World {
             .read_line(&mut line)
             .unwrap();
         connection.wait().unwrap();
+        if line.is_empty() {
+            return Err(json!({"code": "no_answer", "message": "core ended before it answered"}));
+        }
         let mut answer: Value = serde_json::from_str(&line).unwrap();
         if answer["error"].is_null() {
             Ok(answer["result"].take())
@@ -311,6 +314,9 @@ pub struct Window {
 impl Drop for Window {
     /// It ends before its input closes: that sends ctrl+d, which would end the shell in front.
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("A window at that moment:\n{}", self.screen());
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

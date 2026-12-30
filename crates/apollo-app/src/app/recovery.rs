@@ -19,7 +19,7 @@ use crate::shared::conversation::{self, Candidate, Held};
 use crate::terminal::TerminalId;
 
 const NO_FOLDER: &str =
-    "Saved directory is unavailable. Restore the directory and restart this session.";
+    "Saved directory is unavailable. The pane comes back when the directory is there again.";
 /// How long core may take to start one program.
 const START: Duration = Duration::from_secs(40);
 /// How long to try again when core is busy, or another process brings the terminal back.
@@ -49,8 +49,17 @@ enum News {
     Labels(TerminalId),
     /// Another program is in front.
     Front(TerminalId),
-    /// The setting changed.
-    Resumes(bool),
+    /// Whether this process gives core the commands, for all others.
+    Leads(bool),
+    Settings(Settings),
+}
+
+/// What the settings say about how a terminal comes back.
+#[derive(Clone, PartialEq)]
+struct Settings {
+    shell: Option<Vec<String>>,
+    clean_shell: Vec<String>,
+    resumes: bool,
 }
 
 /// What came of a terminal that lost its program.
@@ -100,15 +109,14 @@ impl App {
         if crate::engine::role() == Some(Role::Command) {
             return Ok(());
         }
-        let Some(resumes) = self.recovery().map(|recovery| recovery.resumes) else {
+        let Some(settings) = self.recovery_settings() else {
             return Ok(());
         };
         let (tell, news) = std::sync::mpsc::channel();
         let agents = Agents {
             core: core.clone(),
-            shell: self.pane_shell(),
-            clean_shell: self.clean_shell(),
-            resumes,
+            settings,
+            leads: false,
             given: HashSet::new(),
             looks: BTreeSet::new(),
         };
@@ -116,8 +124,27 @@ impl App {
         if let Some(recovery) = self.recovery() {
             recovery.agents = Some(tell);
         }
-        self.tell_agents(News::All);
         Ok(())
+    }
+
+    /// Only one process gives core the commands, else two with other settings would take turns.
+    pub(super) fn lead_conversations(&mut self, leads: bool) {
+        self.tell_agents(News::Leads(leads));
+    }
+
+    fn recovery_settings(&mut self) -> Option<Settings> {
+        Some(Settings {
+            resumes: self.recovery()?.resumes,
+            shell: self.pane_shell(),
+            clean_shell: self.clean_shell(),
+        })
+    }
+
+    /// Core has to know changed settings for the agents that run.
+    pub(super) fn tell_recovery_settings(&mut self) {
+        if let Some(settings) = self.recovery_settings() {
+            self.tell_agents(News::Settings(settings));
+        }
     }
 
     fn tell_agents(&mut self, news: News) {
@@ -139,8 +166,9 @@ impl App {
             return;
         };
         if std::mem::replace(&mut recovery.resumes, resumes) != resumes {
-            // Core has to know it for the agents that run.
-            self.tell_agents(News::Resumes(resumes));
+            // First: the hook of an agent goes by what its terminal says.
+            self.agents_return(resumes);
+            self.tell_recovery_settings();
         }
     }
 
@@ -593,12 +621,13 @@ fn agree_patiently(core: &Core, terminal: &str) -> GoesOn {
 /// Tells core to start this shell when the terminal is lost.
 fn give_shell(core: &Core, terminal: &str, shell: &[String]) {
     let params = json!({"terminal": terminal, "argv": shell, "how": "direct"});
-    if let Err(error) = core.call("terminal.resume", params) {
-        tracing::debug!(
-            "core keeps the old command to resume {}: {}",
-            crate::logging::terminal(terminal),
+    let about = crate::logging::terminal(terminal);
+    match core.call("terminal.resume", params) {
+        Ok(_) => tracing::debug!("{about} comes back with a shell"),
+        Err(error) => tracing::debug!(
+            "core keeps the old command to resume {about}: {}",
             crate::logging::known(&error)
-        );
+        ),
     }
 }
 
@@ -633,9 +662,8 @@ fn resume_params(terminal: &str, held: &Held, shell: Option<&[String]>) -> Optio
 /// shell of the config, and not every agent has one.
 struct Agents {
     core: Arc<Core>,
-    shell: Option<Vec<String>>,
-    clean_shell: Vec<String>,
-    resumes: bool,
+    settings: Settings,
+    leads: bool,
     /// The terminals that got the command of an agent from here.
     given: HashSet<String>,
     /// When to look at which terminal. The flag says that everything has settled by then.
@@ -664,11 +692,23 @@ impl Agents {
 
     fn hear(&mut self, news: News) {
         match news {
-            News::All => self.look_at_all(),
-            News::Resumes(resumes) => {
-                self.resumes = resumes;
-                self.look_at_all();
+            News::Leads(leads) => {
+                self.leads = leads;
+                self.looks.clear();
+                self.given.clear();
+                if leads {
+                    self.look_at_all();
+                }
             }
+            News::Settings(settings) => {
+                let changed = self.settings != settings;
+                self.settings = settings;
+                if changed && self.leads {
+                    self.look_at_all();
+                }
+            }
+            _ if !self.leads => {}
+            News::All => self.look_at_all(),
             // Its hook gives core the command too, without the shell of the config.
             News::Labels(terminal) => {
                 self.look_now(terminal.as_str());
@@ -745,7 +785,7 @@ impl Agents {
             }
             return Ok(());
         }
-        if !self.resumes {
+        if !self.settings.resumes {
             self.give_shell(terminal);
             return Ok(());
         }
@@ -763,7 +803,8 @@ impl Agents {
 
     fn give_command(&mut self, keeper: &Candidate) -> Result<(), CoreError> {
         let terminal = keeper.terminal.as_str();
-        let Some(mut params) = resume_params(terminal, &keeper.held, self.shell.as_deref()) else {
+        let Some(mut params) = resume_params(terminal, &keeper.held, self.settings.shell.as_deref())
+        else {
             self.give_shell(terminal);
             return Ok(());
         };
@@ -771,6 +812,10 @@ impl Agents {
         params["pid"] = json!(keeper.held.pid);
         match self.core.call("terminal.resume", params) {
             Ok(_) => {
+                tracing::debug!(
+                    "{} comes back with its agent",
+                    crate::logging::terminal(terminal)
+                );
                 self.given.insert(terminal.to_owned());
             }
             Err(error) if error.kind == "invalid_params" && has_program(&self.core, terminal) => {
@@ -788,6 +833,6 @@ impl Agents {
 
     fn give_shell(&mut self, terminal: &str) {
         self.given.remove(terminal);
-        give_shell(&self.core, terminal, &self.clean_shell);
+        give_shell(&self.core, terminal, &self.settings.clean_shell);
     }
 }

@@ -5,9 +5,7 @@
 //! host window title keeps whatever the shell or `ssh` left behind, which is
 //! what window managers show in tab and group bars.
 //!
-//! The title is rendered on the server so `{hostname}` names the host the panes
-//! actually live on, not the machine a thin remote client runs on. The server
-//! pushes the result to the foreground client, which writes the `OSC 0`.
+//! `{hostname}` names the machine that the panes run on.
 
 use serde_json::json;
 
@@ -59,7 +57,7 @@ impl App {
                 .map(|template| {
                     // Resolve the hostname once here rather than per render.
                     let hostname = if template.uses(WindowTitleToken::Hostname) {
-                        crate::platform::hostname().unwrap_or_default()
+                        crate::place::place().hostname().unwrap_or_default()
                     } else {
                         String::new()
                     };

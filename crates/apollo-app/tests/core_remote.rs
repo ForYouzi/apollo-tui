@@ -90,20 +90,34 @@ fn the_list_of_machines_is_that_of_core() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["machines"][0].clone()
     };
     assert_eq!(of_core()["name"], "office");
-    world.says(&["machine", "rename", &id, "--label", "Build Box"]);
+    world.says(&["machine", "rename", &id, "--label", "lab"]);
+    assert_eq!(of_core()["name"], "lab");
+    world.says(&["machine", "rename", "lab", "--label", "Build Box"]);
     assert_eq!(machine(&world)["label"], "build-box");
     assert_eq!(of_core()["name"], "build-box");
 
-    world.says(&["machine", "disable", &id]);
-    assert_eq!(machine(&world)["enabled"], false);
-    assert_eq!(of_core()["paused"], true);
+    for one in [&id, "build-box"] {
+        world.says(&["machine", "disable", one]);
+        assert_eq!(machine(&world)["enabled"], false);
+        assert_eq!(of_core()["paused"], true);
+        world.says(&["machine", "enable", one]);
+        assert_eq!(machine(&world)["enabled"], true);
+    }
+    world.says(&["machine", "disable", "build-box"]);
     let refused = world.fails(&["--machine", "build-box", "workspace", "list"]);
     assert!(refused.contains("disabled"), "{refused}");
     world.says(&["machine", "enable", &id]);
     world.says(&["--machine", "build-box", "workspace", "list"]);
 
-    world.says(&["machine", "remove", &id]);
+    for wrong in ["update", "remove", "enable", "disable"] {
+        let refused = world.fails(&["machine", wrong, "office"]);
+        assert!(refused.contains("unknown machine 'office'"), "{refused}");
+    }
+    world.says(&["machine", "remove", "build-box"]);
     assert_eq!(world.json(&["machine", "list", "--json"]), json!([]));
+    assert_eq!(of_core(), Value::Null);
+    world.add_machine();
+    world.says(&["machine", "remove", &world.machine_id()]);
     assert_eq!(of_core(), Value::Null);
 }
 
@@ -127,10 +141,11 @@ fn core_is_updated_here_and_on_the_other_machine() {
             .unwrap();
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["pid"].clone()
     };
-    let before = core(&world);
-    let id = world.json(&["machine", "list", "--json"])[0]["id"].clone();
-    world.says(&["machine", "update", id.as_str().unwrap()]);
-    assert_ne!(core(&world), before, "its core was started again");
+    for one in ["office", &world.machine_id()] {
+        let before = core(&world);
+        world.says(&["machine", "update", one]);
+        assert_ne!(core(&world), before, "its core was started again");
+    }
     assert_eq!(
         world.panes("there")[0]["pid"],
         pane,
@@ -529,12 +544,15 @@ fn a_window_shows_a_machine_and_comes_back_after_a_lost_connection() {
     let Some(world) = World::new("back") else {
         return;
     };
+    world.is_called_far_host();
     world.add_machine();
     let create = ["--machine", "office", "workspace", "create", "--label"];
     world.says(&[&create[..], &["faraway"]].concat());
     world.select_machine();
     let window = world.window(&[]);
     window.see("office");
+    // The pill at the tabs has the name of the machine that the panes run on.
+    window.see("far-host");
     window.see("faraway");
 
     // The list follows what others do.
@@ -769,6 +787,27 @@ impl World {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("endpoint-selection.json"), choice.to_string()).unwrap();
         }
+    }
+
+    /// Both computers are this one, so core there needs another name to tell them apart.
+    fn is_called_far_host(&self) {
+        let core = |args: &[&str]| {
+            let output = self
+                .command("there", "apollo-core")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        core(&["server", "start"]);
+        core(&["server", "stop"]);
+        let file = self
+            .path("there/s/apollo-core")
+            .join(&self.session)
+            .join("core.json");
+        let mut known: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        known["name"] = json!("far-host");
+        std::fs::write(&file, known.to_string()).unwrap();
     }
 
     fn machine_id(&self) -> String {
@@ -1063,6 +1102,38 @@ fn agent(world: &World) -> String {
     format!("#!{}\n{script}", node.display())
 }
 
+impl World {
+    /// Asks the core there as a plain client.
+    fn core_there(&self, method: &str, params: Value) -> Value {
+        let mut client = self.command("there", "apollo-core");
+        client
+            .arg("connect")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut client = client.spawn().unwrap();
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
+        let mut answer = String::new();
+        BufReader::new(client.stdout.take().unwrap())
+            .read_line(&mut answer)
+            .unwrap();
+        drop(client.stdin.take());
+        client.wait().unwrap();
+        serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
+    }
+
+    /// Core there and its holders end at once, as when the power goes.
+    fn crash_there(&self) {
+        let status = self.core_there("server.status", json!({}));
+        let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
+        let holders = status["holders"].as_array().unwrap().iter().map(pid);
+        for pid in std::iter::once(pid(&status)).chain(holders) {
+            // SAFETY: core and its holders on the other computer of this test.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
 /// The agent runs there, core there ends as when the power goes, and the window is open here.
 #[test]
 fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options() {
@@ -1112,26 +1183,8 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         assert!(output.status.success(), "{output:?}");
     }
     assert_eq!(starts().len(), 2);
-    // A plain client of the core there.
-    let there = |method: &str, params: Value| -> Value {
-        let mut client = world.command("there", "apollo-core");
-        client
-            .arg("connect")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let mut client = client.spawn().unwrap();
-        let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
-        let mut answer = String::new();
-        BufReader::new(client.stdout.take().unwrap())
-            .read_line(&mut answer)
-            .unwrap();
-        drop(client.stdin.take());
-        client.wait().unwrap();
-        serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
-    };
     // Its terminal says it, for the hooks there.
-    let terminals = || there("terminal.list", json!({}))["terminals"].take();
+    let terminals = || world.core_there("terminal.list", json!({}))["terminals"].take();
     let argv = ["claude", "--model", "opus", "--resume", "{conversation}"];
     wait("the terminals there say how both start again", || {
         let terminals = terminals();
@@ -1146,13 +1199,7 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
     // The window tells core there right after that.
     std::thread::sleep(Duration::from_secs(2));
 
-    let status = there("server.status", json!({}));
-    let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
-    let holders = status["holders"].as_array().unwrap().iter().map(pid);
-    for pid in std::iter::once(pid(&status)).chain(holders) {
-        // SAFETY: core and its holders on the other computer of this test.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
+    world.crash_there();
     wait("both agents run again", || {
         (starts().len() >= 4).then_some(())
     });
@@ -1163,6 +1210,59 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         format!("--permission-mode plan --verbose --resume {ID}"),
     ];
     assert_eq!(again, expected, "{}", window.shown());
+}
+
+/// The settings there change while the window and the helper run, and the ones here say the
+/// opposite.
+#[test]
+fn whether_agents_there_come_back_is_up_to_the_settings_there() {
+    let setting = |returns: bool| format!("[session]\nresume_agents_on_restore = {returns}\n");
+    for (name, returns) in [("aoff", false), ("aon", true)] {
+        let Some(world) = World::new(name) else {
+            return;
+        };
+        world.program("there/bin/claude", &agent(&world));
+        symlink("/bin/bash", world.path("there/bin/node")).unwrap();
+        for computer in ["here", "there"] {
+            world.configure(computer, &setting(!returns));
+        }
+        let window = on_the_other_machine(&world);
+        let office = |args: &[&str]| world.run(&[&["--machine", "office"], args].concat());
+        let bin = world.path("there/bin").display().to_string();
+        let line = format!("PATH='{bin}':$PATH claude --verbose");
+        assert!(office(&["pane", "run", "w1:p1", &line]).status.success());
+        wait("the agent is known there", || {
+            let known = office(&["agent", "get", "w1:p1"]).status.success();
+            known.then_some(())
+        });
+        let report = ["pane", "report-agent-session", "w1:p1", "--agent", "claude"];
+        let session = ["--source", "apollo:claude", "--agent-session-id", "mine"];
+        let output = office(&[&report[..], &session].concat());
+        assert!(output.status.success(), "{output:?}");
+
+        world.configure("there", &setting(returns));
+        assert!(office(&["server", "reload-config"]).status.success());
+        std::thread::sleep(Duration::from_secs(5));
+        world.crash_there();
+        wait("its terminal runs again", || {
+            let list = world.core_there("terminal.list", json!({}));
+            let mut all = list["terminals"].as_array()?.iter();
+            let own = all.find(|one| one["labels"]["apollo.pane"].is_string())?;
+            own["pid"].is_u64().then_some(())
+        });
+        std::thread::sleep(Duration::from_secs(3));
+        let starts = std::fs::read_to_string(world.path("there/h/starts")).unwrap();
+        let expected = match returns {
+            true => vec!["--verbose", "--verbose --resume mine"],
+            false => vec!["--verbose"],
+        };
+        assert_eq!(
+            starts.lines().collect::<Vec<_>>(),
+            expected,
+            "{}",
+            window.shown()
+        );
+    }
 }
 
 #[test]
@@ -1200,7 +1300,9 @@ fn a_path_printed_on_the_other_machine_opens_there() {
         let list = world.json(&["--machine", "office", "pane", "list"]);
         let panes = list["result"]["panes"].as_array().unwrap().clone();
         let mut folders = panes.iter().filter_map(|pane| pane["cwd"].as_str());
-        folders.any(|cwd| cwd.ends_with("there/h/proj")).then_some(())
+        folders
+            .any(|cwd| cwd.ends_with("there/h/proj"))
+            .then_some(())
     };
     assert!(folder().is_none());
     let screen = window.shown();
@@ -1442,6 +1544,67 @@ impl Faraway {
             std::thread::sleep(Duration::from_secs(12));
             assert_eq!(self.starts(), expected, "{:#}", self.labels());
         }
+    }
+}
+
+/// The line to the other machine drops, and an agent there asks meanwhile.
+#[test]
+fn an_agent_there_that_asked_while_the_line_was_down_is_told_once_by_one_window() {
+    let Some(far) = Faraway::new("tol") else {
+        return;
+    };
+    let world = &far.world;
+    world.workspace(&["--machine", "office"], "elsewhere");
+    world.configure(
+        "here",
+        "[ui]\nsidebar_start_collapsed = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n",
+    );
+    let told = || {
+        let mut asked = own_folders::asked_of_the_desktop();
+        asked.retain(|line| {
+            line.starts_with("terminal-notifier") || line.starts_with("notify-send")
+        });
+        asked
+    };
+    let terminals = far.there("terminal.list", json!({}))["terminals"].take();
+    let mut terminals = terminals.as_array().unwrap().iter();
+    let agent = terminals.find(|one| one["labels"]["apollo.pane"] == "w1:p1");
+    let agent = agent.unwrap()["address"].clone();
+    let is = |state: &str| {
+        let report = json!({"terminal": agent, "state": state, "source": "test"});
+        assert!(!far.there("terminal.report", report).is_null());
+    };
+    let mut window = world.window(&[]);
+    window.sees("elsewhere");
+    window.goes_to("elsewhere", PATIENCE);
+    is("working");
+    std::thread::sleep(Duration::from_secs(3));
+
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    for another in [true, false] {
+        let before = told().len();
+        world.program("here/bin/ssh", "#!/bin/sh\nexit 255\n");
+        world.signal_bridges(libc::SIGKILL);
+        is("blocked");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(told().len(), before);
+        world.program("here/bin/ssh", &ssh);
+        wait("the line is back", || {
+            (!world.bridges().is_empty()).then_some(())
+        });
+        let name = "apollo.window.another";
+        let version = far.there("doc.get", json!({"name": name}))["version"].take();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.unwrap().as_millis() as u64;
+        let value = json!({"focused": true, "used_ms": now, "expires_ms": now + 60_000});
+        let value = if another { value } else { Value::Null };
+        let write = json!({"name": name, "version": version, "value": value, "ephemeral": true});
+        assert!(!far.there("doc.set", write).is_null());
+        std::thread::sleep(Duration::from_secs(6));
+        let expected = before + usize::from(!another);
+        assert_eq!(told().len(), expected, "{:#?}\n{}", told(), window.shown());
+        is("working");
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 

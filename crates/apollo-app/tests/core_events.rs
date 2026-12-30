@@ -197,8 +197,10 @@ fn what_a_person_does_in_a_window_is_told_once() {
     };
     assert_eq!(tab("tab_created"), tab("tab_focused"));
     // Where the focus falls when something ends is not told.
+    // Nothing may be typed right behind the escape, or both are one key.
+    first.wait_for("Control Mode");
     first.types("\x1b");
-    std::thread::sleep(QUIET);
+    first.wait_without("Control Mode");
     first.types("exit\r");
     heard("the end of its shell", &subscribers, "pane_exited");
 }

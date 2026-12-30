@@ -109,6 +109,7 @@
 | Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+shift+left` / `prefix+ctrl+left` |
 | Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+shift+right` / `prefix+ctrl+right` |
 | Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |
+| Apollo (focused agent) | `rename_agent` | `prefix+a` |
 | Apollo (focused pane) | `pane_menu` | `prefix+f9` |
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
 | Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
@@ -118,7 +119,6 @@
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |
-| Apollo (focused agent) | `rename_agent` | `prefix+a` |
 | Apollo (working agent) | `interrupt_agent` | `prefix+shift+i` |
 | Global | `detach` | `prefix+d` |
 | Global | `help` | `prefix+?` |

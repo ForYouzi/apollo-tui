@@ -11,6 +11,7 @@ use super::agent_watch::AgentWatch;
 use super::dismissed::DISMISSED;
 use super::followed_agents::Agents;
 use super::followed_seen::Seen;
+use super::news_in_order::NewsInOrder;
 use super::plugins_on_core::PluginHooks;
 use super::recovery::Recovery;
 use super::shared_events::{of_write, SharedEvents, TOPIC as EVENT_TOPIC};
@@ -61,12 +62,14 @@ pub(crate) struct OnCore {
     dragged: Option<LayoutSetSplitRatioParams>,
     events: SharedEvents,
     windows: Windows,
+    pub(super) news: NewsInOrder,
     pub(super) agents: Agents,
     pub(super) watch: AgentWatch,
     pub(super) seen: Seen,
     pub(super) hooks: PluginHooks,
     pub(super) store: Arc<dyn Store>,
     pub(super) background: super::background_agents::Background,
+    pub(super) settings: Option<super::settings_watch::Asks>,
     /// What happens now is told by every process itself.
     only_here: bool,
     /// When the helper brings the layout and the terminals together again.
@@ -157,7 +160,12 @@ impl Store for Documents {
             return Err(SetError::Conflict);
         }
         match self.core.call_on(connection, "doc.set", params) {
-            Ok(answer) => Ok(answer["version"].as_u64().unwrap_or(version + 1)),
+            Ok(answer) => {
+                let version = answer["version"].as_u64().unwrap_or(version + 1);
+                // An answer that was asked for before is old now.
+                self.core.heard_versions(&json!([{"name": name, "version": version}]));
+                Ok(version)
+            }
             Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
             Err(error) => Err(SetError::Failed(error.to_string())),
         }
@@ -382,7 +390,8 @@ impl App {
             write_at: None,
             dragged: None,
             events: SharedEvents::default(),
-            windows: Windows::default(),
+            windows: Windows::new(core.connection()),
+            news: NewsInOrder::default(),
             repaired: None,
             created: HashMap::new(),
             leases: None,
@@ -396,6 +405,7 @@ impl App {
             seen: Seen::default(),
             hooks: PluginHooks::new(&me),
             background: Default::default(),
+            settings: None,
             store,
             only_here: false,
             repair_at: Instant::now() + REPAIR_EVERY,
@@ -442,8 +452,10 @@ impl App {
         self.follow_dismissed();
         self.follow_folders();
         self.follow_conversations(core)?;
+        self.watch_settings()?;
         self.find_place();
         if window {
+            self.ask_others_about_settings();
             self.find_other_windows();
             self.find_leases();
         }
@@ -523,7 +535,7 @@ impl App {
         self.on_core.as_ref().map(|on| on.shared.layout())
     }
 
-    fn has_layout(&self, version: u64) -> bool {
+    pub(super) fn has_layout(&self, version: u64) -> bool {
         self.on_core
             .as_ref()
             .is_some_and(|on| on.shared.has(version, on.core.connection()))
@@ -632,6 +644,10 @@ impl App {
             return Ok(result);
         };
         self.send_events();
+        if self.is_reading_layout() {
+            // On the old one it would be written in vain. If it fails, the change says so.
+            let _ = self.follow_layout();
+        }
         let begun = std::time::Instant::now();
         let result = shared.change_then(self, intent, then);
         tracing::debug!("changed the layout in {} ms", begun.elapsed().as_millis());
@@ -955,6 +971,7 @@ impl App {
             CoreNews::Layout(_) => self.follow_layout(),
             CoreNews::Reconnected => {
                 self.tell_window_again();
+                self.look_at_settings(super::settings_watch::Look::Anew);
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
                         self.layout_diagnostic = Some(error.to_string());
@@ -1002,8 +1019,13 @@ impl App {
                 self.hear_event(*message);
                 Ok(())
             }
+            CoreNews::Came => return,
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) | CoreNews::Away => return,
+            CoreNews::Ask(_)
+            | CoreNews::Told(..)
+            | CoreNews::Ended(_)
+            | CoreNews::Away
+            | CoreNews::Settings(_) => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;
@@ -1040,11 +1062,10 @@ impl App {
         let Some(on) = &self.on_core else {
             return;
         };
-        let message = json!({"topic": topic, "data": {"from": on.me, "about": about}});
-        // A command ends right after its answer, so this has to be out before.
-        if let Err(error) = on.core.call("events.emit", message) {
-            crate::logging::core_failed!(error, "cannot tell the other windows");
-        }
+        emit(
+            &on.core,
+            json!({"topic": topic, "data": {"from": on.me, "about": about}}),
+        );
     }
 
     pub(crate) fn is_from_me(&self, message: &Value) -> bool {
@@ -1334,6 +1355,17 @@ impl App {
                 );
             }
         }
+    }
+}
+
+/// Tells all processes on this core something. Core acts in the order in which it was called.
+pub(super) fn emit(core: &Core, message: Value) {
+    if crate::engine::has_window() {
+        return core.post("events.emit", message);
+    }
+    // A command ends right after its answer, so this has to be out before.
+    if let Err(error) = core.call("events.emit", message) {
+        crate::logging::core_failed!(error, "cannot tell the other windows");
     }
 }
 

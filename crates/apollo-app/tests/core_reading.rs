@@ -142,7 +142,10 @@ fn a_command_looks_through_a_screen_until_it_changes() {
         return;
     };
     run(&world, &pane, "clear; echo some words, more Words");
-    wait(&world, &pane, "some words, more Words");
+    // With the prompt after it, or the screen still changes.
+    wait_until("the shell waits again", || {
+        read(&world, &pane) == "some words, more Words\n$\n"
+    });
     let motion =
         json!({"pane_id": pane, "cursor": {"row": 0, "col": 0}, "motion": "next_word_start"});
     let moved = world.api("pane.copy_motion", motion);

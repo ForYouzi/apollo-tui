@@ -90,7 +90,7 @@ impl Machine {
 
     fn is_too_old(&self) -> String {
         format!(
-            "apollo-core on {} is too old; update it with: apollo-core machine update {0}",
+            "apollo-core on {} is too old; update it with: apollo machine update {0}",
             self.name
         )
     }
@@ -601,25 +601,41 @@ pub(crate) fn ask_settings_ahead(core: &Core) {
     core.send_ahead(elsewhere().and_then(|_| settings_file(core)));
 }
 
+/// The text of the settings on the machine of this process, empty without any.
+fn settings_there(core: &Core) -> Result<String, CoreError> {
+    let Some((method, params)) = settings_file(core) else {
+        return Ok(String::new());
+    };
+    match core.call(method, params) {
+        Ok(answer) => Ok(answer["text"].as_str().unwrap_or_default().to_owned()),
+        Err(error) if error.kind == "not_found" => Ok(String::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The settings that [`with_settings`] brings together, as they are written: here and there.
+pub(crate) fn settings_text() -> std::io::Result<(Option<String>, String)> {
+    let here = crate::config::text()?;
+    let there = match (elsewhere(), super::active()) {
+        (Some(_), Some(core)) => settings_there(core)?,
+        _ => String::new(),
+    };
+    Ok((here, there))
+}
+
 /// The settings for this process, which on another machine has some of those there.
 pub(crate) fn with_settings(here: LoadedConfig) -> LoadedConfig {
     let (Some(machine), Some(core)) = (elsewhere(), super::active()) else {
         return here;
     };
-    let read = settings_file(core).map(|(method, params)| core.call(method, params));
-    let there = match read {
-        None => Ok(String::new()),
-        Some(Ok(answer)) => Ok(answer["text"].as_str().unwrap_or_default().to_owned()),
-        Some(Err(error)) if error.kind == "not_found" => Ok(String::new()),
-        Some(Err(error)) => {
-            crate::logging::failing!(
-                "settings there",
-                "cannot read the settings of a machine, so no agent starts by itself there: {}",
-                crate::logging::known(&error)
-            );
-            Err(error.message)
-        }
-    };
+    let there = settings_there(core).map_err(|error| {
+        crate::logging::failing!(
+            "settings there",
+            "cannot read the settings of a machine, so no agent starts by itself there: {}",
+            crate::logging::known(&error)
+        );
+        error.message
+    });
     if there.is_ok() {
         crate::logging::works("settings there");
     }

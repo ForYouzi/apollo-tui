@@ -26,7 +26,7 @@
 - `apollo server stop` 结束 Apollo 在 core 中运行的程序，不会询问。打开的窗口会关闭。布局中的窗格会在下次启动时回来，在原来的目录中使用新的 shell。
 - core 也会停止，除非其他程序（例如 Apollo 桌面应用）在其中还有终端。这时 core 继续运行，命令会说明这一点。
 - `apollo server stop --all` 停止 core 以及其中的一切。它会先列出其他程序的终端。在终端中运行时，它会先询问再结束它们；在脚本中不询问。
-- `apollo server reload-config` 让每个打开的窗口重新读取 `config.toml`。它会显示文件中的错误；有错误的部分保留原来的设置。
+- `apollo server reload-config` 让每个打开的窗口和[辅助进程](#没有窗口时的智能体)重新读取 `config.toml`。文件改变时，辅助进程也会自行重新读取。该命令会显示文件中的错误；有错误的部分保留原来的设置。
 - `apollo status` 显示本程序和 core 的状态，不会启动 core。`apollo status --json` 为脚本打印同样的内容：`protocol` 是 core 的协议代数，`server_binary_stale` 表示磁盘上的 core 已更新，而旧的仍在运行。0.5.8 的字段 `detached_server_daemon`、`surface_interest` 和 `capabilities.live_handoff` 已移除。
 
 core 重启或更新时，程序会继续运行。
@@ -38,7 +38,7 @@ core 重启或更新时，程序会继续运行。
 - `apollo --session NAME` 或 `apollo session attach NAME` 在某个会话上打开窗口。`--session NAME` 也可以用于其他命令。
 - `apollo session list` 显示 core 的所有会话，状态为 `running`、`stopped` 或 `unknown`。状态为 `unknown` 时，下一行说明 core 无法判断的原因。脚本可加 `--json`。
 - `apollo session stop NAME` 与 `apollo --session NAME server stop` 相同。
-- `apollo session delete NAME` 删除已停止的会话及其中的全部内容：工作区、等待恢复的终端、文档和机器。Apollo 应用显示的是同一批工作区，所以在那里也会消失。正在运行的会话不会被删除。
+- `apollo session delete NAME` 删除已停止的会话及其中的全部内容：工作区、等待恢复的终端、文档和机器。Apollo 应用显示的是同一批工作区，所以在那里也会消失。正在运行的会话不会被删除。没有会话使用该名称时会报错。
 
 ## 在脚本中调用 API
 
@@ -237,6 +237,8 @@ apollo agent stop <target>
 智能体完成了工作，但还没有人在任何窗口中看过时，状态是 `done`。只要有一个拥有焦点的窗口显示了它的标签页，状态就变为 `idle`。没有窗口打开时，下一个窗口打开后会显示的标签页视为已看过。所有窗口、命令和桌面应用的结论都一致。报告错误的智能体状态是 `blocked`，因为它需要你处理，但仍可以向它发送提示。
 
 打开多个窗口时，由拥有焦点的窗口响铃、播放声音、发送通知和写入剪贴板。没有窗口拥有焦点时，由最近使用的窗口负责。没有窗口时，这些都不会发生，`apollo notification show` 会返回 `no_foreground_client`；通知关闭时（默认）返回 `disabled`。
+
+与 core 或某台机器的连接断开并恢复后，窗口会等待 2 秒，再告诉你智能体在此期间的变化。只提醒一次，而且只在智能体仍处于该状态、你也没有正在查看它时才提醒。
 
 新窗格中的程序在两秒内因错误结束时，该窗格会立即消失。此时会有一条通知显示退出码和最后几行输出。
 

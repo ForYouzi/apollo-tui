@@ -564,13 +564,13 @@ impl PaneRuntimeIo {
         }
     }
 
-    fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+    fn try_send_bytes(&self, bytes: Bytes) -> std::io::Result<()> {
         match self {
-            PaneRuntimeIo::Core(terminal) => terminal
-                .input(&bytes)
-                .map_err(|_| mpsc::error::TrySendError::Closed(bytes)),
+            PaneRuntimeIo::Core(terminal) => terminal.input(&bytes).map_err(Into::into),
             #[cfg(test)]
-            PaneRuntimeIo::TestChannel { sender, .. } => sender.try_send(bytes),
+            PaneRuntimeIo::TestChannel { sender, .. } => {
+                sender.try_send(bytes).map_err(std::io::Error::other)
+            }
         }
     }
 
@@ -2073,7 +2073,7 @@ impl PaneRuntime {
         self.terminal.encode_terminal_key(key)
     }
 
-    pub fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+    pub fn try_send_bytes(&self, bytes: Bytes) -> std::io::Result<()> {
         self.io.try_send_bytes(bytes)
     }
 
@@ -2088,7 +2088,7 @@ impl PaneRuntime {
             .queue_user_input_submission(text, enter, delay, deadline)
     }
 
-    pub fn try_send_paste(&self, text: String) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+    pub fn try_send_paste(&self, text: String) -> std::io::Result<()> {
         self.try_send_bytes(self.paste_payload(text))
     }
 

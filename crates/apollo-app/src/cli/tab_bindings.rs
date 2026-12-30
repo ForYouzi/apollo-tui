@@ -91,7 +91,7 @@ const LEAVES: [Leaf; 6] = [
 
 pub(crate) fn command() -> Command {
     Command::new("tab")
-        .about("Manage tabs over the socket API")
+        .about("Create, list and change tabs")
         .subcommand_required(true)
         .subcommands(LEAVES.iter().map(Leaf::command))
 }

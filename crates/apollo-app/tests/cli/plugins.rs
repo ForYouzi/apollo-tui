@@ -542,6 +542,9 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
             .as_str()
             .unwrap(),
     );
+    // As a command of the plugin does: files that nothing uses can go once it is unlinked.
+    let in_use = fs::File::open(managed_path.with_file_name(".in-use")).unwrap();
+    in_use.lock_shared().unwrap();
 
     fs::write(
         plugin_dir.join("apollo-plugin.toml"),
@@ -605,6 +608,7 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
             .unwrap()
             .contains("version = \"0.1.0\"")
     );
+    drop(in_use);
 
     let _ = run_named_cli(&config_home, &runtime_dir, &["session", "stop", "race"]);
     drop(server);

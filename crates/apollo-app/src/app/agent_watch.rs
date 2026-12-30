@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use super::settings_watch::Look as LookAtSettings;
 use super::way_back::WaysBack;
 use super::App;
 use crate::api::schema::Method;
@@ -45,7 +46,7 @@ pub(super) struct AgentWatch {
     order: u64,
     ways_back: WaysBack,
     /// Whether agents go on with their conversation when their terminal comes back.
-    pub(super) returns: bool,
+    returns: bool,
     /// Before this it leaves the agents of another machine to the helper, and draws first.
     from: Instant,
 }
@@ -187,6 +188,9 @@ impl App {
             tracing::debug!("{} the agents", if holds { "watches" } else { "no longer watches" });
             watch.looks.clear();
             watch.ways_back = WaysBack::default();
+            self.lead_conversations(holds);
+            self.look_at_settings(LookAtSettings::Leads(holds));
+            let Some(watch) = self.watch() else { return };
             if holds {
                 let document = watch.lease.document().to_owned();
                 crate::engine::at_exit(move || lease::give_back(store.as_ref(), &document, &me));
@@ -383,6 +387,14 @@ impl App {
             let (ways, returns) = (&on.watch.ways_back, on.watch.returns);
             ways.write(&core, id.as_str(), runs, &record.labels, returns);
         }
+    }
+
+    /// Whether agents come back from now on. Their terminals say it at once.
+    pub(super) fn agents_return(&mut self, returns: bool) {
+        let Some(watch) = self.watch() else { return };
+        watch.returns = returns;
+        let terminals: Vec<TerminalId> = self.state.terminals.keys().cloned().collect();
+        terminals.iter().for_each(|id| self.write_way_back(id));
     }
 
     /// Notes which agent runs.

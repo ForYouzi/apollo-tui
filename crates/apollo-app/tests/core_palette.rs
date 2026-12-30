@@ -29,7 +29,11 @@ fn choose(window: &Window, search: &str, line: &str) {
     let is_open = || window.screen().contains("Command palette");
     let asked = Instant::now();
     while is_open() {
-        assert!(asked.elapsed() < Duration::from_secs(20), "{line}:\n{}", window.screen());
+        assert!(
+            asked.elapsed() < Duration::from_secs(20),
+            "{line}:\n{}",
+            window.screen()
+        );
         window.types("\r");
         let drawn = Instant::now() + Duration::from_secs(1);
         while is_open() && Instant::now() < drawn {
@@ -80,6 +84,7 @@ fn an_agent_gets_a_name_stops_its_work_leaves_and_comes_back_from_the_palette() 
     choose(&window, "rename agent", "Rename agent");
     window.wait_for("Empty name clears the label");
     window.types("\x03night shift\r");
+    window.wait_without("Empty name clears the label");
     wait_until("the agent has its name", || {
         agents(&world, "agents")[0]["name"] == "night shift"
     });

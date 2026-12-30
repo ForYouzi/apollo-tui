@@ -26,7 +26,7 @@ Use `--json` on any of these lists for the full response. Piping or redirecting 
 - `apollo server stop` ends what Apollo runs in core, without a question. Open windows close. Panes that belong to the layout come back at the next start, with new shells in the same folders.
 - Core stops too, unless other programs have terminals in it, such as the Apollo desktop app. Then it goes on, and the command says so.
 - `apollo server stop --all` stops core with everything in it. It lists the terminals of other programs first. In a terminal it asks before it ends them. In a script it doesn't ask.
-- `apollo server reload-config` reads `config.toml` again in every open window. It prints the mistakes in the file; a part with a mistake keeps its old settings.
+- `apollo server reload-config` reads `config.toml` again in every open window and in the [helper](#agents-without-a-window). The helper also does so by itself when the file changes. The command prints the mistakes in the file; a part with a mistake keeps its old settings.
 - `apollo status` shows this program and core. It does not start core. `apollo status --json` prints the same for scripts: `protocol` is the protocol generation of core, and `server_binary_stale` means that core was updated on disk and the old one still runs. The fields `detached_server_daemon`, `surface_interest` and `capabilities.live_handoff` of 0.5.8 are gone.
 
 Programs keep running while core restarts or updates.
@@ -38,7 +38,7 @@ A session is a core of its own, with its own terminals and workspaces. Two sessi
 - `apollo --session NAME` or `apollo session attach NAME` opens a window on a session. `--session NAME` also works with other commands.
 - `apollo session list` shows every session of core as `running`, `stopped` or `unknown`. With `unknown`, the next line says why core can't tell. Add `--json` for scripts.
 - `apollo session stop NAME` does the same as `apollo --session NAME server stop`.
-- `apollo session delete NAME` deletes a stopped session with all that is in it: workspaces, terminals that wait to come back, documents and machines. The Apollo app shows the same workspaces, so they are gone there too. A session that runs is not deleted.
+- `apollo session delete NAME` deletes a stopped session with all that is in it: workspaces, terminals that wait to come back, documents and machines. The Apollo app shows the same workspaces, so they are gone there too. A session that runs is not deleted. A name that no session has is an error.
 
 ## Call the API from a script
 
@@ -237,6 +237,8 @@ The first window or command starts a helper: `apollo helper` in a terminal of co
 An agent is `done` when it finished work that nobody saw yet, in any window. It is `idle` as soon as one window with the focus shows its tab. While no window is open, the tab that the next one opens with counts as seen. All windows, commands and the desktop app agree on that. An agent that reports an error is `blocked`, as it needs you, but it still takes a prompt.
 
 When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`, or `disabled` while notifications are off, which is the default.
+
+When the connection to core or a machine was lost and is back, a window waits 2 seconds before it tells you what agents did meanwhile. You hear it once, and only if the agent is still in that state and you are not looking at it.
 
 When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines.
 
