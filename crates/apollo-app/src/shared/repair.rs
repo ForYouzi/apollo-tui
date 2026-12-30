@@ -194,6 +194,12 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
     Repaired { layout, kill }
 }
 
+/// Whether there is nothing to repair.
+pub(crate) fn fits(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> bool {
+    let repaired = repair(layout, live, now_ms);
+    repaired.layout == *layout && repaired.kill.is_empty()
+}
+
 fn is_named(layout: &Layout, terminal: &str) -> bool {
     layout.terminals().contains(terminal) || layout.closing.contains_key(terminal)
 }

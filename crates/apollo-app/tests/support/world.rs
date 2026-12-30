@@ -146,6 +146,11 @@ impl World {
         answer["result"].take()
     }
 
+    /// Calls a method of Apollo's API, and gives its result.
+    pub fn api(&self, method: &str, params: Value) -> Value {
+        self.result(&["api", "call", method, &params.to_string()])
+    }
+
     /// What core says about a session: `running`, `stopped`, or null when there is none.
     pub fn state(&self, session: &str) -> Value {
         let list = self.core(&["server", "ls"]);
@@ -248,6 +253,22 @@ impl Window {
             input: std::sync::Mutex::new(pair.master.take_writer().unwrap()),
             _master: pair.master,
         }
+    }
+
+    /// Opens a window and waits until the others know where it looks.
+    pub fn open_known(world: &World) -> Self {
+        let window = Self::open(world, &[]);
+        let start = format!("tui.window.{}-", window.child.process_id().unwrap());
+        wait_until("the window tells about itself", || {
+            let known = world.call("doc.list", json!({"prefix": start}));
+            known["docs"].as_array().into_iter().flatten().any(|doc| {
+                let window = world.call("doc.get", json!({"name": doc["name"]}));
+                window["value"]["shows"]
+                    .as_array()
+                    .is_some_and(|shows| !shows.is_empty())
+            })
+        });
+        window
     }
 
     pub fn types(&self, text: &str) {

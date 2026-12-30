@@ -117,6 +117,20 @@ impl App {
         }
     }
 
+    /// Whether an installed plugin wants to hear about this.
+    pub(crate) fn has_plugin_hooks(&mut self, event: crate::api::schema::EventKind) -> bool {
+        if !crate::api::schema::PLUGIN_HOOK_EVENT_KINDS.contains(&event) {
+            return false;
+        }
+        if let Err(err) = self.refresh_installed_plugins() {
+            tracing::warn!(err = %err, "failed to refresh plugin registry before event hooks");
+            return false;
+        }
+        self.state.installed_plugins.values().any(|plugin| {
+            plugin.enabled && plugin.events.iter().any(|hook| hook.on == event.dot_name())
+        })
+    }
+
     pub(crate) fn run_plugin_event_hooks(&mut self, event: &crate::api::schema::EventEnvelope) {
         let event_name = event.event.dot_name();
         if !crate::api::schema::PLUGIN_HOOK_EVENT_KINDS.contains(&event.event) {

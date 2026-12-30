@@ -909,18 +909,12 @@ impl App {
 
     pub(super) fn emit_event(&mut self, event: crate::api::schema::EventEnvelope) {
         if let Some(event) = self.hold_event(event) {
-            self.deliver_event(event);
+            // Every process finds out these events by itself; one runs the hooks for all.
+            if self.runs_own_hooks(&event) {
+                self.run_plugin_event_hooks(&event);
+            }
+            self.event_hub.push(event);
         }
-    }
-
-    pub(super) fn deliver_event(&mut self, event: crate::api::schema::EventEnvelope) {
-        // On core every process hears all events, and the helper runs the hooks. Token updates
-        // bypass them so that a hook cannot refresh its own token and trigger itself.
-        let runs_hooks = crate::engine::role().is_none_or(|role| role == crate::engine::Role::Helper);
-        if runs_hooks && event.event != crate::api::schema::EventKind::WorkspaceMetadataUpdated {
-            self.run_plugin_event_hooks(&event);
-        }
-        self.event_hub.push(event);
     }
 
     pub(crate) fn emit_pane_updated(&mut self, ws_idx: usize, pane_id: crate::layout::PaneId) {
@@ -942,6 +936,16 @@ impl App {
     }
 
     pub(crate) fn sync_focus_events(&mut self) {
+        if crate::engine::role().is_some_and(|role| role != crate::engine::Role::Window) {
+            // Nobody looks at this process.
+            self.accept_current_focus_without_events();
+            return;
+        }
+        self.sync_focus_events_with_outer_event(None);
+    }
+
+    /// Tells where a command went.
+    pub(crate) fn tell_focus_of_command(&mut self) {
         if self.points_window() {
             // The window that goes there tells it.
             self.accept_current_focus_without_events();
