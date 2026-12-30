@@ -11,12 +11,13 @@ use crate::api::schema::{Method, PaneTarget, Request};
 use crate::engine::Role;
 use crate::shared::apply::{restore_view, view, View};
 use crate::shared::sync::{Clock, SystemClock};
+use crate::terminal::TerminalId;
 
 /// Before the name of a window: the document that tells about it.
 const WINDOW: &str = "tui.window.";
 /// `{window, from, request}`: one process asks one window.
 pub(super) const ASK_TOPIC: &str = "tui.ask";
-/// `{to, id, response, last}`: a part of the answer, as the API gives it.
+/// `{to, id, response, part, parts}`: a part of the answer, as the API gives it.
 pub(super) const REPLY_TOPIC: &str = "tui.reply";
 const EXPIRES_MS: u64 = 60_000;
 const RENEW: Duration = Duration::from_secs(20);
@@ -39,6 +40,9 @@ struct OpenWindow {
     /// The part of its screen that has panes: x, y, width, height.
     #[serde(default)]
     area: [u16; 4],
+    /// Whether its terminal has the focus, if the terminal says so.
+    #[serde(default)]
+    focused: Option<bool>,
     /// When a person last used it.
     #[serde(default)]
     used_ms: u64,
@@ -64,7 +68,8 @@ struct Waiting {
     id: String,
     request_id: String,
     until: Instant,
-    answer: String,
+    /// The parts that came, by their number: calls run side by side in core.
+    answer: std::collections::BTreeMap<u64, String>,
     respond_to: std::sync::mpsc::Sender<String>,
 }
 
@@ -81,7 +86,6 @@ fn needs_window(method: &Method) -> bool {
             | "client.window_title.clear"
             | "server.reload_config"
             | "workspace.focus"
-            | "workspace.report_metadata"
             | "tab.focus"
             | "tab.detach_close"
             | "pane.zoom"
@@ -95,18 +99,13 @@ fn needs_window(method: &Method) -> bool {
             | "pane.input.set"
             | "pane.link.activate"
             | "pane.link.resolve"
-            | "pane.report_agent"
-            | "pane.report_agent_session"
-            | "pane.report_metadata"
-            | "pane.clear_agent_authority"
-            | "pane.release_agent"
             | "popup.close"
             | "plugin.action.invoke"
             | "plugin.pane.open"
             | "plugin.pane.focus"
             | "plugin.pane.close"
-    ) || name.starts_with("agent.")
-        || name.starts_with("team.")
+            | "agent.focus"
+    ) || name.starts_with("team.")
 }
 
 fn view_file() -> std::path::PathBuf {
@@ -121,7 +120,7 @@ fn saved_view() -> View {
         .unwrap_or_default()
 }
 
-fn save_view(view: &View) {
+pub(crate) fn save_view(view: &View) {
     let file = view_file();
     // Another window may write at the same time: each writes a file of its own first.
     let new = file.with_extension(format!("json.{}", std::process::id()));
@@ -165,13 +164,23 @@ impl App {
 
     /// The window that shows the pane of this command, else the one used last.
     fn window_to_ask(&self) -> Option<(String, OpenWindow)> {
-        let core = self.core()?;
-        let now = SystemClock.now_ms();
         let own = std::env::var("APC_TERMINAL_ID").unwrap_or_default();
-        let names = core.call("doc.list", json!({"prefix": WINDOW})).ok()?;
+        self.open_windows()
+            .into_iter()
+            .max_by_key(|(_, window)| (window.shows.contains(&own), window.used_ms))
+    }
+
+    /// The windows that are open now, by the name of their document.
+    fn open_windows(&self) -> Vec<(String, OpenWindow)> {
+        let Some(core) = self.core() else {
+            return Vec::new();
+        };
+        let now = SystemClock.now_ms();
+        let names = core.call("doc.list", json!({"prefix": WINDOW})).unwrap_or_default();
         names["docs"]
-            .as_array()?
-            .iter()
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter_map(|doc| {
                 let name = doc["name"].as_str()?;
                 let mut doc = core.call("doc.get", json!({"name": name})).ok()?;
@@ -179,12 +188,13 @@ impl App {
                 let open = window.expires_ms > now && crate::platform::process_exists(window.pid);
                 open.then(|| (name.to_owned(), window))
             })
-            .max_by_key(|(_, window)| (window.shows.contains(&own), window.used_ms))
+            .collect()
     }
 
     /// Whether this is a command and a window follows it.
     pub(super) fn points_window(&self) -> bool {
-        self.windows_seen().is_some_and(|windows| windows.asks.is_some())
+        self.windows_seen()
+            .is_some_and(|windows| windows.asks.is_some())
     }
 
     /// A person did something in this window.
@@ -200,8 +210,10 @@ impl App {
             return;
         }
         let now = Instant::now();
+        let focused = self.state.outer_terminal_focus;
         let due = self.windows().is_some_and(|windows| {
             changed
+                || focused != windows.told.focused
                 || windows.renew_at.is_none_or(|at| now >= at)
                 || (windows.used
                     && windows
@@ -214,7 +226,8 @@ impl App {
         let area = self.state.view.terminal_area;
         let mut window = OpenWindow {
             pid: std::process::id(),
-            shows: self.shown_terminals(),
+            shows: self.terminals_in_front().iter().map(ToString::to_string).collect(),
+            focused,
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
             ..OpenWindow::default()
@@ -264,14 +277,30 @@ impl App {
         }
     }
 
-    fn shown_terminals(&self) -> Vec<String> {
+    /// The terminals of the tab in front.
+    pub(super) fn terminals_in_front(&self) -> Vec<TerminalId> {
         self.state
             .active
             .and_then(|at| self.state.workspaces.get(at)?.active_tab())
             .into_iter()
             .flat_map(|tab| tab.panes.values())
-            .map(|pane| pane.attached_terminal_id.to_string())
+            .map(|pane| pane.attached_terminal_id.clone())
             .collect()
+    }
+
+    /// Whether a person sees this terminal in this window.
+    pub(super) fn looks_at(&self, id: &TerminalId) -> bool {
+        crate::engine::has_window()
+            && self.state.outer_terminal_focus != Some(false)
+            && self.terminals_in_front().contains(id)
+    }
+
+    /// Whether a person sees this terminal in any window.
+    pub(super) fn is_looked_at(&self, id: &TerminalId) -> bool {
+        self.looks_at(id)
+            || self.open_windows().iter().any(|(_, window)| {
+                window.focused != Some(false) && window.shows.iter().any(|shown| shown == id.as_str())
+            })
     }
 
     /// Hands a request that needs a window to the open one. Without a window it comes back.
@@ -303,7 +332,7 @@ impl App {
             id: id.clone(),
             request_id: message.request.id.clone(),
             until: Instant::now() + patience(&message.request.method),
-            answer: String::new(),
+            answer: std::collections::BTreeMap::new(),
             respond_to: message.respond_to,
         });
         core.post(
@@ -363,12 +392,16 @@ impl App {
         else {
             return;
         };
-        if let Value::String(part) = message["response"].take() {
-            waiting.answer.push_str(&part);
+        if let (Value::String(part), Some(number)) =
+            (message["response"].take(), message["part"].as_u64())
+        {
+            waiting.answer.insert(number, part);
         }
-        if message["last"] == true {
+        if message["parts"] == waiting.answer.len() {
             let waiting = windows.waiting.remove(at);
-            let _ = waiting.respond_to.send(waiting.answer);
+            let _ = waiting
+                .respond_to
+                .send(waiting.answer.into_values().collect());
         }
     }
 
@@ -408,14 +441,14 @@ impl App {
             };
             let characters: Vec<char> = response.chars().collect();
             let parts = characters.chunks(REPLY_PART);
-            let last = parts.len().saturating_sub(1);
+            let count = parts.len();
             for (at, part) in parts.enumerate() {
                 let part: String = part.iter().collect();
                 core.post(
                     "events.emit",
                     json!({"topic": REPLY_TOPIC, "data": {
                         "to": message["from"], "id": message["id"],
-                        "response": part, "last": at == last,
+                        "response": part, "part": at, "parts": count,
                     }}),
                 );
             }

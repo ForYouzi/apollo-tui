@@ -1,0 +1,124 @@
+//! A lease for what one process does for all others. It ends when it isn't renewed, so what a
+//! late holder can still do must be harmless.
+
+use super::names::part;
+use super::sync::{Clock, Lease, SetError, Store, LEASE_MS};
+
+/// Renew a lease that has less than this left.
+const RENEW_BELOW_MS: u64 = 10_000;
+/// With less than this left, a holder does nothing any more.
+const ACT_ABOVE_MS: u64 = 5_000;
+
+pub(crate) fn document(what: &str) -> String {
+    format!("tui.lease.{}", part(what))
+}
+
+/// One process and one lease, which it may have or not.
+pub(crate) struct Holder {
+    document: String,
+    me: String,
+    held: Option<(Lease, u64)>,
+    /// The version of another holder's lease, and since when it is there.
+    seen: Option<(u64, u64)>,
+    look_at_ms: u64,
+}
+
+impl Holder {
+    pub(crate) fn new(what: &str, me: &str) -> Self {
+        Self {
+            document: document(what),
+            me: me.to_owned(),
+            held: None,
+            seen: None,
+            look_at_ms: 0,
+        }
+    }
+
+    pub(crate) fn document(&self) -> &str {
+        &self.document
+    }
+
+    /// The document changed: look at it now.
+    pub(crate) fn look_again(&mut self) {
+        self.look_at_ms = 0;
+    }
+
+    /// Whether there is enough time left to do something.
+    pub(crate) fn may_act(&self, clock: &dyn Clock) -> bool {
+        self.held
+            .as_ref()
+            .is_some_and(|(lease, _)| lease.expires_ms > clock.now_ms() + ACT_ABOVE_MS)
+    }
+
+    /// Takes the lease if it is free, and renews it in time. Tells whether this process has it.
+    pub(crate) fn keep(&mut self, store: &dyn Store, clock: &dyn Clock) -> bool {
+        let now = clock.now_ms();
+        if let Some((lease, version)) = self.held.clone() {
+            if lease.expires_ms >= now + RENEW_BELOW_MS {
+                return true;
+            }
+            self.held = None;
+            if self.put(store, lease, version, now) {
+                return true;
+            }
+        }
+        if now < self.look_at_ms {
+            return false;
+        }
+        let Ok((value, version)) = store.get(&self.document) else {
+            return false;
+        };
+        let mut lease: Lease = serde_json::from_value(value).unwrap_or_default();
+        if self.seen.is_none_or(|(seen, _)| seen != version) {
+            self.seen = Some((version, now));
+        }
+        // The holder may have another clock, on another machine.
+        let still = self.seen.map_or(0, |(_, since)| now.saturating_sub(since));
+        let free = lease.expires_ms <= now || lease.holder == self.me || still >= LEASE_MS;
+        if !free {
+            self.look_at_ms = lease.expires_ms.min(now + LEASE_MS - still);
+            return false;
+        }
+        if lease.holder != self.me {
+            lease.holder.clone_from(&self.me);
+            lease.epoch += 1;
+        }
+        self.put(store, lease, version, now)
+    }
+
+    fn put(&mut self, store: &dyn Store, mut lease: Lease, version: u64, now: u64) -> bool {
+        lease.expires_ms = now + LEASE_MS;
+        let Ok(value) = serde_json::to_value(&lease) else {
+            return false;
+        };
+        match store.set(&self.document, value, version, &[]) {
+            Ok(version) => self.held = Some((lease, version)),
+            Err(SetError::Conflict) => self.look_at_ms = 0,
+            Err(SetError::Failed(_)) => self.look_at_ms = now + 1_000,
+        }
+        self.held.is_some()
+    }
+}
+
+/// Whether anybody has the lease now.
+pub(crate) fn is_held(store: &dyn Store, clock: &dyn Clock, what: &str) -> bool {
+    store.get(&document(what)).is_ok_and(|(value, _)| {
+        serde_json::from_value::<Lease>(value)
+            .is_ok_and(|lease| lease.expires_ms > clock.now_ms())
+    })
+}
+
+/// Gives a lease back, if `me` has it. It keeps its epoch for the next holder.
+pub(crate) fn give_back(store: &dyn Store, document: &str, me: &str) {
+    let Ok((value, version)) = store.get(document) else {
+        return;
+    };
+    let mut lease: Lease = serde_json::from_value(value).unwrap_or_default();
+    if lease.holder != me {
+        return;
+    }
+    lease.expires_ms = 0;
+    if let Ok(value) = serde_json::to_value(&lease) {
+        let _ = store.set(document, value, version, &[]);
+    }
+}

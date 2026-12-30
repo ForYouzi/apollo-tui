@@ -16,6 +16,8 @@ pub(crate) enum Role {
     Window,
     /// Answers one command. It never changes the size of a pane.
     Command,
+    /// Does what has to go on while no window is open. It looks only at panes it has to read.
+    Helper,
 }
 
 /// How long the end of this process waits for a change of the layout.
@@ -31,6 +33,17 @@ pub(crate) fn role() -> Option<Role> {
 
 pub(crate) fn share(shared: Shared) {
     let _ = SHARED.set(shared);
+}
+
+/// Whether this process shows panes to a person.
+pub(crate) fn has_window() -> bool {
+    role() == Some(Role::Window)
+}
+
+/// Whether the terminal of this process has the focus, before it said so. Without a window
+/// nobody looks.
+pub(crate) fn focus_at_start() -> Option<bool> {
+    matches!(role(), Some(Role::Command | Role::Helper)).then_some(false)
 }
 
 /// The layout that this process shares with others.
@@ -75,6 +88,10 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
             tracing::error!(%error, "the engine ended");
             let _ = failed.send(Err(error));
         }
+        if role == Role::Helper {
+            // The next window or command starts another one.
+            std::process::exit(1);
+        }
     })?;
     started
         .recv()
@@ -102,6 +119,17 @@ fn private_folder() -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+type LastWord = Box<dyn FnOnce() + Send>;
+
+/// Runs `last` when this process ends, if it isn't killed.
+pub(crate) fn at_exit(last: impl FnOnce() + Send + 'static) {
+    if let Ok(mut words) = LAST_WORDS.lock() {
+        words.push(Box::new(last));
+    }
+}
+
+static LAST_WORDS: std::sync::Mutex<Vec<LastWord>> = std::sync::Mutex::new(Vec::new());
+
 /// A change of the layout that ends halfway keeps every other process waiting for its lease.
 fn finish_change() {
     let end = Instant::now() + LAST_CHANGE;
@@ -113,11 +141,14 @@ fn finish_change() {
 fn finish_at_exit() {
     extern "C" fn finish() {
         finish_change();
+        let words = LAST_WORDS.lock().map(|mut words| std::mem::take(&mut *words));
+        words.into_iter().flatten().for_each(|last| last());
         if let Some(folder) = FOLDER.get() {
             let _ = std::fs::remove_dir_all(folder);
         }
     }
-    // SAFETY: the engine's threads still run then. The handler waits for them and removes a folder.
+    // SAFETY: the engine's threads still run then, and answer the last calls to core. The handler
+    // waits for them and removes a folder.
     unsafe {
         libc::atexit(finish);
     }
