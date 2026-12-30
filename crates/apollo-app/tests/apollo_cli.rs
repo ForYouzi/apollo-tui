@@ -250,122 +250,23 @@ fn apollo_version_names_apollo_base_and_commit() {
 }
 
 #[test]
-fn companion_reports_the_server_role_and_matching_build() {
-    let root = temp_root("companion-version");
-    let client = run(env!("CARGO_BIN_EXE_apollo"), &root, &["--version"]);
-    let server = run(env!("CARGO_BIN_EXE_apollo-server"), &root, &["--version"]);
-    assert_eq!(
-        String::from_utf8(server.stdout).unwrap(),
-        String::from_utf8(client.stdout)
-            .unwrap()
-            .replacen("apollo ", "apollo-server ", 1)
-    );
+fn apollo_has_one_build_identity_that_matches_its_version() {
+    let root = temp_root("identity");
+    let binary = env!("CARGO_BIN_EXE_apollo");
+    let bytes = std::fs::read(binary).unwrap();
     let prefix = regex::bytes::Regex::new(r"\x00APOLLO_IDENTITY=").unwrap();
-    for (binary, branded) in [
-        (env!("CARGO_BIN_EXE_apollo"), true),
-        (env!("CARGO_BIN_EXE_apollo-server"), true),
-    ] {
-        let bytes = std::fs::read(binary).unwrap();
-        let mut records = prefix.find_iter(&bytes);
-        if branded {
-            let start = records.next().expect("missing branded identity").end();
-            let end = bytes[start..]
-                .iter()
-                .position(|byte| *byte == 0)
-                .expect("unterminated identity");
-            let version = run(binary, &root, &["--version"]).stdout;
-            assert_eq!(
-                &bytes[start..start + end],
-                version.strip_suffix(b"\n").unwrap()
-            );
-        }
-        assert!(
-            records.next().is_none(),
-            "unexpected extra identity in {binary}"
-        );
-    }
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn companion_cli_is_server_only() {
-    let root = temp_root("server-only");
-    let path = empty_path(&root);
-    let server = root.join(format!("apollo-server{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(env!("CARGO_BIN_EXE_apollo-server"), &server).unwrap();
-    let original_binary = sha256_of(&server);
-    let config = root.join("config.toml");
-    let original = "[update]\nchannel = \"stable\"\n";
-    std::fs::write(&config, original).unwrap();
-    let before = tree(&root);
-    for args in [
-        &[][..],
-        &["client"],
-        &["--remote", "invalid"],
-        &["machine", "list"],
-        &["update", "--handoff"],
-        &["channel", "set", "preview"],
-        &["server", "live-handoff"],
-        &[
-            "--session",
-            "local",
-            "server",
-            "--handoff-import",
-            "sock",
-            "token",
-        ],
-    ] {
-        let output = run_bounded(server.to_str().unwrap(), &root, args, |cmd| {
-            cmd.env("APOLLO_CONFIG_PATH", &config).env("PATH", &path);
-        });
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains("apollo-server [--session NAME] server"),
-            "{output:?}"
-        );
-        assert_eq!(tree(&root), before);
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
-    }
-    assert_eq!(sha256_of(&server), original_binary);
-    let missing = run_with(server.to_str().unwrap(), &root, &["--session"], |_| {});
-    assert_eq!(missing.status.code(), Some(2));
-    let error = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        error.contains("missing value for --session")
-            && error.contains("usage: apollo-server [--session NAME] server")
-            && !error.contains("apollo --help"),
-        "{error}"
+    let mut records = prefix.find_iter(&bytes);
+    let start = records.next().expect("missing branded identity").end();
+    let end = bytes[start..]
+        .iter()
+        .position(|byte| *byte == 0)
+        .expect("unterminated identity");
+    let version = run(binary, &root, &["--version"]).stdout;
+    assert_eq!(
+        &bytes[start..start + end],
+        version.strip_suffix(b"\n").unwrap()
     );
-    let help = run(server.to_str().unwrap(), &root, &["--help"]);
-    assert!(String::from_utf8_lossy(&help.stdout).contains("apollo-server [--session NAME] server"));
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn companion_session_value_cannot_be_reparsed_as_an_import_flag() {
-    let root = temp_root("flag");
-    let session = "--handoff-import";
-    let dir = root
-        .join("config")
-        .join(config_dir_name())
-        .join("sessions")
-        .join(session);
-    std::fs::create_dir_all(&dir).unwrap();
-    // Occupy only this fixture's API socket. Starting even a session named
-    // like a flag must take the normal (busy socket) startup path, not import.
-    let _listener = std::os::unix::net::UnixListener::bind(dir.join("apollo.sock")).unwrap();
-    let output = run_bounded(
-        env!("CARGO_BIN_EXE_apollo-server"),
-        &root,
-        &["--session", session, "server"],
-        |_| {},
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("already running"),
-        "{output:?}"
-    );
+    assert!(records.next().is_none(), "an extra identity");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -630,11 +531,8 @@ fn apollo_refuses_either_branded_copy_as_remote_binary_before_ssh() {
     .unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let copy = root.join("apollo-copy");
-    for branded in [
-        env!("CARGO_BIN_EXE_apollo"),
-        env!("CARGO_BIN_EXE_apollo-server"),
-    ] {
-        std::fs::copy(branded, &copy).unwrap();
+    {
+        std::fs::copy(env!("CARGO_BIN_EXE_apollo"), &copy).unwrap();
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         for args in [
