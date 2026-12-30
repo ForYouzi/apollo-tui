@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/apollo-app", "crates/apollo-frames", "crates/apollo-layout", "crates/ghostty-vt"]
-default-members = ["crates/apollo-app", "crates/apollo-frames", "crates/apollo-layout", "crates/ghostty-vt"]
+members = ["crates/apollo-agents", "crates/apollo-app", "crates/apollo-frames", "crates/apollo-layout", "crates/ghostty-vt"]
+default-members = ["crates/apollo-agents", "crates/apollo-app", "crates/apollo-frames", "crates/apollo-layout", "crates/ghostty-vt"]
 
 [workspace.package]
 version = "1.0.0"
@@ -12,6 +12,7 @@ homepage = "https://github.com/ForYouzi/apollo-tui"
 
 [workspace.dependencies]
 # Internal
+apollo-agents = { path = "crates/apollo-agents" }
 apollo-layout = { path = "crates/apollo-layout" }
 ghostty-vt = { path = "crates/ghostty-vt" }
 

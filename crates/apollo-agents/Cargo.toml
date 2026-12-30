@@ -1,0 +1,20 @@
+# This crate stands alone: it uses nothing of a workspace and no path outside of its folder.
+[package]
+name = "apollo-agents"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "What Apollo TUI and the Apollo app know about coding agents"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = ["screen"]
+# Reads the state of an agent off its screen.
+screen = ["dep:regex", "dep:toml"]
+
+[dependencies]
+regex = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "0.8", optional = true }

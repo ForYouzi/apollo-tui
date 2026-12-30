@@ -9,7 +9,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-CRATES = ("apollo-layout",)
+CRATES = ("apollo-agents", "apollo-layout")
 
 
 def files(root: Path, crate: str) -> dict[str, str]:
