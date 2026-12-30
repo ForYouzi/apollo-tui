@@ -1,9 +1,12 @@
-//! What outlives a window about an agent: the document `tui.agent.<terminal>`.
+//! What outlives a window about an agent and only Apollo TUI needs: the document
+//! `tui.agent.<terminal>`. Its conversation and how it starts again are on the labels of the
+//! terminal, see [`super::conversation`].
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::conversation::{self, Labels};
 use super::layout::Extra;
 use super::names::part;
 use crate::agent_resume::AgentSessionRefKind;
@@ -16,16 +19,7 @@ pub(crate) fn document(terminal: &str) -> String {
     format!("{PREFIX}{}", part(terminal))
 }
 
-/// The process that is the agent. A later one can get the same number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Owner {
-    pub pid: u32,
-    #[serde(default)]
-    pub started_ms: u64,
-    /// Its process group. Windows has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group: Option<u32>,
-}
+pub(crate) use apollo_agents::processes::Owner;
 
 /// The conversation that the agent has open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,9 +45,8 @@ pub(crate) struct Hook {
 }
 
 /// The command that opens the conversation again, as the agent reported it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resume {
-    pub source: String,
     pub agent: String,
     pub argv: Vec<String>,
 }
@@ -63,26 +56,6 @@ pub(crate) struct Resume {
 pub(crate) struct Ended {
     pub kind: String,
     pub at_ms: u64,
-    /// Its conversation, and the command to open it, until its terminal lived on for a while: when
-    /// the computer shuts down, an agent ends before its shell, and has to come back.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<Session>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume: Option<Resume>,
-    /// Its process, which tells whether the noted options were its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<Owner>,
-}
-
-impl Ended {
-    /// How long a terminal has to live on after its agent.
-    const MAY_COME_BACK_MS: u64 = 10_000;
-
-    /// Whether the agent ended for good, but its conversation is still kept.
-    pub(crate) fn is_over(&self, now_ms: u64) -> bool {
-        (self.session.is_some() || self.resume.is_some())
-            && now_ms >= self.at_ms + Self::MAY_COME_BACK_MS
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -96,7 +69,11 @@ pub(crate) struct Agent {
     /// Goes up with every other conversation.
     #[serde(default)]
     pub incarnation: u64,
-    #[serde(default)]
+    /// The conversation that `incarnation` and `name` belong to, as its label has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// From the labels.
+    #[serde(skip)]
     pub session: Option<Session>,
     /// What the agent calls its conversation, and the order of these reports.
     #[serde(default)]
@@ -107,7 +84,8 @@ pub(crate) struct Agent {
     pub owner: Option<Owner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<Hook>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// From the labels.
+    #[serde(skip)]
     pub resume: Option<Resume>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<Ended>,
@@ -128,6 +106,29 @@ pub(crate) struct Agent {
 }
 
 impl Agent {
+    /// Takes over what the labels of its terminal say. `program` is what the terminal runs: the
+    /// agent itself, or what it was told about when nobody knows its process.
+    pub(crate) fn hear_labels(&mut self, labels: &Labels, program: Option<u32>) {
+        let pid = self.owner.map(|owner| owner.pid).or(program);
+        self.session = pid
+            .and_then(|pid| conversation::session(labels, pid))
+            .filter(|session| self.kind.as_ref().is_none_or(|kind| *kind == session.agent));
+        self.resume = pid
+            .and_then(|pid| conversation::given(labels, pid))
+            .map(|(agent, argv)| Resume { agent, argv });
+        let about = self.open();
+        if about.is_some() && about != self.about {
+            self.incarnation += 1;
+            (self.name, self.name_seq, self.about) = (None, None, about);
+        }
+    }
+
+    /// The conversation that it has open, as the label says it.
+    pub(crate) fn open(&self) -> Option<String> {
+        let session = self.session.as_ref()?;
+        Some(format!("{}/{}", session.agent, session.value))
+    }
+
     /// Whether `next` says something else than the order of the last reports. Core keeps that
     /// order for states, so a state alone needs no write.
     pub(crate) fn differs(&self, next: &Self) -> bool {
@@ -158,24 +159,41 @@ pub(crate) fn read<T: DeserializeOwned + Default>(name: &str, value: Value) -> T
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
-    fn a_conversation_is_kept_for_a_while_after_its_agent() {
-        let mut ended = Ended {
-            kind: "claude".into(),
-            at_ms: 5,
-            session: None,
-            resume: None,
-            owner: None,
+    fn the_labels_say_which_conversation_an_agent_has() {
+        let mut agent: Agent = serde_json::from_value(json!({
+            "kind": "claude", "owner": {"pid": 20}, "incarnation": 3, "about": "claude/s1",
+            "name": "its title",
+        }))
+        .unwrap();
+        let labels = |id: &str, pid: &str| {
+            Labels::from([
+                ("apollo.conversation".to_owned(), id.to_owned()),
+                ("apollo.conversation-pid".to_owned(), pid.to_owned()),
+            ])
         };
-        assert!(!ended.is_over(20_000));
-        ended.resume = Some(Resume {
-            source: "apollo:claude".into(),
-            agent: "claude".into(),
-            argv: vec!["claude".into()],
-        });
-        assert!(!ended.is_over(10_004));
-        assert!(ended.is_over(10_005));
+        let known = |agent: &Agent| (agent.open(), agent.incarnation, agent.name.clone());
+        agent.hear_labels(&labels("claude/s1", "20"), Some(10));
+        let title = Some("its title".to_owned());
+        assert_eq!(known(&agent), (Some("claude/s1".into()), 3, title.clone()));
+        // Of another process, or another agent.
+        for other in [labels("claude/s2", "10"), labels("codex/s2", "20")] {
+            agent.hear_labels(&other, Some(10));
+            assert_eq!(known(&agent), (None, 3, title.clone()));
+        }
+        agent.hear_labels(&labels("claude/s2", "20"), Some(10));
+        assert_eq!(known(&agent), (Some("claude/s2".into()), 4, None));
+        let written = serde_json::to_value(&agent).unwrap();
+        assert_eq!(written["about"], "claude/s2");
+        assert!(written.get("session").is_none() && written.get("resume").is_none());
+
+        // Nobody knows its process: then the program of the terminal stands for it.
+        let mut agent = Agent::default();
+        agent.hear_labels(&labels("claude/s1", "10"), Some(10));
+        assert_eq!(known(&agent), (Some("claude/s1".into()), 1, None));
     }
 }

@@ -3085,6 +3085,16 @@ impl HeadlessServer {
         }
         if matches!(
             &msg.request.method,
+            api::schema::Method::IntegrationList(_)
+                | api::schema::Method::IntegrationInstall(_)
+                | api::schema::Method::IntegrationUninstall(_)
+        ) && !crate::place::place().is_here()
+        {
+            self.app.integrate_there(msg.request, msg.respond_to);
+            return changed;
+        }
+        if matches!(
+            &msg.request.method,
             api::schema::Method::WorktreeCreate(_)
                 | api::schema::Method::WorktreeRemove(_)
                 | api::schema::Method::WorktreeList(_)

@@ -1414,14 +1414,21 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
         client.wait().unwrap();
         serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
     };
-    wait("core there knows how both start again", || {
-        let documents = there("doc.list", json!({"prefix": "tui.agent."}));
-        let documents = documents["docs"].as_array().unwrap().iter();
-        let noted = documents.filter(|doc| {
-            there("doc.get", json!({"name": doc["name"]}))["value"]["options"].is_object()
-        });
-        (noted.count() == 2).then_some(())
+    // Its terminal says it, for the hooks there.
+    let terminals = || there("terminal.list", json!({}))["terminals"].take();
+    let argv = ["claude", "--model", "opus", "--resume", "{conversation}"];
+    wait("the terminals there say how both start again", || {
+        let terminals = terminals();
+        let labels = terminals.as_array().unwrap().iter();
+        let labels = labels.filter_map(|terminal| terminal["labels"]["apollo.resume"].as_str());
+        let labels: Vec<Value> = labels
+            .map(|label| serde_json::from_str(label).unwrap())
+            .collect();
+        let is_there = labels.iter().any(|label| label["argv"] == json!(argv));
+        (labels.len() == 2 && is_there).then_some(())
     });
+    // The window tells core there right after that.
+    std::thread::sleep(Duration::from_secs(2));
 
     let status = there("server.status", json!({}));
     let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
@@ -1578,7 +1585,7 @@ impl Faraway {
             .success());
         far.hook_tells();
         wait("core there knows how it starts again", || {
-            far.document()["options"].is_object().then_some(())
+            far.labels()["apollo.resume"].is_string().then_some(())
         });
         std::thread::sleep(Duration::from_secs(2));
         Some(far)
@@ -1622,10 +1629,11 @@ impl Faraway {
         serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
     }
 
-    fn document(&self) -> Value {
-        let documents = self.there("doc.list", json!({"prefix": "tui.agent."}));
-        let name = documents["docs"][0]["name"].clone();
-        self.there("doc.get", json!({"name": name}))["value"].take()
+    fn labels(&self) -> Value {
+        let known = self.there("terminal.list", json!({}))["terminals"].take();
+        let mut known = known.as_array().unwrap().iter();
+        let pane = known.find(|one| one["labels"]["apollo.pane"].is_string());
+        pane.unwrap()["labels"].clone()
     }
 
     fn starts(&self) -> Vec<String> {
@@ -1662,7 +1670,7 @@ impl Faraway {
             }
             // Core forgets a command that is lost again sooner than after ten seconds.
             std::thread::sleep(Duration::from_secs(12));
-            assert_eq!(self.starts(), expected, "{:#}", self.document());
+            assert_eq!(self.starts(), expected, "{:#}", self.labels());
         }
     }
 }
@@ -1676,7 +1684,6 @@ fn an_agent_there_comes_back_once_however_many_look_from_here() {
 }
 
 #[test]
-#[ignore = "its conversation leaves the document when its new process is seen"]
 fn an_agent_there_goes_on_after_a_second_loss_before_its_hook_told_anything() {
     let Some(far) = Faraway::new("sil") else {
         return;
@@ -1685,7 +1692,6 @@ fn an_agent_there_goes_on_after_a_second_loss_before_its_hook_told_anything() {
 }
 
 #[test]
-#[ignore = "it is started again for a document that nobody could change meanwhile"]
 fn an_agent_that_ended_there_while_the_line_was_down_stays_away() {
     let Some(far) = Faraway::new("dwn") else {
         return;
@@ -1695,8 +1701,9 @@ fn an_agent_that_ended_there_while_the_line_was_down_stays_away() {
     wait("nobody here is connected", || {
         far.world.bridges().is_empty().then_some(())
     });
-    let agent = far.document()["owner"]["pid"].as_i64().unwrap() as i32;
-    signal(&[agent], libc::SIGKILL);
+    let labels = far.labels();
+    let agent = labels["apollo.conversation-pid"].as_str().unwrap();
+    signal(&[agent.parse().unwrap()], libc::SIGKILL);
     // Core there sees it, and forgets how to start it again.
     std::thread::sleep(Duration::from_secs(5));
     far.crash();
@@ -1708,5 +1715,5 @@ fn an_agent_that_ended_there_while_the_line_was_down_stays_away() {
         known["terminals"][0]["pid"].is_u64().then_some(())
     });
     std::thread::sleep(Duration::from_secs(5));
-    assert_eq!(far.starts(), ["--verbose"], "{:#}", far.document());
+    assert_eq!(far.starts(), ["--verbose"], "{:#}", far.labels());
 }
