@@ -778,3 +778,157 @@ fn a_command_that_goes_to_an_agent_has_seen_its_work() {
     assert_eq!(agent["agent"]["focused"], true);
     assert_eq!(status(&world, &second), "idle");
 }
+
+#[test]
+fn an_agent_stays_as_it_is_when_its_window_closes_and_another_opens() {
+    let Some(world) = world("stay") else { return };
+    world.configure("onboarding = false\n[ui]\nsidebar_start_collapsed = false\n");
+    program(&world, "pi", SILENT_AGENT);
+    let mut window = Window::open(&world, &[]);
+    window.wait_for("$");
+    window.types("pi\r");
+    let pane = world.result(&["pane", "list"])["panes"][0].take();
+    let (pane, terminal) = (
+        pane["pane_id"].as_str().unwrap().to_owned(),
+        pane["terminal_id"].as_str().unwrap().to_owned(),
+    );
+    wait_until("the agent is known", || {
+        world.run(&["agent", "get", &pane]).status.success()
+    });
+    world.json(&["agent", "rename", &pane, "worker"]);
+    let session = json!({"command": "report-agent-session",
+        "options": {"source": "apollo:pi", "agent": "pi", "agent-session-id": "p1",
+                    "session-start-source": "startup"}});
+    send(&world, &pane, &session, 1);
+    let report = |state: &str, seq: u64| {
+        let report = json!({"command": "report-agent", "options":
+            {"source": "apollo:pi", "agent": "pi", "agent-session-id": "p1", "state": state}});
+        send(&world, &pane, &report, seq);
+    };
+    report("working", 2);
+    assert_eq!(status(&world, "worker"), "working");
+    window.wait_for("worker");
+    let before = document(&world, &terminal);
+
+    let same = || {
+        assert_eq!(status(&world, "worker"), "working");
+        let now = document(&world, &terminal);
+        for field in ["kind", "incarnation", "session", "owner"] {
+            assert_eq!(now[field], before[field], "{field} of {now}");
+        }
+    };
+    window.types("\x11d");
+    assert!(window.end().success());
+    same();
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    window.wait_for("worker");
+    same();
+
+    report("blocked", 3);
+    assert_eq!(status(&world, "worker"), "blocked");
+    // The same program still reads what a person types.
+    window.types("quit\r");
+    wait_until("it ended", || {
+        !world.run(&["agent", "get", &pane]).status.success()
+    });
+}
+
+/// What the desktop was asked to show about agents.
+fn told() -> Vec<String> {
+    let mut asked = world::own_folders::asked_of_the_desktop();
+    asked.retain(|line| line.starts_with("terminal-notifier") || line.starts_with("notify-send"));
+    asked
+}
+
+#[test]
+fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
+    let Some(world) = world("told") else { return };
+    world.configure(
+        "onboarding = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n[ui.sound]\nenabled = true\n",
+    );
+    let (hidden, _) = pane(&world);
+    works(&world, &["workspace", "rename", "w1", "shop"]);
+    pane(&world);
+    run(&world, &hidden, "claude");
+    let first = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    first.wait_for("$");
+    let mut told_before = 0;
+    let mut one_more = |what: &str| {
+        wait_until(&format!("told that it {what}"), || {
+            told().len() > told_before
+        });
+        // Time for a second one, which must not come.
+        std::thread::sleep(Duration::from_secs(2));
+        let told = told();
+        assert_eq!(told.len(), told_before + 1, "{told:#?}");
+        let line = &told[told_before];
+        assert!(line.contains("claude") && line.contains("shop"), "{line}");
+        told_before += 1;
+        line.clone()
+    };
+    types(&world, &hidden, "blocked 1");
+    let asks = one_more("asks");
+    types(&world, &hidden, "idle 1");
+    let done = one_more("is done");
+    assert_ne!(asks, done);
+
+    let second = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    second.wait_for("$");
+    first.types("\x1b[O");
+    second.types("\x1b[I");
+    std::thread::sleep(Duration::from_secs(1));
+    types(&world, &hidden, "blocked 1");
+    assert_eq!(one_more("asks again"), asks);
+    types(&world, &hidden, "idle 1");
+    assert_eq!(one_more("is done again"), done);
+}
+
+/// Tells its conversation as the hook of a real one does, right at its start.
+const QUICK_AGENT: &str = r#"#!/bin/sh
+printf '\033]7501;state=idle:app=claude-code\007'
+apollo pane report-agent-session "$APOLLO_PANE_ID" --source apollo:claude --agent claude \
+    --agent-session-id "of-$APOLLO_PANE_ID" --session-start-source startup --seq 1
+while read -r word; do :; done
+"#;
+
+#[test]
+#[ignore = "about one in ten starts fails or loses the conversation"]
+fn an_agent_whose_hook_speaks_at_once_starts_and_keeps_its_conversation() {
+    let Some(world) = world("quick") else { return };
+    program(&world, "claude", QUICK_AGENT);
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_apollo"),
+        world.root.join("h/bin/apollo"),
+    )
+    .unwrap();
+    let panes: Vec<_> = (0..24).map(|_| pane(&world).0).collect();
+    let start = |(number, pane): (usize, &String)| {
+        let name = format!("worker{number}");
+        let started = world.run(&["agent", "start", &name, "--kind", "claude", "--pane", pane]);
+        let said = String::from_utf8(started.stderr).unwrap();
+        (!started.status.success()).then(|| format!("{pane}: {said}"))
+    };
+    // Some at the same time, as when a person starts a team.
+    let mut wrong: Vec<String> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..4)
+            .map(|part| {
+                let mine: Vec<_> = panes.iter().enumerate().skip(part).step_by(4).collect();
+                scope.spawn(|| mine.into_iter().filter_map(start).collect::<Vec<_>>())
+            })
+            .collect();
+        all.into_iter()
+            .flat_map(|one| one.join().unwrap())
+            .collect()
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    for pane in &panes {
+        let session = agent(&world, pane)["agent_session"]["value"].take();
+        if session != format!("of-{pane}") {
+            wrong.push(format!("{pane}: its conversation is {session}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
