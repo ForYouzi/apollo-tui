@@ -338,7 +338,7 @@ fn a_popup_and_an_overlay_end_with_their_window() {
             }
         }
         window.ends();
-        wait_until("its programs ended", || private(&world).len() == 0);
+        wait_until("its programs ended", || private(&world).is_empty());
         wait_until("nobody takes it for open", || windows_told(&world) == 0);
         let panes = terminals(&world);
         assert_eq!(panes.len(), 1, "{panes:?}");
@@ -395,7 +395,7 @@ fn a_popup_lives_through_a_lost_core_and_ends_with_its_window() {
     });
     window.signal(libc::SIGTERM);
     window.ends();
-    wait_until("nothing is left", || private(&world).len() == 0);
+    wait_until("nothing is left", || private(&world).is_empty());
 }
 
 /// Writes the layout again and again without asking for the lease, so that changes of others
@@ -457,7 +457,7 @@ fn a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile() {
     window.loses("in the popup");
     assert!(rogue.stop() > 50);
     assert_eq!(started(&world), "gsssssstttttt");
-    wait_until("nothing is left", || private(&world).len() == 0);
+    wait_until("nothing is left", || private(&world).is_empty());
     let layout = world.call("doc.get", json!({"name": "tui.layout"}))["value"].take();
     let workspace = &layout["workspaces"][0];
     assert_eq!(
@@ -498,7 +498,7 @@ fn the_history_in_an_editor_leaves_no_file() {
     window.ends();
     world.json(&["pane", "list"]);
     wait_until("nothing is left", || {
-        private(&world).len() == 0 && files() == 0
+        private(&world).is_empty() && files() == 0
     });
 }
 
@@ -572,7 +572,7 @@ fn panes_of_plugins_are_in_the_layout_or_in_one_window() {
     assert_eq!(focused["result"]["plugin_pane"]["entrypoint"], "over");
     world.json(&["api", "call", "plugin.pane.close", &target]);
     window.loses("this is over");
-    wait_until("both programs ended", || private(&world).len() == 0);
+    wait_until("both programs ended", || private(&world).is_empty());
 
     for entry in ["beside", "front"] {
         run(&open(entry));
