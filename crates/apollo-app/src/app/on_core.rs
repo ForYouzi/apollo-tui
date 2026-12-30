@@ -20,7 +20,7 @@ use super::App;
 use crate::api::schema::{LayoutSetSplitRatioParams, Method};
 use crate::app::state::AppState;
 use crate::core::sessions::STOP_TOPIC;
-use crate::core::{Asked, Core, CoreError, Viewer};
+use crate::core::{Core, Viewer};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
@@ -35,7 +35,7 @@ use crate::shared::metadata;
 use crate::shared::names;
 use crate::shared::records;
 use crate::shared::repair::{label_changes, missing_labels, Labels, LiveTerminal};
-use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock, Written};
+use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock};
 use crate::terminal::TerminalId;
 
 /// The settings file changed.
@@ -135,25 +135,6 @@ impl Store for Documents {
     }
 
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError> {
-        let asked = self.ask_to_set(name, value, version, emit)?;
-        written(self.core.hear(&asked), version)
-    }
-
-    fn begin_set(&self, name: &str, value: Value, version: u64) -> Written {
-        let asked = self.ask_to_set(name, value, version, &[]);
-        let core = self.core.clone();
-        Box::new(move || written(core.hear(&asked?), version))
-    }
-}
-
-impl Documents {
-    fn ask_to_set(
-        &self,
-        name: &str,
-        value: Value,
-        version: u64,
-        emit: &[Emit],
-    ) -> Result<Asked, SetError> {
         let params = json!({
             "name": name,
             "value": value,
@@ -171,18 +152,11 @@ impl Documents {
         if connection != now {
             return Err(SetError::Conflict);
         }
-        self.core
-            .ask_on(connection, "doc.set", params)
-            .map_err(|error| SetError::Failed(error.to_string()))
-    }
-}
-
-/// What the answer to `doc.set` means.
-fn written(answer: Result<Value, CoreError>, version: u64) -> Result<u64, SetError> {
-    match answer {
-        Ok(answer) => Ok(answer["version"].as_u64().unwrap_or(version + 1)),
-        Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
-        Err(error) => Err(SetError::Failed(error.to_string())),
+        match self.core.call_on(connection, "doc.set", params) {
+            Ok(answer) => Ok(answer["version"].as_u64().unwrap_or(version + 1)),
+            Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
+            Err(error) => Err(SetError::Failed(error.to_string())),
+        }
     }
 }
 

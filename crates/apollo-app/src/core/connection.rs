@@ -630,17 +630,6 @@ impl Core {
         Ok(Asked { method, id, answer })
     }
 
-    /// The same, but only on this connection.
-    pub(crate) fn ask_on(
-        &self,
-        connection: u64,
-        method: &'static str,
-        params: Value,
-    ) -> Result<Asked, CoreError> {
-        let (id, answer) = self.send(Way::Calls(Some(connection)), method, params, None)?;
-        Ok(Asked { method, id, answer })
-    }
-
     pub(crate) fn hear(&self, asked: &Asked) -> Reply {
         self.wait(asked.method, asked.id, &asked.answer, CALL_TIMEOUT)
     }

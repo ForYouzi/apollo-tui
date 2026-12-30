@@ -376,7 +376,6 @@ impl Workspace {
                 at: None,
             });
             coming.content.argv = argv.map(<[String]>::to_vec);
-            coming.is_shell = argv.is_none();
         });
         let launch_env = PaneLaunchEnv::from_extra(extra_env).with_identity(
             id.clone(),
@@ -550,7 +549,6 @@ impl Workspace {
                 at: None,
             });
             coming.content.argv = argv.map(<[String]>::to_vec);
-            coming.is_shell = argv.is_none();
         });
         let events = self
             .active_tab()
@@ -668,7 +666,6 @@ impl Workspace {
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
         if let Some(pane) = self.focused_pane_id() {
             self.new_pane_goes_beside(pane, direction, None, None);
-            crate::engine::comes(|coming| coming.is_shell = false);
         }
         let new_pane = self
             .active_tab_mut()
@@ -842,7 +839,6 @@ impl Workspace {
                 before: false,
             });
             coming.content.argv = argv.map(<[String]>::to_vec);
-            coming.is_shell = argv.is_none();
         });
     }
 
