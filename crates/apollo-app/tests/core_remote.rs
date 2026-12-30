@@ -1745,6 +1745,84 @@ fn an_agent_there_that_asked_while_the_line_was_down_is_told_once_by_one_window(
     }
 }
 
+/// The window has the other machine open too, but shows this one. Nobody looks at the tab there.
+#[test]
+fn an_agent_on_a_machine_that_is_not_in_front_is_done_and_rings() {
+    let Some(far) = Faraway::new("beh") else {
+        return;
+    };
+    let world = &far.world;
+    world.workspace(&[], "nearby");
+    world.configure(
+        "here",
+        "[ui]\nsidebar_start_collapsed = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n",
+    );
+    let rang = || {
+        let mut asked = own_folders::asked_of_the_desktop();
+        asked.retain(|line| {
+            line.starts_with("terminal-notifier") || line.starts_with("notify-send")
+        });
+        asked.len()
+    };
+    let agent = || {
+        let terminals = far.there("terminal.list", json!({}))["terminals"].take();
+        let mut terminals = terminals.as_array().unwrap().iter();
+        let agent = terminals.find(|one| one["labels"]["apollo.pane"] == "w1:p1");
+        agent.unwrap().clone()
+    };
+    let is = |state: &str| {
+        let terminal = agent()["address"].take();
+        let report = json!({"terminal": terminal, "state": state, "source": "test"});
+        assert!(!far.there("terminal.report", report).is_null());
+    };
+    let mut window = world.window(&[]);
+    // It starts with the other machine in front.
+    window.sees("claude --verbose");
+    std::thread::sleep(Duration::from_secs(1));
+    window.goes_to("nearby", PATIENCE);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(window.shown().contains("nearby> "), "{}", window.shown());
+    is("working");
+    window.sees("working");
+    let before = rang();
+    is("idle");
+    window.sees("done");
+    wait("the notification", || (rang() > before).then_some(()));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rang(), before + 1);
+    assert!(window.shown().contains("done"), "{}", window.shown());
+
+    // Another window has that machine in front. What rings there rings in it.
+    world.select_machine();
+    let other = world.window(&[]);
+    other.sees("nearby");
+    std::thread::sleep(Duration::from_secs(2));
+    window.types_until("echo us''ed", "used", SOON);
+    std::thread::sleep(Duration::from_secs(2));
+    let rings = |window: &Window| {
+        let screen = window.screen.lock().unwrap();
+        // The end of a title is the same byte.
+        let (mut rings, mut in_title) = (0, false);
+        for (at, byte) in screen.iter().enumerate() {
+            match byte {
+                b']' if at > 0 && screen[at - 1] == 0x1b => in_title = true,
+                b'\\' if at > 0 && screen[at - 1] == 0x1b => in_title = false,
+                7 if !std::mem::take(&mut in_title) => rings += 1,
+                _ => {}
+            }
+        }
+        rings
+    };
+    let before = rings(&other);
+    let pane = far.office(&["pane", "split", "w1:p1", "--direction", "right"]);
+    assert!(pane.status.success(), "{pane:?}");
+    assert!(far
+        .office(&["pane", "run", "w1:p2", "printf '\\a'"])
+        .status
+        .success());
+    wait("the bell", || (rings(&other) > before).then_some(()));
+}
+
 #[test]
 fn an_agent_there_comes_back_once_however_many_look_from_here() {
     let Some(far) = Faraway::new("onc") else {

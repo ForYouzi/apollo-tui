@@ -48,10 +48,10 @@ pub(crate) fn has_window() -> bool {
     role() == Some(Role::Window)
 }
 
-/// Whether the terminal of this process has the focus, before it said so. Without a window
-/// nobody looks.
-pub(crate) fn focus_at_start() -> Option<bool> {
-    matches!(role(), Some(Role::Command | Role::Helper)).then_some(false)
+/// Whether the terminal of this process has the focus while nobody looks into it: a process
+/// without a window, or that of a machine while its window shows another one.
+pub(crate) fn focus_without_viewer() -> Option<bool> {
+    role().is_some().then_some(false)
 }
 
 /// The layout that this process shares with others.
