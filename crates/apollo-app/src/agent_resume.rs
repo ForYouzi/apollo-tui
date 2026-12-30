@@ -115,6 +115,18 @@ impl AgentSessionRef {
     }
 }
 
+/// The source of an agent here.
+pub(crate) fn source_of(agent: crate::detect::Agent) -> String {
+    let name = apollo_agents::hooks::name(agent);
+    format!("apollo:{}", name.replace('-', "_"))
+}
+
+/// The source here for the one that a hook says to core: `apollo.<agent>`.
+pub(crate) fn source_of_hook(by: &str) -> Option<String> {
+    let label = by.strip_prefix("apollo.")?;
+    crate::detect::parse_canonical_agent_label(label).map(source_of)
+}
+
 pub fn session_ref_from_report(
     source: &str,
     agent: &str,

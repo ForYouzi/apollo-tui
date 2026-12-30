@@ -12,13 +12,6 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// Check before changing assets as well as immediately before replacing a config.
 /// This is deliberately not config parsing or a transaction across multiple files.
-pub(super) fn check_config_targets(dir: &Path, names: &[&str]) -> io::Result<()> {
-    for name in names {
-        check_config_target(&dir.join(name))?;
-    }
-    Ok(())
-}
-
 pub(super) fn check_config_target(path: &Path) -> io::Result<()> {
     reject_hard_links(path)?;
     crate::platform::check_config_write_target(&resolve_target(path)?)

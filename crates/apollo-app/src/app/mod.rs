@@ -22,6 +22,7 @@ mod api_helpers;
 pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE};
 mod creation;
 mod command_places;
+mod conversations;
 mod custom_commands;
 mod dismissed;
 mod background_agents;

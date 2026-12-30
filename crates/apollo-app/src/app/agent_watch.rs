@@ -307,7 +307,7 @@ impl App {
             look.next = Some(now);
             return;
         }
-        let mut sight = list.look_for(known);
+        let mut sight = list.look_for(known, &crate::detect::Here);
         if sight == Sight::Unclear {
             look.misses += 1;
             // Its hook told a conversation: it is the agent for as long as it lives.

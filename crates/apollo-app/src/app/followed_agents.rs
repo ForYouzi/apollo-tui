@@ -34,7 +34,7 @@ const READS_IN_MS: u64 = 1500;
 #[derive(Default)]
 pub(super) struct Agents {
     records: Records,
-    documents: HashMap<String, (Agent, u64)>,
+    pub(super) documents: HashMap<String, (Agent, u64)>,
     /// By document, and with its version.
     pub(super) metadata: HashMap<String, (Metadata, u64)>,
     names: Names,
@@ -55,6 +55,14 @@ impl Agents {
         let (agent, _) = self.documents.get(terminal)?;
         let kind = agent.kind.as_deref().and_then(parse_agent_label)?;
         Some((kind, agent.owner.unwrap_or(Owner { pid: 0, started_ms: 0, group: None })))
+    }
+
+    /// The conversation that the agent has open, as its label says it.
+    pub(super) fn conversation(&self, terminal: &str) -> Option<String> {
+        let (agent, _) = self.documents.get(terminal)?;
+        let session = agent.session.as_ref()?;
+        (agent.kind.as_ref() == Some(&session.agent))
+            .then(|| format!("{}/{}", session.agent, session.value))
     }
 
     /// Whether the agent said which conversation it has open.
@@ -125,6 +133,7 @@ impl App {
         self.follow_agent_view();
         self.follow_workspaces();
         self.follow_all_agents();
+        self.hear_all_conversations();
     }
 
     /// Core started again or this process missed something.
@@ -133,7 +142,7 @@ impl App {
     }
 
     /// Reads a document about an agent, and says which terminal it is about.
-    fn read_agent(&mut self, name: &str) -> Option<String> {
+    pub(super) fn read_agent(&mut self, name: &str) -> Option<String> {
         let (value, version) = self.store()?.get(name).ok()?;
         let gone = value.is_null();
         let agent: Agent = agents::read(name, value);
@@ -214,6 +223,9 @@ impl App {
         }
         if matches!(kind, "status" | "turn") && !counts_on {
             self.tell_seen(&id);
+        }
+        if kind == "labels" {
+            self.hear_conversation(&id);
         }
         self.follow_program(&id, kind);
         if kind == "finished" {
@@ -488,12 +500,12 @@ impl App {
         }
     }
 
-    fn recognize_agent_in(&mut self, id: &TerminalId, list: &Processes) {
+    pub(super) fn recognize_agent_in(&mut self, id: &TerminalId, list: &Processes) {
         let known = self
             .on_core
             .as_ref()
             .and_then(|on| on.agents.owner(id.as_str()));
-        match list.look_for(known) {
+        match list.look_for(known, &crate::detect::Here) {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
                 self.agent_appeared(id, agent, owner);
             }
@@ -522,7 +534,7 @@ impl App {
             return true;
         };
         self.recognize_agent_in(id, &list);
-        list.has_agent().unwrap_or(true) || is_agent(self)
+        list.has_agent(&crate::detect::Here).unwrap_or(true) || is_agent(self)
     }
 
     /// Changes what is known about the agent in a terminal, and tells core and the others.
@@ -696,7 +708,12 @@ impl App {
         }
     }
 
-    fn write_agent(&mut self, id: &TerminalId, agent: Agent, version: u64) -> Result<(), SetError> {
+    pub(super) fn write_agent(
+        &mut self,
+        id: &TerminalId,
+        agent: Agent,
+        version: u64,
+    ) -> Result<(), SetError> {
         let store = self
             .store()
             .ok_or_else(|| SetError::Failed("not on core".into()))?;

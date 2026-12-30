@@ -11,7 +11,6 @@ apollo reads `~/.config/apollo/config.toml` by default on macOS and Linux and `%
 ## Pages
 
 <!-- BEGIN GENERATED: pages -->
-- [Agents](Agents)
 - [Configuration](Configuration)
 - [Development](Development)
 - [Install](Install)

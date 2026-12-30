@@ -547,7 +547,7 @@ mod tests {
         "client/mod.rs",
         "client/terminal_sessions.rs",
         "import.rs",
-        "integration/registry.rs",
+        "integration/mod.rs",
         "remote.rs",
         "remote/",
         "server/headless/bootstrap.rs",
@@ -606,7 +606,7 @@ mod tests {
                 .to_string_lossy()
                 .replace('\\', "/");
             let is_test = name.contains("tests/") || name.ends_with("tests.rs");
-            if is_test || name == "logging.rs" || name == "integration/test_support.rs" {
+            if is_test || name == "logging.rs" {
                 continue;
             }
             let text = std::fs::read_to_string(&file).unwrap();

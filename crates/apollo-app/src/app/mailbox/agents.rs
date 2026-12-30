@@ -76,7 +76,7 @@ fn lives(agent: &Agent, processes: &Processes) -> bool {
     let (Some(kind), Some(owner)) = (kind, agent.owner) else {
         return false;
     };
-    match processes.look_for(Some((kind, owner))) {
+    match processes.look_for(Some((kind, owner)), &crate::detect::Here) {
         // The group stays when the first process of an agent hands over to the next.
         Sight::InFront(seen, by) => {
             seen == kind && (by == owner || by.group.is_some() && by.group == owner.group)
