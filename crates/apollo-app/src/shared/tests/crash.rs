@@ -241,7 +241,8 @@ impl Cases {
         }
     }
 
-    fn all(run: impl FnOnce(&mut Self)) {
+    /// `least` guards against cases that end before anything happened.
+    fn all(least: usize, run: impl FnOnce(&mut Self)) {
         let mut cases = Self::default();
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|info| {
@@ -253,7 +254,7 @@ impl Cases {
         run(&mut cases);
         std::panic::set_hook(hook);
         let Self { count, failed } = cases;
-        assert!(count > 250, "{count} cases");
+        assert!(count > least, "{count} cases");
         assert!(
             failed.is_empty(),
             "{} of {count} cases:\n{}",
@@ -268,7 +269,7 @@ const CALLS: usize = 60;
 
 #[test]
 fn no_program_is_ended_or_lost_wherever_an_operation_is_cut_short() {
-    Cases::all(|cases| {
+    Cases::all(250, |cases| {
         for operation in OPERATIONS {
             for fault in FAULTS {
                 let calls = (0..CALLS).take_while(|at| cases.run(operation, &[(*at, fault)]) == 1);
@@ -278,24 +279,20 @@ fn no_program_is_ended_or_lost_wherever_an_operation_is_cut_short() {
     });
 }
 
-#[test]
-fn no_program_is_ended_or_lost_when_a_second_thing_goes_wrong() {
-    let first = [Fault::LosesAnswer, Fault::Restarts, Fault::Fails];
+/// A second fault after the first one, at each call that is left.
+fn a_second_thing_goes_wrong(first: Fault) {
     let second = [
         Fault::DiesAfter,
         Fault::Restarts,
         Fault::Sleeps,
         Fault::SleepsWhileOldestCloses,
     ];
-    Cases::all(|cases| {
+    Cases::all(150, |cases| {
         for operation in OPERATIONS {
-            for (one, two) in first
-                .into_iter()
-                .flat_map(|one| second.map(|two| (one, two)))
-            {
+            for two in second {
                 'first: for at in 0..CALLS {
                     for later in 0..CALLS {
-                        match cases.run(operation, &[(at, one), (later, two)]) {
+                        match cases.run(operation, &[(at, first), (later, two)]) {
                             0 => break 'first,
                             1 => break,
                             _ => {}
@@ -305,4 +302,20 @@ fn no_program_is_ended_or_lost_when_a_second_thing_goes_wrong() {
             }
         }
     });
+}
+
+// One test for each: together they take minutes on a slow computer.
+#[test]
+fn no_program_is_ended_or_lost_after_an_answer_was_lost() {
+    a_second_thing_goes_wrong(Fault::LosesAnswer);
+}
+
+#[test]
+fn no_program_is_ended_or_lost_after_core_started_again() {
+    a_second_thing_goes_wrong(Fault::Restarts);
+}
+
+#[test]
+fn no_program_is_ended_or_lost_after_a_call_failed() {
+    a_second_thing_goes_wrong(Fault::Fails);
 }
