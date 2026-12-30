@@ -508,7 +508,7 @@ fn a_line_that_a_program_cannot_read_whole_is_refused_and_not_typed() {
     // This shell leaves its line to the system.
     types(&world, &pane, "PS1='plain> ' exec bash --norc --noediting");
     let shown = || String::from_utf8(world.run(&["pane", "read", &pane]).stdout).unwrap();
-    wait_until("the other shell is there", || shown().contains("plain> \n") || shown().ends_with("plain> "));
+    wait_until("the other shell is there", || shown().trim_end().ends_with("plain>"));
     let started = says(&[&start[..], &["--", &long]].concat());
     assert_eq!(started, "agent_start_input_failed");
     assert!(!world.run(&["agent", "get", &pane]).status.success());

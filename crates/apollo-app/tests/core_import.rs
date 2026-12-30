@@ -312,7 +312,7 @@ fn a_look_at_what_an_import_would_do_writes_nothing() {
 
 #[test]
 fn the_plugins_of_before_come_along_once() {
-    let Some(world) = Desk::new("plugins") else {
+    let Some(world) = Desk::new("addons") else {
         return;
     };
     let plugin = PathBuf::from(world.folder("plugin"));

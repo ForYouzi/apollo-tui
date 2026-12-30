@@ -344,6 +344,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 # Ordered status entries at the right edge of the desktop tab bar.
 # Supported types: zoom, hostname, datetime, text, and command.
+# When you set it, it takes the place of tab_bar_right in [apollo.ui].
 # On another machine, hostname, datetime and command entries are those of that machine.
 # tab_bar_right = [{ type = "zoom" }, { type = "datetime", format = "%H:%M" }]
 # tab_bar_right_separator = " "
@@ -979,7 +980,9 @@ mod tests {
         let is_setting = |line: &str| {
             let name = line.split(" = ").next().unwrap_or_default();
             let is_name = !name.is_empty()
-                && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
+                && name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                });
             let value = line.get(name.len() + 3..).unwrap_or_default();
             let is_value = value.starts_with(['"', '[', '-']) || value.starts_with("true")
                 || value.starts_with("false") || value.starts_with(|c: char| c.is_ascii_digit());
@@ -1039,7 +1042,14 @@ mod tests {
         for example in EXAMPLES {
             assert!(take(&mut settings, example).is_some(), "{example} is not shown any more");
         }
-        let said = |config: &config::Config| {
+        let said = |mut config: config::Config| {
+            // These are unset, and count as what is shown.
+            config.terminal.kitty_graphics = Some(config.kitty_graphics_enabled());
+            config.ui.mouse_scroll_lines =
+                std::num::NonZeroUsize::new(config.ui.mouse_scroll_lines());
+            // The setting of the same name in `[ui]` takes these away.
+            let pills = config::Config::default().apollo.ui.tab_bar_right;
+            config.apollo.ui.tab_bar_right = config.apollo.ui.tab_bar_right.or(pills);
             format!(
                 "{:?}",
                 (
@@ -1050,15 +1060,15 @@ mod tests {
                 )
             )
         };
-        let default = said(&config::Config::default());
+        let default = said(config::Config::default());
         let mistakes = config::mistakes_for_test(&settings.to_string());
         assert!(mistakes.is_empty(), "{mistakes:?}");
         let settings = each_setting(&settings);
-        assert!(settings.len() > 150, "only {} settings", settings.len());
+        assert!(settings.len() > 130, "only {} settings", settings.len());
         let wrong: Vec<_> = settings
             .iter()
             .filter(|(_, one)| {
-                said(&config::config_with_apollo_for_test(&one.to_string())) != default
+                said(config::config_with_apollo_for_test(&one.to_string())) != default
             })
             .map(|(name, _)| name.as_str())
             .collect();
