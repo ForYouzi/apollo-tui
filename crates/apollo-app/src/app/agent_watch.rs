@@ -172,12 +172,20 @@ impl App {
         ];
         let name = method.operation().name;
         let (Some(core), Some(store)) = (self.core(), self.store()) else { return };
-        if !about_terminals.iter().any(|start| name.starts_with(start))
-            || lease::is_held(store.as_ref(), &SystemClock, LEASE)
-        {
+        if !about_terminals.iter().any(|start| name.starts_with(start)) {
             return;
         }
-        crate::helper::ensure(&core);
+        if !lease::is_held(store.as_ref(), &SystemClock, LEASE) {
+            crate::helper::ensure(&core);
+            self.recognize_busy();
+        }
+        if matches!(name, "agent.get" | "agent.list" | "pane.get" | "pane.list") {
+            self.wait_for_screens();
+        }
+    }
+
+    /// Looks which agents run where the shell is not in front.
+    fn recognize_busy(&mut self) {
         let Some(on) = &self.on_core else { return };
         let busy: Vec<TerminalId> = self
             .state

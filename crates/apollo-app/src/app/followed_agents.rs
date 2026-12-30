@@ -18,7 +18,7 @@ use crate::shared::given_names::{self, Names, Running, KIND_LABEL, NAME_LABEL};
 use crate::shared::lease;
 use crate::shared::metadata::{self, Metadata};
 use crate::shared::names::part;
-use crate::shared::records::{Record, Records};
+use crate::shared::records::{Front, Record, Records};
 use crate::shared::sync::{Clock, SetError, SystemClock};
 use crate::terminal::state::HookAuthority;
 use crate::terminal::{Facts, Launch, TerminalId, TerminalState};
@@ -27,6 +27,8 @@ const TRIES: usize = 8;
 /// Core's limits for a report, in bytes.
 const APP_MAX: usize = 32;
 const MESSAGE_MAX: usize = 2048;
+/// How long the process that reads the screens needs for a new agent.
+const READS_IN_MS: u64 = 1500;
 
 /// What this process knows about the agents.
 #[derive(Default)]
@@ -184,7 +186,12 @@ impl App {
             return;
         }
         // Core counts the turn after it told that the work ended.
-        let counts_on = kind == "status" && worked && !agents.is_working(terminal);
+        let mut counts_on = kind == "status" && worked && !agents.is_working(terminal);
+        if counts_on && agents.record(terminal).is_some_and(|record| record.status.is_none()) {
+            // Who is in front comes after that too: whether the agent is over, or only unclear.
+            counts_on = !self.read_record(terminal);
+        }
+        let Some(agents) = self.agents() else { return };
         if matches!(kind, "removed" | "finished" | "labels") {
             agents.changed = true;
         }
@@ -212,6 +219,48 @@ impl App {
     pub(super) fn take_record(&mut self, record: &Value) {
         if let Some(agents) = self.agents() {
             agents.records.put(record);
+        }
+    }
+
+    fn read_record(&mut self, terminal: &str) -> bool {
+        let read = self
+            .core()
+            .map(|core| core.call("terminal.get", json!({"terminal": terminal})));
+        let Some(Ok(record)) = read else { return false };
+        self.take_record(&record);
+        true
+    }
+
+    /// An agent that just started, or whose hook just took back its word, is as its screen says.
+    /// Waits until it was read, so that a command doesn't answer in between.
+    pub(super) fn wait_for_screens(&mut self) {
+        loop {
+            let now = SystemClock.now_ms();
+            let Some(agents) = self.agents() else { return };
+            let unread: Vec<String> = agents
+                .documents
+                .iter()
+                .filter(|(terminal, (agent, _))| {
+                    agents.record(terminal).is_some_and(|record| {
+                        agent.kind.is_some()
+                            && record.status.is_none()
+                            && !record.suspended
+                            && !record.shell_in_front()
+                            && now < READS_IN_MS + record.status_ms.max(
+                                agent.owner.map_or(0, |owner| owner.started_ms),
+                            )
+                    })
+                })
+                .map(|(terminal, _)| terminal.clone())
+                .collect();
+            if unread.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            for terminal in unread {
+                self.read_record(&terminal);
+                self.follow_agent(&TerminalId::of_core(&terminal));
+            }
         }
     }
 
@@ -495,6 +544,7 @@ impl App {
                 SystemClock.sleep_ms(5 + SystemClock.random() % 40);
                 self.read_agent(&agents::document(id.as_str()));
                 self.read_metadata(&about);
+                self.read_record(id.as_str());
             }
             let (metadata_before, metadata_version) = self.metadata(&about);
             let (Some(on), Some(terminal)) = (&self.on_core, self.state.terminals.get(id)) else {
@@ -508,9 +558,15 @@ impl App {
                 .cloned()
                 .unwrap_or_default();
             let mut terminal = terminal.clone();
+            // Core looks who is in front only now and then. What it says hides an agent, but
+            // only a look at the processes ends the one that the document has.
+            let mut in_front = on.agents.record(id.as_str()).unwrap_or(&nothing).clone();
+            if let Some(owner) = before.owner.filter(|_| in_front.shell_in_front()) {
+                in_front.front = in_front.front.map(|front| Front { pid: owner.pid, ..front });
+            }
             terminal.follow(&Facts {
                 agent: &before,
-                record: on.agents.record(id.as_str()).unwrap_or(&nothing),
+                record: &in_front,
                 names: &on.agents.names,
                 metadata: &metadata_before,
                 now_ms: SystemClock.now_ms(),
@@ -638,6 +694,8 @@ impl App {
         if !pending {
             return;
         }
+        // The document can know about the agent already when the event of core still comes.
+        self.read_record(id.as_str());
         let mut over = false;
         self.change_agent(id, |terminal| over = terminal.settle_launch());
         if over {
