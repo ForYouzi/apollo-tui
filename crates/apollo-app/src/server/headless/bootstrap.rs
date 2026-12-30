@@ -121,10 +121,15 @@ pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::
         .enable_all()
         .build()
         .map_err(io::Error::other)?;
+    let policy = app::AppPolicy {
+        // One command or the helper has nobody to tell about them.
+        background_updates: app::AppPolicy::ENGINE.background_updates && crate::engine::has_window(),
+        ..app::AppPolicy::ENGINE
+    };
     runtime.block_on(async {
         let app = app::App::try_new(
             &loaded_config.config,
-            app::AppPolicy::ENGINE,
+            policy,
             config::config_diagnostic_summary(&loaded_config.diagnostics),
             api_rx,
             event_hub,
@@ -136,8 +141,14 @@ pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::
             Some(api_server),
             server_stop,
         )?;
-        server.app.join_core(&crate::core::connect()?)?;
+        let core = crate::core::connect()?;
+        server.app.join_core(&core)?;
         let _ = ready.send(Ok(()));
+        if crate::engine::has_window() {
+            crate::thread_spawn::spawn_named("apollo-start-helper", move || {
+                crate::helper::ensure(&core);
+            })?;
+        }
         server.run().await
     })
 }

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -11,6 +12,7 @@ use super::App;
 use crate::api::schema::{EventEnvelope, Method};
 use crate::app::state::AppState;
 use crate::core::{Core, Viewer};
+use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::shared::apply::{Applied, Channels};
@@ -36,7 +38,12 @@ pub(crate) struct OnCore {
     /// Events of the change that is going on. They count once it is written.
     staged: Vec<EventEnvelope>,
     windows: Windows,
+    /// When the helper brings the layout and the terminals together again.
+    repair_at: Instant,
 }
+
+/// How often the helper looks for what others left unfinished.
+const REPAIR_EVERY: Duration = Duration::from_secs(30);
 
 struct Documents(Arc<Core>);
 
@@ -183,6 +190,7 @@ impl App {
             outbox: Vec::new(),
             staged: Vec::new(),
             windows: Windows::default(),
+            repair_at: Instant::now() + REPAIR_EVERY,
         });
         // Listen first: what changes after the first read is told.
         let news = News(self.event_tx.clone());
@@ -316,6 +324,20 @@ impl App {
         let changed = self.write_changed_layout();
         self.tell_window(changed);
         self.expire_asks();
+        self.help();
+    }
+
+    /// What only the helper does, from time to time.
+    fn help(&mut self) {
+        if crate::engine::role() != Some(Role::Helper) {
+            return;
+        }
+        let now = Instant::now();
+        match &mut self.on_core {
+            Some(on) if now >= on.repair_at => on.repair_at = now + REPAIR_EVERY,
+            _ => return,
+        }
+        let _ = self.repair_layout();
     }
 
     /// Writes what changed in the state outside of [`Self::change_layout`], such as a folder.
@@ -553,6 +575,9 @@ impl Host for App {
         for terminal in &applied.ended {
             // Dropping it only looks away.
             self.terminal_runtimes.remove(terminal);
+        }
+        if crate::engine::role() == Some(Role::Helper) {
+            return;
         }
         for (terminal, pane_id) in &applied.added {
             self.show_terminal(terminal, *pane_id);

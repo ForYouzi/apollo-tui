@@ -2065,7 +2065,7 @@ impl PaneRuntimeIo {
             }
             // Core tells the program about its size and answers for it. Only a window has a say.
             PaneRuntimeIo::Core(terminal) => {
-                if crate::engine::role() != Some(crate::engine::Role::Command) {
+                if crate::engine::has_window() {
                     terminal.resize(cols, rows, (cell_width_px, cell_height_px));
                 }
             }
@@ -3603,7 +3603,7 @@ impl PaneRuntime {
                         core,
                         id,
                         &view,
-                        crate::engine::role() == Some(crate::engine::Role::Command),
+                        !crate::engine::has_window(),
                         temporary,
                         Box::new(viewer),
                     )?)

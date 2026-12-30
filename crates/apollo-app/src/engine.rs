@@ -15,6 +15,8 @@ pub(crate) enum Role {
     Window,
     /// Answers one command. It never changes the size of a pane.
     Command,
+    /// Does what has to go on while no window is open. It looks only at panes it has to read.
+    Helper,
 }
 
 static ROLE: OnceLock<Role> = OnceLock::new();
@@ -27,6 +29,11 @@ pub(crate) fn role() -> Option<Role> {
 
 pub(crate) fn share(shared: Shared) {
     let _ = SHARED.set(shared);
+}
+
+/// Whether this process shows panes to a person.
+pub(crate) fn has_window() -> bool {
+    role() == Some(Role::Window)
 }
 
 /// The layout that this process shares with others.
@@ -70,6 +77,10 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
         if let Err(error) = crate::server::headless::run_engine(ready) {
             tracing::error!(%error, "the engine ended");
             let _ = failed.send(Err(error));
+        }
+        if role == Role::Helper {
+            // The next window or command starts another one.
+            std::process::exit(1);
         }
     })?;
     started
