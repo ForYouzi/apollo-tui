@@ -7790,13 +7790,6 @@ mod tests {
         assert!(da.starts_with(b"\x1b[?") && da.ends_with(b"c"));
 
         let result = pane.process_pty_bytes(pane_id, 0, b"\\\x1b[c\x1b]7501;?\x07", &tx);
-        if !crate::brand::IS_APOLLO_SERVER {
-            assert_eq!(
-                result.terminal_responses.as_slice(),
-                std::slice::from_ref(da)
-            );
-            return;
-        }
         let prefix = PROGRAM_STATUS_REPLY_PREFIX;
         assert_eq!(
             result.terminal_responses,
@@ -7827,11 +7820,6 @@ mod tests {
               \x1b]7501;state=clear\x1b\\",
             &tx,
         );
-        if !crate::brand::IS_APOLLO_SERVER {
-            assert!(result.program_status_reports.is_empty());
-            assert!(result.terminal_responses.is_empty());
-            return;
-        }
         assert_eq!(
             result.program_status_reports,
             [

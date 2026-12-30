@@ -16,7 +16,7 @@ fn sidebar_memory_loads_from_the_preferences_sibling_file() {
     )
     .unwrap();
     let shell = ClientShellState::new(
-        ClientShellConfig::from_config_for(&legacy_shell_config(), true)
+        ClientShellConfig::from_config(&legacy_shell_config())
             .with_preferences_path(root.join("prefs.json")),
     );
     assert!(shell.workspace_folded(&ClientEndpointId::Local, "ws_1"));
@@ -24,7 +24,7 @@ fn sidebar_memory_loads_from_the_preferences_sibling_file() {
     assert!(!shell.workspace_folded(&ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::generate()), "ws_1"));
     std::fs::write(root.join("prefs.apollo-sidebar.json"), b"\0garbage").unwrap();
     let shell = ClientShellState::new(
-        ClientShellConfig::from_config_for(&legacy_shell_config(), true)
+        ClientShellConfig::from_config(&legacy_shell_config())
             .with_preferences_path(root.join("prefs.json")),
     );
     assert!(!shell.workspace_folded(&ClientEndpointId::Local, "ws_1"));
@@ -157,8 +157,7 @@ fn sidebar_memory_solo_folded_workspace_can_unfold_after_gaining_linked_worktree
 
     // Verify persistence across reload too.
     let mut reloaded = ClientShellState::new(
-        ClientShellConfig::from_config_for(&legacy_shell_config(), true)
-            .with_preferences_path(prefs),
+        ClientShellConfig::from_config(&legacy_shell_config()).with_preferences_path(prefs),
     );
     reloaded.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 2, snap);
     reloaded.set_pane_surface(surface());
@@ -206,8 +205,7 @@ fn sidebar_memory_preserves_colors_and_folds_across_reorder_close_and_restart() 
     let prefs = root.join("prefs.json");
 
     let mut shell = ClientShellState::new(
-        ClientShellConfig::from_config_for(&legacy_shell_config(), true)
-            .with_preferences_path(prefs.clone()),
+        ClientShellConfig::from_config(&legacy_shell_config()).with_preferences_path(prefs.clone()),
     );
     shell.sidebar_collapsed = false;
     shell.sidebar_width = 40;
@@ -251,8 +249,7 @@ fn sidebar_memory_preserves_colors_and_folds_across_reorder_close_and_restart() 
     restarted_snap.workspaces.reverse();
     restarted_snap.agents.reverse();
     let mut reloaded = ClientShellState::new(
-        ClientShellConfig::from_config_for(&legacy_shell_config(), true)
-            .with_preferences_path(prefs),
+        ClientShellConfig::from_config(&legacy_shell_config()).with_preferences_path(prefs),
     );
     reloaded.sidebar_collapsed = false;
     reloaded.sidebar_width = 40;

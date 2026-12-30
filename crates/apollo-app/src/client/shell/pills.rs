@@ -247,11 +247,6 @@ impl<'a> PillContext<'a> {
     }
 }
 
-/// The session pill's name: the named session, else apollo's default name.
-pub(crate) fn session_label(active: Option<String>) -> String {
-    active.unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned())
-}
-
 /// The pill's text with its pad, or `None` when it is hidden now.
 pub(crate) fn pill_text(pill: &Pill, ctx: &PillContext) -> Option<String> {
     let text = match pill.kind {
@@ -553,14 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn pills_session_name_or_default() {
-        assert_eq!(session_label(None), "default");
-        assert_eq!(session_label(Some("apollo".into())), "apollo");
-        let session = parsed(pill(ApolloPillKind::Session));
-        assert_eq!(pill_text(&session, &ctx(false)).as_deref(), Some("apollo"));
-    }
-
-    #[test]
     fn pills_pad_two_adds_four_columns() {
         let plain = parsed(pill(ApolloPillKind::Session));
         let padded = parsed(ApolloPillConfig {
@@ -850,10 +837,10 @@ mod tests {
         let bar = PillBar::from_ui(&config.apollo.ui);
         assert!(bar.has_datetime());
         assert_eq!(bar.clock_text(Some(at(9, 5))), "09:05");
-        assert_eq!(PillBar::from_ui(&ApolloUiConfig::default()).has_datetime(), crate::brand::IS_APOLLO);
+        assert!(PillBar::from_ui(&ApolloUiConfig::default()).has_datetime());
         assert_eq!(
             PillBar::from_ui(&ApolloUiConfig::default()).clock_text(Some(at(9, 5))),
-            if crate::brand::IS_APOLLO { "09:05" } else { "" }
+            "09:05"
         );
     }
 }

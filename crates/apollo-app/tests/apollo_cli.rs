@@ -585,10 +585,9 @@ fn config_check_reports_a_non_ascii_colour_without_panicking() {
 const MALFORMED_APOLLO: &str =
     "[ui]\nconfirm_close = false\n\n[apollo.ui]\ntab_label = \" {icon} {name}\n";
 
-/// A TOML syntax error anywhere, `[apollo]` included, fails the whole file the
-/// way it does in stock apollo; apollo adds that stock cannot read it either.
+/// A TOML syntax error anywhere, `[apollo]` included, fails the whole file.
 #[test]
-fn config_check_reports_malformed_apollo_like_stock_plus_one_line() {
+fn config_check_reports_malformed_apollo() {
     let root = temp_root("check-malformed");
     let (code, stdout) = config_check(&root, MALFORMED_APOLLO);
     assert_eq!(code, Some(1), "{stdout}");
@@ -598,12 +597,7 @@ fn config_check_reports_malformed_apollo_like_stock_plus_one_line() {
         ),
         "{stdout}"
     );
-    assert!(
-        stdout.ends_with(
-            "; using defaults\nthe TOML syntax error also stops stock apollo from reading this file\n"
-        ),
-        "{stdout}"
-    );
+    assert!(stdout.ends_with("; using defaults\n"), "{stdout}");
     let _ = std::fs::remove_dir_all(root);
 }
 

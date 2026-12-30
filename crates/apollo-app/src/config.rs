@@ -21,7 +21,6 @@ pub use self::{
     },
     io::{
         config_diagnostic_summary, config_dir, config_path, load_live_config,
-        load_live_config_with_apollo_banner, load_with_apollo_banner,
         remove_keybinding_config_sections, remove_section_key, state_dir, upsert_section_bool,
         upsert_section_value,
     },
@@ -239,7 +238,7 @@ mod tests {
             .parse()
             .unwrap();
         let keys = profile["keys"].as_table().unwrap();
-        let client = crate::client::ClientShellConfig::from_config_for(&config, true);
+        let client = crate::client::ClientShellConfig::from_config(&config);
         let effective = config.keybinds();
         let mut rows = Vec::new();
         let mut declared = std::collections::HashSet::new();

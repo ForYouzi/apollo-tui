@@ -423,7 +423,7 @@ fn ctrl_hover_groups_contiguous_same_destination_cells_without_server_query() {
 /// A window that shows another machine, with the pointer on a path there.
 fn on_a_path_there() -> (ClientShellState, MouseEvent) {
     let config = legacy_shell_config_with("[apollo.ui]\nlink_detect = 'urls_and_paths'\n");
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let machine = SavedSshEndpoint {
         id: crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         label: "workbox".into(),

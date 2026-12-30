@@ -64,7 +64,6 @@ fn plus_commands_survive_snapshots_and_reload_for_both_keybinding_sources() {
 #[test]
 fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
     let mut config = legacy_shell_config();
-    config.ui.prompt_new_workspace_name = false;
     config.ui.prompt_new_tab_name = true;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
@@ -79,11 +78,9 @@ fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
             row: new_workspace.y,
             modifiers: KeyModifiers::empty(),
         })]);
-    let create_workspace = if state.config.apollo_ui {
+    let create_workspace = {
         assert!(create_workspace.actions.is_empty() && state.overlay.is_some());
         state.handle_input_bytes(b"\r")
-    } else {
-        create_workspace
     };
     let [ClientShellAction::Endpoint { request, .. }] = &create_workspace.actions[..] else {
         panic!("new workspace click should use the endpoint API");
@@ -333,15 +330,7 @@ fn inactive_auto_named_tab_label_does_not_stack_terminal_faint() {
         .expect("inactive tab hit")
         .0;
     let buffer = frame.to_ratatui_buffer().expect("tab bar buffer");
-    let (x, y) = cell_symbol_position(
-        &frame,
-        rect,
-        if state.config.apollo_ui {
-            "repo #2"
-        } else {
-            "beta"
-        },
-    );
+    let (x, y) = cell_symbol_position(&frame, rect, "repo #2");
     let cell = buffer.cell((x, y)).expect("inactive tab cell");
     assert!(
         !cell.modifier.contains(Modifier::DIM),
@@ -1004,55 +993,39 @@ fn resize_mode_reuses_endpoint_resize_and_stays_active_until_done() {
 
 #[test]
 fn prefix_p_opens_commands_in_apollo_without_switching_the_previous_tab() {
-    for apollo in [false, true] {
-        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
-            &legacy_shell_config(),
-            apollo,
-        ));
-        let mut projected = snapshot();
-        let mut second = projected.tabs[0].clone();
-        second.tab_id = "tab_2".into();
-        second.number = 2;
-        second.focused = false;
-        projected.tabs.push(second);
-        shell.set_endpoint_snapshot_for_generation(
-            &ClientEndpointId::Local,
-            1,
-            Box::new(projected),
-        );
-        shell.set_pane_surface(surface());
-        let mut client = crate::client::state::ClientState::test_new();
-        client.shell = Some(shell);
-        let frame = client.shell.as_mut().unwrap().compose(106, 30).unwrap();
-        assert!(client.try_present_frame_to(&mut Vec::new(), frame));
-        let shell = client.shell.as_mut().unwrap();
-        let out = shell.handle_input_bytes(b"\x02p");
-        if !apollo {
-            assert!(
-                matches!(out.actions.as_slice(),[ClientShellAction::Endpoint {request,..}] if matches!(&request.method,crate::api::schema::Method::TabFocus(t) if t.tab_id == "tab_2"))
-            );
-            assert!(shell.overlay.is_none());
-            continue;
-        }
-        assert!(
-            out.actions.is_empty() && out.requests.is_empty(),
-            "Apollo palette opener sent a tab action: {:?}",
-            out.actions
-        );
-        assert!(shell.overlay.is_some(), "Apollo palette did not open");
-        shell.handle_input_bytes(b"rename workspace");
-        let frame = shell.compose(106, 30).unwrap();
-        assert!(frame_rows(&frame)
-            .iter()
-            .any(|row| row.to_lowercase().contains("rename workspace")));
-        assert!(client.try_present_frame_to(&mut Vec::new(), frame));
-        let shell = client.shell.as_mut().unwrap();
-        let activate = shell.handle_input_bytes(b"\r");
-        assert!(activate.actions.is_empty() && activate.requests.is_empty());
-        assert!(
-            matches!(&shell.overlay,Some(ClientShellOverlay::Rename(ClientRenameOverlay {target:ClientRenameTarget::Workspace {workspace_id},..})) if workspace_id == "ws_1")
-        );
-    }
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    let mut projected = snapshot();
+    let mut second = projected.tabs[0].clone();
+    second.tab_id = "tab_2".into();
+    second.number = 2;
+    second.focused = false;
+    projected.tabs.push(second);
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
+    shell.set_pane_surface(surface());
+    let mut client = crate::client::state::ClientState::test_new();
+    client.shell = Some(shell);
+    let frame = client.shell.as_mut().unwrap().compose(106, 30).unwrap();
+    assert!(client.try_present_frame_to(&mut Vec::new(), frame));
+    let shell = client.shell.as_mut().unwrap();
+    let out = shell.handle_input_bytes(b"\x02p");
+    assert!(
+        out.actions.is_empty() && out.requests.is_empty(),
+        "Apollo palette opener sent a tab action: {:?}",
+        out.actions
+    );
+    assert!(shell.overlay.is_some(), "Apollo palette did not open");
+    shell.handle_input_bytes(b"rename workspace");
+    let frame = shell.compose(106, 30).unwrap();
+    assert!(frame_rows(&frame)
+        .iter()
+        .any(|row| row.to_lowercase().contains("rename workspace")));
+    assert!(client.try_present_frame_to(&mut Vec::new(), frame));
+    let shell = client.shell.as_mut().unwrap();
+    let activate = shell.handle_input_bytes(b"\r");
+    assert!(activate.actions.is_empty() && activate.requests.is_empty());
+    assert!(
+        matches!(&shell.overlay,Some(ClientShellOverlay::Rename(ClientRenameOverlay {target:ClientRenameTarget::Workspace {workspace_id},..})) if workspace_id == "ws_1")
+    );
 }
 
 #[test]
@@ -1063,7 +1036,7 @@ fn palette_opener_remaps_disables_and_falls_back_on_live_reload() {
         ))
     };
     let config = configured("prefix+P");
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&config));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     shell.set_pane_surface(surface());
     shell.handle_input_bytes(b"\x02p");
@@ -1134,7 +1107,7 @@ fn palette_arrow_fallbacks_follow_effective_binding_source_and_never_steal_an_ar
     ] {
         let config: Config = legacy_shell_config_with(&format!("[keys]\n{settings}"));
         let mut shell = ClientShellState::new(
-            ClientShellConfig::from_config_for(&config, true).with_keybinding_source(source),
+            ClientShellConfig::from_config(&config).with_keybinding_source(source),
         );
         let mut s = snapshot();
         s.server_keybindings_toml = config.local_keybindings_profile_toml().ok();
@@ -1172,7 +1145,7 @@ fn palette_catalog_searches_effective_keys_and_renders_generic_help_even_without
         let local: Config = legacy_shell_config_with("[keys]\nsettings = ['prefix+f2','alt+f3']");
         let remote: Config = legacy_shell_config_with("[keys]\nsettings = ['prefix+f4','alt+f5']");
         let mut shell = ClientShellState::new(
-            ClientShellConfig::from_config_for(&local, true).with_keybinding_source(source),
+            ClientShellConfig::from_config(&local).with_keybinding_source(source),
         );
         let mut s = snapshot();
         s.server_keybindings_toml = remote.local_keybindings_profile_toml().ok();
@@ -1219,7 +1192,7 @@ fn palette_catalog_searches_effective_keys_and_renders_generic_help_even_without
 fn palette_indexed_tab_uses_a_typed_displayed_target_not_the_current_slot() {
     for remove in [false, true] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
         let mut s = snapshot();
         let mut other = s.tabs[0].clone();
         other.tab_id = "tab_b".into();
@@ -1266,7 +1239,7 @@ fn palette_custom_command_requires_same_unambiguous_manifest_identity_at_activat
     for change in ["unchanged", "ambiguous", "replaced"] {
         let config:Config=legacy_shell_config_with("[[keys.command]]\nkey='prefix+f12'\ncommand='never execute this text'\ntype='shell'\ndescription='inspect orchard'");
         let mut shell = ClientShellState::new(
-            ClientShellConfig::from_config_for(&config, true)
+            ClientShellConfig::from_config(&config)
                 .with_keybinding_source(ClientShellKeybindingSource::Endpoint),
         );
         let mut s = snapshot();
@@ -1324,8 +1297,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
     let prefs = root.join("client.json");
     let recents = prefs.with_extension("apollo-recents.json");
     let mut shell = ClientShellState::new(
-        ClientShellConfig::from_config_for(&legacy_shell_config(), true)
-            .with_preferences_path(prefs.clone()),
+        ClientShellConfig::from_config(&legacy_shell_config()).with_preferences_path(prefs.clone()),
     );
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     shell.set_pane_surface(surface());
@@ -1396,7 +1368,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
     // Each window has an engine of its own, so the same machine comes with another boot.
     for boot in ["boot-1", "boot-2"] {
         let mut next = ClientShellState::new(
-            ClientShellConfig::from_config_for(&legacy_shell_config(), true)
+            ClientShellConfig::from_config(&legacy_shell_config())
                 .with_preferences_path(prefs.clone()),
         );
         let mut s = snapshot();
@@ -1416,8 +1388,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
 
 #[test]
 fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     shell.set_pane_surface(surface());
     shell.handle_input_bytes(b"\x02psplit vertical");
@@ -1461,8 +1432,7 @@ fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
 
 #[test]
 fn palette_recents_keep_eight_unique_targets_in_success_order() {
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let mut s = snapshot();
     for n in 2..=10 {
         let mut t = s.tabs[0].clone();
@@ -1513,7 +1483,7 @@ fn palette_does_not_offer_custom_keys_shadowed_by_the_opener_or_builtin_dispatch
     let config =
         legacy_shell_config_with("[apollo.ui]\ncommand_palette_key='prefix+f12'");
     let mut state = ClientShellState::new(
-        ClientShellConfig::from_config_for(&config, true)
+        ClientShellConfig::from_config(&config)
             .with_keybinding_source(ClientShellKeybindingSource::Endpoint),
     );
     let mut snap = snapshot();
@@ -1537,10 +1507,10 @@ fn palette_does_not_offer_custom_keys_shadowed_by_the_opener_or_builtin_dispatch
 
 #[test]
 fn palette_at_sidebar_width_limit_is_unavailable_not_recent() {
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config_with("[ui]\nsidebar_width=26\nsidebar_min_width=26\nsidebar_max_width=30"),
-        true,
-    ));
+    let mut shell =
+        ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config_with(
+            "[ui]\nsidebar_width=26\nsidebar_min_width=26\nsidebar_max_width=30",
+        )));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     shell.set_pane_surface(surface());
     shell.handle_input_bytes(b"\x02pnarrow sidebar");
@@ -1558,43 +1528,14 @@ fn palette_at_sidebar_width_limit_is_unavailable_not_recent() {
 }
 
 #[test]
-fn palette_ambiguity_checks_do_not_change_stock_manifest_id_dispatch() {
-    for apollo in [false, true] {
-        let config: Config = legacy_shell_config_with(
-            "[[keys.command]]\nkey='prefix+f12'\ncommand='cmd_duplicate'\ntype='shell'",
-        );
-        let keymap = config.keybinds();
-        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, apollo));
-        let mut snap = snapshot();
-        let cmd = crate::protocol::ClientShellCommand {
-            command_id: "cmd_duplicate".into(),
-            binding_label: "prefix+f12".into(),
-            binding_labels: vec!["prefix+f12".into()],
-            action: crate::protocol::ClientShellCommandAction::Shell,
-            description: None,
-        };
-        snap.commands = vec![cmd.clone(), cmd];
-        state.set_snapshot(Box::new(snap));
-        let mut out = ClientShellInput::default();
-        state.record_binding(
-            crate::input::KeybindMatch::Command(keymap.custom_commands[0].clone()),
-            &mut out,
-        );
-        assert_eq!(out.actions.len(), usize::from(!apollo));
-    }
-}
-
-#[test]
 fn rename_agent_chip_tracks_effective_startup_and_reloaded_bindings() {
     let configured = |key: &str, extra: &str| {
         legacy_shell_config_with(&format!(
             "[apollo.ui]\nrename_agent_key={key:?}\n{extra}"
         ))
     };
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
-        &configured("prefix+A", ""),
-        true,
-    ));
+    let mut shell =
+        ClientShellState::new(ClientShellConfig::from_config(&configured("prefix+A", "")));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     let chip = |s: &ClientShellState| {
         s.palette_rows(&Default::default())

@@ -18,7 +18,7 @@ impl Window {
     fn new() -> Self {
         recorded::take();
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
         shell.set_endpoint_snapshot_for_generation(
             &ClientEndpointId::Local,
             1,

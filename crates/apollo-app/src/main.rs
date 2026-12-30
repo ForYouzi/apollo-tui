@@ -644,16 +644,14 @@ fn main() -> io::Result<()> {
         std::process::exit(2);
     }
 
-    if brand::IS_APOLLO {
-        let command = args.get(1..).unwrap_or_default();
-        if let Some(notice) = brand::update_notice(command) {
-            // Even help for these legacy commands must never enter the updater.
-            if !cli::print_requested_help(&args)? {
-                platform::begin_cli_output();
-                println!("{notice}");
-            }
-            return Ok(());
+    let command = args.get(1..).unwrap_or_default();
+    if let Some(notice) = brand::update_notice(command) {
+        // Even help for these legacy commands must never enter the updater.
+        if !cli::print_requested_help(&args)? {
+            platform::begin_cli_output();
+            println!("{notice}");
         }
+        return Ok(());
     }
 
     finish_cli(cli::maybe_run(&args))?;
@@ -818,11 +816,7 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         platform::begin_cli_output();
-        if brand::IS_APOLLO {
-            println!("{}", brand::version_line());
-        } else {
-            println!("apollo {}", crate::build_info::version());
-        }
+        println!("{}", brand::version_line());
         return Ok(());
     }
 
@@ -972,9 +966,7 @@ mod tests {
                 format!("{:?}", expected.theme)
             );
             assert_eq!(format!("{:?}", printed.ui), format!("{:?}", expected.ui));
-            if brand::IS_APOLLO {
-                assert_eq!(printed.apollo.ui, expected.apollo.ui);
-            }
+            assert_eq!(printed.apollo.ui, expected.apollo.ui);
         }
         assert!(printed.collect_diagnostics().is_empty());
         assert!(printed.apollo.ui.diagnostics().is_empty());

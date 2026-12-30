@@ -289,8 +289,7 @@ class RepositoryWikiTest(unittest.TestCase):
             names |= {snake(v) for v in re.findall(r"^\s+([A-Z]\w*),", block("enum", enum), re.M)}
         keys = {}
         body = re.search(r"impl Default for ApolloUiConfig \{(.*?)\n\}", source, re.S).group(1)
-        # Only the Self fields, not the nested default pills. Conditional values
-        # describe the Apollo client, not the server's unused client settings.
+        # Only the Self fields, not the nested default pills.
         for key, expr in re.findall(r"^ {12}(\w+): (.+)$", body, re.M):
             expr = expr.rstrip(",")
             if key == "sidebar_icons":
@@ -303,16 +302,14 @@ class RepositoryWikiTest(unittest.TestCase):
                 keys[key] = f'`"{m.group(1)}"`'
             elif m := re.fullmatch(r'"(.*)"\.to_string\(\)', expr):
                 keys[key] = f'`"{m.group(1)}"`'
-            elif m := re.fullmatch(r'apollo\.then\(\|\| "([^"]*)"\.into\(\)\)', expr):
-                keys[key] = f'`"{m.group(1)}"`'
-            elif m := re.fullmatch(r'apollo\.then\(\|\| (\[.*\])\)', expr):
+            elif m := re.fullmatch(r"Some\((\[.*\])\)", expr):
                 keys[key] = f'`{m.group(1).replace(".into()", "")}`'
-            elif m := re.search(rf"{key}: if apollo \{{\s*\w+Config::(\w+)", body):
+            elif m := re.fullmatch(r"\w+Config::(\w+)", expr):
                 keys[key] = '`"%s"`' % snake(m.group(1))
-            elif m := re.fullmatch(r'if apollo \{ "([^"]*)" \} else \{ "[^"]*" \}\.to_string\(\)', expr):
-                keys[key] = f'`"{m.group(1)}"`'
-            elif expr == "!apollo":
-                keys[key] = "`false`"
+            elif expr == "String::new()":
+                keys[key] = '`""`'
+            elif expr in ("true", "false"):
+                keys[key] = f"`{expr}`"
             elif key not in ("tab_icons", "tab_style", "tab_bar_left", "tab_bar_right"):
                 self.fail(f"unhandled Apollo default: {key} = {expr}")
         style_body = re.search(r"impl Default for ApolloTabStyles \{(.*?)\n\}", source, re.S).group(1)

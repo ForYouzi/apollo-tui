@@ -91,22 +91,7 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::NewWorkspace {
-                    if self.config.apollo_ui || self.config.prompt_new_workspace_name {
-                        self.open_new_workspace_overlay();
-                    } else {
-                        self.push_endpoint_method(
-                            crate::api::schema::Method::WorkspaceCreate(
-                                crate::api::schema::WorkspaceCreateParams {
-                                    source_workspace_id: self.workspace_action_id(),
-                                    cwd: None,
-                                    focus: true,
-                                    label: None,
-                                    env: Default::default(),
-                                },
-                            ),
-                            outcome,
-                        );
-                    }
+                    self.open_new_workspace_overlay();
                     outcome.repaint = true;
                     return;
                 }
@@ -178,9 +163,7 @@ impl ClientShellState {
                     self.reveal_mobile_workspace = false;
                     self.mode = ClientShellMode::Navigate;
                     self.navigate_workspace_id = self.focused_navigation_target();
-                    if self.config.apollo_ui {
-                        self.start_tree_selector();
-                    }
+                    self.start_tree_selector();
                     self.reveal_navigation_workspace = true;
                     outcome.repaint = true;
                     return;
@@ -316,15 +299,11 @@ impl ClientShellState {
                 candidates.next().is_none().then_some(first)
             })?;
         // Both lookup paths eventually send only an opaque ID. Duplicate IDs cannot
-        // identify which definition Apollo displayed. Stock keeps its original rule.
-        (!self.config.apollo_ui
-            || manifest
-                .iter()
-                .filter(|c| c.command_id == candidate.command_id)
-                .take(2)
-                .count()
-                == 1)
-            .then_some(candidate)
+        // identify which definition Apollo displayed.
+        let same = manifest
+            .iter()
+            .filter(|c| c.command_id == candidate.command_id);
+        (same.take(2).count() == 1).then_some(candidate)
     }
 
     pub(super) fn request_selection_copy(&mut self, outcome: &mut ClientShellInput, live: bool) {
@@ -1221,18 +1200,8 @@ impl ClientShellState {
                 | crate::input::KeybindAction::PreviousAgentOnly
         ) {
             if let crate::api::schema::Method::PaneFocus(t) = &method {
-                if self.config.apollo_ui {
-                    let active = self.active_endpoint_id.clone();
-                    self.reveal_endpoint_agent(&active, &t.pane_id, self.hits.agent_body.height);
-                } else if !self.hits.agents.iter().any(|(_, id)| id == &t.pane_id) {
-                    if let Some(pos) = self.snapshot.as_ref().and_then(|s| {
-                        self.scoped_agent_pane_ids(s)
-                            .iter()
-                            .position(|id| id == &t.pane_id)
-                    }) {
-                        self.agent_scroll = pos.min(self.hits.agent_max_scroll);
-                    }
-                }
+                let active = self.active_endpoint_id.clone();
+                self.reveal_endpoint_agent(&active, &t.pane_id, self.hits.agent_body.height);
             }
         }
         Some(method)
@@ -1285,7 +1254,7 @@ impl ClientShellState {
                     action,
                     KeybindAction::PreviousAgent | KeybindAction::NextAgent
                 );
-                let targets = self.single_endpoint_cycle_pane_ids(snapshot, include_terminals);
+                let targets = self.single_endpoint_cycle_pane_ids(include_terminals);
                 if targets.is_empty() {
                     return None;
                 }

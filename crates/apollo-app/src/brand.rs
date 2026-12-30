@@ -2,8 +2,6 @@
 
 pub const IS_APOLLO: bool = str_eq(env!("CARGO_BIN_NAME"), "apollo");
 
-pub const IS_APOLLO_SERVER: bool = true;
-
 const fn str_eq(left: &str, right: &str) -> bool {
     let (left, right) = (left.as_bytes(), right.as_bytes());
     if left.len() != right.len() {

@@ -1,5 +1,5 @@
 //! apollo `host_cwd`: before a folder goes to the host as OSC 7, ask the
-//! stock server (`pane.process_info`) which programs run in the focused pane,
+//! engine (`pane.process_info`) which programs run in the focused pane,
 //! off the frame path. A pane running a remote shell (`ssh`, `mosh-client`,
 //! ...) reports nothing. So does an unanswered, failed or empty answer, an
 //! answer to an older question, and a server that may not be the one apollo

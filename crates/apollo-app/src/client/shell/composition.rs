@@ -131,13 +131,11 @@ impl ClientShellState {
                     && self.navigation_target_valid(&pending.target)
             });
         // A resize invalidates pane geometry, not the healthy Local workspace chrome.
-        let local_snapshot = self.snapshot.as_deref().filter(|_| {
-            self.endpoints.len() == 1
-                && !self.sidebar_collapsed
-                && layout.sidebar.width > 0
-                && self.endpoint_status(&self.active_endpoint_id)
-                    == Some(ClientEndpointStatus::Online)
-        });
+        let local_online = self.snapshot.is_some()
+            && self.endpoints.len() == 1
+            && !self.sidebar_collapsed
+            && layout.sidebar.width > 0
+            && self.endpoint_status(&self.active_endpoint_id) == Some(ClientEndpointStatus::Online);
         let mut render_state = render::ShellRenderState {
             tree: &self.tree,
             tree_selector: self.tree_selecting(),
@@ -165,7 +163,6 @@ impl ClientShellState {
                 .filter(|_| valid_navigation_target)
                 .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
-            dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
             pills: super::pills::PillContext {
                 session: &session,
@@ -176,24 +173,12 @@ impl ClientShellState {
                 zoomed: false,
             },
         };
-        if self.config.apollo_ui
-            && (render_state.tree_selector
-                || (!self.sidebar_collapsed && !layout.sidebar.is_empty()))
-        {
+        if render_state.tree_selector || (!self.sidebar_collapsed && !layout.sidebar.is_empty()) {
             render_state.draw_tree(
                 &mut buffer,
                 sidebar,
                 self.snapshot.as_deref(),
                 &self.config,
-                &mut self.hits,
-            );
-        } else if let Some(snapshot) = local_snapshot {
-            render::render_sidebar(
-                &mut buffer,
-                sidebar,
-                snapshot,
-                &self.config,
-                &mut render_state,
                 &mut self.hits,
             );
         } else {
@@ -225,7 +210,7 @@ impl ClientShellState {
         } else {
             Rect::new(0, 0, cols, 1)
         };
-        if local_snapshot.is_none() || self.endpoint_error.is_some() {
+        if !local_online || self.endpoint_error.is_some() {
             render::put_text(
                 &mut buffer,
                 message_area.x,
@@ -313,10 +298,7 @@ impl ClientShellState {
         self.last_composed_size = Some((cols, rows));
         let selector = self.tree_selecting();
         self.tree.deadline = None;
-        if self.config.apollo_ui
-            && (selector
-                || (!self.sidebar_collapsed && !self.layout(cols, rows).sidebar.is_empty()))
-        {
+        if selector || (!self.sidebar_collapsed && !self.layout(cols, rows).sidebar.is_empty()) {
             self.project_tree();
         }
         let valid_navigation_target = !self.tree_selecting()
@@ -374,15 +356,11 @@ impl ClientShellState {
             Some(ClientChromeDrag::Tab { insert_index, .. }) => *insert_index,
             _ => None,
         };
-        let (dragged_workspace_id, workspace_drop_indicator_row) = match &self.chrome_drag {
-            Some(ClientChromeDrag::Workspace {
-                source_workspace_id,
-                target,
-            }) => (
-                Some(source_workspace_id.as_str()),
-                target.as_ref().map(|(_, row)| *row),
-            ),
-            _ => (None, None),
+        let workspace_drop_indicator_row = match &self.chrome_drag {
+            Some(ClientChromeDrag::Workspace { target, .. }) => {
+                target.as_ref().map(|(_, row)| *row)
+            }
+            _ => None,
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         self.hits = render::render_shell(
@@ -423,7 +401,6 @@ impl ClientShellState {
                     .filter(|_| valid_navigation_target)
                     .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
-                dragged_workspace_id,
                 workspace_drop_indicator_row,
                 pills: super::pills::PillContext {
                     session: &session,
@@ -984,8 +961,8 @@ impl ClientShellState {
             self.hits.pane_splits.clear();
             self.hits.popup = None;
         }
-        self.hits.copy_link_surface = (self.config.apollo_ui && self.mode == ClientShellMode::Copy)
-            .then_some(surface.surface_revision);
+        self.hits.copy_link_surface =
+            (self.mode == ClientShellMode::Copy).then_some(surface.surface_revision);
         self.hits.link_covered = occlusion.regions_since(link_chrome_mark).to_vec();
         if self.hits.popup.is_none() {
             self.hits.link_popup = None;

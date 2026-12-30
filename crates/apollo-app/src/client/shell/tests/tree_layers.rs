@@ -4,11 +4,8 @@ use ratatui::style::Color;
 
 #[test]
 fn sidebar_default_width_is_40_without_overrides_and_still_clamps_on_small_screens() {
-    if !crate::brand::IS_APOLLO {
-        return;
-    }
     let config = crate::config::Config::default();
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&config));
     shell.set_snapshot(Box::new(snapshot()));
     shell.sidebar_collapsed = false;
     shell.compose(160, 40).unwrap();
@@ -233,11 +230,14 @@ fn v024_section_separator_scrolls_off_and_terminal_reveal_crosses_it() {
 
 #[test]
 fn v024_width_defaults_to_40_and_preserves_explicit_reload_widths() {
-    if !crate::brand::IS_APOLLO { return; }
-    for (input, expected) in [("", 40), ("[ui]\nsidebar_width=56\n", 56), ("[ui]\nsidebar_width=28\n", 28)] {
+    for (input, expected) in [
+        ("", 40),
+        ("[ui]\nsidebar_width=56\n", 56),
+        ("[ui]\nsidebar_width=28\n", 28),
+    ] {
         let config = crate::config::config_with_apollo_for_test(input);
         assert_eq!(config.ui.sidebar_width, expected);
-        let mut shell_config = ClientShellConfig::from_config_for(&config, true);
+        let mut shell_config = ClientShellConfig::from_config(&config);
         assert_eq!(shell_config.sidebar_width, expected);
         shell_config.apply_live_config(&config, &[], &[]);
         assert_eq!(shell_config.sidebar_width, expected);
@@ -272,7 +272,7 @@ const CLOSED: &str = "\u{f07b}";
 const ASCII: &str = "[apollo.ui.sidebar_icons]\nfolder_open = \"[-]\"\nfolder_closed = \"[+]\"\n";
 
 fn icons_from(overrides: &str) -> SidebarIcons {
-    ClientShellConfig::from_config_for(&legacy_shell_config_with(overrides), true).sidebar_icons
+    ClientShellConfig::from_config(&legacy_shell_config_with(overrides)).sidebar_icons
 }
 
 fn add_empty_workspace(shell: &mut ClientShellState) {
@@ -512,7 +512,7 @@ fn tree_layers_icon_overrides_keep_built_in_defaults_for_omitted_keys() {
         "an omitted key keeps its default"
     );
     assert_eq!(partial.terminal, ">_");
-    let mut live = ClientShellConfig::from_config_for(&legacy_shell_config(), true);
+    let mut live = ClientShellConfig::from_config(&legacy_shell_config());
     live.apply_live_config(&legacy_shell_config_with(ASCII), &[], &[]);
     assert_eq!(
         live.sidebar_icons,
@@ -715,10 +715,7 @@ fn tree_layers_spaces_list_parent_has_leading_folder_and_no_triangle() {
     child.focused = false;
     child.worktree.as_mut().unwrap().is_linked_worktree = true;
     projected.workspaces.push(child);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     for (nerd, open, closed) in [(true, OPEN, CLOSED), (false, "[-]", "[+]")] {
@@ -728,7 +725,9 @@ fn tree_layers_spaces_list_parent_has_leading_folder_and_no_triangle() {
             icons_from(ASCII)
         };
         state.collapsed_groups.clear();
-        let buf = state.compose(106, 24).unwrap().to_ratatui_buffer().unwrap();
+        let buf = compose_list(&mut state, 106, 24)
+            .to_ratatui_buffer()
+            .unwrap();
         let hit = state
             .hits
             .workspaces
@@ -736,7 +735,13 @@ fn tree_layers_spaces_list_parent_has_leading_folder_and_no_triangle() {
             .find(|hit| hit.workspace_id == "ws_1")
             .unwrap();
         let (toggle, key) = hit.group_toggle.clone().expect("parent group toggle");
-        let rect = hit.rect;
+        // A space stands two cells under its machine.
+        let rect = Rect::new(
+            hit.rect.x + 2,
+            hit.rect.y,
+            hit.rect.width - 2,
+            hit.rect.height,
+        );
         assert_eq!(key, "repo");
         let width = open.chars().count() as u16;
         assert_eq!(toggle, Rect::new(rect.x, rect.y, width, 1));
@@ -757,7 +762,9 @@ fn tree_layers_spaces_list_parent_has_leading_folder_and_no_triangle() {
         );
         press(&mut state, toggle.x + width - 1, toggle.y);
         assert!(state.collapsed_groups.contains("repo"));
-        let buf = state.compose(106, 24).unwrap().to_ratatui_buffer().unwrap();
+        let buf = compose_list(&mut state, 106, 24)
+            .to_ratatui_buffer()
+            .unwrap();
         let text = row(&buf);
         assert!(text.starts_with(closed), "nerd={nerd}: {text}");
         assert!(
@@ -1333,7 +1340,7 @@ fn machine_icons_can_be_replaced_or_hidden() {
     let icons = icons_from("[apollo.ui.sidebar_icons]\nlocal = \"@\"\nremote = \"\"\n");
     assert_eq!((icons.local.as_str(), icons.remote.as_str()), ("@", ""));
     assert_eq!(icons.folder_open, SidebarIcons::default().folder_open);
-    let mut live = ClientShellConfig::from_config_for(&legacy_shell_config(), true);
+    let mut live = ClientShellConfig::from_config(&legacy_shell_config());
     let both = "[apollo.ui.sidebar_icons]\nlocal = \"@\"\nremote = \"\"\n";
     live.apply_live_config(&legacy_shell_config_with(both), &[], &[]);
     assert_eq!(live.sidebar_icons, icons, "live reload matches startup");

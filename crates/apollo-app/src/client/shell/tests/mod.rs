@@ -108,6 +108,31 @@ fn present_shell_test_frame(
     std::mem::swap(shell, client.shell.as_mut().unwrap());
 }
 
+/// Composes a frame and shows it: the tree takes a click only for a row that was shown.
+fn compose_shown(state: &mut ClientShellState, cols: u16, rows: u16) -> FrameData {
+    let frame = state.compose(cols, rows).expect("composed frame");
+    let shown = frame.frame.clone();
+    present_shell_test_frame(state, frame);
+    shown
+}
+
+/// The whole tree, as `prefix+w` shows it: also spaces without agents and terminals.
+fn compose_tree(state: &mut ClientShellState, cols: u16, rows: u16) -> FrameData {
+    if !state.tree_selecting() {
+        state.handle_input_bytes(b"\x02w");
+    }
+    compose_shown(state, cols, rows)
+}
+
+/// The list of machines, spaces and agents. It fills the window while the
+/// sidebar is hidden and the machine has no terminals to show.
+fn compose_list(state: &mut ClientShellState, cols: u16, rows: u16) -> FrameData {
+    state.sidebar_collapsed = true;
+    state.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
+    state.pane_surface = None;
+    state.compose(cols, rows).expect("composed list").frame
+}
+
 pub(super) fn snapshot() -> ClientShellSnapshot {
     ClientShellSnapshot {
         boot_id: "boot-1".into(),
@@ -348,7 +373,7 @@ fn surface_with_popup() -> PaneSurfaceFrame {
 }
 
 mod agents_worktrees_notifications;
-mod apollo_banner;
+mod settings_file;
 mod chrome_context;
 mod close_pane;
 mod close_tab;

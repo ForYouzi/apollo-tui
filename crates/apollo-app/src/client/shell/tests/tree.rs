@@ -1,8 +1,7 @@
 use super::*;
 
 pub(super) fn populated_tree_shell() -> ClientShellState {
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     shell.sidebar_collapsed = false;
     shell.sidebar_width = 40;
     shell.config.sidebar_width = 40;
@@ -1103,17 +1102,15 @@ fn tree_fix_workspace_commands_bind_displayed_workspace_through_submit_and_queue
         ("D", true),
         ("D", false),
         ("N", true),
-        ("N", false),
         ("c", true),
         ("c", false),
     ] {
         let mut s = populated_tree_shell();
         s.config.confirm_close = prompt;
-        s.config.prompt_new_workspace_name = prompt;
         s.config.prompt_new_tab_name = prompt;
         preview_tree(&mut s, 3);
         let mut o = s.handle_input_bytes(key.as_bytes());
-        if prompt || key == "N" {
+        if prompt {
             assert!(o.actions.is_empty() && s.overlay.is_some(), "{key}");
             o = s.handle_input_bytes(b"\r");
         }
@@ -1150,7 +1147,6 @@ fn tree_fix_stale_confirm_and_create_and_unpainted_selection_send_nothing() {
     for key in ["D", "W", "N", "c"] {
         let mut s = populated_tree_shell();
         s.config.confirm_close = true;
-        s.config.prompt_new_workspace_name = true;
         s.config.prompt_new_tab_name = true;
         preview_tree(&mut s, 3);
         s.handle_input_bytes(key.as_bytes());
@@ -1181,7 +1177,7 @@ fn tree_fix_worktree_prepare_and_confirm_have_same_qualified_source_and_owner() 
             let cfg = legacy_shell_config_with(
                 "[keys]\nopen_worktree='prefix+shift+o'\nremove_worktree='prefix+shift+x'",
             );
-            s.config = ClientShellConfig::from_config_for(&cfg, true);
+            s.config = ClientShellConfig::from_config(&cfg);
             if key == "X" {
                 let mut snap = s.snapshot.clone().unwrap();
                 snap.workspaces[1].worktree = Some(ClientShellWorktree {
@@ -1258,9 +1254,8 @@ fn tree_fix_focused_pane_commands_require_current_displayed_context() {
         let mut s = populated_tree_shell();
         s.config.confirm_close = false;
         if key == "H" {
-            let cfg =
-                legacy_shell_config_with("[keys]\nnavigate_pane_left='shift+h'");
-            s.config = ClientShellConfig::from_config_for(&cfg, true);
+            let cfg = legacy_shell_config_with("[keys]\nnavigate_pane_left='shift+h'");
+            s.config = ClientShellConfig::from_config(&cfg);
         }
         preview_tree(&mut s, down);
         let o = s.handle_input_bytes(key.as_bytes());
@@ -2798,8 +2793,12 @@ fn custom_agent_arrow_bindings_override_defaults_and_preview_shortcuts() {
     ).unwrap();
     assert!(config.collect_diagnostics().is_empty());
     let mut s = populated_tree_shell();
-    s.config = ClientShellConfig::from_config_for(&config, true);
-    assert_eq!(s.config.apollo_command_key(crate::input::ApolloCommand::IndexNext, "prefix+alt+down"), "");
+    s.config = ClientShellConfig::from_config(&config);
+    assert_eq!(
+        s.config
+            .apollo_command_key(crate::input::ApolloCommand::IndexNext, "prefix+alt+down"),
+        ""
+    );
     let key = crate::input::TerminalKey::new(KeyCode::Down, KeyModifiers::NONE);
     assert!(matches!(crate::input::resolve_prefix_binding(&s.config.keybinds.keybinds, &key),
         Some(crate::input::KeybindMatch::Action(crate::input::KeybindAction::NextTab))));
@@ -3011,7 +3010,7 @@ fn workspace_pin_launch_can_detach_before_first_snapshot() {
 
 #[test]
 fn workspace_pin_launch_wait_expires_even_without_the_first_snapshot() {
-    let mut s = ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+    let mut s = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     s.set_launch_workspace("ws_2".into());
     assert!(!s.tick_workspace_pin(std::time::Instant::now()));
     assert!(s.tick_workspace_pin(std::time::Instant::now() + std::time::Duration::from_secs(90)));

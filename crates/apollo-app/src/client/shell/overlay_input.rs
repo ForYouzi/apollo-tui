@@ -302,7 +302,7 @@ impl ClientShellState {
         let Some(target) = self.selected_navigator_target() else {
             return;
         };
-        if self.config.apollo_ui && !self.navigator_enter_presented(&target) {
+        if !self.navigator_enter_presented(&target) {
             outcome.repaint = true;
             return;
         }
@@ -314,11 +314,7 @@ impl ClientShellState {
         target: ClientNavigatorTarget,
         outcome: &mut ClientShellInput,
     ) {
-        let stamp = if self.config.apollo_ui {
-            self.navigator_stamp(&target)
-        } else {
-            None
-        };
+        let stamp = self.navigator_stamp(&target);
         let first = outcome.actions.len();
         let activated = match target {
             ClientNavigatorTarget::Machine { endpoint_id } => {
@@ -418,7 +414,6 @@ impl ClientShellState {
             target: ClientRenameTarget::NewWorkspace {
                 source_workspace_id,
                 cwd,
-                suggested_name,
             },
         }));
     }
@@ -801,7 +796,7 @@ impl ClientShellState {
                 }
                 return;
             }
-            if self.config.apollo_ui && code == KeyCode::Char(' ') && modifiers.is_empty() {
+            if code == KeyCode::Char(' ') && modifiers.is_empty() {
                 if !self.sidebar_collapsed
                     && self.multi_endpoint_active()
                     && self.last_composed_size.is_some_and(|(cols, rows)| {
@@ -1113,10 +1108,7 @@ impl ClientShellState {
             return;
         }
         let trimmed = rename.input.trim();
-        if self.config.apollo_ui
-            && matches!(rename.target, ClientRenameTarget::NewWorkspace { .. })
-            && trimmed.is_empty()
-        {
+        if matches!(rename.target, ClientRenameTarget::NewWorkspace { .. }) && trimmed.is_empty() {
             self.overlay = Some(ClientShellOverlay::Rename(rename));
             outcome.repaint = true;
             return;
@@ -1126,15 +1118,12 @@ impl ClientShellState {
             ClientRenameTarget::NewWorkspace {
                 source_workspace_id,
                 cwd,
-                suggested_name,
             } => Some(crate::api::schema::Method::WorkspaceCreate(
                 crate::api::schema::WorkspaceCreateParams {
                     source_workspace_id,
                     cwd,
                     focus: true,
-                    label: (!trimmed.is_empty()
-                        && (self.config.apollo_ui || trimmed != suggested_name))
-                        .then(|| trimmed.to_owned()),
+                    label: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
                     env: Default::default(),
                 },
             )),

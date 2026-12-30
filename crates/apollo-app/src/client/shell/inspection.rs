@@ -21,10 +21,17 @@ impl ClientShellState {
         });
         let mut runtime = Runtime::default();
         let mut connection = "Offline";
-        if let Some((e, snap)) = endpoint.and_then(|e| e.snapshot.as_deref().map(|s| (e,s))) {
-            connection = if e.endpoint_id.is_local() && self.config.apollo_banner_local_process { "Local" } else { "SSH" };
-            let version = e.server_version.as_ref().filter(|(g,_)| Some(*g) == e.snapshot_generation);
-            runtime = Runtime::connected(version.map(|(_,v)| v.as_str()), version.map(|_| true));
+        if let Some((e, snap)) = endpoint.and_then(|e| e.snapshot.as_deref().map(|s| (e, s))) {
+            connection = if e.endpoint_id.is_local() && self.config.local_process {
+                "Local"
+            } else {
+                "SSH"
+            };
+            let version = e
+                .server_version
+                .as_ref()
+                .filter(|(g, _)| Some(*g) == e.snapshot_generation);
+            runtime = Runtime::connected(version.map(|(_, v)| v.as_str()), version.map(|_| true));
             runtime.workspaces = Some(snap.workspaces.len());
             runtime.tabs = Some(snap.tabs.len());
             runtime.panes = Some(snap.panes.len());
@@ -119,7 +126,9 @@ mod tests {
 
     #[test]
     fn v022_inspection_handles_detached_and_missing_command_metadata() {
-        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&crate::config::Config::default(), true));
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config(
+            &crate::config::Config::default(),
+        ));
         let snapshot = super::super::tests::snapshot();
         let mut facts = crate::protocol::endpoint::SessionFacts::default();
         facts.terminal_commands.insert("pane_1".into(), crate::api::schema::TerminalCommandInfo {
@@ -148,7 +157,9 @@ mod tests {
 
     #[test]
     fn inspection_keeps_native_session_and_notes_the_reported_fallback() {
-        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&crate::config::Config::default(), true));
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config(
+            &crate::config::Config::default(),
+        ));
         let mut snapshot = super::super::tests::snapshot();
         snapshot.agents.push(crate::protocol::ClientShellAgent {
             pane_id: "pane_1".into(), workspace_id: "ws_1".into(), tab_id: "tab_1".into(),
@@ -181,7 +192,9 @@ mod tests {
     #[test]
     fn inspection_native_name_wins_over_reported_title_without_suffix() {
         for (native, expected) in [(Some("Native"), "Native"), (Some(""), "Unnamed session")] {
-            let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&crate::config::Config::default(), true));
+            let mut shell = ClientShellState::new(ClientShellConfig::from_config(
+                &crate::config::Config::default(),
+            ));
             let mut snapshot = super::super::tests::snapshot();
             snapshot.agents.push(crate::protocol::ClientShellAgent {
                 pane_id: "pane_1".into(), workspace_id: "ws_1".into(), tab_id: "tab_1".into(),
@@ -218,7 +231,9 @@ mod tests {
 
     #[test]
     fn v022_inspection_shows_safe_full_fields_without_redirecting_input() {
-        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&crate::config::Config::default(), true));
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config(
+            &crate::config::Config::default(),
+        ));
         let mut snapshot = super::super::tests::snapshot();
         snapshot.panes[0].label = Some("A long terminal name for safe inspection".into());
         shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot));

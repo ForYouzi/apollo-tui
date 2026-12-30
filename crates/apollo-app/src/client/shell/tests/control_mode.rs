@@ -29,7 +29,7 @@ fn projected() -> ClientShellSnapshot {
 }
 
 fn state_with(config: &Config) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(config, true));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
     state.set_snapshot(Box::new(projected()));
     let mut surface = surface();
     surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {

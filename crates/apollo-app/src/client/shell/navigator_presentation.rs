@@ -74,30 +74,23 @@ impl NavigatorFrame {
 
 impl ClientShellState {
     pub(super) fn navigator_guard_active(&self) -> bool {
-        self.config.apollo_ui
-            && matches!(
-                self.overlay,
-                Some(ClientShellOverlay::Navigator(_) | ClientShellOverlay::CommandPalette(_))
-            )
+        matches!(
+            self.overlay,
+            Some(ClientShellOverlay::Navigator(_) | ClientShellOverlay::CommandPalette(_))
+        )
     }
 
     pub(super) fn begin_navigator_frame(&mut self) -> Option<u64> {
-        if !self.config.apollo_ui {
-            return None;
-        }
         self.navigator_frame.invalidate();
         Some(self.navigator_frame.sequence)
     }
 
     pub(crate) fn invalidate_navigator_presentation(&mut self) {
-        if self.config.apollo_ui {
-            self.navigator_frame.invalidate();
-        }
+        self.navigator_frame.invalidate();
     }
 
     pub(crate) fn commit_navigator_frame(&mut self, sequence: Option<u64>) {
-        self.navigator_frame.presented =
-            sequence == Some(self.navigator_frame.sequence) && self.config.apollo_ui;
+        self.navigator_frame.presented = sequence == Some(self.navigator_frame.sequence);
         if self.navigator_frame.presented {
             if let Some(ClientShellOverlay::CommandPalette(p)) = self.overlay.as_mut() {
                 if let Some((_, row)) = self

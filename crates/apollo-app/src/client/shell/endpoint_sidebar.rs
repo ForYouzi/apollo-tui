@@ -488,7 +488,6 @@ pub(super) fn render_expanded(
                     endpoint_active && workspace.focused,
                     selected,
                     state.selected_workspace_id.is_some(),
-                    false,
                     palette,
                 );
                 if endpoint.status != ClientEndpointStatus::Online {

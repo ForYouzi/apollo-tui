@@ -40,7 +40,6 @@ pub(crate) struct ClientShellConfig {
     pub(super) local_keys: crate::config::KeysConfig,
     pub(super) keybinding_source: ClientShellKeybindingSource,
     pub(super) prompt_new_tab_name: bool,
-    pub(super) prompt_new_workspace_name: bool,
     pub(super) confirm_close: bool,
     pub(super) mouse_capture: bool,
     pub(super) mouse_scroll_lines: usize,
@@ -53,16 +52,12 @@ pub(crate) struct ClientShellConfig {
     pub(super) startup_config_diagnostic: Option<String>,
     pub(super) update_channel: &'static str,
     pub(super) startup_onboarding: bool,
-    /// apollo only: this process is a local client, not a remote client or bridge.
-    pub(super) apollo_banner_local_process: bool,
-    /// Suppress this local summary only when the shared config parsed cleanly for Apollo.
-    pub(super) apollo_only_endpoint_diagnostic: Option<String>,
+    /// Whether this window is not one of `apollo --remote`.
+    pub(super) local_process: bool,
     /// apollo tab look from `[apollo.ui]`, set at startup and on reload.
     pub(super) tab_look: super::tab_look::TabLook,
     /// apollo pills from `[apollo.ui]` `tab_bar_left` and `tab_bar_right`.
     pub(super) pills: super::pills::PillBar,
-    /// Whether `[apollo.ui]` applies: only in the apollo bin.
-    pub(super) apollo_ui: bool,
     /// Whether printed paths are links.
     pub(super) path_links: bool,
     pub(super) rename_combo: Option<crate::config::KeyCombo>,
@@ -353,7 +348,6 @@ pub(super) enum ClientRenameTarget {
     NewWorkspace {
         source_workspace_id: Option<String>,
         cwd: Option<String>,
-        suggested_name: String,
     },
     Workspace {
         workspace_id: String,
@@ -1137,9 +1131,6 @@ pub(crate) struct ClientShellState {
     /// Local time the clock pills show; read once a second, only while a
     /// datetime pill exists.
     pub(super) pill_clock: Option<time::PrimitiveDateTime>,
-    /// This process's session name, read once at startup; the pill shows
-    /// [`Self::active_session`].
-    pub(super) session_name: String,
     pub(super) local_host: String,
     pub(super) pill_clock_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
@@ -1293,24 +1284,16 @@ impl ClientShellState {
             tree: Default::default(),
             launch_workspace: None,
             navigator_frame: Default::default(),
-            palette_recents: if config.apollo_ui {
-                config
-                    .preferences_path
-                    .as_deref()
-                    .map(preferences::PaletteRecents::load)
-                    .unwrap_or_default()
-            } else {
-                Default::default()
-            },
-            sidebar_memory: if config.apollo_ui {
-                config
-                    .preferences_path
-                    .as_deref()
-                    .map(super::sidebar_memory::SidebarMemory::load)
-                    .unwrap_or_default()
-            } else {
-                Default::default()
-            },
+            palette_recents: config
+                .preferences_path
+                .as_deref()
+                .map(preferences::PaletteRecents::load)
+                .unwrap_or_default(),
+            sidebar_memory: config
+                .preferences_path
+                .as_deref()
+                .map(super::sidebar_memory::SidebarMemory::load)
+                .unwrap_or_default(),
             config,
             snapshot: None,
             active_snapshot_generation: None,
@@ -1352,7 +1335,6 @@ impl ClientShellState {
             last_composed_at: None,
             selection_repaint_deadline: None,
             pill_clock: None,
-            session_name: super::pills::session_label(crate::session::active_name()),
             local_host: crate::protocol::endpoint::local_hostname()
                 .unwrap_or("Local")
                 .to_owned(),
@@ -1703,7 +1685,7 @@ impl ClientShellState {
         };
         self.config_diagnostic = super::config::merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),
-            self.visible_endpoint_config_diagnostic(snapshot.config_diagnostic.as_deref()),
+            snapshot.config_diagnostic.as_deref(),
         );
         let boot_changed = endpoint_boot_changed
             || self
@@ -1749,15 +1731,17 @@ impl ClientShellState {
             }
         }
         self.config.tab_look.local = self.panes_are_local();
-        let new_titles = self.config.apollo_ui.then(|| {
-            let facts = self
-                .endpoints
-                .iter()
-                .find(|e| e.endpoint_id == self.active_endpoint_id)
-                .and_then(|e| e.facts.as_deref());
-            std::sync::Arc::new(super::tab_look::TabTitles::project(&snapshot, facts))
-        });
-        let previous_titles = std::mem::replace(&mut self.config.tab_look.titles, new_titles);
+        let facts = self
+            .endpoints
+            .iter()
+            .find(|e| e.endpoint_id == self.active_endpoint_id)
+            .and_then(|e| e.facts.as_deref());
+        let titles = super::tab_look::TabTitles::project(&snapshot, facts);
+        let previous_titles = self
+            .config
+            .tab_look
+            .titles
+            .replace(std::sync::Arc::new(titles));
         let look = &self.config.tab_look;
         let session = self.active_session();
         let control_mode = self.mode == ClientShellMode::Prefix;
@@ -2352,36 +2336,25 @@ impl ClientShellState {
     /// The session the session pill shows: this process's session on Local,
     /// else the saved machine's session, else `default`.
     pub(super) fn active_session(&self) -> &str {
-        if self.config.apollo_ui {
-            let hostname = self
-                .config
-                .tab_look
-                .titles
-                .as_deref()
-                .and_then(|t| t.hostname.as_deref());
-            if let Some(host) = hostname.filter(|_| {
-                self.endpoint_status(&self.active_endpoint_id) == Some(ClientEndpointStatus::Online)
-            }) {
-                return host;
-            }
-            return if self.panes_are_local() {
-                &self.local_host
-            } else if self.active_endpoint_id.is_local() {
-                "Remote"
-            } else {
-                // Not connected, or an older server: its name in the sidebar.
-                self.active_endpoint_label()
-            };
+        let hostname = self
+            .config
+            .tab_look
+            .titles
+            .as_deref()
+            .and_then(|t| t.hostname.as_deref());
+        if let Some(host) = hostname.filter(|_| {
+            self.endpoint_status(&self.active_endpoint_id) == Some(ClientEndpointStatus::Online)
+        }) {
+            return host;
         }
-        if self.active_endpoint_id.is_local() {
-            return &self.session_name;
+        if self.panes_are_local() {
+            &self.local_host
+        } else if self.active_endpoint_id.is_local() {
+            "Remote"
+        } else {
+            // Not connected: its name in the sidebar.
+            self.active_endpoint_label()
         }
-        self.endpoints
-            .iter()
-            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
-            .and_then(|endpoint| endpoint.session.as_deref())
-            .filter(|session| !session.is_empty())
-            .unwrap_or(crate::session::DEFAULT_SESSION_NAME)
     }
 
     /// Reads the local time once a second while a datetime pill exists.

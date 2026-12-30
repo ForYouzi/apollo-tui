@@ -189,7 +189,7 @@ fn run_client_with_mode(
     attach_escape: Option<AttachEscapeState>,
     workspace: Option<String>,
 ) -> io::Result<()> {
-    let (loaded_config, apollo_banner) = crate::config::load_with_apollo_banner();
+    let loaded_config = crate::config::Config::load();
     // Windows may not have virtual terminal processing enabled until the rendered
     // client initializes the terminal, so defer the host mouse reset to
     // `setup_terminal_with_capabilities` instead of emitting raw escapes early.
@@ -210,7 +210,7 @@ fn run_client_with_mode(
             .with_startup_onboarding(loaded_config.config.should_show_onboarding())
             .with_keybinding_source(keybinding_source)
             .with_process_endpoint_preferences(&socket_path)
-            .with_apollo_banner_check(!is_remote_client_process(), apollo_banner)
+            .with_local_process(!is_remote_client_process())
     });
     let mouse_capture = loaded_config.config.ui.mouse_capture;
     let mouse_scroll_lines = loaded_config.config.ui.mouse_scroll_lines();

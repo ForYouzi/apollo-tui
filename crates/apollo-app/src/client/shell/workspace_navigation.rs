@@ -174,7 +174,7 @@ impl ClientShellState {
     }
 
     pub(super) fn move_navigate_workspace(&mut self, delta: isize) {
-        if self.config.apollo_ui && self.tree.selected.is_some() {
+        if self.tree.selected.is_some() {
             self.move_tree_selector(delta);
             return;
         }
@@ -245,17 +245,15 @@ impl ClientShellState {
     }
 
     pub(super) fn accept_navigate_workspace(&mut self, outcome: &mut ClientShellInput) {
-        if self.config.apollo_ui {
-            if let Some(id) = self.tree.selected.clone() {
-                self.project_tree();
-                if self.tree.retired_at.is_some() {
-                    self.receive_endpoint_unavailable("Selected tree row is no longer available. Use Up or Down to select another row.".into());
-                } else if self.selected_tree_presented().as_ref() == Some(&id) {
-                    self.accept_tree(&id, outcome);
-                }
-                outcome.repaint = true;
-                return;
+        if let Some(id) = self.tree.selected.clone() {
+            self.project_tree();
+            if self.tree.retired_at.is_some() {
+                self.receive_endpoint_unavailable("Selected tree row is no longer available. Use Up or Down to select another row.".into());
+            } else if self.selected_tree_presented().as_ref() == Some(&id) {
+                self.accept_tree(&id, outcome);
             }
+            outcome.repaint = true;
+            return;
         }
         let Some(target) = self.navigate_workspace_id.clone() else {
             self.mode = self.copy_or_terminal_mode();
