@@ -802,7 +802,9 @@ impl App {
     /// Forgets names and documents of terminals that core doesn't have any more.
     pub(super) fn forget_gone_agents(&mut self) {
         let Some(on) = &self.on_core else { return };
-        let exists = |terminal: &str| on.agents.record(terminal).is_some();
+        let (layout, _) = on.shared.layout();
+        let exists =
+            |terminal: &str| on.agents.record(terminal).is_some() || layout.remembers(terminal);
         let gone: Vec<_> = on
             .agents
             .documents

@@ -49,7 +49,7 @@ const ENDING: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(crate) struct OnCore {
     core: Arc<Core>,
-    shared: Shared,
+    pub(super) shared: Shared,
     /// Names this process.
     me: String,
     /// The state changed since it was last compared with the layout.

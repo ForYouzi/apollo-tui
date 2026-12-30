@@ -225,11 +225,12 @@ impl App {
         let (Some(store), Some(on)) = (self.store(), &self.on_core) else {
             return;
         };
+        let (layout, _) = on.shared.layout();
         for (name, (metadata, version)) in &on.agents.metadata {
             let exists = if *name == metadata::of_terminal(&metadata.of) {
-                on.agents.record(&metadata.of).is_some()
+                on.agents.record(&metadata.of).is_some() || layout.remembers(&metadata.of)
             } else {
-                self.state.workspaces.iter().any(|workspace| workspace.id == metadata.of)
+                layout.remembers_workspace(&metadata.of)
             };
             if !exists {
                 let _ = store.set(name, Value::Null, *version, &[]);
