@@ -1292,14 +1292,18 @@ fn core_here_stays_stopped(world: &World) {
 }
 
 #[test]
-fn a_remote_window_ends_with_the_session_here_and_does_not_start_it_again() {
+fn a_remote_window_outlives_the_session_here_and_does_not_start_it_again() {
     let Some(world) = World::new("srr") else {
         return;
     };
     let mut window = world.remote_window(&[]);
     window.types_until("echo rea''dy", "ready", PATIENCE);
+    // Its line needs no core here until it is lost.
     core_here_stays_stopped(&world);
+    window.types_until("echo go''es-on", "goes-on", PATIENCE);
+    signal(&world.bridges(), libc::SIGKILL);
     wait("the end of the window", || window.child.try_wait().unwrap());
+    assert!(!world.runs("here"), "somebody started core here again");
     assert_eq!(world.panes("there").len(), 1, "the program there goes on");
 }
 
@@ -1498,13 +1502,28 @@ fn a_machine_that_hangs_does_not_hold_up_this_one() {
     };
     let mut window = on_the_other_machine(&world);
 
+    // Only the connection hangs: another one works, and the machine was never away.
     let stopped = GoOn(world.signal_bridges(libc::SIGSTOP));
     window.goes_to("nearby", SOON);
     window.types_until("echo he''llo", "hello", SOON);
+    window.goes_to("faraway", SOON);
+    window.types_until("echo again-$kept", "again-alive", PATIENCE);
+    drop(stopped);
+
+    // Nothing gets through any more, and nothing says so.
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    world.program("here/bin/ssh", "#!/bin/sh\nwhile :; do sleep 1; done\n");
+    let line = world.path("here/bin/ssh").display().to_string();
+    let mut all = pids(&line);
+    signal(&all, libc::SIGSTOP);
+    all.extend(world.signal_bridges(libc::SIGSTOP));
+    let stopped = GoOn(all);
+    window.goes_to("nearby", SOON);
     window.sees_within("reconnecting", Duration::from_secs(40));
     window.types_until("echo still-he''llo", "still-hello", SOON);
 
     // It answers again: the shell there is the same.
+    world.program("here/bin/ssh", &ssh);
     drop(stopped);
     let end = Instant::now() + PATIENCE;
     while window.shown().contains("reconnecting") {

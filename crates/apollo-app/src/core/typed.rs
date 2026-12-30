@@ -336,9 +336,9 @@ mod tests {
                 typing.add(piece, |_| panic!("typed"));
             }
             typing.attached(Some(4), || now, |_| panic!("typed a part"));
-            // What comes now is new.
+            // The rest of that line goes too, and what comes after it is new.
             let mut got = Vec::new();
-            typing.add(b"new", |bytes| {
+            typing.add(b"xx\rnew", |bytes| {
                 got.extend_from_slice(bytes);
                 true
             });

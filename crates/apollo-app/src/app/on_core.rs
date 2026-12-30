@@ -921,20 +921,7 @@ impl App {
     pub(crate) fn handle_core_news(&mut self, news: CoreNews) {
         let result = match news {
             CoreNews::Layout => self.follow_layout(),
-            CoreNews::Away => {
-                if let Some(machine) = crate::core::machines::elsewhere() {
-                    let text = format!("{} is out of reach; reconnecting", machine.name);
-                    self.state.config_diagnostic = Some(text.clone());
-                    self.told_away = Some(text);
-                }
-                return;
-            }
             CoreNews::Reconnected => {
-                if self.told_away.take().is_some_and(|told| {
-                    self.state.config_diagnostic.as_ref() == Some(&told)
-                }) {
-                    self.state.config_diagnostic = None;
-                }
                 self.tell_window_again();
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
@@ -983,7 +970,7 @@ impl App {
                 Ok(())
             }
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) => return,
+            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) | CoreNews::Away => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;

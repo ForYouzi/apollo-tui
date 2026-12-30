@@ -84,7 +84,7 @@ When the connection is lost, or core there restarts, the window stays and connec
 
 - What you type reaches them if the connection is back within 10 seconds. What you type later is dropped, up to the end of its line.
 - After those 10 seconds, a machine is shown as `reconnecting`.
-- A window started with `--remote` stays open as long as it takes. It ends only when someone stops the session on your computer, or when the machine asks for a login.
+- A window started with `--remote` stays open as long as it takes. It ends only when the connection is lost and the machine asks for a login, or when someone stopped the session on your computer meanwhile.
 
 If something is missing, Apollo says so and shows what to do:
 

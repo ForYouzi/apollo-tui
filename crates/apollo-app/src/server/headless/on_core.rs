@@ -20,6 +20,11 @@ impl HeadlessServer {
                     exit_reason: crate::platform::ChildExitReason::Exited,
                 })
             }),
+            CoreNews::Away => {
+                let machine = crate::core::machines::elsewhere();
+                self.away = machine.map(|machine| format!("{} is out of reach; reconnecting", machine.name));
+                self.away.is_some()
+            }
             CoreNews::Reply(_)
             | CoreNews::Event(_)
             | CoreNews::Gone(_)
@@ -46,10 +51,13 @@ impl HeadlessServer {
                 let another_view = self.app.state.agent_view_override != view;
                 self.tell_agent_updates() || another_view
             }
+            CoreNews::Reconnected if self.away.take().is_some() => {
+                self.handle_core_news(news);
+                true
+            }
             CoreNews::Layout
             | CoreNews::Missed
             | CoreNews::Reconnected
-            | CoreNews::Away
             | CoreNews::Lost(_)
             | CoreNews::Recovered(..) => {
                 let focus_before = self.shell_focus_targets();
