@@ -386,7 +386,10 @@ fn wait<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 
 /// The panes with a program that runs.
 fn running(panes: &[Value]) -> usize {
-    panes.iter().filter(|pane| pane["state"] == "live").count()
+    panes
+        .iter()
+        .filter(|pane| pane["state"] == "live" && pane["waiting"] != true)
+        .count()
 }
 
 #[test]

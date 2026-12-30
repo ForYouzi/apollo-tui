@@ -90,9 +90,12 @@ The window and the commands for a machine use the same session: the one you name
 
 ## Changes since 0.5.8
 
-- Apollo is not installed or started on other machines any more. A window of Apollo 0.5.8 can still connect to this computer.
+- Only `apollo-core` is needed on another machine. Apollo is never looked for, started or installed there. A window of Apollo 0.5.8 can still connect to this computer.
+- The layout of a machine is in the core of that machine. A layout that Apollo 0.5.8 kept there stays with Apollo 0.5.8.
 - Names of machines follow the rules of core, as above. There is one list for each session, shared with the Apollo app.
 - Programs in a pane there get no `APOLLO_*` variables, and there is no `apollo` command for them unless you install it.
+- An agent that reports nothing itself has a new status only while a window is connected to that machine.
+- A pane whose program ended while nobody was connected closes when the next window comes.
 - `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
 - `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.
 - Without `--session`, `apollo --remote` opens the default session there. It does not ask which one.
