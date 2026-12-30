@@ -25,7 +25,7 @@ fn lives(pid: u64) -> bool {
 
 /// An agent that tells its conversation as the hook of a real one does, a moment after its start,
 /// and notes how it was started. Without `--resume` it begins a new one.
-const AGENT: &str = r#"#!/bin/sh
+const AGENT: &str = r#"
 echo "$* in $(pwd -P)" >>"$HOME/starts"
 how=startup talk=talk-$APOLLO_PANE_ID
 [ "$1" = --resume ] && how=resume talk=$2
@@ -91,7 +91,7 @@ impl Arrangement {
             "onboarding = false\n[terminal]\ndefault_shell = \"{shell}\"\n"
         ));
         std::fs::write(world.root.join("h/.zshrc"), "PS1='$ '\n").unwrap();
-        std::fs::write(world.core.join("claude"), AGENT).unwrap();
+        world.agent(AGENT);
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_apollo"), world.core.join("apollo"))
             .unwrap();
         // A copy, which an update can replace.
