@@ -254,6 +254,8 @@ struct ClientStatusJson {
     endpoint_capabilities: Vec<&'static str>,
     remote_host_bridge: bool,
     remote_bridge_idle_timeout: bool,
+    /// Whether a window on another computer can use this one.
+    core_found: bool,
     binary: String,
     session: Option<String>,
 }
@@ -280,7 +282,6 @@ struct ServerCapabilitiesJson {
     endpoint_protocol_generation: Option<u32>,
     surface_interest: bool,
     health_check: bool,
-    ssh_agent_registration: bool,
 }
 
 #[derive(Serialize)]
@@ -302,6 +303,7 @@ fn client_status_json() -> ClientStatusJson {
         ],
         remote_host_bridge: true,
         remote_bridge_idle_timeout: crate::platform::REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED,
+        core_found: crate::core::find().is_some(),
         binary: current_exe_label(),
         session: crate::session::active_name(),
     }
@@ -326,7 +328,6 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
                     endpoint_protocol_generation: capabilities.endpoint_protocol_generation,
                     surface_interest: capabilities.surface_interest,
                     health_check: capabilities.health_check,
-                    ssh_agent_registration: capabilities.ssh_agent_registration,
                 }),
             compatible: protocol.map(|value| value == crate::protocol::PROTOCOL_VERSION),
             endpoint_compatible: capabilities.as_ref().and_then(|capabilities| {
@@ -424,16 +425,8 @@ mod tests {
                 endpoint_protocol_generation: endpoint_generation,
                 surface_interest: true,
                 health_check: true,
-                ssh_agent_registration: false,
             }),
         }
-    }
-
-    #[test]
-    fn status_exposes_ssh_agent_registration() {
-        let server = running_server(Some("test"), None);
-        let value = serde_json::to_value(server_status_json(&server)).unwrap();
-        assert_eq!(value["capabilities"]["ssh_agent_registration"], false);
     }
 
     #[test]

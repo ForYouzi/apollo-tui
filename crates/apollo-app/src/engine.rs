@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use crate::shared::sync::Shared;
 
@@ -16,6 +17,9 @@ pub(crate) enum Role {
     /// Answers one command. It never changes the size of a pane.
     Command,
 }
+
+/// How long the end of this process waits for a change of the layout.
+const LAST_CHANGE: Duration = Duration::from_secs(5);
 
 static ROLE: OnceLock<Role> = OnceLock::new();
 static SHARED: OnceLock<Shared> = OnceLock::new();
@@ -63,7 +67,7 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
     crate::core::connect()?;
     let folder = private_folder()?;
     let _ = FOLDER.set(folder);
-    remove_folder_at_exit();
+    finish_at_exit();
     let (ready, started) = std::sync::mpsc::channel();
     crate::thread_spawn::spawn_named("apollo-engine", move || {
         let failed = ready.clone();
@@ -98,14 +102,23 @@ fn private_folder() -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
-fn remove_folder_at_exit() {
-    extern "C" fn remove() {
+/// A change of the layout that ends halfway keeps every other process waiting for its lease.
+fn finish_change() {
+    let end = Instant::now() + LAST_CHANGE;
+    while shared().is_some_and(Shared::is_changing) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn finish_at_exit() {
+    extern "C" fn finish() {
+        finish_change();
         if let Some(folder) = FOLDER.get() {
             let _ = std::fs::remove_dir_all(folder);
         }
     }
-    // SAFETY: the handler only removes a folder and touches no other state.
+    // SAFETY: the engine's threads still run then. The handler waits for them and removes a folder.
     unsafe {
-        libc::atexit(remove);
+        libc::atexit(finish);
     }
 }

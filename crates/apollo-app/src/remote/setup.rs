@@ -40,8 +40,9 @@ pub(crate) enum SetupStep {
         again: bool,
     },
     Checking,
-    /// Apollo is not there yet. Waits for [`SetupInput::Install`].
+    /// Apollo or apollo-core is not there yet. Waits for [`SetupInput::Install`].
     Missing {
+        /// What runs there after a yes, one command per line.
         command: String,
     },
     Installing,
@@ -333,18 +334,22 @@ impl Setup<'_> {
             SavedSshSetup::connect_quietly(self.target, Arc::clone(&self.cancelled))
         };
         let mut found = connect()?;
-        if !found.has_matching_apollo()? {
+        if let Some(missing) = found.missing()? {
+            let commands = missing.install_commands();
             self.emit(&SetupStep::Missing {
-                command: found.install_command(),
+                command: commands.join("\n"),
             })?;
             self.wait_for(|input| matches!(input, SetupInput::Install))?;
             self.emit(&SetupStep::Installing)?;
-            let complaint = found.install()?;
+            let mut complaints = String::new();
+            for command in commands {
+                complaints += &found.install(&command)?;
+                complaints.push('\n');
+            }
             found = connect()?;
-            if !found.has_matching_apollo()? {
+            if let Some(missing) = found.missing()? {
                 // `curl ... | sh` succeeds even when the download failed.
-                let reason = "Apollo was not found there after the installer ran.";
-                return Err(io::Error::other(format!("{complaint}\n{reason}")));
+                return Err(io::Error::other(complaints + missing.after_install()));
             }
         }
         self.emit(&SetupStep::Starting)?;

@@ -1,0 +1,539 @@
+//! Other machines, with the real program on a real core at both ends and a fake `ssh` between.
+//!
+//! `APOLLO_TEST_CORE` is a folder with `apollo-core`. Every test has two computers of its own,
+//! `here` and `there`, each with its folders and session.
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use serde_json::{json, Value};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Runs the command on the computer `there` and notes it. Only the address `box` exists.
+const SSH: &str = r#"#!/bin/sh
+host=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -G) exit 0 ;;
+        -O) exit 255 ;;
+        -[BbcDEeFIiJLlmoPpQRSWw]) shift 2 ;;
+        -*) shift ;;
+        *) [ -z "$host" ] || break; host=$1; shift ;;
+    esac
+done
+[ "$host" = box ] || { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
+printf '%s\n' "$*" >>'ROOT/ssh.log'
+cd 'ROOT/there/h' || exit 255
+# No exec: when a connection breaks, its program there only sees the end of its input.
+/usr/bin/env -i ENVIRONMENT /bin/sh -c "$*"
+"#;
+
+struct World {
+    root: PathBuf,
+    core: PathBuf,
+    name: String,
+}
+
+impl World {
+    /// `None` without a core to test with.
+    fn new(name: &str) -> Option<Self> {
+        let Some(core) = std::env::var_os("APOLLO_TEST_CORE").map(PathBuf::from) else {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must set APOLLO_TEST_CORE to the folder of apollo-core"
+            );
+            eprintln!("not tested: APOLLO_TEST_CORE is not set to the folder of apollo-core");
+            return None;
+        };
+        // Short: a path of a socket has at most 104 bytes on macOS.
+        let world = Self {
+            root: PathBuf::from(format!("/tmp/acr-{}-{name}", std::process::id())),
+            core,
+            name: name.to_owned(),
+        };
+        for computer in ["here", "there"] {
+            for folder in [
+                "h/.local/bin",
+                "c/apollo",
+                "c/apollo-dev",
+                "s",
+                "r",
+                "bin",
+                "t",
+            ] {
+                std::fs::create_dir_all(world.path(computer).join(folder)).unwrap();
+            }
+            for folder in ["r", "t"] {
+                let folder = world.path(computer).join(folder);
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            for folder in ["apollo", "apollo-dev"] {
+                let config = world
+                    .path(computer)
+                    .join("c")
+                    .join(folder)
+                    .join("config.toml");
+                std::fs::write(config, "onboarding = false\n").unwrap();
+            }
+            world.link(env!("CARGO_BIN_EXE_apollo"), computer, "apollo");
+            world.link(world.core.join("apollo-core"), computer, "apollo-core");
+        }
+        let environment: Vec<_> = world
+            .environment("there")
+            .iter()
+            .map(|(name, value)| format!("{name}='{value}'"))
+            .collect();
+        let ssh = SSH
+            .replace("ROOT", &world.root.display().to_string())
+            .replace("ENVIRONMENT", &environment.join(" "));
+        world.program("here/bin/ssh", &ssh);
+        Some(world)
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+
+    fn link(&self, program: impl AsRef<Path>, computer: &str, name: &str) {
+        symlink(program, self.path(computer).join("bin").join(name)).unwrap();
+    }
+
+    fn program(&self, relative: &str, text: &str) {
+        let path = self.path(relative);
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn environment(&self, computer: &str) -> Vec<(&'static str, String)> {
+        let path = |name: &str| self.path(computer).join(name).display().to_string();
+        let mut environment = vec![
+            ("HOME", path("h")),
+            ("XDG_CONFIG_HOME", path("c")),
+            ("XDG_STATE_HOME", path("s")),
+            ("XDG_RUNTIME_DIR", path("r")),
+            ("TMPDIR", path("t")),
+            ("PATH", format!("{}:/usr/bin:/bin", path("bin"))),
+            ("APC_SESSION", format!("acr-{computer}-{}", self.name)),
+            ("SHELL", "/bin/sh".into()),
+            ("PS1", "$ ".into()),
+            ("TERM", "xterm-256color".into()),
+        ];
+        if computer == "there" {
+            // As in a login from another computer, with the agent that `there/agent` leads to.
+            environment.push(("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22".into()));
+            environment.push(("SSH_AUTH_SOCK", path("agent")));
+        }
+        environment
+    }
+
+    fn command(&self, computer: &str, program: &str) -> Command {
+        let mut command = Command::new(self.path(computer).join("bin").join(program));
+        command
+            .env_clear()
+            .envs(self.environment(computer))
+            .current_dir(self.path(computer).join("h"))
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command("here", "apollo").args(args).output().unwrap()
+    }
+
+    /// Runs a command that must work, and gives what it prints.
+    fn says(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let text = self.says(args);
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("{args:?}: {text}"))
+    }
+
+    /// Runs a command that must fail, and gives what it says.
+    fn fails(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    }
+
+    /// What core on that computer has.
+    fn terminals(&self, computer: &str) -> Vec<Value> {
+        let output = self
+            .command(computer, "apollo-core")
+            .args(["--json", "ls"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        answer["terminals"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{answer}"))
+            .clone()
+    }
+
+    fn window(&self, args: &[&str]) -> Window {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 30,
+                cols: 100,
+                ..PtySize::default()
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new(self.path("here/bin/apollo"));
+        command.args(args);
+        command.env_clear();
+        for (name, value) in self.environment("here") {
+            command.env(name, value);
+        }
+        command.cwd(self.path("here/h"));
+        let child = pair.slave.spawn_command(command).unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let screen = Arc::new(Mutex::new(String::new()));
+        let seen = Arc::clone(&screen);
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while let Ok(count @ 1..) = reader.read(&mut bytes) {
+                let text = String::from_utf8_lossy(&bytes[..count]);
+                seen.lock().unwrap().push_str(&text);
+            }
+        });
+        Window {
+            child,
+            keys: pair.master.take_writer().unwrap(),
+            _master: pair.master,
+            screen,
+        }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        for computer in ["here", "there"] {
+            // Not through `bin`: a test may have taken core away there.
+            let _ = Command::new(self.core.join("apollo-core"))
+                .env_clear()
+                .envs(self.environment(computer))
+                .args(["server", "stop"])
+                .output();
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Window {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    keys: Box<dyn Write + Send>,
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+    screen: Arc<Mutex<String>>,
+}
+
+impl Window {
+    fn see(&self, text: &str) {
+        wait(&format!("{text:?} on the screen"), || {
+            self.screen.lock().unwrap().contains(text).then_some(())
+        });
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.keys.write_all(keys.as_bytes()).unwrap();
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn wait<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + PATIENCE;
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(Instant::now() < end, "never came: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_machine_runs_commands_on_its_own_core_and_keeps_its_address_after_a_wrong_edit() {
+    let Some(world) = World::new("cmd") else {
+        return;
+    };
+    world.says(&["machine", "add", "box", "--label", "office"]);
+    let made = world.json(&[
+        "--machine",
+        "office",
+        "workspace",
+        "create",
+        "--label",
+        "far",
+    ]);
+    let pane = made["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    let file = world.path("there/h/made");
+    world.says(&[
+        "--machine",
+        "office",
+        "pane",
+        "run",
+        pane,
+        "pwd > made; exec cat",
+    ]);
+    wait("a file of the program there", || {
+        file.exists().then_some(())
+    });
+
+    // Every command had an engine of its own; the program outlives them, on that core only.
+    let listed = world.json(&["--machine", "office", "workspace", "list"]);
+    let workspaces = listed["result"]["workspaces"].as_array().unwrap();
+    // The first window there, which adding the machine opened, made one too.
+    assert_eq!(workspaces.len(), 2, "{listed}");
+    assert!(
+        workspaces.iter().any(|one| one["label"] == "far"),
+        "{listed}"
+    );
+    assert_eq!(world.terminals("there").len(), 2);
+    assert_eq!(world.terminals("here").len(), 0);
+
+    let status = world.says(&["machine", "status", "office"]);
+    assert!(status.contains("reachable"), "{status}");
+
+    let before = world.json(&["machine", "list", "--json"]);
+    let refused = world.fails(&["machine", "edit", "office", "--target", "nowhere"]);
+    assert!(refused.contains("machine was not changed"), "{refused}");
+    assert_eq!(world.json(&["machine", "list", "--json"]), before);
+}
+
+#[test]
+fn the_bridge_writes_nothing_but_the_answers_of_the_window_there() {
+    let Some(world) = World::new("out") else {
+        return;
+    };
+    let output = world
+        .command("there", "apollo")
+        .arg("remote-client-bridge")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn a_host_that_lacks_something_says_the_command_to_run_there() {
+    let Some(world) = World::new("lack") else {
+        return;
+    };
+    std::fs::remove_file(world.path("there/bin/apollo-core")).unwrap();
+    for args in [&["machine", "add", "box"][..], &["--remote", "box"][..]] {
+        let said = world.fails(args);
+        assert!(
+            said.contains("apollo-core is not installed on box; install it there with: curl "),
+            "{said}"
+        );
+    }
+
+    // What v0.5.8 answers. It would start its own server for a window.
+    world.program(
+        "there/bin/apollo",
+        r#"#!/bin/sh
+case "$*" in
+    'status client --json') echo '{"version":"0.5.8","protocol":1,"endpoint_protocol_generation":1,"endpoint_capabilities":["surface_interest","presentation_effects_fence","health_check"],"remote_host_bridge":true,"remote_bridge_idle_timeout":true}' ;;
+    'session list --json') echo '{"sessions":[]}' ;;
+    *) sleep 60 ;;
+esac
+"#,
+    );
+    for args in [&["machine", "add", "box"][..], &["--remote", "box"][..]] {
+        let said = world.fails(args);
+        assert!(
+            said.contains("Apollo 0.5.8 on box is too old for Apollo"),
+            "{said}"
+        );
+    }
+    assert_eq!(world.json(&["machine", "list", "--json"]), json!([]));
+}
+
+/// The guided setup as the window runs it: a line for each step, and an answer to some.
+struct Guided {
+    child: Child,
+    lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+}
+
+impl Guided {
+    fn start(world: &World, args: &[&str]) -> Self {
+        let mut child = world
+            .command("here", "apollo")
+            .args(args)
+            .args(["--progress", "json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            lines: std::io::BufRead::lines(output),
+        }
+    }
+
+    /// The next step called `name`, or the last one.
+    fn step(&mut self, name: &str) -> Value {
+        let mut steps = Vec::new();
+        for line in &mut self.lines {
+            let step: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if step["step"] == name {
+                return step;
+            }
+            steps.push(step);
+        }
+        panic!("no step {name}: {steps:?}");
+    }
+
+    fn answer(&mut self, text: &str) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{text}").unwrap();
+    }
+}
+
+#[test]
+fn the_guided_setup_installs_both_programs_after_one_yes() {
+    let Some(world) = World::new("both") else {
+        return;
+    };
+    for name in ["apollo", "apollo-core"] {
+        std::fs::rename(
+            world.path("there/bin").join(name),
+            world.path("there").join(name),
+        )
+        .unwrap();
+    }
+    // What the installer of each program does, without the network.
+    world.program(
+        "there/bin/curl",
+        &r#"#!/bin/sh
+case "$*" in
+    *apollo-core*) name=apollo-core ;;
+    *) name=apollo ;;
+esac
+echo "$name" >>'THERE/installed'
+echo "ln -s 'THERE/$name' '$HOME/.local/bin/$name'"
+"#
+        .replace("THERE", &world.path("there").display().to_string()),
+    );
+
+    let mut cancelled = Guided::start(&world, &["machine", "add", "box"]);
+    let missing = cancelled.step("missing");
+    let commands: Vec<_> = missing["command"].as_str().unwrap().lines().collect();
+    assert_eq!(commands.len(), 2, "{missing}");
+    assert!(commands[0].contains("apollo-core/releases/latest/download/install.sh"));
+    assert!(commands[1].contains("apollo-tui/v"));
+    drop(cancelled.child.stdin.take());
+    cancelled.child.wait().unwrap();
+    assert!(
+        !world.path("there/installed").exists(),
+        "nothing runs without a yes"
+    );
+
+    let mut setup = Guided::start(&world, &["machine", "add", "box", "--label", "office"]);
+    setup.step("missing");
+    setup.answer("install");
+    setup.step("ready");
+    let installed = std::fs::read_to_string(world.path("there/installed")).unwrap();
+    assert_eq!(installed, "apollo-core\napollo\n");
+    assert_eq!(
+        world.json(&["machine", "list", "--json"]),
+        json!([]),
+        "not saved without a yes"
+    );
+    setup.answer("save");
+    assert_eq!(setup.step("saved")["label"], "office");
+}
+
+struct SshAgent(Child);
+
+impl SshAgent {
+    /// A real agent with one key of its own.
+    fn start(folder: &Path, name: &str) -> (Self, PathBuf) {
+        let socket = folder.join(format!("{name}.sock"));
+        let agent = Command::new("ssh-agent")
+            .args(["-D", "-a"])
+            .arg(&socket)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let agent = Self(agent);
+        wait("the SSH agent", || socket.exists().then_some(()));
+        let key = folder.join(name);
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+            .arg(&key)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let added = Command::new("ssh-add")
+            .arg(&key)
+            .env("SSH_AUTH_SOCK", &socket)
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(added.success());
+        (agent, socket)
+    }
+}
+
+impl Drop for SshAgent {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn programs_there_use_the_ssh_agent_from_here_also_after_a_reconnect() {
+    let Some(world) = World::new("agt") else {
+        return;
+    };
+    let keys = world.path("keys");
+    std::fs::create_dir(&keys).unwrap();
+    let agent_link = world.path("there/agent");
+    let (first, socket) = SshAgent::start(&keys, "first-key");
+    symlink(&socket, &agent_link).unwrap();
+
+    let mut window = world.window(&["--remote", "box"]);
+    window.see("$ ");
+    // The same program looks again and again.
+    window.press("while :; do ssh-add -l >k 2>&1; mv k keys; sleep 0.1; done\r");
+    let listed = world.path("there/h/keys");
+    let has = |key: &str| {
+        wait(key, || {
+            let text = std::fs::read_to_string(&listed).unwrap_or_default();
+            text.contains(key).then_some(())
+        });
+    };
+    has("first-key");
+
+    drop(window);
+    drop(first);
+    std::fs::remove_file(&agent_link).unwrap();
+    let (_second, socket) = SshAgent::start(&keys, "second-key");
+    symlink(&socket, &agent_link).unwrap();
+    let window = world.window(&["--remote", "box"]);
+    has("second-key");
+    window.see("ssh-add");
+    assert_eq!(world.terminals("there").len(), 1, "the program ran on");
+}

@@ -4,8 +4,6 @@
 //! modules don't scatter `#[cfg]` branches through product logic.
 
 pub(crate) mod mailbox_credentials;
-#[cfg(unix)]
-pub(crate) mod ssh_agent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // Native adapters construct only the event classifications their OS can report.

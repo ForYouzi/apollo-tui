@@ -5,11 +5,19 @@ use std::process::{Command, Stdio};
 
 use super::CoreError;
 
-#[cfg(not(windows))]
-pub(crate) const INSTALL_COMMAND: &str =
+const UNIX_INSTALL_COMMAND: &str =
     "curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh";
-#[cfg(windows)]
-pub(crate) const INSTALL_COMMAND: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex\"";
+const WINDOWS_INSTALL_COMMAND: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex\"";
+/// For this computer.
+pub(crate) const INSTALL_COMMAND: &str = install_command(cfg!(windows));
+
+pub(crate) const fn install_command(windows: bool) -> &'static str {
+    if windows {
+        WINDOWS_INSTALL_COMMAND
+    } else {
+        UNIX_INSTALL_COMMAND
+    }
+}
 
 const SESSION_VARIABLE: &str = "APC_SESSION";
 
