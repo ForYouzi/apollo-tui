@@ -13,7 +13,7 @@ pub(super) fn command() -> Command {
         .arg(help_flag())
         .arg(option("session", "NAME").help("Use or create a named persistent session"))
         .arg(option("machine", "LABEL-OR-ID").help("Run an API command on a saved SSH machine"))
-        .arg(option("remote", "TARGET").help("Attach through SSH to a remote Apollo server"))
+        .arg(option("remote", "TARGET").help("Open the apollo-core of another machine through SSH"))
         .arg(
             option("remote-keybindings", "MODE")
                 .value_parser(["local", "server"])
@@ -360,12 +360,9 @@ fn api_method_values() -> Vec<&'static str> {
 }
 
 fn integration_target_values() -> Vec<&'static str> {
-    let mut values: Vec<&'static str> = crate::api::schema::IntegrationTarget::ALL
-        .into_iter()
-        .map(crate::integration::integration_target_label)
-        .collect();
-    values.extend_from_slice(crate::integration::EXPERIMENTAL_INTEGRATION_TARGET_LABELS);
-    values
+    use apollo_agents::hooks;
+
+    hooks::AGENTS.map(hooks::name).to_vec()
 }
 
 fn json_flag() -> Arg {
@@ -537,11 +534,8 @@ mod tests {
             .map(crate::integration::integration_target_label)
             .map(str::to_string)
             .to_vec();
-        expected.extend(
-            crate::integration::EXPERIMENTAL_INTEGRATION_TARGET_LABELS
-                .iter()
-                .map(|label| (*label).to_string()),
-        );
+        // The API has no Letta.
+        expected.push("letta".into());
         assert_eq!(
             argument(install, "target")
                 .get_value_parser()

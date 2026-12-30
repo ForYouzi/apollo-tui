@@ -47,6 +47,6 @@ mod tests {
         assert!(is_ephemeral("tui.hooks"));
         assert!(is_ephemeral("tui.hooks.agents"));
         assert!(!is_ephemeral("apollo.layout"));
-        assert!(!is_ephemeral("tui.names"));
+        assert!(!is_ephemeral("apollo.names"));
     }
 }

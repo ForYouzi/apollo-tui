@@ -559,7 +559,7 @@ pub(crate) mod tests {
         "client/terminal_sessions.rs",
         "core/machines.rs",
         "import.rs",
-        "integration/registry.rs",
+        "integration/mod.rs",
         "remote.rs",
         "remote/",
         "server/headless/bootstrap.rs",

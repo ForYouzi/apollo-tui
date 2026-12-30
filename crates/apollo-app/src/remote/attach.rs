@@ -52,7 +52,7 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         remote.live_handoff,
     );
     let _bridge = super::engine_bridge(
-        vec!["--on".into(), machine.id],
+        vec!["--only".into(), machine.id],
         local_socket.clone(),
         Arc::new(AtomicBool::new(false)),
     )?;

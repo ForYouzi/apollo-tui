@@ -54,7 +54,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 
 在可信的 Git 仓库中，用 PowerShell 不带选项运行 `.\install.ps1`，即可编译并安装两个程序。请先安装 x64 MSVC Rust 工具链（仓库固定为 Rust 1.101.0）、带 Windows SDK 的 Visual Studio C++ 生成工具和 Zig 0.16.0。脚本使用 Cargo，安装位置与下载安装相同。
 
-智能体钩子通过运行 `apollo` 命令向 Apollo 报告。每次升级后，`apollo integration status` 会列出已过期的钩子。请对其中每一个重新运行 `apollo integration install <agent>`。
+智能体钩子用 `apc` 向 apollo-core 报告，不需要任何 Apollo 程序。每次升级后，`apollo integration status` 会列出已过期的钩子。请对其中每一个重新运行 `apollo integration install <agent>`。
 
 ## 下载
 

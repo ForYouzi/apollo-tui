@@ -641,7 +641,9 @@ impl HeadlessServer {
                     None,
                     location.as_ref(),
                 );
-                candidate.core.config_diagnostic = if client.shell_uses_endpoint_keybindings {
+                candidate.core.config_diagnostic = if self.away.is_some() {
+                    self.away.clone()
+                } else if client.shell_uses_endpoint_keybindings {
                     self.server_config_diagnostic.clone()
                 } else {
                     self.server_config_diagnostic_without_keybindings.clone()

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::{App, Mode};
 use crate::core::Core;
-use crate::place::{place, Place, Run};
+use crate::place::{place, Facts, Place, Run};
 
 const WRITE_THERE: Duration = Duration::from_secs(20);
 /// The most that core gives a command, in seconds.
@@ -329,12 +329,7 @@ impl App {
     fn spawn_custom_command_there(&self, core: &Arc<Core>, command: &str) -> io::Result<()> {
         let (env, cwd) = self.custom_command_env();
         let env: std::collections::BTreeMap<_, _> = env.into_iter().collect();
-        let mut params = if place().facts().is_windows() {
-            json!({"line": command, "timeout": MOST_THERE})
-        } else {
-            let start = r#"/bin/sh -lc "$1" </dev/null >/dev/null 2>&1 &"#;
-            json!({"argv": ["/bin/sh", "-c", start, "sh", command], "keep_background": true})
-        };
+        let mut params = params_there(command, place().facts());
         params["env"] = json!(env);
         if let Some(cwd) = cwd {
             params["cwd"] = json!(cwd);
@@ -608,6 +603,15 @@ pub(super) fn needs_open_window() -> io::Result<()> {
     Ok(())
 }
 
+/// What core runs on another machine for a command that nobody waits for.
+fn params_there(command: &str, facts: &Facts) -> serde_json::Value {
+    if facts.is_windows() {
+        return json!({"line": command, "timeout": MOST_THERE});
+    }
+    let start = r#"/bin/sh -lc "$1" </dev/null >/dev/null 2>&1 &"#;
+    json!({"argv": ["/bin/sh", "-c", start, "sh", command], "keep_background": true})
+}
+
 /// The same on another machine.
 fn write_scrollback_there(place: &Place, content: &str) -> io::Result<std::path::PathBuf> {
     if place.facts().is_windows() {
@@ -677,6 +681,10 @@ fn unique_scrollback_path(attempt: u32) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use super::params_there;
+    use crate::place::Facts;
     fn test_app() -> crate::app::App {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         crate::app::App::new(
@@ -702,6 +710,22 @@ mod tests {
 
     fn install(app: &mut crate::app::App, binding: crate::config::CustomCommandKeybind) {
         app.endpoint_commands = super::EndpointCommandRegistry::new(&[binding]);
+    }
+
+    #[test]
+    fn a_command_there_gets_the_shell_of_its_system() {
+        let on = |os: &str| Facts {
+            os: os.into(),
+            ..Facts::default()
+        };
+        let command = "start \"\" notepad.exe";
+        let windows = params_there(command, &on("windows"));
+        assert_eq!(windows, json!({"line": command, "timeout": 3600}));
+        let unix = params_there("say 'a b'", &on("linux"));
+        assert_eq!(unix["argv"][0], "/bin/sh");
+        assert_eq!(unix["argv"][4], "say 'a b'", "a word of its own");
+        assert_eq!(unix["keep_background"], true);
+        assert!(unix["line"].is_null());
     }
 
     #[test]

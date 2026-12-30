@@ -108,6 +108,8 @@ pub(crate) enum CoreNews {
     Terminals(Box<serde_json::Value>),
     /// Some news were lost.
     Missed,
+    /// The machine of this process is out of reach for some time already.
+    Away,
     /// Nobody told what this version of the layout means.
     Silent(u64),
     /// The connection was lost and is back, perhaps to a core that started again.
@@ -275,9 +277,11 @@ pub enum AppEvent {
         segment_index: usize,
         result: Result<Option<String>, String>,
     },
-    /// No other process works on the repository now.
+    /// How it is with the hooks of the agents on the other machine.
+    HooksSeen(Vec<crate::integration::IntegrationRecommendation>),
     /// Git was asked about what a request to add or remove a worktree needs.
     WorktreeAsked(Box<(crate::api::schema::Request, std::sync::mpsc::Sender<String>)>),
+    /// No other process works on the repository now.
     WorktreeTurn(Box<WorktreeTurn>),
     /// Background `git worktree add` completed.
     WorktreeAddFinished(Box<WorktreeAddResult>),
