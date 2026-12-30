@@ -33,8 +33,11 @@ const NEW_FAST: Duration = Duration::from_millis(1500);
 const NEW_FAST_AGAIN: Duration = Duration::from_millis(500);
 const NEW_SLOW: Duration = Duration::from_secs(8);
 const NEW_SLOW_AGAIN: Duration = Duration::from_secs(2);
-/// So often an agent has to look like none before it counts as gone.
-const MISSES: u8 = 6;
+/// So long an agent has to look like none before it counts as gone.
+const MISSED: Duration = Duration::from_secs(30);
+/// So often what is in front is looked at in a row while nobody can tell what it is.
+const UNCLEAR_FAST: u32 = 6;
+const UNCLEAR_MOST: Duration = Duration::from_secs(30);
 
 /// How long a window on another machine waits for the helper of that machine.
 const HELPER_FIRST: Duration = Duration::from_secs(5);
@@ -60,7 +63,8 @@ struct Look {
     asking: bool,
     /// The agent that was known when core was asked.
     asked_with: Option<Owner>,
-    misses: u8,
+    /// Since when nobody can tell what is in front, and how often that was seen.
+    unclear: Option<(Instant, u32)>,
     /// The agent has the terminal, so that its screen says how it is.
     in_front: bool,
     appeared: Option<Instant>,
@@ -74,7 +78,7 @@ impl Look {
             next: Some(now),
             asking: false,
             asked_with: None,
-            misses: 0,
+            unclear: None,
             in_front: false,
             appeared: None,
         }
@@ -87,6 +91,38 @@ impl Look {
             age if age <= NEW_SLOW => NEW_SLOW_AGAIN,
             _ => KNOWN_AGAIN,
         }
+    }
+
+    /// Notes what was seen and when to look again. An agent that is known and looked like none for too
+    /// long is gone, unless its hook told a conversation: then it is the agent for as long as it lives.
+    fn saw(&mut self, mut sight: Sight, is_known: bool, has_told: bool, now: Instant) -> Sight {
+        let (since, before) = self.unclear.unwrap_or((now, 0));
+        let looks = before + 1;
+        self.unclear = (sight == Sight::Unclear).then_some((since, looks));
+        if self.unclear.is_some() && is_known && !has_told && now.duration_since(since) >= MISSED {
+            sight = Sight::Gone;
+        }
+        self.in_front = match sight {
+            Sight::InFront(..) => true,
+            Sight::Unclear => is_known,
+            _ => false,
+        };
+        self.next = Some(match sight {
+            Sight::Gone => self.next_for_new(now),
+            Sight::Unclear if is_known => now + pause_while_unclear(looks).min(KNOWN_AGAIN),
+            Sight::Unclear => now + pause_while_unclear(looks),
+            _ => now + KNOWN_AGAIN,
+        });
+        sight
+    }
+}
+
+/// When to look again at what is unclear, after so many looks. A program that only starts the agent
+/// can be in front, and core tells no news when the agent comes.
+fn pause_while_unclear(looks: u32) -> Duration {
+    match looks.checked_sub(UNCLEAR_FAST + 1) {
+        None => NEW_FAST_AGAIN,
+        Some(slow) => Duration::from_secs(1 << slow.min(5)).min(UNCLEAR_MOST),
     }
 }
 
@@ -336,22 +372,10 @@ impl App {
             look.next = Some(now);
             return;
         }
-        let mut sight = list.look_for(known, &crate::detect::Here);
-        if sight == Sight::Unclear {
-            look.misses += 1;
-            // Its hook told a conversation: it is the agent for as long as it lives.
-            if look.misses >= MISSES && !has_told {
-                sight = Sight::Gone;
-            }
-        } else {
-            look.misses = 0;
-        }
-        look.in_front = matches!(sight, Sight::InFront(..) | Sight::Unclear);
-        look.next = Some(match sight {
-            Sight::Gone => look.next_for_new(now),
-            _ => now + KNOWN_AGAIN,
-        });
-        let runs = sight != Sight::Gone;
+        let sight = list.look_for(known, &crate::detect::Here);
+        let sight = look.saw(sight, known.is_some(), has_told, now);
+        // While it is unclear, what is known can be of an agent before this one.
+        let runs = matches!(sight, Sight::InFront(..) | Sight::Behind);
         match sight {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
                 let same = known
@@ -524,5 +548,59 @@ impl App {
         if let Some(id) = id.filter(|_| self.leads()) {
             self.change_agent(&id, |terminal| terminal.prompt_ready(ready));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The seconds between the looks at something that stays unclear, and what comes out at the end.
+    fn looks(is_known: bool, has_told: bool, seconds: u64) -> (Vec<f32>, Sight) {
+        let start = Instant::now();
+        let (mut look, mut now) = (Look::new(Some(7), start), start);
+        let mut pauses = Vec::new();
+        loop {
+            let sight = look.saw(Sight::Unclear, is_known, has_told, now);
+            let next = look.next.unwrap();
+            if sight == Sight::Gone || next > start + Duration::from_secs(seconds) {
+                return (pauses, sight);
+            }
+            pauses.push((next - now).as_secs_f32());
+            now = next;
+        }
+    }
+
+    #[test]
+    fn what_is_unclear_is_looked_at_again_soon_and_never_forgotten() {
+        let (pauses, sight) = looks(false, false, 200);
+        let fast = [0.5; 6];
+        let slow = [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0, 30.0, 30.0];
+        assert_eq!(pauses, [&fast[..], &slow].concat());
+        assert_eq!(sight, Sight::Unclear, "an agent that comes late is still found");
+    }
+
+    #[test]
+    fn an_agent_that_looks_like_none_is_gone_unless_it_told_a_conversation() {
+        let (pauses, sight) = looks(true, false, 200);
+        assert_eq!(sight, Sight::Gone);
+        assert!((30.0..36.0).contains(&pauses.iter().sum::<f32>()), "{pauses:?}");
+        assert!(pauses.iter().all(|pause| *pause <= 5.0));
+        assert_eq!(looks(true, true, 200).1, Sight::Unclear);
+    }
+
+    #[test]
+    fn once_it_is_clear_the_count_begins_again() {
+        let now = Instant::now();
+        let mut look = Look::new(Some(7), now);
+        for _ in 0..9 {
+            look.saw(Sight::Unclear, false, false, now);
+        }
+        assert!(!look.in_front, "the screen is of no agent yet");
+        let owner = Owner { pid: 7, started_ms: 1, group: None };
+        look.saw(Sight::InFront(Agent::Claude, owner), true, false, now);
+        assert_eq!((look.in_front, look.next), (true, Some(now + KNOWN_AGAIN)));
+        look.saw(Sight::Unclear, true, false, now);
+        assert_eq!((look.in_front, look.next), (true, Some(now + NEW_FAST_AGAIN)));
     }
 }
