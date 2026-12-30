@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::frame::Frame;
 use crate::host::{Button, HostLook};
 use crate::stage::{field, Stage};
 use crate::world::World;
@@ -597,7 +598,8 @@ fn mouse(apollo: &Path) -> Result<Stage, String> {
     let from = stage.at("line 60 ")?;
     stage.drag(from, (from.0 + 12, from.1 + 2))?;
     stage.frame("selection", "line 60 ")?;
-    stage.keys("esc")?;
+    // The shell gets this Escape too, and dash, the `sh` of Ubuntu, shows it: it takes it back.
+    stage.keys("esc ctrl+u")?;
     let link = stage.at("https://example.invalid/62")?;
     stage.host.mouse_move((link.0 + 3, link.1), "ctrl")?;
     stage.frame("link-with-ctrl", "line 62 ")?;
@@ -605,8 +607,12 @@ fn mouse(apollo: &Path) -> Result<Stage, String> {
     stage.frame("agent-row", "Allow the push?")?;
     stage.click_on("storefront")?;
     stage.frame("workspace-row", "storefront")?;
+    // The border of the sidebar is the same sign, and is there before the split.
+    let sidebar = stage.at("│")?;
     stage.command("|")?;
-    let split = stage.at("│")?;
+    let split = |frame: &Frame| frame.find("│").filter(|at| at.0 < sidebar.0);
+    let shown = stage.host.wait("split", |frame| split(frame).is_some())?;
+    let split = split(&shown).ok_or("the split moved")?;
     stage.drag((split.0, 12), (split.0 - 10, 12))?;
     stage.frame("split-dragged", "│")?;
     stage.right_click_on("$")?;

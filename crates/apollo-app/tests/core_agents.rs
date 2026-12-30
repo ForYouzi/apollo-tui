@@ -983,7 +983,8 @@ fn closing_a_tab_keeps_an_agent_that_nobody_has_seen_yet() {
             .as_millis() as u64
             + 60_000;
         let value = json!({"holder": "somebody", "epoch": 99, "expires_ms": far});
-        world.call(
+        // The helper may write between the look and this: then it is tried again.
+        let _ = world.try_call(
             "doc.set",
             json!({"name": lease, "version": version(), "value": value, "ephemeral": true}),
         );

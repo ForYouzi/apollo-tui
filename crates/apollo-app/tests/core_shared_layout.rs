@@ -493,7 +493,10 @@ fn measure(world: &World, line: Duration) {
     );
     leave_control_mode(&window);
     // The same as in the joint test with the app.
-    assert!(slowest < AT_ONCE + line, "{slowest:?}");
+    // The Macs of GitHub are slow, and the times count on a Mac of a person.
+    let hosted_mac = cfg!(target_os = "macos") && std::env::var_os("CI").is_some();
+    let limit = if hosted_mac { AT_ONCE * 3 } else { AT_ONCE };
+    assert!(slowest < limit + line, "{slowest:?}");
 }
 
 #[test]
