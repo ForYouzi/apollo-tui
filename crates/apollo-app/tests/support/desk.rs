@@ -181,13 +181,21 @@ impl Desk {
         );
     }
 
-    /// Core and the process that holds its programs end at once, as when the power goes.
-    pub fn crash(&self) {
+    /// Core, and the processes that hold its programs: after an update the old one stays beside
+    /// the new one.
+    pub fn processes(&self) -> (i32, Vec<i32>) {
         let status = self.call("server.status", json!({}));
-        for pid in [&status["pid"], &status["holder"]["pid"]] {
-            let pid = pid.as_i64().unwrap();
+        let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
+        let holders = status["holders"].as_array().unwrap();
+        (pid(&status), holders.iter().map(pid).collect())
+    }
+
+    /// Core and the processes that hold its programs end at once, as when the power goes.
+    pub fn crash(&self) {
+        let (core, holders) = self.processes();
+        for pid in [core].into_iter().chain(holders) {
             // SAFETY: only sends a signal.
-            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
         }
         std::thread::sleep(Duration::from_millis(200));
     }

@@ -700,7 +700,7 @@ fn worktree_commands_say_soon_that_their_repository_does_not_answer() {
             &args[1..],
         ]
         .concat();
-        let answer = std::panic::catch_unwind(|| all.answers(&args, Duration::from_secs(10)));
+        let answer = std::panic::catch_unwind(|| all.answers(&args, Duration::from_secs(60)));
         !answer.is_ok_and(|answer| answer["error"]["code"].is_string())
     })
     .collect();

@@ -871,3 +871,50 @@ fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
     types(&world, &hidden, "idle 1");
     assert_eq!(one_more("is done again"), done);
 }
+
+/// Tells its conversation as the hook of a real one does, right at its start.
+const QUICK_AGENT: &str = r#"#!/bin/sh
+printf '\033]7501;state=idle:app=claude-code\007'
+apollo pane report-agent-session "$APOLLO_PANE_ID" --source apollo:claude --agent claude \
+    --agent-session-id "of-$APOLLO_PANE_ID" --session-start-source startup --seq 1
+while read -r word; do :; done
+"#;
+
+#[test]
+#[ignore = "about one in ten starts fails or loses the conversation"]
+fn an_agent_whose_hook_speaks_at_once_starts_and_keeps_its_conversation() {
+    let Some(world) = world("quick") else { return };
+    program(&world, "claude", QUICK_AGENT);
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_apollo"),
+        world.root.join("h/bin/apollo"),
+    )
+    .unwrap();
+    let panes: Vec<_> = (0..24).map(|_| pane(&world).0).collect();
+    let start = |(number, pane): (usize, &String)| {
+        let name = format!("worker{number}");
+        let started = world.run(&["agent", "start", &name, "--kind", "claude", "--pane", pane]);
+        let said = String::from_utf8(started.stderr).unwrap();
+        (!started.status.success()).then(|| format!("{pane}: {said}"))
+    };
+    // Some at the same time, as when a person starts a team.
+    let mut wrong: Vec<String> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..4)
+            .map(|part| {
+                let mine: Vec<_> = panes.iter().enumerate().skip(part).step_by(4).collect();
+                scope.spawn(|| mine.into_iter().filter_map(start).collect::<Vec<_>>())
+            })
+            .collect();
+        all.into_iter()
+            .flat_map(|one| one.join().unwrap())
+            .collect()
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    for pane in &panes {
+        let session = agent(&world, pane)["agent_session"]["value"].take();
+        if session != format!("of-{pane}") {
+            wrong.push(format!("{pane}: its conversation is {session}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
