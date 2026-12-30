@@ -468,19 +468,6 @@ impl AppState {
         true
     }
 
-    #[cfg(test)]
-    pub fn switch_tab(&mut self, idx: usize) {
-        if let Some(ws_idx) = self.active {
-            let previous_focus = self.current_pane_focus_target();
-            let Some(ws) = self.workspaces.get_mut(ws_idx) else {
-                return;
-            };
-            ws.switch_tab(idx);
-            self.mark_session_dirty();
-            self.record_pane_focus_after_navigation(previous_focus);
-        }
-    }
-
     pub(crate) fn mark_active_tab_seen(&mut self) -> bool {
         let Some(ws_idx) = self.active else {
             return false;
@@ -847,25 +834,6 @@ impl AppState {
             true
         } else {
             false
-        }
-    }
-
-    #[cfg(test)]
-    pub fn resize_pane(&mut self, direction: NavDirection) {
-        if let Some(first) = self.view.pane_infos.first() {
-            let area = self
-                .view
-                .pane_infos
-                .iter()
-                .fold(first.rect, |acc, p| acc.union(p.rect));
-            if let Some(tab) = self
-                .active
-                .and_then(|i| self.workspaces.get_mut(i))
-                .and_then(|ws| ws.active_tab_mut())
-            {
-                tab.layout.resize_focused(direction, 0.05, area);
-                self.mark_session_dirty();
-            }
         }
     }
 
@@ -1439,20 +1407,6 @@ impl AppState {
             }
         }
         changed
-    }
-
-    pub(super) fn observe_agent_process(
-        &mut self,
-        pane_id: PaneId,
-        agent: Agent,
-        observed_at: Instant,
-        foreground_proof: bool,
-    ) -> Vec<PaneStateUpdate> {
-        self.update_terminal_state(pane_id, |terminal| {
-            Some(terminal.set_detected_agent_process_at(agent, observed_at, foreground_proof))
-        })
-        .into_iter()
-        .collect()
     }
 
     pub fn handle_app_event(&mut self, event: AppEvent) -> Vec<PaneStateUpdate> {
@@ -3200,14 +3154,14 @@ mod tests {
         let pane_id = app.workspaces[1].tabs[0].root_pane;
         if acquired {
             app.handle_app_event(AppEvent::StateChanged {
-            pane_id,
-            agent: Some(Agent::Pi),
-            state: crate::detect::AgentState::Unknown,
-            visible_blocker: false,
-            visible_working: false,
-            process_exited: false,
-            observed_at: Instant::now(),
-        });
+                pane_id,
+                agent: Some(Agent::Pi),
+                state: crate::detect::AgentState::Unknown,
+                visible_blocker: false,
+                visible_working: false,
+                process_exited: false,
+                observed_at: Instant::now(),
+            });
         }
         for &state in states {
             app.handle_app_event(AppEvent::StateChanged {
@@ -3769,7 +3723,10 @@ mod tests {
         let (pane_id, terminal_id) = first_pane_terminal(&state);
         report_custom_agent_with_resume(&mut state, pane_id, &["prime-agent", "--resume", "a"]);
 
-        let resume = state.terminals[&terminal_id].reported_resume().unwrap();
+        let resume = state.terminals[&terminal_id]
+            .reported_resume
+            .as_ref()
+            .unwrap();
         assert_eq!(resume.agent, "prime-agent");
         assert_eq!(resume.argv, vec!["prime-agent", "--resume", "a"]);
 
@@ -3782,7 +3739,8 @@ mod tests {
         });
         assert_eq!(
             state.terminals[&terminal_id]
-                .reported_resume()
+                .reported_resume
+                .as_ref()
                 .unwrap()
                 .argv,
             vec!["prime-agent", "--resume", "a"]
@@ -3792,10 +3750,12 @@ mod tests {
             pane_id,
             source: "prime-agent".into(),
             agent_label: "prime-agent".into(),
-            known_agent: None,
             seq: Some(2),
         });
-        assert!(state.terminals[&terminal_id].reported_resume().is_none());
+        assert!(state.terminals[&terminal_id]
+            .reported_resume
+            .as_ref()
+            .is_none());
     }
 
     #[test]
@@ -3815,7 +3775,10 @@ mod tests {
             session_ref: None,
         });
 
-        assert!(state.terminals[&terminal_id].reported_resume().is_none());
+        assert!(state.terminals[&terminal_id]
+            .reported_resume
+            .as_ref()
+            .is_none());
         assert!(state.session_dirty);
     }
 
@@ -3839,7 +3802,10 @@ mod tests {
             seq: None,
             argv: vec!["pi".into(), "--continue".into()],
         });
-        assert!(state.terminals[&terminal_id].reported_resume().is_some());
+        assert!(state.terminals[&terminal_id]
+            .reported_resume
+            .as_ref()
+            .is_some());
         state.session_dirty = false;
 
         state.handle_app_event(AppEvent::StateChanged {
@@ -3852,7 +3818,10 @@ mod tests {
             observed_at: std::time::Instant::now(),
         });
 
-        assert!(state.terminals[&terminal_id].reported_resume().is_none());
+        assert!(state.terminals[&terminal_id]
+            .reported_resume
+            .as_ref()
+            .is_none());
         assert!(state.session_dirty);
 
         state.handle_app_event(AppEvent::AgentResumeReported {
@@ -3863,7 +3832,10 @@ mod tests {
             argv: vec!["pi".into(), "--continue".into()],
         });
         assert!(
-            state.terminals[&terminal_id].reported_resume().is_none(),
+            state.terminals[&terminal_id]
+                .reported_resume
+                .as_ref()
+                .is_none(),
             "a late report must not revive an exited agent"
         );
     }
@@ -4037,7 +4009,6 @@ mod tests {
             pane_id,
             source: "apollo:pi".into(),
             agent_label: "pi".into(),
-            known_agent: Some(Agent::Pi),
             seq: Some(2),
         });
 
@@ -4145,7 +4116,6 @@ mod tests {
             pane_id,
             source: "custom:agent".into(),
             agent_label: "custom-agent".into(),
-            known_agent: None,
             seq: Some(2),
         });
 

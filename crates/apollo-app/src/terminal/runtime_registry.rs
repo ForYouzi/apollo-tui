@@ -51,4 +51,3 @@ impl TerminalRuntimeRegistry {
         self.runtimes.drain()
     }
 }
-

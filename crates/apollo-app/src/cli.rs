@@ -676,8 +676,7 @@ pub(super) fn send_request(request: &Request) -> std::io::Result<serde_json::Val
 
 /// Sends a request that may be of any shape; the API says what is wrong with it.
 fn send_json(request: &impl Serialize) -> std::io::Result<serde_json::Value> {
-    crate::api::client::read_json_line(&mut open_stream(request)?)
-        .map_err(api_client_error_to_io)
+    crate::api::client::read_json_line(&mut open_stream(request)?).map_err(api_client_error_to_io)
 }
 
 /// Sends a request, and gives what the API answers line by line.

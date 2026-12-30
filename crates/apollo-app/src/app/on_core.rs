@@ -594,9 +594,7 @@ impl App {
         for terminal in ended {
             // The change reads the layout anew: the pane can have another program there.
             if let Some(pane_id) = self.note_ended(&terminal) {
-                self.handle_internal_event(AppEvent::PaneDied {
-                    pane_id,
-                });
+                self.handle_internal_event(AppEvent::PaneDied { pane_id });
             }
         }
     }
@@ -1067,9 +1065,7 @@ impl App {
         };
         let events = self.event_tx.clone();
         crate::core::kill(&on.core, terminal.as_str(), move |_| {
-            let _ = events.blocking_send(AppEvent::PaneDied {
-                pane_id,
-            });
+            let _ = events.blocking_send(AppEvent::PaneDied { pane_id });
             drop(ended);
         });
     }

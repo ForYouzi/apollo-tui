@@ -1999,9 +1999,7 @@ mod tests {
         );
 
         // PaneDied removes the detached agent cleanly.
-        app.handle_internal_event(crate::events::AppEvent::PaneDied {
-            pane_id: pane_a,
-        });
+        app.handle_internal_event(crate::events::AppEvent::PaneDied { pane_id: pane_a });
         assert!(app.state.detached_terminals.is_empty());
         assert!(!app.state.terminals.contains_key(&term_a));
         assert!(app.state.session_dirty);

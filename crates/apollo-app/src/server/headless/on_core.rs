@@ -15,9 +15,7 @@ impl HeadlessServer {
                 .is_some_and(|message| self.answer_public_request(message)),
             CoreNews::Told(topic, data) => self.do_as_told(&topic, &data),
             CoreNews::Ended(terminal) => self.app.note_ended(&terminal).is_some_and(|pane_id| {
-                self.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-                    pane_id,
-                })
+                self.handle_internal_event_with_forwarding(AppEvent::PaneDied { pane_id })
             }),
             CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) | CoreNews::Silent(_) => {
                 self.app.handle_core_news(news);

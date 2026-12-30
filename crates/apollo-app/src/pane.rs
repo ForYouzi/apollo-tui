@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::io;
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicU32, AtomicU64, Ordering},
     Arc, Mutex, OnceLock,
 };
 
@@ -318,133 +318,40 @@ fn foreground_member_cwd_different_from_shell(
     None
 }
 
-#[derive(Debug, Clone)]
-struct ProcessProbeResult {
-    process_group_id: Option<u32>,
-    foreground_is_pane_shell: bool,
-    agent: Option<Agent>,
-    /// The process that identified as `agent`, which need not lead its job.
-    agent_pid: Option<u32>,
-    command_observation: CommandObservation,
-}
-
-fn command_observation_from_job(job: &crate::platform::ForegroundJob) -> CommandObservation {
-    job.processes
-        .iter()
-        .find(|process| process.pid == job.process_group_id)
-        .map_or(CommandObservation::Unavailable, |process| {
-            CommandObservation::from_process(process.pid, &process.name)
-        })
-}
-
-fn agent_hint_for_foreground_job_members(
-    job: &crate::platform::ForegroundJob,
-    read_hint: impl Fn(u32) -> Option<Agent>,
-) -> Option<(Agent, u32)> {
-    read_hint(job.process_group_id)
-        .map(|agent| (agent, job.process_group_id))
-        .or_else(|| agent_hint_for_non_leader_foreground_job_members(job, read_hint))
-}
-
-fn agent_hint_for_non_leader_foreground_job_members(
-    job: &crate::platform::ForegroundJob,
-    read_hint: impl Fn(u32) -> Option<Agent>,
-) -> Option<(Agent, u32)> {
-    job.processes
-        .iter()
-        .filter(|process| process.pid != job.process_group_id)
-        .find_map(|process| read_hint(process.pid).map(|agent| (agent, process.pid)))
-}
-
-fn identify_process_group_leader_in_job(
-    job: &crate::platform::ForegroundJob,
-) -> Option<(Agent, String)> {
-    let leader = job
-        .processes
-        .iter()
-        .find(|process| process.pid == job.process_group_id)?;
-    let leader_job = crate::platform::ForegroundJob {
-        process_group_id: job.process_group_id,
-        processes: vec![leader.clone()],
-    };
-    crate::detect::identify_agent_in_job(&leader_job)
-}
-
-fn process_probe_result(
-    job: &crate::platform::ForegroundJob,
-    pid: u32,
-    (agent, agent_pid): (Agent, u32),
-) -> ProcessProbeResult {
-    ProcessProbeResult {
-        process_group_id: Some(job.process_group_id),
-        foreground_is_pane_shell: job.processes.iter().any(|process| process.pid == pid),
-        agent: Some(agent),
-        agent_pid: Some(agent_pid),
-        command_observation: command_observation_from_job(job),
-    }
-}
-
-fn probe_foreground_process_from_jobs(
-    pid: u32,
-    foreground_pgid: Option<u32>,
-    leader_job: Option<crate::platform::ForegroundJob>,
-    foreground_job: impl FnOnce() -> Option<crate::platform::ForegroundJob>,
-    read_hint: impl Fn(u32) -> Option<Agent> + Copy,
-) -> ProcessProbeResult {
-    if let Some(job) = leader_job.as_ref() {
-        if let Some(hinted) = agent_hint_for_foreground_job_members(job, read_hint) {
-            return process_probe_result(job, pid, hinted);
-        }
-        if let Some((agent, _, agent_pid)) = crate::detect::identify_agent_process_in_job(job) {
-            return process_probe_result(job, pid, (agent, agent_pid));
-        }
-    }
-
-    let foreground_job = foreground_job();
-    if let Some(job) = foreground_job.as_ref() {
-        if let Some(agent) = read_hint(job.process_group_id) {
-            return process_probe_result(job, pid, (agent, job.process_group_id));
-        }
-        if let Some((agent, _)) = identify_process_group_leader_in_job(job) {
-            return process_probe_result(job, pid, (agent, job.process_group_id));
-        }
-        if let Some(hinted) = agent_hint_for_non_leader_foreground_job_members(job, read_hint) {
-            return process_probe_result(job, pid, hinted);
-        }
-        if let Some((agent, _, agent_pid)) = crate::detect::identify_agent_process_in_job(job) {
-            return process_probe_result(job, pid, (agent, agent_pid));
-        }
-        return ProcessProbeResult {
-            process_group_id: Some(job.process_group_id),
-            foreground_is_pane_shell: job.processes.iter().any(|process| process.pid == pid),
-            agent: None,
-            agent_pid: None,
-            command_observation: command_observation_from_job(job),
-        };
-    }
-
-    ProcessProbeResult {
-        process_group_id: foreground_pgid,
-        foreground_is_pane_shell: false,
-        agent: None,
-        agent_pid: None,
-        command_observation: leader_job.as_ref().map_or(
-            CommandObservation::Unavailable,
-            command_observation_from_job,
-        ),
-    }
-}
-
 /// The agent in a job and its process, which need not lead the job.
 pub(crate) fn agent_in_job(job: &crate::platform::ForegroundJob) -> Option<(Agent, u32)> {
-    let result = probe_foreground_process_from_jobs(
-        job.process_group_id,
-        None,
-        None,
-        || Some(job.clone()),
-        crate::platform::process_agent_hint,
-    );
-    result.agent.zip(result.agent_pid)
+    agent_in_job_with(job, crate::platform::process_agent_hint)
+}
+
+/// First what the leader says of itself, then what it is, then what the others say.
+fn agent_in_job_with(
+    job: &crate::platform::ForegroundJob,
+    read_hint: impl Fn(u32) -> Option<Agent>,
+) -> Option<(Agent, u32)> {
+    let leader = job.process_group_id;
+    if let Some(agent) = read_hint(leader) {
+        return Some((agent, leader));
+    }
+    let leader_job = crate::platform::ForegroundJob {
+        process_group_id: leader,
+        processes: job
+            .processes
+            .iter()
+            .filter(|process| process.pid == leader)
+            .cloned()
+            .collect(),
+    };
+    if let Some((agent, _)) = crate::detect::identify_agent_in_job(&leader_job) {
+        return Some((agent, leader));
+    }
+    job.processes
+        .iter()
+        .filter(|process| process.pid != leader)
+        .find_map(|process| Some((read_hint(process.pid)?, process.pid)))
+        .or_else(|| {
+            let (agent, _, pid) = crate::detect::identify_agent_process_in_job(job)?;
+            Some((agent, pid))
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -660,7 +567,6 @@ pub struct PaneRuntime {
     current_size: Cell<(u16, u16, u32, u32)>,
     child_pid: Arc<AtomicU32>,
     reported_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
-    persistence_cwd: Mutex<Option<std::path::PathBuf>>,
     /// What core says about folders on another machine, whose processes nobody can look at here.
     told_folders: Mutex<ToldFolders>,
     content_seq: Arc<AtomicU64>,
@@ -1649,7 +1555,12 @@ impl PaneRuntime {
     ) -> std::io::Result<Self> {
         let Some(core) = crate::core::active() else {
             #[cfg(test)]
-            return Ok(Self::test_without_core(pane_id, rows, cols, scrollback_limit_bytes));
+            return Ok(Self::test_without_core(
+                pane_id,
+                rows,
+                cols,
+                scrollback_limit_bytes,
+            ));
             #[cfg(not(test))]
             return Err(std::io::ErrorKind::NotConnected.into());
         };
@@ -1663,9 +1574,8 @@ impl PaneRuntime {
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
         pane_terminal.apply_host_terminal_theme(host_terminal_theme);
         let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
-        pane_terminal.set_windows_powershell_prompt_cwd_reporting(
-            windows_powershell_prompt_cwd_reporting,
-        );
+        pane_terminal
+            .set_windows_powershell_prompt_cwd_reporting(windows_powershell_prompt_cwd_reporting);
         let terminal = Arc::new(PaneTerminal::new(pane_terminal));
         let compression = TerminalCompressionTask::spawn(terminal.clone());
         let content_write_lock = Arc::new(Mutex::new(()));
@@ -1831,7 +1741,6 @@ impl PaneRuntime {
             current_size: Cell::new((rows, cols, 0, 0)),
             child_pid,
             reported_cwd,
-            persistence_cwd: Mutex::new(None),
             told_folders: Mutex::new(told_folders),
             content_seq,
             content_write_lock,
@@ -2415,7 +2324,9 @@ impl PaneRuntime {
 
     /// Whether the screen of the terminal is here.
     pub(crate) fn has_screen(&self) -> bool {
-        self.io.core().is_none_or(crate::core::CoreTerminal::is_attached)
+        self.io
+            .core()
+            .is_none_or(crate::core::CoreTerminal::is_attached)
     }
 
     /// Whether this process reads the screen for its agent.
@@ -2645,7 +2556,6 @@ impl PaneRuntime {
                 current_size: Cell::new((rows, cols, 0, 0)),
                 child_pid: Arc::new(AtomicU32::new(0)),
                 reported_cwd: Arc::new(Mutex::new(None)),
-                persistence_cwd: Mutex::new(None),
                 told_folders: Mutex::default(),
                 content_seq: Arc::new(AtomicU64::new(0)),
                 content_write_lock: Arc::new(Mutex::new(())),
@@ -2672,9 +2582,9 @@ mod tests {
             100_000,
             b"old\r\nold\r\nabcdefghijklmnop\r\nprompt",
         );
-        let mut cache = DetectionTextCache::default();
+        let mut cache = agent_detection::DetectionTextCache::default();
         let reads = Cell::new(0);
-        let refresh = |cache: &mut DetectionTextCache| {
+        let refresh = |cache: &mut agent_detection::DetectionTextCache| {
             cache.refresh(&runtime.content_seq, || {
                 reads.set(reads.get() + 1);
                 runtime.terminal.detection_text_for_cache()
@@ -4099,9 +4009,7 @@ mod tests {
         };
 
         assert_eq!(
-            agent_hint_for_foreground_job_members(&job, |pid| {
-                (pid == 42).then_some(Agent::Claude)
-            }),
+            agent_in_job_with(&job, |pid| { (pid == 42).then_some(Agent::Claude) }),
             Some((Agent::Claude, 42))
         );
     }
@@ -4117,9 +4025,7 @@ mod tests {
         };
 
         assert_eq!(
-            agent_hint_for_foreground_job_members(&job, |pid| {
-                (pid == 100).then_some(Agent::Codex)
-            }),
+            agent_in_job_with(&job, |pid| { (pid == 100).then_some(Agent::Codex) }),
             Some((Agent::Codex, 100))
         );
     }
@@ -4131,15 +4037,9 @@ mod tests {
             processes: vec![foreground_process(99, "codex")],
         };
 
-        let result = probe_foreground_process_from_jobs(
-            42,
-            Some(99),
-            Some(job),
-            || None,
-            |pid| (pid == 99).then_some(Agent::Claude),
-        );
+        let found = agent_in_job_with(&job, |pid| (pid == 99).then_some(Agent::Claude));
 
-        assert_eq!(result.agent, Some(Agent::Claude));
+        assert_eq!(found.map(|(agent, _)| agent), Some(Agent::Claude));
     }
 
     #[test]
@@ -4149,15 +4049,9 @@ mod tests {
             processes: vec![foreground_process(99, "vim")],
         };
 
-        let result = probe_foreground_process_from_jobs(
-            42,
-            Some(99),
-            None,
-            || Some(job),
-            |pid| (pid == 99).then_some(Agent::Claude),
-        );
+        let found = agent_in_job_with(&job, |pid| (pid == 99).then_some(Agent::Claude));
 
-        assert_eq!(result.agent, Some(Agent::Claude));
+        assert_eq!(found.map(|(agent, _)| agent), Some(Agent::Claude));
     }
 
     #[test]
@@ -4170,16 +4064,9 @@ mod tests {
             ],
         };
 
-        let result = probe_foreground_process_from_jobs(
-            42,
-            Some(99),
-            None,
-            || Some(job),
-            |pid| (pid == 100).then_some(Agent::Claude),
-        );
+        let found = agent_in_job_with(&job, |pid| (pid == 100).then_some(Agent::Claude));
 
-        assert_eq!(result.agent, Some(Agent::Codex));
-        assert_eq!(result.agent_pid, Some(99));
+        assert_eq!(found, Some((Agent::Codex, 99)));
     }
 
     #[test]
@@ -4192,11 +4079,9 @@ mod tests {
             ],
         };
 
-        let result = probe_foreground_process_from_jobs(42, Some(99), None, || Some(job), |_| None);
+        let found = agent_in_job_with(&job, |_| None);
 
-        assert_eq!(result.agent, Some(Agent::Claude));
-        assert_eq!(result.agent_pid, Some(100));
-        assert_eq!(result.process_group_id, Some(99));
+        assert_eq!(found, Some((Agent::Claude, 100)));
     }
 
     #[test]
@@ -4209,14 +4094,8 @@ mod tests {
             ],
         };
 
-        let result = probe_foreground_process_from_jobs(
-            42,
-            Some(99),
-            None,
-            || Some(job),
-            |pid| (pid == 100).then_some(Agent::Claude),
-        );
+        let found = agent_in_job_with(&job, |pid| (pid == 100).then_some(Agent::Claude));
 
-        assert_eq!(result.agent, Some(Agent::Claude));
+        assert_eq!(found.map(|(agent, _)| agent), Some(Agent::Claude));
     }
 }

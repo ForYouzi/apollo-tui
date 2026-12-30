@@ -29,7 +29,10 @@ pub(crate) fn read_saved(folder: &Path) -> SessionLoad {
                 crate::logging::known(&err)
             );
             return SessionLoad {
-                diagnostic: Some(format!("Could not read saved session {}: {err}.", path.display())),
+                diagnostic: Some(format!(
+                    "Could not read saved session {}: {err}.",
+                    path.display()
+                )),
                 ..SessionLoad::default()
             };
         }
@@ -141,8 +144,10 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let folder =
-                std::env::temp_dir().join(format!("apollo-saved-{name}-{}-{nanos}", std::process::id()));
+            let folder = std::env::temp_dir().join(format!(
+                "apollo-saved-{name}-{}-{nanos}",
+                std::process::id()
+            ));
             std::fs::create_dir_all(&folder).unwrap();
             Self(folder)
         }
@@ -160,7 +165,9 @@ mod tests {
         }
 
         fn selected(&self) -> Option<usize> {
-            read_saved(&self.0).snapshot.map(|snapshot| snapshot.selected)
+            read_saved(&self.0)
+                .snapshot
+                .and_then(|snapshot| snapshot.active)
         }
     }
 
@@ -171,7 +178,7 @@ mod tests {
     }
 
     fn saved(selected: usize) -> String {
-        format!(r#"{{"version":3,"workspaces":[],"active":null,"selected":{selected}}}"#)
+        format!(r#"{{"version":3,"workspaces":[],"active":{selected},"selected":0}}"#)
     }
 
     #[test]
@@ -190,7 +197,10 @@ mod tests {
         for original in [b"{broken json".as_slice(), b"invalid utf8 \xff".as_slice()] {
             folder.write(original);
             assert_eq!(folder.selected(), Some(20));
-            assert_eq!(std::fs::read(folder.0.join(SESSION_FILE)).unwrap(), original);
+            assert_eq!(
+                std::fs::read(folder.0.join(SESSION_FILE)).unwrap(),
+                original
+            );
         }
     }
 
@@ -200,7 +210,10 @@ mod tests {
         let backup = folder.copy("session-backups", 30, 1);
         let snapshot = folder.copy("session-snapshots", 30, 2);
         folder.write(b"broken");
-        assert_eq!(folder.selected(), Some(if snapshot > backup { 2 } else { 1 }));
+        assert_eq!(
+            folder.selected(),
+            Some(if snapshot > backup { 2 } else { 1 })
+        );
         folder.copy("session-backups", 31, 3);
         assert_eq!(folder.selected(), Some(3));
     }

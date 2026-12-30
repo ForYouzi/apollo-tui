@@ -94,7 +94,6 @@ impl UpdateChannel {
 
 #[derive(Debug, Clone)]
 struct AssetRef {
-    url: String,
     sha256: Option<String>,
 }
 
@@ -105,10 +104,7 @@ impl<'de> Deserialize<'de> for AssetRef {
     {
         let value = serde_json::Value::deserialize(deserializer)?;
         match value {
-            serde_json::Value::String(url) if !url.trim().is_empty() => Ok(Self {
-                url: url.trim().to_string(),
-                sha256: None,
-            }),
+            serde_json::Value::String(url) if !url.trim().is_empty() => Ok(Self { sha256: None }),
             serde_json::Value::Object(mut object) => {
                 let url = object
                     .remove("url")
@@ -121,7 +117,6 @@ impl<'de> Deserialize<'de> for AssetRef {
                     return Err(serde::de::Error::custom("asset url must not be empty"));
                 }
                 Ok(Self {
-                    url: url.trim().to_string(),
                     sha256: sha256.filter(|value| !value.trim().is_empty()),
                 })
             }
@@ -135,11 +130,6 @@ impl<'de> Deserialize<'de> for AssetRef {
 #[derive(Deserialize)]
 struct UpdateManifest {
     version: String,
-    #[cfg(not(windows))]
-    endpoint_generation: Option<u32>,
-    /// Thin-client protocol spoken by this release, when advertised by the manifest.
-    #[cfg(not(windows))]
-    protocol: Option<u32>,
     notes: String,
     assets: BTreeMap<String, AssetRef>,
     #[serde(default)]
@@ -194,13 +184,6 @@ struct PreviewBuildMetadata {
 }
 
 impl UpdateManifest {
-    #[cfg(all(test, unix))]
-    fn download_url_for(&self, os: &str, arch: &str) -> Option<String> {
-        self.assets
-            .get(&format!("{os}-{arch}"))
-            .map(|asset| asset.url.clone())
-    }
-
     fn metadata_for_version(&self, version: &Version) -> Option<ManifestReleaseMetadata> {
         let version = version.to_string();
         if self.version.trim_start_matches('v') == version {
@@ -1187,8 +1170,6 @@ mod tests {
         }";
         let manifest: UpdateManifest = serde_json::from_str(json).unwrap();
         assert_eq!(manifest.version, "0.2.0");
-        assert_eq!(manifest.protocol, Some(4));
-        assert_eq!(manifest.endpoint_generation, Some(1));
         assert_eq!(manifest.assets.len(), 2);
         assert_eq!(
             manifest
@@ -1205,10 +1186,7 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("keymap-v2")
         );
-        assert_eq!(
-            manifest.download_url_for("linux", "x86_64").as_deref(),
-            Some("https://example.com/apollo-linux-x86_64")
-        );
+        assert!(manifest.assets.contains_key("linux-x86_64"));
     }
 
     #[test]

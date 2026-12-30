@@ -9,9 +9,7 @@ use std::{
 
 pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
 
-use super::{
-    desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal,
-};
+use super::{desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess};
 
 mod clipboard;
 

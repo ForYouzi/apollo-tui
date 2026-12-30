@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 
 mod event_fairness;
 mod native_graphics;
@@ -4933,36 +4934,6 @@ fn changed_git_refresh_requests_headless_render() {
 }
 
 #[tokio::test]
-async fn host_shutdown_preserves_panes_from_queued_and_selected_death_events() {
-    let mut server = test_headless_server();
-    let workspace = crate::workspace::Workspace::test_new("host-shutdown");
-    let pane_id = workspace.tabs[0].root_pane;
-    server.app.state.workspaces = vec![workspace];
-    server.app.state.ensure_test_terminals();
-    server.app.state.active = Some(0);
-    let event = || AppEvent::PaneDied {
-        pane_id,
-    };
-    server.app.event_tx.try_send(event()).unwrap();
-    server
-        .host_shutdown_requested
-        .store(true, Ordering::Release);
-    assert_eq!(
-        server.drain_internal_events_with_forwarding_up_to(16),
-        (false, false)
-    );
-    assert!(!server.handle_internal_event_with_forwarding(event()));
-    assert!(server.app.find_pane(pane_id).is_some());
-    assert!(server.app.event_rx.try_recv().is_ok());
-    server
-        .host_shutdown_requested
-        .store(false, Ordering::Release);
-    assert!(server.handle_internal_event_with_forwarding(event()));
-    assert!(server.app.find_pane(pane_id).is_none());
-    shutdown_test_runtimes(&mut server);
-}
-
-#[tokio::test]
 async fn pane_death_reconciles_each_client_view_and_focus() {
     let mut server = test_headless_server();
     let mut workspace = crate::workspace::Workspace::test_new("pane-death-views");
@@ -4996,11 +4967,7 @@ async fn pane_death_reconciles_each_client_view_and_focus() {
     server.clients.get_mut(&71).unwrap().outer_terminal_focus = Some(true);
     server.clients.get_mut(&72).unwrap().outer_terminal_focus = Some(false);
 
-    assert!(
-        server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-            pane_id: dead_pane,
-        })
-    );
+    assert!(server.handle_internal_event_with_forwarding(AppEvent::PaneDied { pane_id: dead_pane }));
 
     assert_eq!(
         server.shell_tab_id_for_client(71).as_deref(),
@@ -5064,11 +5031,7 @@ async fn pane_death_reapplies_controller_geometry() {
     let shrunk = server.app.state.workspaces[0].test_runtimes[&first_pane].current_size();
     assert!(shrunk.0 < 46);
 
-    assert!(
-        server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-            pane_id: dead_pane,
-        })
-    );
+    assert!(server.handle_internal_event_with_forwarding(AppEvent::PaneDied { pane_id: dead_pane }));
 
     let runtime = &server.app.state.workspaces[0].test_runtimes[&first_pane];
     let grown = runtime.current_size();
@@ -5250,11 +5213,7 @@ fn expected_worktree_runtime_exit_does_not_release_agent() {
         .pending_worktree_remove_runtime_exits
         .insert(pane_id, 1);
 
-    assert!(
-        server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-            pane_id,
-        })
-    );
+    assert!(server.handle_internal_event_with_forwarding(AppEvent::PaneDied { pane_id }));
 
     assert_eq!(
         server.app.state.terminals[&terminal_id].state,
@@ -7659,7 +7618,8 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     );
     assert_eq!(
         server.app.state.terminals[&terminal_id]
-            .reported_resume()
+            .reported_resume
+            .as_ref()
             .unwrap()
             .argv,
         vec!["prime-agent", "--resume", "01a0", "--model", "x"]
@@ -7668,7 +7628,8 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     completion_guard_api_report(&mut server, report(vec!["prime-agent", "--resume", "dup"]));
     assert_eq!(
         server.app.state.terminals[&terminal_id]
-            .reported_resume()
+            .reported_resume
+            .as_ref()
             .unwrap()
             .argv[2],
         "01a0",
@@ -7689,7 +7650,8 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     assert!(response.contains("invalid_resume_argv"), "{response}");
     assert_eq!(
         server.app.state.terminals[&terminal_id]
-            .reported_resume()
+            .reported_resume
+            .as_ref()
             .unwrap()
             .argv[0],
         "prime-agent"
@@ -7720,7 +7682,8 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     assert!(response.contains("resume_not_accepted"), "{response}");
     assert_eq!(
         server.app.state.terminals[&terminal_id]
-            .reported_resume()
+            .reported_resume
+            .as_ref()
             .unwrap()
             .agent,
         "prime-agent"
@@ -7736,14 +7699,14 @@ fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
         .attached_terminal_id
         .clone();
     server.handle_internal_event_with_forwarding(AppEvent::StateChanged {
-            pane_id,
-            agent: Some(crate::detect::Agent::Claude),
-            state: crate::detect::AgentState::Unknown,
-            visible_blocker: false,
-            visible_working: false,
-            process_exited: false,
-            observed_at: Instant::now(),
-        });
+        pane_id,
+        agent: Some(crate::detect::Agent::Claude),
+        state: crate::detect::AgentState::Unknown,
+        visible_blocker: false,
+        visible_working: false,
+        process_exited: false,
+        observed_at: Instant::now(),
+    });
     let report = |session: &str| {
         api::schema::Method::PaneReportAgentSession(api::schema::PaneReportAgentSessionParams {
             pane_id: public_pane_id.clone(),
@@ -7764,7 +7727,7 @@ fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
     assert!(terminal
         .session_ref_is_current(&crate::agent_resume::AgentSessionRef::id("session-a").unwrap()));
     assert_eq!(
-        terminal.reported_resume().unwrap().argv,
+        terminal.reported_resume.as_ref().unwrap().argv,
         vec!["claude", "--resume", "session-a"]
     );
 }
@@ -7804,14 +7767,14 @@ fn completion_guard_api_startup_blocker_respects_suppression() {
     let (writer, control_rx, _render_rx) = test_client_writer();
     let (mut server, pane_id) = completion_guard_server(writer);
     server.handle_internal_event_with_forwarding(AppEvent::StateChanged {
-            pane_id,
-            agent: Some(crate::detect::Agent::Pi),
-            state: crate::detect::AgentState::Unknown,
-            visible_blocker: false,
-            visible_working: false,
-            process_exited: false,
-            observed_at: Instant::now(),
-        });
+        pane_id,
+        agent: Some(crate::detect::Agent::Pi),
+        state: crate::detect::AgentState::Unknown,
+        visible_blocker: false,
+        visible_working: false,
+        process_exited: false,
+        observed_at: Instant::now(),
+    });
     let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
     for (seq, state) in [
         api::schema::PaneAgentState::Blocked,

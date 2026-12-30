@@ -87,9 +87,7 @@ pub(crate) fn live_local_peer(_stream: &crate::ipc::LocalStream) -> Option<Local
 }
 
 #[cfg(unix)]
-pub(crate) use unix_common::{
-    poll_fd_readable, read_fd,
-};
+pub(crate) use unix_common::{poll_fd_readable, read_fd};
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn launch_executable() -> std::io::Result<std::path::PathBuf> {
@@ -215,7 +213,7 @@ pub(crate) fn terminal_grid_size() -> std::io::Result<(u16, u16)> {
     Ok((cols, rows))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
 pub fn detach_command(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
 
@@ -396,8 +394,7 @@ pub(crate) mod unix_image_files;
 #[cfg(unix)]
 pub(crate) use unix_common::{
     begin_cli_output, exit_when_output_closes, forward_remote_bridge_stdio, is_descendant,
-    live_local_peer, ChildPipe,
-    RemoteBridgeWake,
+    live_local_peer, ChildPipe, RemoteBridgeWake,
 };
 
 mod client_state;

@@ -42,12 +42,8 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     let program = std::env::args()
         .next()
         .unwrap_or_else(|| "apollo".to_string());
-    let reattach_command = reattach_command(
-        &program,
-        &remote.target,
-        &session_name,
-        remote.keybindings,
-    );
+    let reattach_command =
+        reattach_command(&program, &remote.target, &session_name, remote.keybindings);
     let _bridge = super::engine_bridge(
         vec!["--on".into(), machine.id],
         local_socket.clone(),
@@ -660,6 +656,7 @@ fn sanitize_path_component(input: &str) -> String {
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Read as _;
 
     #[test]
     fn bridge_cancellation_releases_stalled_preamble_upload_and_download() {
@@ -1260,10 +1257,6 @@ mod tests {
             )
         );
     }
-
-    const MACHO64: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
-    const CPU_X86_64: u32 = 0x0100_0007;
-    const CPU_ARM64: u32 = 0x0100_000c;
 
     #[cfg(windows)]
     #[test]

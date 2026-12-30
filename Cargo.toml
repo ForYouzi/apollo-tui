@@ -46,11 +46,9 @@ unicode-segmentation = "1.14.0"
 schemars = { version = "1.2.3", features = ["derive"] }
 
 # Platform
-signal-hook = "0.4.7"
 zbus = { version = "6.11.0", default-features = false, features = ["tokio"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 widestring = "1.2"
-wmi = { version = "0.18.4", default-features = false }
 windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Com"] }
 windows-sys = { version = "0.101.0", features = [
     "Wdk_System_Threading",

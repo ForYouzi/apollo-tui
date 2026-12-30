@@ -7,7 +7,7 @@ use bytes::Bytes;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::{layout::Rect, Frame};
 #[cfg(any(unix, test))]
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthStr;
 
 use crate::detect::ProgramStatus;
@@ -215,9 +215,7 @@ pub(crate) struct PaneTerminal {
 
 impl PaneTerminal {
     pub(crate) fn new(ghostty: GhosttyPaneTerminal) -> Self {
-        Self {
-            ghostty,
-        }
+        Self { ghostty }
     }
 
     pub fn process_pty_bytes(

@@ -6,21 +6,13 @@ use serde::Deserialize;
 /// Current snapshot format version.
 pub(super) const SNAPSHOT_VERSION: u32 = 3;
 
-fn default_true() -> bool {
-    true
-}
-
 /// A session as the server of v0.5.8 saved it.
 #[derive(Deserialize)]
 pub struct SessionSnapshot {
-    /// Format version — used to detect incompatible changes.
-    #[serde(default)]
-    pub version: u32,
     pub workspaces: Vec<WorkspaceSnapshot>,
     #[serde(default)]
     pub detached_agents: Vec<DetachedAgentSnapshot>,
     pub active: Option<usize>,
-    pub selected: usize,
 }
 
 #[derive(Deserialize)]
@@ -29,13 +21,7 @@ pub struct DetachedAgentSnapshot {
     #[serde(default)]
     pub origin_public_pane_id: Option<String>,
     #[serde(default)]
-    pub origin_public_pane_id_aliases: Vec<String>,
-    #[serde(default)]
-    pub origin_workspace_id: Option<String>,
-    #[serde(default)]
     pub origin_tab_label: Option<String>,
-    #[serde(default = "default_true")]
-    pub seen: bool,
     #[serde(default)]
     pub detached_at_unix_ms: u64,
     pub pane: PaneSnapshot,
@@ -195,13 +181,10 @@ struct RawSessionSnapshot {
     detached_agents: Vec<DetachedAgentSnapshot>,
     #[serde(default)]
     active: Option<usize>,
-    #[serde(default)]
-    selected: usize,
 }
 
 fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> {
     Ok(SessionSnapshot {
-        version: raw.version,
         workspaces: raw
             .workspaces
             .into_iter()
@@ -209,7 +192,6 @@ fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> 
             .collect::<Result<Vec<_>, _>>()?,
         detached_agents: raw.detached_agents,
         active: raw.active,
-        selected: raw.selected,
     })
 }
 
@@ -303,10 +285,8 @@ mod tests {
     fn current_session_fixture_parses() {
         let snap = parse_snapshot(session_fixture("current-apollo")).unwrap();
 
-        assert_eq!(snap.version, 3);
         assert_eq!(snap.workspaces.len(), 2);
         assert_eq!(snap.active, Some(0));
-        assert_eq!(snap.selected, 0);
         assert_eq!(snap.workspaces[0].tabs.len(), 2);
         assert_eq!(
             snap.workspaces[1].identity_cwd,
@@ -318,7 +298,6 @@ mod tests {
     fn current_dev_session_fixture_parses_additive_fields() {
         let snap = parse_snapshot(session_fixture("current-apollo-dev")).unwrap();
 
-        assert_eq!(snap.version, 3);
         assert_eq!(snap.workspaces.len(), 2);
         assert_eq!(snap.workspaces[0].active_tab, 1);
         assert_eq!(snap.workspaces[1].tabs[0].panes.len(), 2);
@@ -361,7 +340,6 @@ mod tests {
         let snap = parse_snapshot(session_fixture("legacy-pre-tabs-v2")).unwrap();
         let ws = &snap.workspaces[0];
 
-        assert_eq!(snap.version, 2);
         assert_eq!(snap.workspaces.len(), 1);
         assert_eq!(ws.custom_name.as_deref(), Some("legacy"));
         assert_eq!(ws.identity_cwd, PathBuf::from("/tmp/pion"));
@@ -374,10 +352,9 @@ mod tests {
     }
 
     #[test]
-    fn old_unversioned_snapshot_loads_as_version_0() {
+    fn old_unversioned_snapshot_loads() {
         let json = r#"{"workspaces":[],"active":null,"selected":0}"#;
-        let snap = parse_snapshot(json).unwrap();
-        assert_eq!(snap.version, 0);
+        assert!(parse_snapshot(json).unwrap().workspaces.is_empty());
     }
 
     #[test]

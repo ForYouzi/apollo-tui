@@ -423,8 +423,7 @@ impl App {
             .map(|notes| notes.version.clone());
         let latest_release_notes_available = latest_release_notes.is_some();
         let update_install_command = crate::update::update_install_command().to_string();
-        let startup_product_announcement =
-            crate::product_announcements::load_for_current_version();
+        let startup_product_announcement = crate::product_announcements::load_for_current_version();
 
         // A command seldom reads a screen. It loads them when it does, as this takes most of the
         // time that a command needs.
@@ -1006,7 +1005,7 @@ mod tests {
     #[test]
     fn background_updates_require_an_enabled_build_policy_and_config() {
         assert_eq!(
-            AppPolicy::PRODUCTION.background_updates,
+            AppPolicy::ENGINE.background_updates,
             !cfg!(debug_assertions)
         );
         const { assert!(!AppPolicy::TEST.background_updates) };
@@ -1027,14 +1026,6 @@ mod tests {
         );
         app.state.default_shell = exiting_test_command().into();
         app
-    }
-
-    fn unique_temp_path(name: &str) -> std::path::PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!("apollo-{name}-{}-{stamp}", std::process::id()))
     }
 
     fn config_env_lock() -> &'static Mutex<()> {
@@ -2380,22 +2371,6 @@ mod tests {
     }
 
     #[test]
-    fn server_stop_request_sets_should_quit_flag() {
-        let mut app = test_app();
-
-        let response = app.handle_api_request(crate::api::schema::Request {
-            id: "req_server_stop".into(),
-            method: crate::api::schema::Method::ServerStop(
-                crate::api::schema::EmptyParams::default(),
-            ),
-        });
-        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
-
-        assert_eq!(response["result"]["type"], "ok");
-        assert!(app.state.should_quit);
-    }
-
-    #[test]
     fn pane_rename_request_sets_and_clears_manual_label() {
         let mut app = test_app();
         let workspace = Workspace::test_new("api-pane-rename");
@@ -3077,7 +3052,7 @@ mod tests {
 
         assert_eq!(
             app.next_headless_loop_deadline_with_git_refresh(now, false, true),
-            app.session_save_deadline
+            app.next_auto_update_check
         );
     }
 

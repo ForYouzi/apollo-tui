@@ -6,9 +6,7 @@ use std::time::{Duration, Instant};
 use interprocess::local_socket::traits::Stream as _;
 use serde::de::DeserializeOwned;
 
-use crate::api::schema::{
-    ErrorResponse, Request, SuccessResponse,
-};
+use crate::api::schema::{ErrorResponse, Request, SuccessResponse};
 use crate::ipc::LocalStream;
 
 /// Who answers.
@@ -58,7 +56,11 @@ impl ApiClient {
         read_json_line(&mut reader)
     }
 
-    pub(crate) fn probe(&self, request: &Request, timeout: Duration) -> Result<SuccessResponse, ApiClientError> {
+    pub(crate) fn probe(
+        &self,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<SuccessResponse, ApiClientError> {
         let mut stream = self.connect()?;
         write_request(&mut stream, request)?;
         crate::ipc::set_local_stream_polling(&mut stream, true)?;

@@ -322,4 +322,3 @@ fn a_different_api_process_at_the_paired_path_receives_no_request() {
     assert!(ready && status.success());
     assert_eq!(result, Err(UNAVAILABLE.into()));
 }
-

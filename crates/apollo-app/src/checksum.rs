@@ -14,8 +14,3 @@ pub(crate) fn to_lower_hex(bytes: &[u8]) -> String {
     }
     output
 }
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-}

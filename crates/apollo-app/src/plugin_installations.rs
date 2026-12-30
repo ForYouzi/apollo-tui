@@ -151,9 +151,7 @@ pub(crate) fn retain_startup(leases: &mut Leases, folders: &[PathBuf]) -> bool {
         }
         let mut complete = errors.is_empty();
         for installation in installations {
-            if let Err(err) =
-                retain_startup_installation(leases, installation.clone(), folders)
-            {
+            if let Err(err) = retain_startup_installation(leases, installation.clone(), folders) {
                 tracing::error!(
                     "cannot hold {}: {}",
                     installation.display(),
@@ -394,10 +392,7 @@ mod tests {
                 "ordinary startup must not inherit other servers' pins"
             );
             let mut incoming = Leases::new();
-            assert!(retain_startup(
-                &mut incoming,
-                &[restored.join("checkout")]
-            ));
+            assert!(retain_startup(&mut incoming, &[restored.join("checkout")]));
             drop(outgoing);
             cleanup().unwrap();
             assert!(restored.exists());

@@ -727,10 +727,7 @@ fn main() -> io::Result<()> {
                 "apollo completion zsh",
                 "Generate shell completions for zsh",
             ),
-            (
-                "apollo server stop",
-                "End what Apollo runs in apollo-core",
-            ),
+            ("apollo server stop", "End what Apollo runs in apollo-core"),
             (
                 "apollo channel set <stable|preview>",
                 "Print the installer command; do not switch channels",
@@ -790,7 +787,10 @@ fn main() -> io::Result<()> {
         }
         println!();
         println!("Advanced commands:");
-        println!("  {:<32} Start apollo-core without a window", "apollo server");
+        println!(
+            "  {:<32} Start apollo-core without a window",
+            "apollo server"
+        );
         println!();
         println!("Options:");
         println!("  --session <name>    Use or create a named persistent session");

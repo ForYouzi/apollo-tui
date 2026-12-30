@@ -134,9 +134,14 @@ pub enum AppEvent {
     /// Core told something.
     Core(CoreNews),
     /// A pane's child process exited.
-    PaneDied { pane_id: PaneId },
+    PaneDied {
+        pane_id: PaneId,
+    },
     /// A worktree-removal runtime could not be restored normally.
-    WorktreeRuntimeRestoreFailed { pane_id: PaneId, operation_id: u64 },
+    WorktreeRuntimeRestoreFailed {
+        pane_id: PaneId,
+        operation_id: u64,
+    },
     /// The current Codex input screen is visible during managed startup.
     CodexPromptObserved { pane_id: PaneId, ready: bool },
     /// Fallback detector state changed in a pane.
@@ -202,7 +207,6 @@ pub enum AppEvent {
         pane_id: PaneId,
         source: String,
         agent_label: String,
-        known_agent: Option<Agent>,
         seq: Option<u64>,
     },
     /// A new version is available through the active installation manager.

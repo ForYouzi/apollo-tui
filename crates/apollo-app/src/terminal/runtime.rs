@@ -273,11 +273,6 @@ impl TerminalRuntime {
         self.0.recent_ansi_snapshot(lines)
     }
 
-    #[cfg(test)]
-    pub fn recent_unwrapped_text(&self, lines: usize) -> String {
-        self.0.recent_unwrapped_text_snapshot(lines).text
-    }
-
     pub(crate) fn recent_unwrapped_text_snapshot(
         &self,
         lines: usize,

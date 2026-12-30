@@ -7,6 +7,7 @@ use crate::protocol::{
     SurfaceGraphicsAsset, SurfaceGraphicsAssetKey, SurfaceGraphicsFormat, SurfaceGraphicsPlacement,
     SurfaceGraphicsScene, SurfaceGraphicsSource, SurfaceGraphicsTarget,
 };
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 

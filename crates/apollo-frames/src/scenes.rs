@@ -58,7 +58,7 @@ tab_bar_left = [{ type = "text", text = "demo", pad = 1, fg = "#141617", bg = "#
 "##;
 
 fn open(apollo: &Path, look: HostLook, config: &str) -> Result<Stage, String> {
-    let mut world = World::new(apollo, config)?;
+    let world = World::new(apollo, config)?;
     world.start_core();
     let mut stage = Stage::open(world, look, &[])?;
     stage.see("$")?;
@@ -134,7 +134,7 @@ fn desk(stage: &mut Stage) -> Result<Desk, String> {
 
 fn start(apollo: &Path) -> Result<Stage, String> {
     let first = CONFIG.replace("onboarding = false\n", "");
-    let mut world = World::new(apollo, &format!("onboarding = true\n{first}"))?;
+    let world = World::new(apollo, &format!("onboarding = true\n{first}"))?;
     world.start_core();
     let mut stage = Stage::open(world, LOOK, &[])?;
     stage.frame("welcome", "apollo")?;

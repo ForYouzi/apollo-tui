@@ -410,4 +410,3 @@ fn removed_show_changelog_flag_fails_before_nested_guard() {
         "unknown flag should be rejected before nested guard: {stderr}"
     );
 }
-

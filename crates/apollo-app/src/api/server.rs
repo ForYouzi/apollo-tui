@@ -371,7 +371,8 @@ fn handle_request(request: Request, api_tx: &ApiRequestSender) -> String {
         ),
         // It ends the session, not only this process.
         Method::ServerStop(_) => {
-            let stopped = crate::core::sessions::Running::open(None).and_then(|own| own.stop(false));
+            let stopped =
+                crate::core::sessions::Running::open(None).and_then(|own| own.stop(false));
             match stopped {
                 Ok(_) => serde_json::to_string(&SuccessResponse {
                     id: request.id,
@@ -835,6 +836,7 @@ mod tests {
     use std::io::{BufRead, BufReader, Read};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
     use tokio::sync::mpsc;
 
@@ -1068,9 +1070,7 @@ mod tests {
         };
 
         let request_for_thread = request.clone();
-        let thread = std::thread::spawn(move || {
-            handle_request(request_for_thread, &tx)
-        });
+        let thread = std::thread::spawn(move || handle_request(request_for_thread, &tx));
 
         let msg = rx.blocking_recv().unwrap();
         assert_eq!(msg.request.id, "req_2");
@@ -1309,7 +1309,13 @@ mod tests {
             let (api_tx, mut api_rx) = mpsc::unbounded_channel();
             let (mut client, server, path) = local_stream_pair("private-parse");
             writeln!(client, "{{\"id\":\"private-test\",\"method\":\"{method}\",\"params\":{{\"credential\":\"PRIVATE-CREDENTIAL\",\"body\":\"PRIVATE-BODY\",\"expected_identity\":\"PRIVATE-IDENTITY\"}}}}").unwrap();
-            handle_connection(server, &api_tx, &EventHub::default(), &Arc::new(AtomicBool::new(true))).unwrap();
+            handle_connection(
+                server,
+                &api_tx,
+                &EventHub::default(),
+                &Arc::new(AtomicBool::new(true)),
+            )
+            .unwrap();
             let mut response = String::new();
             BufReader::new(client).read_to_string(&mut response).unwrap();
             assert!(!response.contains("PRIVATE-"));

@@ -269,7 +269,9 @@ fn print_server_help() {
     eprintln!("  apollo server reload-config  read config.toml again in every window");
     eprintln!("  apollo server agent-manifests [--json]  show agent detection manifest status");
     eprintln!("  apollo server update-agent-manifests [--json]  fetch and reload agent detection manifests");
-    eprintln!("  apollo server reload-agent-manifests  reload agent detection manifests in every window");
+    eprintln!(
+        "  apollo server reload-agent-manifests  reload agent detection manifests in every window"
+    );
 }
 
 #[cfg(test)]

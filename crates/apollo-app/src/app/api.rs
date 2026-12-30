@@ -627,7 +627,7 @@ impl App {
         self.state.pending_agent_notifications.remove(&pane_id);
         let previous_toast = self.state.toast.clone();
         if let Some(update) = self.state.publish_pane_process_exit_if_agent(pane_id, true) {
-                self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
+            self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
             released.push(update);
         }
         let ws_idx = self.find_pane(pane_id).map(|(ws_idx, _)| ws_idx);
@@ -929,9 +929,7 @@ impl App {
 
     fn answer_api_request(&mut self, request: crate::api::schema::Request) -> String {
         self.sync_pending_terminal_titles();
-        use crate::api::schema::{
-            Method, ResponseResult, SuccessResponse,
-        };
+        use crate::api::schema::{Method, ResponseResult, SuccessResponse};
 
         let response = match request.method {
             Method::ServerReloadConfig(_) => {
@@ -1471,13 +1469,10 @@ mod tests {
             status: crate::detect::manifest_update::ManifestUpdateStatus::default(),
         });
 
-        tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            resets.changed(),
-        )
-        .await
-        .expect("matching agent detection runtime should be reset")
-        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_millis(50), resets.changed())
+            .await
+            .expect("matching agent detection runtime should be reset")
+            .unwrap();
     }
 
     #[test]
@@ -1599,13 +1594,10 @@ mod tests {
             .unwrap()
             .is_empty());
 
-        tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            resets.changed(),
-        )
-        .await
-        .expect("manual manifest reload should reset detection runtimes")
-        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_millis(50), resets.changed())
+            .await
+            .expect("manual manifest reload should reset detection runtimes")
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1641,12 +1633,9 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(10),
-                resets.changed(),
-            )
-            .await
-            .is_err(),
+            tokio::time::timeout(std::time::Duration::from_millis(10), resets.changed(),)
+                .await
+                .is_err(),
             "status request should not reset detection runtimes"
         );
     }
@@ -2042,9 +2031,7 @@ mod tests {
         app.state.ensure_test_terminals();
         let tab_id = app.public_tab_id(0, 0).unwrap();
 
-        app.handle_internal_event(AppEvent::PaneDied {
-            pane_id: dead_pane,
-        });
+        app.handle_internal_event(AppEvent::PaneDied { pane_id: dead_pane });
 
         let events = event_hub.events_after(0);
         let pane_exited = events
@@ -2282,9 +2269,7 @@ mod tests {
                 .expect("test session id should be valid"),
         });
 
-        app.handle_internal_event(AppEvent::PaneDied {
-            pane_id,
-        });
+        app.handle_internal_event(AppEvent::PaneDied { pane_id });
 
         assert!(
             app.find_pane(pane_id).is_some(),

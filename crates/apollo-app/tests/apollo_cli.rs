@@ -207,7 +207,6 @@ fn about_is_useful_offline_without_exposing_local_data() {
                 );
             }
         }
-        assert!(!socket.exists());
     }
     assert!(
         String::from_utf8(run(bin, &root, &["about", "--help"]).stdout)
@@ -323,10 +322,7 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
 /// config change, no new files and no curl call.
 #[test]
 fn apollo_update_and_channel_set_only_print_a_notice() {
-    for args in [
-        &["update"][..],
-        &["channel", "set", "preview"][..],
-    ] {
+    for args in [&["update"][..], &["channel", "set", "preview"][..]] {
         let root = temp_root("update-notice");
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();

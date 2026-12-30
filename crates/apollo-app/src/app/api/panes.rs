@@ -1894,7 +1894,6 @@ impl App {
         self.hear_hook(&terminal_id, || crate::events::AppEvent::HookAgentReleased {
             pane_id,
             source: params.source.clone(),
-            known_agent: crate::detect::parse_agent_label(&agent_label),
             agent_label: agent_label.clone(),
             seq: params.seq,
         });

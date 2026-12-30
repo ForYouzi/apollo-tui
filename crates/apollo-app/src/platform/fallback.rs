@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use super::{ClipboardImage, ForegroundJob, Signal};
+use super::{ClipboardImage, ForegroundJob};
 
 #[cfg(unix)]
 pub(crate) use super::unix_common::set_default_plugin_pane_pwd;
@@ -166,6 +166,7 @@ pub(crate) fn scrollback_editor_argv(_path: &std::path::Path) -> std::io::Result
 }
 
 /// Unsupported platform stub.
+#[cfg(not(test))]
 pub fn detach_command(_command: &mut Command) {}
 
 pub(crate) fn available_pane_shell(_child_pid: u32) -> Option<String> {

@@ -128,8 +128,7 @@ fn write_requested_help(
 }
 
 fn update_command() -> Command {
-    Command::new("update")
-        .about("Print the installer command; Apollo does not update itself")
+    Command::new("update").about("Print the installer command; Apollo does not update itself")
 }
 
 fn status_command() -> Command {
@@ -175,7 +174,9 @@ fn server_command() -> Command {
         .subcommand(
             Command::new("stop")
                 .about("End what Apollo runs in apollo-core; its panes come back at the next start")
-                .arg(flag("all").help("Stop apollo-core itself, with what other programs run in it")),
+                .arg(
+                    flag("all").help("Stop apollo-core itself, with what other programs run in it"),
+                ),
         )
         .subcommand(Command::new("reload-config").about("Read config.toml again in every window"))
         .subcommand(

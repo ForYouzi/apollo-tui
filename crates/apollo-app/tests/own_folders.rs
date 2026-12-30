@@ -7,7 +7,7 @@ use std::process::Command;
 mod own_folders;
 
 /// `support/own_folders.rs`, or a file that has it.
-const WAYS: [&str; 4] = [
+const WAYS: [&str; 3] = [
     "#[path = \"support/own_folders.rs\"]\nmod own_folders;",
     "#[path = \"support/world.rs\"]\nmod world;",
     "#[path = \"support/desk.rs\"]\nmod desk;",

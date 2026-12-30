@@ -3798,9 +3798,7 @@ command = ["sh", "-c", "echo ok"]
             },
         );
 
-        app.handle_internal_event(crate::events::AppEvent::PaneDied {
-            pane_id,
-        });
+        app.handle_internal_event(crate::events::AppEvent::PaneDied { pane_id });
 
         assert!(!app.state.plugin_panes.contains_key(&pane_id));
     }

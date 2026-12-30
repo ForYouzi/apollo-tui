@@ -35,14 +35,14 @@ fn claude_session() -> AgentSessionRef {
 
 fn detect(app: &mut AppState, pane_id: PaneId, agent: Agent, at: Instant) {
     app.handle_app_event(AppEvent::StateChanged {
-            pane_id,
-            agent: Some(agent),
-            state: crate::detect::AgentState::Unknown,
-            visible_blocker: false,
-            visible_working: false,
-            process_exited: false,
-            observed_at: at,
-        });
+        pane_id,
+        agent: Some(agent),
+        state: crate::detect::AgentState::Unknown,
+        visible_blocker: false,
+        visible_working: false,
+        process_exited: false,
+        observed_at: at,
+    });
 }
 
 fn detection_state(
