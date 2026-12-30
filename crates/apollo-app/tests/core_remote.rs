@@ -242,6 +242,11 @@ impl World {
     }
 
     fn window(&self, args: &[&str]) -> Window {
+        self.window_of("apollo", args)
+    }
+
+    /// The same, started by a program in `here/bin`.
+    fn window_of(&self, program: &str, args: &[&str]) -> Window {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -249,7 +254,7 @@ impl World {
                 ..PtySize::default()
             })
             .unwrap();
-        let mut command = CommandBuilder::new(self.path("here/bin/apollo"));
+        let mut command = CommandBuilder::new(self.path("here/bin").join(program));
         command.args(args);
         command.env_clear();
         for (name, value) in self.environment("here") {
@@ -995,22 +1000,44 @@ fn files_dropped_on_a_window_reach_the_program_there_whole() {
     };
     // The most that a file can have.
     let whole: Vec<u8> = (0..16 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect();
+    let larger = [&whole[..], b"x"].concat();
     let folder = world.path("here/h");
-    std::fs::write(folder.join("whole.zip"), &whole).unwrap();
-    std::fs::write(folder.join("the plan.txt"), "a plan").unwrap();
-    std::fs::write(folder.join("larger.zip"), [&whole[..], b"x"].concat()).unwrap();
+    std::fs::write(folder.join("same.txt"), "here and there").unwrap();
+    std::fs::write(folder.join(".secret"), "a key").unwrap();
+    // Both computers have one disk here. A file that only this one has is a link to what only the
+    // processes of the window have open.
+    let mut opens = "#!/bin/sh\n".to_owned();
+    let only_here = [
+        ("larger.zip", &larger[..]),
+        ("whole.zip", &whole),
+        ("the plan.txt", b"a plan"),
+    ];
+    for (number, (name, bytes)) in (6..).zip(only_here) {
+        let bytes_of = world.path(&format!("here/{number}"));
+        std::fs::write(&bytes_of, bytes).unwrap();
+        symlink(format!("/dev/fd/{number}"), folder.join(name)).unwrap();
+        opens += &format!("exec {number}<'{}'\n", bytes_of.display());
+    }
+    opens += "exec apollo \"$@\"\n";
+    world.program("here/bin/with-files", &opens);
+    // So the core of each computer runs before.
+    world.add_machine();
+    world.says(&["--machine", "office", "workspace", "list"]);
     let folder = folder.display();
 
-    let mut window = world.remote_window(&[]);
+    let mut window = world.window_of(
+        "with-files",
+        &["--remote", "box", "--session", &world.session],
+    );
     window.see("$");
-    window.press(&format!("\x1b[200~{folder}/larger.zip\x1b[201~"));
-    window.see("larger.zip was not copied");
     window.press("cp ");
+    // What is typed at once comes behind the paths, and one of the files is too large.
     window.press(&format!(
-        "\x1b[200~{folder}/whole.zip {folder}/the\\ plan.txt\x1b[201~"
+        "\x1b[200~{folder}/larger.zip {folder}/whole.zip {folder}/the\\ plan.txt\x1b[201~"
     ));
-    window.see("the_plan.txt");
     window.press(" . && touch copied\r");
+    window.see("copied whole.zip and 1 more to");
+    window.see("larger.zip was not copied");
     let there = world.path("there/h");
     wait("the files there", || {
         there.join("copied").exists().then_some(())
@@ -1021,6 +1048,14 @@ fn files_dropped_on_a_window_reach_the_program_there_whole() {
     );
     let plan = std::fs::read_to_string(there.join("the_plan.txt")).unwrap();
     assert_eq!(plan, "a plan");
+
+    // A path that is there too stays as it was pasted, and so does one with a hidden part.
+    for path in [format!("{folder}/same.txt"), format!("{folder}/.secret")] {
+        window.press("echo is:");
+        window.press(&format!("\x1b[200~{path}\x1b[201~"));
+        window.press("\r");
+        window.see(&format!("\nis:{path}"));
+    }
 
     // The copies go with the terminal.
     let copies = world

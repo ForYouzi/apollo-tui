@@ -103,24 +103,34 @@ pub(super) fn should_bridge_clipboard_image_events(
     )
 }
 
-/// The files on this computer that a drop on the window names, when it shows another machine.
-/// A terminal gives a drop as pasted text, so what a person pastes counts as one too.
+/// A drop on a window that shows another machine: text that may name files of this computer. A
+/// terminal gives a drop as pasted text, so what a person pastes counts as one too.
 #[cfg(unix)]
-pub(super) fn dropped_files(data: &[u8], is_remote_client: bool) -> Option<Vec<String>> {
+pub(super) fn dropped_text(data: &[u8], is_remote_client: bool) -> Option<String> {
     if !is_remote_client {
         return None;
     }
-    let bytes = bracketed_paste_payload(data).unwrap_or(data);
-    files_named_in(std::str::from_utf8(bytes).ok()?)
+    let text = match bracketed_paste_payload(data) {
+        Some(pasted) => std::str::from_utf8(pasted).ok()?,
+        // With a line end these are keys.
+        None => std::str::from_utf8(data)
+            .ok()
+            .filter(|keys| !keys.contains(['\r', '\n']))?,
+    };
+    (!named_paths(text).is_empty()).then(|| text.to_owned())
 }
 
 #[cfg(windows)]
-pub(super) fn dropped_files_in_events(
+pub(super) fn dropped_text_in_events(
     events: &[ClientInputEvent],
     is_remote_client: bool,
-) -> Option<Vec<String>> {
+) -> Option<String> {
     match events {
-        [ClientInputEvent::Paste { text }] if is_remote_client => files_named_in(text),
+        [ClientInputEvent::Paste { text }]
+            if is_remote_client && !named_paths(text).is_empty() =>
+        {
+            Some(text.clone())
+        }
         _ => None,
     }
 }
@@ -132,18 +142,18 @@ fn bracketed_paste_payload(data: &[u8]) -> Option<&[u8]> {
     data.strip_prefix(START)?.strip_suffix(END)
 }
 
-/// Every word has to be the full path of a file. A folder is not copied, and its path stays text.
-fn files_named_in(text: &str) -> Option<Vec<String>> {
-    let text = text.trim_end_matches(['\r', '\n', ' ']);
+/// What `text` can mean if it is nothing but full paths: one path with everything in it, or the
+/// words of a command line. It asks no disk whether they are there.
+pub(crate) fn named_paths(text: &str) -> Vec<Vec<String>> {
+    let text = text.trim_matches(['\r', '\n', ' ']);
     if text.is_empty() || text.len() > MOST_TEXT || text.contains(['\r', '\n']) {
-        return None;
+        return Vec::new();
     }
-    let paths = words(text)?;
-    let named = |path: &String| {
-        let path = std::path::Path::new(path);
-        path.is_absolute() && !is_of_the_system(path) && path.is_file()
-    };
-    paths.iter().all(named).then_some(paths)
+    let whole = Some(vec![text.to_owned()]);
+    let mut readings: Vec<_> = [whole, words(text)].into_iter().flatten().collect();
+    readings.dedup();
+    readings.retain(|paths| paths.iter().all(|path| may_go(path)));
+    readings
 }
 
 /// The names of many files at once are not longer.
@@ -174,7 +184,22 @@ fn words(text: &str) -> Option<Vec<String>> {
     quote.is_none().then_some(words)
 }
 
-/// A person who pastes such a path means the one on the other machine.
+/// Whether a file with this path may be copied. Hidden files hold keys and passwords, and with a
+/// path of the system a person means the one on the other machine.
+fn may_go(path: &str) -> bool {
+    use std::path::{Component, Path};
+    let hidden = |part: Component<'_>| match part {
+        Component::Normal(name) => name.to_string_lossy().starts_with('.'),
+        Component::ParentDir | Component::CurDir => true,
+        _ => false,
+    };
+    let file = Path::new(path);
+    file.is_absolute()
+        && !file.components().any(hidden)
+        && !is_of_the_system(file)
+        && !super::host_links::never_stat(path, cfg!(windows))
+}
+
 fn is_of_the_system(path: &std::path::Path) -> bool {
     const UNIX: [&str; 11] = [
         "/bin", "/dev", "/etc", "/Library", "/opt", "/private/etc", "/proc", "/sbin", "/sys",

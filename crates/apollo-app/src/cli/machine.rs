@@ -531,7 +531,16 @@ fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
 fn update(args: &[String]) -> std::io::Result<i32> {
     if let [local] = args {
         if local == "local" {
-            return machines::update_here().map(|updated| if updated { 0 } else { 2 });
+            return Ok(match machines::update_here() {
+                Ok(()) => {
+                    println!("apollo-core on this computer is the newest release.");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    2
+                }
+            });
         }
     }
     let usage = "usage: apollo machine update <profile-id|local>";

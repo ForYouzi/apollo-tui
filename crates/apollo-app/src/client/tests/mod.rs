@@ -341,39 +341,40 @@ fn clipboard_image_paste_bridge_triggers_on_configured_key_and_empty_paste() {
 
 #[cfg(unix)]
 #[test]
-fn a_drop_names_the_files_to_copy() {
-    let folder = std::env::temp_dir().join(format!("apollo-drop-{}", std::process::id()));
-    let own = folder.join("own");
-    std::fs::create_dir_all(&own).unwrap();
-    let file = |name: &str| {
-        let path = own.join(name);
-        std::fs::write(&path, "x").unwrap();
-        path.display().to_string()
-    };
-    let (plain, spaced) = (file("notes.txt"), file("it's a plan.pdf"));
-    let folder_name = own.display();
-    let escaped = spaced.replace('\'', "\\'").replace(' ', "\\ ");
-    let both = Some(vec![plain.clone(), spaced.clone()]);
-    for (typed, files) in [
-        (plain.clone(), Some(vec![plain.clone()])),
-        (format!("\x1b[200~{plain}\x1b[201~"), Some(vec![plain.clone()])),
-        (format!("'{plain}'\n"), Some(vec![plain.clone()])),
-        (format!("{plain} {escaped} "), both.clone()),
-        (format!("'{plain}' \"{spaced}\""), both),
-        // Not one of these is a drop.
-        (format!("cat {plain}"), None),
-        (format!("{plain}\nmore"), None),
-        (format!("{plain} {folder_name}"), None),
-        (format!("'{plain}"), None),
-        (format!("{plain}.missing"), None),
-        ("notes.txt".into(), None),
-        ("/bin/sh".into(), None),
-        (String::new(), None),
+fn only_a_paste_that_is_nothing_but_full_paths_can_be_a_drop() {
+    use crate::client::clipboard_images::named_paths;
+    let paths = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+    let both = paths(&["/w/notes.txt", "/w/it's a plan.pdf"]);
+    for (typed, readings) in [
+        ("/w/notes.txt", vec![paths(&["/w/notes.txt"])]),
+        // It is one name with a space, or two names.
+        (
+            "/w/a b.png",
+            vec![paths(&["/w/a b.png"])],
+        ),
+        (
+            "/w/notes.txt /w/it\\'s\\ a\\ plan.pdf ",
+            vec![paths(&["/w/notes.txt /w/it\\'s\\ a\\ plan.pdf"]), both.clone()],
+        ),
+        ("'/w/notes.txt' \"/w/it's a plan.pdf\"", vec![both]),
+        ("cat /w/notes.txt", vec![]),
+        ("/w/notes.txt\nmore", vec![]),
+        ("'/w/notes.txt", vec![]),
+        ("notes.txt", vec![]),
+        ("/home/me/.ssh/id_ed25519", vec![]),
+        ("/w/.env", vec![]),
+        ("/etc/hosts", vec![]),
+        ("//server/share/x", vec![]),
+        ("", vec![]),
     ] {
-        assert_eq!(dropped_files(typed.as_bytes(), true), files, "{typed:?}");
-        assert_eq!(dropped_files(typed.as_bytes(), false), None, "{typed:?}");
+        assert_eq!(named_paths(typed), readings, "{typed:?}");
+        let pasted = format!("\x1b[200~{typed}\x1b[201~");
+        let drop = (!readings.is_empty()).then(|| typed.to_owned());
+        assert_eq!(dropped_text(pasted.as_bytes(), true), drop, "{typed:?}");
+        assert_eq!(dropped_text(typed.as_bytes(), true), drop, "{typed:?}");
+        assert_eq!(dropped_text(pasted.as_bytes(), false), None, "{typed:?}");
     }
-    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(dropped_text(b"/w/notes.txt\r", true), None, "these are keys");
 }
 
 #[test]

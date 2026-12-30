@@ -573,6 +573,13 @@ fn choose(window: &mut Window, line: &str) -> String {
     window.draw()
 }
 
+/// Answers a question, once it can be read.
+fn yes(window: &mut Window) -> String {
+    window.settle();
+    window.type_text("\r");
+    window.draw()
+}
+
 #[test]
 fn the_palette_adds_disconnects_and_removes_a_machine() {
     let view = choose(&mut Window::new(), "add machine");
@@ -598,10 +605,15 @@ fn the_palette_updates_core_here_and_on_a_machine() {
     // Without a machine there is only this computer.
     let mut window = Window::new();
     let view = choose(&mut window, "update apollo-core");
+    assert!(view.contains("Update apollo-core on Local?"), "{view}");
+    assert!(view.contains("Programs go on; connections drop for a moment."), "{view}");
+    assert!(recorded::take().is_empty(), "it asks first");
+    let view = yes(&mut window);
     assert_eq!(recorded::take(), ["update local"]);
     assert!(view.contains("Updating apollo-core"), "{view}");
-    window.changed(Ok(()));
+    let view = window.changed(Ok(()));
     assert!(window.shell.overlay.is_none());
+    assert!(view.contains("apollo-core updated on Local"), "{view}");
 
     let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
     let view = choose(&mut window, "update apollo-core");
@@ -609,6 +621,7 @@ fn the_palette_updates_core_here_and_on_a_machine() {
     assert!(view.contains("↵ update") && !view.contains("^R"), "{view}");
     assert!(recorded::take().is_empty(), "it asks which");
     window.type_text("workbox\r");
+    yes(&mut window);
     assert_eq!(recorded::take(), [format!("update {ID}")]);
     let view = window.changed(Err("no space left".into()));
     assert!(view.contains("Could not update workbox") && view.contains("no space left"), "{view}");
@@ -619,6 +632,7 @@ fn core_on_a_machine_is_updated_in_the_list() {
     let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
     assert!(window.list().contains("^R update"));
     window.type_text("\x12");
+    yes(&mut window);
     assert_eq!(recorded::take(), [format!("update {ID}")]);
     let view = window.changed(Ok(()));
     assert!(view.contains("Connect to remote"), "back in the list: {view}");
@@ -631,6 +645,7 @@ fn core_on_a_machine_is_updated_in_the_list() {
     // It goes on without the box.
     window.shell.set_endpoint_status(&id, ClientEndpointStatus::Online);
     window.type_text("\x12");
+    yes(&mut window);
     assert_eq!(recorded::take(), [format!("update {ID}")]);
     let update = window.shell.next_machine_box;
     window.type_text("\x1b");

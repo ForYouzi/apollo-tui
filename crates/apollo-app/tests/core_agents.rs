@@ -482,6 +482,18 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
     assert_eq!(refused(start("asker", &second, &slow)), "timeout");
     assert_eq!(agent(&world, &second)["name"], Value::Null);
     world.json(&["agent", "rename", &first, "asker"]);
+
+    // A shell that marks its prompt shows what a person has typed there.
+    let (third, _) = pane(&world);
+    let marked = r"PS1='\033]133;A\007ready> \033]133;B\007'";
+    types(&world, &third, marked);
+    works(&world, &["pane", "send-text", &third, "rm -rf build "]);
+    let screen = || world.says(&["pane", "read", &third]);
+    wait_until("the unfinished line", || {
+        screen().contains("ready> rm -rf build")
+    });
+    assert_eq!(refused(start("typed", &third, &[])), "agent_pane_busy");
+    assert!(!screen().contains("build claude"));
 }
 
 #[test]

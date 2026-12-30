@@ -1050,6 +1050,7 @@ pub(crate) struct ClientShellState {
     pub(super) machine_targets: HashMap<ClientEndpointId, String>,
     /// The updates of apollo-core that still run, with the name of the computer.
     pub(super) core_updates: HashMap<u64, String>,
+    pub(super) next_file_notice: u64,
     pub(super) next_machine_box: u64,
     pub(super) palette_recents: preferences::PaletteRecents,
     pub(super) sidebar_memory: super::sidebar_memory::SidebarMemory,
@@ -1250,6 +1251,7 @@ impl ClientShellState {
             ssh_hosts: Vec::new(),
             machine_targets: HashMap::new(),
             core_updates: HashMap::new(),
+            next_file_notice: 0,
             next_machine_box: 0,
             tree: Default::default(),
             launch_workspace: None,
@@ -2150,11 +2152,49 @@ impl ClientShellState {
         if !self.config.clipboard_toast_enabled {
             return false;
         }
-        self.copy_feedback = Some(crate::app::state::CopyFeedback {
-            message: "copied to clipboard".to_owned(),
-        });
-        self.copy_feedback_deadline = Some(now + std::time::Duration::from_secs(2));
+        self.show_done("copied to clipboard".to_owned(), now + std::time::Duration::from_secs(2));
         true
+    }
+
+    /// One line about something that worked.
+    pub(super) fn show_done(&mut self, message: String, until: std::time::Instant) {
+        self.copy_feedback = Some(crate::app::state::CopyFeedback { message });
+        self.copy_feedback_deadline = Some(until);
+    }
+
+    pub(crate) fn show_files_copied(
+        &mut self,
+        endpoint: &ClientEndpointId,
+        names: &[String],
+        failed: Vec<String>,
+    ) {
+        // A window started with `--remote` has the other machine in the place of this computer.
+        let is_remote = endpoint == &self.active_endpoint_id && !self.panes_are_local();
+        let machine = if is_remote && endpoint.is_local() {
+            self.active_session()
+        } else {
+            self.endpoint_label(endpoint)
+        };
+        let what = match names {
+            [] => None,
+            [name] => Some(name.clone()),
+            [name, more @ ..] => Some(format!("{name} and {} more", more.len())),
+        };
+        if let Some(what) = what {
+            let message = format!("copied {what} to {machine}");
+            let shown = std::time::Duration::from_secs(4);
+            self.show_done(message, std::time::Instant::now() + shown);
+        }
+        if !failed.is_empty() {
+            self.next_file_notice += 1;
+            let code = format!("files-{}", self.next_file_notice);
+            self.push_endpoint_notice(
+                ClientEndpointNoticeKind::Unavailable,
+                code,
+                "Not copied",
+                failed.join("; "),
+            );
+        }
     }
 
     pub(crate) fn tick_copy_feedback(&mut self, now: std::time::Instant) -> bool {

@@ -50,7 +50,6 @@ Every action has a line here, with its keys beside it. A line that can't run now
 
 | Line | What it does |
 | --- | --- |
-| `Start agent · <kind>` | Starts an agent in the focused pane, which must wait at its shell |
 | `Interrupt agent` | Tells the agent in the focused pane to stop its work |
 | `Send agent to background` | Closes the focused pane and keeps its agent running |
 | `Bring back agent · <name>` / `Stop background agent · <name>` | Shows an [agent from the background](Usage#background-agents) in a tab again, or ends it |

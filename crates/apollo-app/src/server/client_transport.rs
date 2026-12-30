@@ -520,6 +520,16 @@ impl ClientWriterQueue {
     }
 }
 
+/// What became of files that a person dropped.
+#[derive(Debug, Default)]
+pub(crate) struct FilesCopied {
+    /// The paths on the other machine, or what was pasted when it named no files to copy.
+    pub(crate) text: String,
+    pub(crate) names: Vec<String>,
+    /// A sentence for each file that is not there.
+    pub(crate) failed: Vec<String>,
+}
+
 /// Internal event sent from client transport threads to the main event loop.
 #[derive(Debug)]
 pub(crate) enum ServerEvent {
@@ -581,14 +591,12 @@ pub(crate) enum ServerEvent {
     ClientDroppedFiles {
         client_id: u64,
         target: crate::protocol::ClientClipboardImageTarget,
-        paths: Vec<String>,
+        text: String,
     },
-    /// The files are beside the terminal: their paths there, or what to tell the person.
-    ClientFilesCopied {
-        client_id: u64,
-        target: crate::protocol::ClientClipboardImageTarget,
-        copied: Result<Vec<String>, String>,
-    },
+    /// The copy with this id has ended.
+    ClientFilesCopied { id: u64, copied: FilesCopied },
+    /// What a person typed has waited long enough for the copy with this id.
+    ClientFilesLate { id: u64 },
     /// A client requested direct attach to one terminal.
     ClientAttachTerminal {
         client_id: u64,
@@ -1239,10 +1247,10 @@ fn client_read_loop_with_endpoint_controls(
                 transfer_id,
                 image_id,
             },
-            ClientMessage::DroppedFiles { target, paths } => ServerEvent::ClientDroppedFiles {
+            ClientMessage::DroppedFiles { target, text } => ServerEvent::ClientDroppedFiles {
                 client_id,
                 target,
-                paths,
+                text,
             },
             ClientMessage::ClipboardImage {
                 target,

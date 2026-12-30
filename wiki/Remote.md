@@ -36,7 +36,7 @@ The list shows your saved machines with their address, state and number of agent
 | `Tab` | Edit the host, user, port and name. |
 | `Ctrl+t` | Turn it off. Apollo disconnects and stays disconnected until you turn it on. The agents there keep running. |
 | `Ctrl+d` | Remove it from the list. Apollo asks first, and the agents there keep running. |
-| `Ctrl+r` | Update apollo-core there to the version on your computer. The agents there keep running, also when you close the box. |
+| `Ctrl+r` | Update apollo-core there to the version on your computer. Apollo asks first. The agents there keep running, and connections to it drop for a moment. You can close the box meanwhile; a notice says how it ended. |
 | `Esc` | Clear the search, then go back one level. |
 
 With the mouse, click a row to select it and click it again to open it. The keys at the bottom are buttons too.
@@ -63,11 +63,12 @@ In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine
 
 ### Files and pictures
 
-Drop files on a pane of another machine, or paste their full paths. Apollo copies the files there and types their new paths. `Ctrl+v` (`remote_image_paste`) does the same with a picture in the clipboard.
+Drop files on a pane of another machine, or paste their full paths and nothing else. Apollo copies the files there and types their new paths. One line says what went where, such as `copied report.pdf to devbox`. `Ctrl+v` (`remote_image_paste`) does the same with a picture in the clipboard.
 
-- A file can have at most 16 MiB. A notice says when one was not copied.
+- A file can have at most 16 MiB. A notice names each one that was not copied.
 - The copies are for the program in that pane. They are in `~/.local/state/apollo-core/<session>/files/<terminal>/` there. apollo-core deletes them with the terminal, so nothing stays for good. Copy a file elsewhere to keep it.
-- Folders are not copied. Their paths stay as you pasted them, and so do paths of the system such as `/etc/hosts`.
+- These paths stay text and copy nothing: a path that the other machine has too, a folder, a path with a hidden part such as `.ssh` or `.env`, and a path of the system such as `/etc/hosts`.
+- What you type during a copy waits behind the paths. After 10 seconds Apollo gives the paste up, says so, and types what waited.
 
 ## Keybindings
 

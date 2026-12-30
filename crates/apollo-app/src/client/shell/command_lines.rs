@@ -1,9 +1,8 @@
 //! Palette rows for what otherwise only a menu, a click or a command does. None has a key.
 use super::*;
 use crate::api::schema::{
-    AgentReattachParams, AgentStartParams, AgentStatus, AgentTarget, PaneInputSetParams,
-    PaneMoveDestination, PaneMoveParams, PaneRenameParams, PaneRightClickTarget, PaneSwapParams,
-    SplitDirection,
+    AgentReattachParams, AgentStatus, AgentTarget, PaneInputSetParams, PaneMoveDestination,
+    PaneMoveParams, PaneRenameParams, PaneRightClickTarget, PaneSwapParams, SplitDirection,
 };
 
 /// Other words for a row, which the search finds too.
@@ -27,7 +26,6 @@ pub(super) fn other_words(id: &str) -> &'static str {
         "agent_from_background" => "reattach attach get back",
         "stop_background_agent" => "end kill detached",
         "close_tab_keep_agents" => "background detach",
-        "start_agent" => "new run",
         "swap_pane" => "exchange",
         "zoom" => "full size maximize",
         "worktree_group" => "fold unfold",
@@ -38,7 +36,6 @@ pub(super) fn other_words(id: &str) -> &'static str {
 /// What tells two rows with the same id apart.
 pub(super) fn target_of(method: &Method) -> Option<&str> {
     match method {
-        Method::AgentStart(params) => Some(&params.kind),
         Method::AgentReattach(params) => Some(&params.target),
         Method::AgentStop(target) => Some(&target.target),
         Method::PaneSwap(params) => params.target_pane_id.as_deref(),
@@ -49,17 +46,6 @@ pub(super) fn target_of(method: &Method) -> Option<&str> {
         },
         _ => None,
     }
-}
-
-/// `claude`, or `claude-2` when somebody has that name already.
-fn free_name(kind: &str, taken: &HashSet<&str>) -> String {
-    let mut name = kind.to_owned();
-    let mut number = 2;
-    while taken.contains(name.as_str()) {
-        name = format!("{kind}-{number}");
-        number += 1;
-    }
-    name
 }
 
 impl ClientShellState {
@@ -176,32 +162,6 @@ impl ClientShellState {
                 (row.tab, row.pane) = (None, None);
                 rows.push(row);
             }
-        }
-
-        let taken: HashSet<&str> = s
-            .agents
-            .iter()
-            .filter_map(|agent| agent.name.as_deref())
-            .chain(detached.iter().filter_map(|agent| agent.name.as_deref()))
-            .collect();
-        for kind in crate::detect::Agent::ALL.map(crate::detect::agent_label) {
-            let method = match (pane, agent) {
-                (None, _) => Err("no focused pane"),
-                (_, Some(_)) => Err("focused pane has an agent"),
-                (Some(pane), None) => Ok(Method::AgentStart(AgentStartParams {
-                    name: free_name(kind, &taken),
-                    kind: kind.to_owned(),
-                    pane_id: pane.to_owned(),
-                    args: Vec::new(),
-                    timeout_ms: None,
-                })),
-            };
-            rows.push(self.line(
-                "start_agent",
-                GROUP,
-                format!("Start agent · {kind}"),
-                method,
-            ));
         }
         rows
     }

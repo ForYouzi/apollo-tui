@@ -212,8 +212,8 @@ impl ClientShellState {
     }
 
     /// Paths of this computer are links for its terminal. Those of another machine open there.
-    fn follows_paths(&self) -> bool {
-        self.config.path_links && !self.panes_are_local()
+    fn follows_paths(&self, pane_id: &str) -> bool {
+        self.config.path_links && !self.panes_are_local() && !self.pane_is_a_remote_shell(pane_id)
     }
 
     /// Asks for the path under a click that hit no web link. Without one the program gets `click`.
@@ -223,7 +223,7 @@ impl ClientShellState {
         click: &[crossterm::event::MouseEvent],
         outcome: &mut ClientShellInput,
     ) -> bool {
-        if !self.follows_paths() || !self.supports_endpoint_method_name(Asks::Path.method()) {
+        if !self.follows_paths(pane_id) || !self.supports_endpoint_method_name(Asks::Path.method()) {
             return false;
         }
         let Some(target) = click
@@ -336,7 +336,7 @@ impl ClientShellState {
             outcome.repaint = !regions.is_empty();
             self.link_hover = Some(LinkHover {
                 target,
-                asks: (was_url && regions.is_empty() && self.follows_paths())
+                asks: (was_url && regions.is_empty() && self.follows_paths(&target.pane_id))
                     .then_some(Asks::Path),
                 regions,
             });

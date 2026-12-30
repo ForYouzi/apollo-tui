@@ -478,6 +478,11 @@ impl TerminalRuntime {
         self.0.link_regions_at(col, row, resolve)
     }
 
+    /// Whether something that a person typed stands at the prompt, if the shell marks its prompt.
+    pub(crate) fn has_typed_input(&self) -> bool {
+        self.0.has_typed_input()
+    }
+
     pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
         self.0.link_target_at(col, row)
     }

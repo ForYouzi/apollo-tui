@@ -263,10 +263,6 @@ mod tests {
                 "0127eb27fbaa3dc8cb29b0412116f455f3b8234ebdc869b85f1cdfb2f33ca097",
             ),
             (
-                "agent.start",
-                "2c70813601c631682efb857fe6286384ba1d6ddafbbb8d420ad6e548522c74a7",
-            ),
-            (
                 "pane.move",
                 "eaed63cf205db2dc043ecce9e1a79cdca7f6e2521b364226bbf3121affadce7c",
             ),

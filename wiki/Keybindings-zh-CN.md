@@ -50,7 +50,6 @@
 
 | 行 | 作用 |
 | --- | --- |
-| `Start agent · <kind>` | 在当前窗格启动智能体；该窗格必须停在 shell 提示符 |
 | `Interrupt agent` | 让当前窗格的智能体停止正在做的工作 |
 | `Send agent to background` | 关闭当前窗格，智能体继续运行 |
 | `Bring back agent · <name>` / `Stop background agent · <name>` | 把[后台智能体](Usage-zh-CN#后台智能体)重新放回标签页，或结束它 |

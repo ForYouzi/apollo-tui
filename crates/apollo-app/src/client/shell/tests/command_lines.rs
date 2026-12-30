@@ -171,7 +171,6 @@ fn request(name: &str) -> Option<Way> {
         "agent.interrupt" => Line("interrupt_agent"),
         "agent.reattach" => Line("agent_from_background"),
         "agent.rename" => Line("rename_agent"),
-        "agent.start" => Line("start_agent"),
         "agent.stop" => Line("stop_background_agent"),
         "client_shell.surface.set" => INNER,
         "command.invoke" => Line("custom"),
@@ -464,15 +463,12 @@ fn a_line_for_an_agent_asks_for_what_it_says() {
     let mut core = busy();
     core.agents
         .push(agent("pane_1", "claude", AgentStatus::Working, 1));
-    let mut shell = shell("", core.clone());
+    let mut shell = shell("", core);
     let target = |method: Method| match method {
         Method::AgentInterrupt(params) => format!("interrupt {}", params.target),
         Method::AgentDetach(params) => format!("detach {}", params.target),
         Method::AgentStop(params) => format!("stop {}", params.target),
         Method::AgentReattach(params) => format!("reattach {} {}", params.target, params.focus),
-        Method::AgentStart(params) => {
-            format!("start {} {} {}", params.kind, params.name, params.pane_id)
-        }
         other => panic!("{other:?}"),
     };
     for (search, asked) in [
@@ -483,16 +479,6 @@ fn a_line_for_an_agent_asks_for_what_it_says() {
     ] {
         assert_eq!(target(choose(&mut shell, search)), asked);
     }
-    assert_eq!(
-        rows(&shell, "start agent codex")[0].1,
-        Some("focused pane has an agent")
-    );
-
-    // The name of an agent elsewhere is taken.
-    core.agents[0].pane_id = "pane_2".into();
-    let mut shell = self::shell("", core);
-    let started = target(choose(&mut shell, "start agent claude"));
-    assert_eq!(started, "start claude claude-2 pane_1");
 }
 
 #[test]

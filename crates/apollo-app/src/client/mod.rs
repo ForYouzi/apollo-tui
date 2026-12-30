@@ -15,7 +15,7 @@
 mod attach;
 mod catalog_reload;
 mod clipboard_forwarding;
-mod clipboard_images;
+pub(crate) mod clipboard_images;
 mod config_reload;
 #[cfg(unix)]
 mod direct_graphics;
@@ -28,7 +28,7 @@ mod frame_output;
 mod frame_output_tests;
 mod handshake;
 mod host_cwd;
-mod host_links;
+pub(crate) mod host_links;
 mod image_files;
 mod input;
 mod loop_config;
@@ -126,9 +126,9 @@ use clipboard_images::{
     client_remote_image_paste_key, endpoint_accepts_local_images, write_remote_image_to_server,
 };
 #[cfg(windows)]
-use clipboard_images::{dropped_files_in_events, should_bridge_clipboard_image_events};
+use clipboard_images::{dropped_text_in_events, should_bridge_clipboard_image_events};
 #[cfg(unix)]
-use clipboard_images::{dropped_files, should_bridge_clipboard_image_paste};
+use clipboard_images::{dropped_text, should_bridge_clipboard_image_paste};
 pub use errors::ClientError;
 #[cfg(test)]
 use frame_output::{clear_received_kitty_graphics, kitty_graphics_image_ids};
@@ -1006,8 +1006,8 @@ async fn run_client_loop(
                             }
                             debug!("no image to paste in the clipboard");
                         }
-                        if let Some(paths) = dropped_files(&data, image_bridge_active) {
-                            let files = ClientMessage::DroppedFiles { target, paths };
+                        if let Some(text) = dropped_text(&data, image_bridge_active) {
+                            let files = ClientMessage::DroppedFiles { target, text };
                             write_to_server(&mut write_stream, &files)
                                 .map_err(ClientError::ConnectionLost)?;
                             continue;
@@ -1137,9 +1137,9 @@ async fn run_client_loop(
                     }
                     debug!("no image to paste in the clipboard");
                 }
-                if let Some(paths) = dropped_files(&data, image_bridge_active) {
+                if let Some(text) = dropped_text(&data, image_bridge_active) {
                     let target = crate::protocol::ClientClipboardImageTarget::DirectTerminal;
-                    let files = ClientMessage::DroppedFiles { target, paths };
+                    let files = ClientMessage::DroppedFiles { target, text };
                     write_to_server(&mut write_stream, &files)
                         .map_err(ClientError::ConnectionLost)?;
                     continue;
@@ -1317,9 +1317,9 @@ async fn run_client_loop(
                             }
                             debug!("no image to paste in the clipboard");
                         }
-                        if let Some(paths) = dropped_files_in_events(&events, image_bridge_active)
+                        if let Some(text) = dropped_text_in_events(&events, image_bridge_active)
                         {
-                            let files = ClientMessage::DroppedFiles { target, paths };
+                            let files = ClientMessage::DroppedFiles { target, text };
                             write_to_server(&mut write_stream, &files)
                                 .map_err(ClientError::ConnectionLost)?;
                             continue;
@@ -1958,6 +1958,15 @@ async fn run_client_loop(
                                 #[cfg(windows)]
                                 &event_tx,
                             );
+                            if let Some(frame) = frame {
+                                state.present_frame(frame);
+                            }
+                        }
+                    }
+                    ServerMessage::FilesCopied { names, failed } => {
+                        if let Some(shell) = state.shell.as_mut() {
+                            shell.show_files_copied(&endpoint_id, &names, failed);
+                            let frame = shell.compose(state.reported_size.0, state.reported_size.1);
                             if let Some(frame) = frame {
                                 state.present_frame(frame);
                             }

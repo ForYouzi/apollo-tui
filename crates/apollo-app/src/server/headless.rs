@@ -74,6 +74,7 @@ use crate::server::terminal_attach::paste_payload_for_runtime;
 mod bootstrap;
 mod client_views;
 mod endpoint_requests;
+mod files;
 mod lifecycle;
 mod native_graphics;
 mod notifications;
@@ -262,6 +263,9 @@ pub struct HeadlessServer {
     server_event_rx: mpsc::Receiver<ServerEvent>,
     /// Sender for server events (cloned for each client thread).
     server_event_tx: mpsc::Sender<ServerEvent>,
+    /// Files on their way to the machine of a terminal.
+    copies: Vec<files::Copy>,
+    last_copy: u64,
 }
 
 #[cfg(windows)]
@@ -409,6 +413,8 @@ impl HeadlessServer {
             server_stop,
             server_event_rx,
             server_event_tx,
+            copies: Vec::new(),
+            last_copy: 0,
         })
     }
 
@@ -1151,10 +1157,9 @@ impl HeadlessServer {
                 _ => None,
             },
             protocol::ClientClipboardImageTarget::Pane(pane_id) => {
-                if self.handoff_in_progress
-                    || self.app.state.popup_pane.is_some()
-                    || !client.is_active_shell_client()
-                {
+                let behind_popup = self.app.state.popup_pane.is_some()
+                    && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
+                if self.handoff_in_progress || behind_popup || !client.is_active_shell_client() {
                     return None;
                 }
                 let (workspace_index, pane_id) = self.app.parse_pane_id(pane_id)?;
@@ -1175,49 +1180,6 @@ impl HeadlessServer {
         }
     }
 
-    /// Copies files to the folder of a terminal on its machine, which can take a while, and then
-    /// pastes their paths. `copy` gets what puts one file there.
-    fn copy_beside_terminal(
-        &mut self,
-        client_id: u64,
-        target: protocol::ClientClipboardImageTarget,
-        copy: impl FnOnce(&dyn Fn(&str, &[u8]) -> Result<String, String>) -> Result<Vec<String>, String>
-            + Send
-            + 'static,
-    ) -> bool {
-        let Some(terminal_id) = self.clipboard_image_terminal(client_id, &target) else {
-            return false;
-        };
-        let Some(core) = crate::core::active() else {
-            return false;
-        };
-        let events = self.server_event_tx.clone();
-        let started = crate::thread_spawn::spawn_named("apollo-file-copy", move || {
-            let copied = copy(&|name, data| {
-                crate::core::put(core, &terminal_id, name, data).map_err(|err| {
-                    tracing::error!(
-                        "a file was not copied to a pane: {}",
-                        crate::logging::known(&err)
-                    );
-                    format!("{name} was not copied: {err}")
-                })
-            });
-            let _ = events.blocking_send(ServerEvent::ClientFilesCopied {
-                client_id,
-                target,
-                copied,
-            });
-        });
-        if let Err(err) = started {
-            tracing::error!(
-                "a file was not copied to a pane: {}",
-                crate::logging::known(&err)
-            );
-            self.reject_paste(client_id, err.to_string());
-        }
-        false
-    }
-
     fn reject_paste(&mut self, client_id: u64, detail: String) {
         let message = if matches!(
             self.clients.get(&client_id).map(|client| &client.mode),
@@ -1234,112 +1196,6 @@ impl HeadlessServer {
             }
         };
         self.send_to_client(client_id, message);
-    }
-
-    fn paste_client_clipboard_image_path(
-        &mut self,
-        client_id: u64,
-        target: protocol::ClientClipboardImageTarget,
-        path: String,
-    ) -> bool {
-        match target {
-            protocol::ClientClipboardImageTarget::DirectTerminal => {
-                let Some(ClientConnection {
-                    mode: ClientConnectionMode::TerminalAttach { terminal_id },
-                    ..
-                }) = self.clients.get(&client_id)
-                else {
-                    return false;
-                };
-                if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
-                    let payload = paste_payload_for_runtime(runtime, &path);
-                    if let Err(err) = runtime.try_send_bytes(Bytes::from(payload)) {
-                        tracing::error!(
-                            "a file did not reach the pane: {}",
-                            crate::logging::known(&err)
-                        );
-                    }
-                }
-                true
-            }
-            protocol::ClientClipboardImageTarget::Pane(pane_id) => {
-                if self.handoff_in_progress
-                    || !self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
-                {
-                    return false;
-                }
-                let Some((workspace_index, runtime_pane_id)) = self.app.parse_pane_id(&pane_id)
-                else {
-                    return false;
-                };
-                let popup_blocks_input = self.app.state.popup_pane.is_some()
-                    && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
-                if popup_blocks_input
-                    || !self.shell_client_views_pane(client_id, workspace_index, runtime_pane_id)
-                {
-                    return false;
-                }
-                let foreground_changed = self.promote_client_to_foreground(client_id);
-                let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
-                let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
-                    &self.app.terminal_runtimes,
-                    workspace_index,
-                    runtime_pane_id,
-                ) else {
-                    return foreground_changed | geometry_changed;
-                };
-                if apply_client_pane_input_events(
-                    runtime,
-                    &[protocol::ClientPaneInputEvent::Paste(path)],
-                )
-                .is_err()
-                {
-                    tracing::error!("a file did not reach the pane");
-                }
-                true
-            }
-            protocol::ClientClipboardImageTarget::Popup(terminal_id) => {
-                if self.handoff_in_progress
-                    || !self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
-                {
-                    return false;
-                }
-                let Some(popup_terminal_id) = self
-                    .app
-                    .state
-                    .popup_pane
-                    .as_ref()
-                    .map(|popup| popup.terminal_id.clone())
-                else {
-                    return false;
-                };
-                if popup_terminal_id.as_str() != terminal_id
-                    || self.popup_owner_tab_id != self.shell_tab_id_for_client(client_id)
-                {
-                    return false;
-                }
-                let foreground_changed = self.promote_client_to_foreground(client_id);
-                let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
-                let Some(runtime) = self.app.terminal_runtimes.get(&popup_terminal_id) else {
-                    return foreground_changed | geometry_changed;
-                };
-                if apply_client_popup_input_events(
-                    runtime,
-                    &[protocol::ClientPaneInputEvent::Paste(path)],
-                )
-                .is_err()
-                {
-                    tracing::error!("a file did not reach the pane");
-                }
-                true
-            }
-        }
     }
 
     fn resolve_terminal_session_target(
@@ -1968,6 +1824,9 @@ impl HeadlessServer {
         if self.handoff_in_progress && Self::ignore_client_event_during_handoff(&ev) {
             return false;
         }
+        let Some(ev) = self.wait_for_files(ev) else {
+            return false;
+        };
 
         match ev {
             ServerEvent::ClientConnected {
@@ -2228,34 +2087,14 @@ impl HeadlessServer {
                 target,
                 extension,
                 data,
-            } => {
-                let name = format!("clipboard.{extension}");
-                self.copy_beside_terminal(client_id, target, move |put| Ok(vec![put(&name, &data)?]))
-            }
+            } => self.paste_picture(client_id, target, &extension, data),
             ServerEvent::ClientDroppedFiles {
                 client_id,
                 target,
-                paths,
-            } => self.copy_beside_terminal(client_id, target, move |put| {
-                let copy = |path: &String| {
-                    let (name, data) = read_dropped_file(std::path::Path::new(path))?;
-                    put(&name, &data)
-                };
-                paths.iter().map(copy).collect()
-            }),
-            ServerEvent::ClientFilesCopied {
-                client_id,
-                target,
-                copied: Ok(paths),
-            } => self.paste_client_clipboard_image_path(client_id, target, paths.join(" ")),
-            ServerEvent::ClientFilesCopied {
-                client_id,
-                copied: Err(reason),
-                ..
-            } => {
-                self.reject_paste(client_id, reason);
-                false
-            }
+                text,
+            } => self.drop_files(client_id, target, text),
+            ServerEvent::ClientFilesCopied { id, copied } => self.finish_files(id, copied),
+            ServerEvent::ClientFilesLate { id } => self.give_up_files(id),
             ServerEvent::ClientResize {
                 client_id,
                 cols,
@@ -3489,24 +3328,6 @@ impl HeadlessServer {
                 .start_pending_agent_resumes(self.app.pending_agent_resume_due(now));
         }
         changed
-    }
-}
-
-/// The name and the bytes of a file that a person dropped, or why it can't be copied.
-fn read_dropped_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
-    let most = protocol::MAX_CLIPBOARD_IMAGE_PAYLOAD;
-    let name = path.file_name().unwrap_or_default();
-    let name = name.to_string_lossy().into_owned();
-    let read = std::fs::File::open(path)
-        .and_then(|file| crate::platform::read_limited_reader(file, most));
-    match read {
-        Ok(crate::platform::LimitedRead::Complete(data)) => Ok((name, data)),
-        Ok(crate::platform::LimitedRead::Empty) => Ok((name, Vec::new())),
-        Ok(crate::platform::LimitedRead::Oversized) => {
-            let most = most / 1024 / 1024;
-            Err(format!("{name} was not copied: a file can have at most {most} MiB"))
-        }
-        Err(err) => Err(format!("{name} was not copied: {err}")),
     }
 }
 

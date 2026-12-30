@@ -38,7 +38,7 @@ fn count(world: &World, what: &str) -> usize {
 }
 
 #[test]
-fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
+fn an_agent_gets_a_name_stops_its_work_leaves_and_comes_back_from_the_palette() {
     let Some(world) = World::new("palette") else {
         return;
     };
@@ -51,13 +51,12 @@ fn an_agent_starts_stops_its_work_leaves_and_comes_back_from_the_palette() {
 
     choose(&window, "split vertical", "split vertical");
     wait_until("a second pane", || count(&world, "pane") == 2);
-    choose(&window, "start agent claude", "Start agent · claude");
+    window.types("claude\r");
     let works = || {
         let agents = agents(&world, "agents");
         agents.len() == 1 && agents[0]["agent_status"] == "working"
     };
     wait_until("the agent works", works);
-    assert_eq!(agents(&world, "agents")[0]["name"], "claude");
 
     choose(&window, "rename agent", "Rename agent");
     window.wait_for("Empty name clears the label");

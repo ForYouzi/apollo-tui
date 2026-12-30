@@ -89,7 +89,7 @@ operations::define_operations! {
     AgentViewSet(AgentViewSetParams) => "agent.view.set", true, false;
     AgentViewClear(AgentViewClearParams) => "agent.view.clear", true, false;
     AgentFocus(AgentTarget) => "agent.focus", true, false;
-    AgentStart(AgentStartParams) => "agent.start", true, true;
+    AgentStart(AgentStartParams) => "agent.start", true, false;
     AgentPrompt(AgentPromptParams) => "agent.prompt", true, false;
     AgentWait(AgentWaitParams) => "agent.wait", false, false;
     AgentInterrupt(AgentTarget) => "agent.interrupt", false, true;
