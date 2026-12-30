@@ -31,6 +31,7 @@ Press the prefix to enter control mode. The whole tab bar turns red, and the hos
 `prefix+x` in these pages and in `config.toml` means: `x` in control mode. Press the prefix, then `x`; once control mode is on, `x` alone is enough. The command palette says when each key works: `Control Mode + x`, or `ctrl+v in Normal Mode` for a key that works while you type. Keybinding help shows just `x`, and marks the keys that work in Normal Mode.
 
 - Every command keeps control mode on, including splits, new tabs and closes. Press `Esc` before you type in a new pane.
+- You don't have to wait for a new tab, split, workspace or popup. All keys that you press meanwhile, shortcuts too, wait for the new pane and act there in order. They are dropped if the pane doesn't start, if you go elsewhere, or after 10 seconds.
 - A key without a command does nothing.
 - Prompts, menus and the command palette return to control mode when they close.
 - Copy mode, resize mode and the workspace tree have their own keys. Leaving resize mode or the tree returns to typing, and so does leaving copy mode. A popup command also returns to typing. If you enter control mode from copy mode, `Esc` goes back to copy mode.

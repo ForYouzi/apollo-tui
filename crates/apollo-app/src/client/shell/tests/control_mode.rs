@@ -112,6 +112,8 @@ fn control_mode_runs_commands_until_escape_returns_to_typing() {
     assert!(matches!(methods(&split)[..], [Method::PaneSplit(_)]));
     assert_eq!(state.mode, ClientShellMode::Prefix);
 
+    // Until the pane is there every key would wait for it.
+    state.forget_opening();
     let escape = press(&mut state, ESC);
     assert!(!typed(&escape), "Esc belongs to Apollo here");
     assert_eq!(state.mode, ClientShellMode::Terminal);
