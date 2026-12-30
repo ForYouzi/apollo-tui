@@ -1,9 +1,9 @@
 //! What a person types into a terminal of core, also while the connection is away.
 //!
 //! Core confirms what it passed on to the program. Each byte is kept until then. When the
-//! connection is back and the same program still runs, the rest goes in, once and in order. When
-//! that is not possible any more nothing of it goes in: a part of a line could be a command of
-//! its own.
+//! connection is back, core says how many bytes of this viewer the program got in all. If the same
+//! program still runs, the rest goes in, once and in order. When that is not possible any more
+//! nothing of it goes in: a part of a line could be a command of its own.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -11,13 +11,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::shared::sync::{Clock as _, SystemClock};
+
 /// How much is typed while the connection is away, and how long that may take.
 const MOST: usize = 64 * 1024;
 const LONGEST: Duration = Duration::from_secs(10);
 
 /// What one viewer types into one terminal, over all its streams.
-#[derive(Default)]
 pub(super) struct Typing {
+    /// Names this viewer to core, whenever it comes back.
+    id: String,
     /// The connection is away, or its stream is over. This and the next are beside the lock, as
     /// one who types holds that while a write goes on, and core may wait for its reader then.
     away: AtomicBool,
@@ -26,7 +29,22 @@ pub(super) struct Typing {
     typed: Mutex<Typed>,
 }
 
+impl Default for Typing {
+    fn default() -> Self {
+        Self {
+            id: format!("{:016x}{:016x}", SystemClock.random(), SystemClock.random()),
+            away: AtomicBool::default(),
+            passed: AtomicU64::default(),
+            typed: Mutex::default(),
+        }
+    }
+}
+
 impl Typing {
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
     fn lock(&self) -> MutexGuard<'_, Typed> {
         let mut typed = self.typed.lock().unwrap_or_else(PoisonError::into_inner);
         let passed = self.passed.swap(0, Ordering::AcqRel);
@@ -53,15 +71,18 @@ impl Typing {
         self.passed.fetch_add(bytes.into(), Ordering::AcqRel);
     }
 
-    /// There is a stream again. `program` says which program the terminal has now. It is asked
-    /// only when something waits, and nobody who types waits for the answer.
+    /// There is a stream again. `received` is how many bytes of this viewer the program got since
+    /// its first stream; a core that can't tell confirms nothing either. `program` says which
+    /// program the terminal has now. It is asked only when something waits, and nobody who types
+    /// waits for the answer.
     pub(super) fn attached(
         &self,
-        confirms: Option<bool>,
+        received: Option<u64>,
         program: impl FnOnce() -> Option<Program>,
         write: impl FnOnce(&[u8]) -> bool,
     ) {
         let mut typed = self.lock();
+        typed.received(received.unwrap_or(0));
         if typed.since.is_some() || !typed.waits.is_empty() {
             drop(typed);
             let program = program();
@@ -71,7 +92,7 @@ impl Typing {
                 write(&typed.waits);
             }
         }
-        typed.confirms = confirms.unwrap_or(typed.confirms);
+        typed.confirms = received.is_some();
         if !typed.confirms {
             typed.waits.clear();
         }
@@ -100,6 +121,8 @@ type Ask = Box<dyn FnOnce() -> Option<Program> + Send>;
 struct Typed {
     /// What core did not confirm, and what was typed since.
     waits: Vec<u8>,
+    /// How many bytes core confirmed before these.
+    passed: u64,
     /// Whether core confirms at all.
     confirms: bool,
     /// When the first byte was typed that core did not take, and how many there are.
@@ -110,7 +133,16 @@ struct Typed {
 
 impl Typed {
     fn passed(&mut self, bytes: usize) {
+        self.passed += bytes as u64;
         self.waits.drain(..bytes.min(self.waits.len()));
+    }
+
+    /// The program got so many bytes in all, also those that core had no time to confirm. After a
+    /// crash it can be less than what was confirmed: the count goes on from there.
+    fn received(&mut self, bytes: u64) {
+        let more = bytes.saturating_sub(self.passed);
+        self.passed(usize::try_from(more).unwrap_or(usize::MAX));
+        self.passed = bytes;
     }
 
     fn keep(&mut self, bytes: &[u8], now: Instant) {
@@ -145,23 +177,25 @@ mod tests {
 
     fn typing(confirms: bool) -> Typing {
         let typing = Typing::default();
-        typing.attached(Some(confirms), || panic!("asked"), |_| panic!("typed"));
+        typing.attached(confirms.then_some(0), || panic!("asked"), |_| panic!("typed"));
         typing.is_for(|| program(7));
         typing
     }
 
     /// The connection ends at every byte of a line, and is back at every later one. Of what was
-    /// written before, the last bytes never reached core.
+    /// written before, the last bytes never reached core, and of those that did core had no time
+    /// to confirm the last ones.
     #[test]
     fn a_line_typed_across_a_loss_arrives_whole_and_once() {
         let line: Vec<u8> = (0..60).map(|at| b'a' + at % 26).chain(*b"\r").collect();
         for ends_at in 0..=line.len() {
             for unread in 0..=ends_at.min(5) {
-                for back_at in ends_at..=line.len() {
+                for (back_at, unconfirmed) in (ends_at..=line.len()).flat_map(|at| [(at, 0), (at, 3)]) {
                     let typing = typing(true);
                     let mut got = Vec::new();
                     let back = |got: &mut Vec<u8>| {
-                        typing.attached(None, || program(7), |bytes| {
+                        let received = got.len() as u64;
+                        typing.attached(Some(received), || program(7), |bytes| {
                             got.extend_from_slice(bytes);
                             true
                         });
@@ -174,7 +208,7 @@ mod tests {
                             back(&mut got);
                         }
                         typing.add(&[*byte], |bytes| {
-                            if at < ends_at - unread {
+                            if at + unconfirmed < ends_at - unread {
                                 typing.passed(1);
                             }
                             if at < ends_at - unread || at >= back_at {
@@ -186,7 +220,7 @@ mod tests {
                     if back_at == line.len() {
                         back(&mut got);
                     }
-                    assert_eq!(got, line, "{ends_at} {unread} {back_at}");
+                    assert_eq!(got, line, "{ends_at} {unread} {back_at} {unconfirmed}");
                 }
             }
         }
@@ -201,7 +235,7 @@ mod tests {
             for piece in vec![b'x'; bytes].chunks(1000) {
                 typing.add(piece, |_| panic!("typed"));
             }
-            typing.attached(None, || now, |_| panic!("typed a part"));
+            typing.attached(Some(4), || now, |_| panic!("typed a part"));
             // What comes now is new.
             let mut got = Vec::new();
             typing.add(b"new", |bytes| {
@@ -209,7 +243,49 @@ mod tests {
                 true
             });
             assert_eq!(got, b"new");
+            // The count of core goes on, without what never went in.
+            typing.lost();
+            typing.is_for(|| program(7));
+            typing.attached(Some(6), || program(7), |bytes| {
+                assert_eq!(bytes, b"w");
+                true
+            });
         }
+    }
+
+    /// The line to another machine is cut again before the first answer came through.
+    #[test]
+    fn two_cuts_in_a_row_type_nothing_twice() {
+        let typing = typing(true);
+        typing.add(b"abcdef", |_| true);
+        typing.passed(1);
+        let mut sent = Vec::new();
+        for received in [2, 5] {
+            typing.lost();
+            typing.is_for(|| program(7));
+            typing.attached(Some(received), || program(7), |bytes| {
+                sent.push(bytes.to_vec());
+                true
+            });
+        }
+        assert_eq!(sent, [b"cdef".to_vec(), b"f".to_vec()]);
+        typing.passed(1);
+        assert!(typing.lock().waits.is_empty());
+
+        // Core died, and what keeps the program counts less than was confirmed.
+        typing.add(b"gh", |_| true);
+        typing.lost();
+        typing.is_for(|| program(7));
+        typing.attached(Some(4), || program(7), |bytes| {
+            assert_eq!(bytes, b"gh");
+            true
+        });
+        typing.lost();
+        typing.is_for(|| program(7));
+        typing.attached(Some(5), || program(7), |bytes| {
+            assert_eq!(bytes, b"h");
+            true
+        });
     }
 
     #[test]

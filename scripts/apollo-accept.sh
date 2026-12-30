@@ -1,12 +1,14 @@
 #!/bin/bash
-# End-to-end acceptance: an apollo client against its apollo-server companion.
+# End-to-end acceptance: apollo on apollo-core, here and over SSH.
 #
 #   scripts/apollo-accept.sh <apollo>
-#       [--local-only | --remote-only] [--apollo-server PATH]
+#       [--local-only | --remote-only] [--core DIR]
+#
+# DIR has apollo-core in it. The default is $APOLLO_TEST_CORE, then PATH.
 #
 # Everything runs under one fresh root $T (see apollo-env.sh): the inner
 # env (HOME, XDG_*, APOLLO_CONFIG_PATH, sockets), an isolated tmux server at
-# $T/tmux.sock, a fake `ssh` and a fake remote HOME. The outer HOME is a
+# $T/tmux.sock, a fake `ssh` and a fake remote HOME with a core of its own. The outer HOME is a
 # sentinel at $T/outer-home; step 6 checks nothing touched it. The script
 # reads nothing outside $T but the binaries it runs.
 #
@@ -20,7 +22,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 . "$HERE/apollo-env.sh"
 
 usage() {
-    echo "usage: $(basename "$0") <apollo> [--local-only|--remote-only] [--apollo-server PATH]" >&2
+    echo "usage: $(basename "$0") <apollo> [--local-only|--remote-only] [--core DIR]" >&2
     exit 2
 }
 die() {
@@ -29,7 +31,7 @@ die() {
 }
 
 APOLLO=
-COMPANION=
+CORE_DIR=
 MODE=all
 while [ "$#" -gt 0 ]; do
     arg=$1
@@ -37,9 +39,9 @@ while [ "$#" -gt 0 ]; do
     case "$arg" in
         --local-only) MODE=local ;;
         --remote-only) MODE=remote ;;
-        --apollo-server)
-            [ "$#" -gt 0 ] && [ -z "$COMPANION" ] && [ -n "$1" ] || usage
-            COMPANION=$1
+        --core)
+            [ "$#" -gt 0 ] && [ -z "$CORE_DIR" ] && [ -n "$1" ] || usage
+            CORE_DIR=$1
             shift
             ;;
         -h | --help) usage ;;
@@ -54,16 +56,9 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ -n "$APOLLO" ] || usage
-if [ -n "$COMPANION" ]; then
-    [ -x "$COMPANION" ] && [ -f "$COMPANION" ] || die "companion is not executable: $COMPANION"
-    COMPANION=$(cd "$(dirname "$COMPANION")" && pwd -P)/$(basename "$COMPANION")
-fi
+find_core "$CORE_DIR" || die "no apollo-core in ${CORE_DIR:-${TEST_CORE_DIR:-PATH}}"
 [ -x "$APOLLO" ] || die "not executable: $APOLLO"
 APOLLO=$(cd "$(dirname "$APOLLO")" && pwd -P)/$(basename "$APOLLO")
-if [ -z "$COMPANION" ]; then
-    COMPANION="$(dirname "$APOLLO")/apollo-server"
-    [ -x "$COMPANION" ] && [ -f "$COMPANION" ] || die "companion is not executable: $COMPANION"
-fi
 [ -n "$PYTHON_BIN" ] || die "python3 not found"
 FIXTURE="$HERE/../crates/apollo-app/tests/fixtures/apollo_full.toml"
 [ -f "$FIXTURE" ] || die "missing fixture: $FIXTURE"
@@ -99,15 +94,15 @@ done
 chmod 700 "$RHOME/run"
 for f in "$AE_CONFIG" "$RHOME/.config/apollo/config.toml" "$RHOME/.config/apollo-dev/config.toml" \
     "$AE_HOME/.profile" "$RHOME/.profile" "$T/demo/osc8.sh" "$T/demo/notes.txt" "$T/bin/isolated" \
-    "$T/fakebin/ssh" "$T/bin/apollo" "$T/bin/apollo-server" \
-    "$T/rbin/apollo" "$T/rbin/apollo-server" "$T/host.bytes"; do
+    "$T/fakebin/ssh" "$T/bin/apollo" "$T/bin/apollo-core" \
+    "$T/rbin/apollo" "$T/rbin/apollo-core" "$T/host.bytes"; do
     guard_path "$f"
 done
 export PATH="$T/fakebin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ln -s "$APOLLO" "$T/bin/apollo"
-ln -s "$COMPANION" "$T/bin/apollo-server"
+ln -s "$CORE" "$T/bin/apollo-core"
 ln -s "$APOLLO" "$T/rbin/apollo"
-ln -s "$COMPANION" "$T/rbin/apollo-server"
+ln -s "$CORE" "$T/rbin/apollo-core"
 
 {
     echo "onboarding = false"
@@ -164,7 +159,8 @@ chmod 755 "$T/bin/isolated"
 
 # The fake ssh: drops options up to the host, then runs the remote command
 # with /bin/sh -c in the fake remote HOME, its own XDG dirs and state, and
-# PATH=$T/rbin first. No APOLLO_* var crosses over.
+# PATH=$T/rbin first. No other APOLLO_* var crosses over. Without `exec`: when
+# a connection ends, sshd closes the pipes and does not signal the program.
 cat >"$T/fakebin/ssh" <<EOF
 #!/bin/sh
 query=
@@ -184,12 +180,12 @@ done
 [ -z "\$query" ] || exit 0
 [ \$# -gt 0 ] || { echo "fake ssh: no remote command" >&2; exit 255; }
 cd '$RHOME' || exit 255
-exec /usr/bin/env -i HOME='$RHOME' USER='$SANITIZE_USER' LOGNAME='$SANITIZE_USER' \\
+/usr/bin/env -i HOME='$RHOME' USER='$SANITIZE_USER' LOGNAME='$SANITIZE_USER' \\
     PATH='$T/rbin':/usr/bin:/bin:/usr/sbin:/sbin \\
     XDG_CONFIG_HOME='$RHOME/.config' XDG_STATE_HOME='$RHOME/.local/state' \\
     XDG_DATA_HOME='$RHOME/.local/share' XDG_CACHE_HOME='$RHOME/.cache' \\
     XDG_RUNTIME_DIR='$RHOME/run' TMPDIR='$RHOME/tmp' SHELL=/bin/sh \\
-    SSH_CONNECTION='$FAKE_SSH_CONNECTION' \\
+    SSH_CONNECTION='$FAKE_SSH_CONNECTION' APOLLO_TEST_DESKTOP='$T/rbin' \\
     TERM=xterm-256color LANG=en_US.UTF-8 /bin/sh -c "\$*"
 EOF
 chmod 755 "$T/fakebin/ssh"
@@ -200,17 +196,15 @@ remote_env_run() {
         XDG_CONFIG_HOME="$RHOME/.config" XDG_STATE_HOME="$RHOME/.local/state" \
         XDG_DATA_HOME="$RHOME/.local/share" XDG_CACHE_HOME="$RHOME/.cache" \
         XDG_RUNTIME_DIR="$RHOME/run" TMPDIR="$RHOME/tmp" \
-        SSH_CONNECTION="$FAKE_SSH_CONNECTION" "$@"
+        SSH_CONNECTION="$FAKE_SSH_CONNECTION" APOLLO_TEST_DESKTOP="$T/rbin" "$@"
 }
 
-# Stops both servers with their own `server stop`. Run by the EXIT trap,
-# which then signals only the pids recorded at spawn time.
+# Stops both cores and their programs. Run by the EXIT trap, which then
+# signals only the pids recorded at spawn time.
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
-    if [ -S "$RHOME/.config/apollo/apollo.sock" ] || [ -S "$RHOME/.config/apollo-dev/apollo.sock" ]; then
-        remote_env_run "$APOLLO" server stop >/dev/null 2>&1
-    fi
-    [ -S "$AE_SOCKET" ] && apollo_env_run "$APOLLO" server stop >/dev/null 2>&1
+    remote_env_run "$CORE" server stop >/dev/null 2>&1
+    apollo_env_run "$CORE" server stop >/dev/null 2>&1
 }
 APOLLO_ENV_STOP_HOOK=stop_servers
 
@@ -268,20 +262,18 @@ tm new-session -d -s "$SESSION" -n idle -x 160 -y 40 "/bin/sh -c 'while :; do sl
 apollo_record_pid "$(tm display-message -p -t "$SESSION:idle" '#{pid}' 2>/dev/null)"
 tm set-option -g -t "$SESSION" history-limit 2000 >/dev/null 2>&1
 
-# --- step 1: companion server on the isolated root --------------------------
-(cd "$T/work" && exec "$T/bin/isolated" "$COMPANION" server) \
-    </dev/null >"$T/server.out" 2>&1 &
-SERVER_PID=$!
-apollo_record_pid "$SERVER_PID"
-CLIENT_SOCK="$AE_RUNTIME_DIR/apollo-client.sock"
-for _ in $(seq 1 100); do
-    [ -S "$CLIENT_SOCK" ] && break
-    sleep 0.1
-done
-if [ -S "$CLIENT_SOCK" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
-    ok 1 "companion $("$COMPANION" --version) server pid=$SERVER_PID socket=$CLIENT_SOCK"
+# --- step 1: core on the isolated root ---------------------------------------
+# Starts core by name, so that its programs get exactly the isolated env.
+start_core() {
+    "$T/bin/isolated" "$CORE" --json server start </dev/null >"$T/core.out" 2>&1 &&
+        CORE_PID=$("$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["pid"])' <"$T/core.out") &&
+        apollo_record_pid "$CORE_PID"
+}
+CORE_SOCK="$AE_RUNTIME_DIR/apollo-core/default.sock"
+if start_core && [ -S "$CORE_SOCK" ]; then
+    ok 1 "$("$CORE" --version) pid=$CORE_PID socket=$CORE_SOCK"
 else
-    not_ok 1 "companion server did not come up: $(tr '\n' ' ' <"$T/server.out" | cut -c1-200)"
+    not_ok 1 "core did not come up: $(tr '\n' ' ' <"$T/core.out" | cut -c1-200)"
     exit 1
 fi
 
@@ -851,7 +843,7 @@ matches = [
 ]
 assert len(matches) == 1, 'expected exactly one history containing the completed focus'
 key, history = matches[0]
-assert key == 'ssh:' + profile and history['boot'] and history['entries'][0] == pair, 'incorrect destination or recent order'
+assert key == 'ssh:' + profile and history['entries'][0] == pair, 'incorrect destination or recent order'
 PYRECENT
     close_window fold
     window fold "$APOLLO" || return 1
@@ -994,23 +986,14 @@ PYMEM
     close_window persist
     apollo_env_run "$APOLLO" server stop >/dev/null 2>&1 || { not_ok persist 'server stop failed'; return; }
     for _ in $(seq 1 100); do
-        kill -0 "$SERVER_PID" 2>/dev/null || break
+        kill -0 "$CORE_PID" 2>/dev/null || break
         sleep 0.1
     done
-    (cd "$T/work" && exec "$T/bin/isolated" "$COMPANION" server) \
-        </dev/null >>"$T/server.out" 2>&1 &
-    SERVER_PID=$!
-    apollo_record_pid "$SERVER_PID"
-    for _ in $(seq 1 100); do
-        [ -S "$CLIENT_SOCK" ] && break
-        sleep 0.1
-    done
-    if [ ! -S "$CLIENT_SOCK" ] || ! kill -0 "$SERVER_PID" 2>/dev/null; then
-        not_ok persist 'companion server did not restart'; return
-    fi
+    ! kill -0 "$CORE_PID" 2>/dev/null || { not_ok persist 'server stop left core running'; return; }
+    start_core || { not_ok persist 'core did not start again'; return; }
     window persist "$APOLLO" || { not_ok persist 'reattach after restart failed'; return; }
     if ! wait_for persist 'persist-a' 20 || ! wait_for persist '│(| )( |>) persist-b' 10; then
-        not_ok persist "folded workspace did not restore after server restart: $(screen_tail persist)"
+        not_ok persist "folded workspace did not restore after core started again: $(screen_tail persist)"
         close_window persist; return
     fi
     after_json=$("$PYTHON_BIN" -I - "$AE_STATE_HOME" "$ws_a" "$ws_b" <<'PYMEM'
@@ -1031,7 +1014,7 @@ print(json.dumps({
 PYMEM
 ) || { not_ok persist 'sidebar memory missing after restart'; close_window persist; return; }
     if [ "$before_json" = "$after_json" ]; then
-        ok persist "sidebar colors and fold state survived real server restart ($after_json)"
+        ok persist "sidebar colors and fold state survived a real stop and start of core ($after_json)"
     else
         not_ok persist "sidebar slots changed across restart: before=$before_json after=$after_json"
     fi
@@ -1051,9 +1034,9 @@ else
     LAUNCHD1=$(launchd_apollo_jobs)
     OURS=$(launchd_jobs_naming_root "$LAUNCHD0" "$LAUNCHD1")
     if [ "$LAUNCHD1" = "$LAUNCHD0" ]; then
-        ok 6 "launchd dev.apollo.server jobs unchanged ($(printf '%s' "$LAUNCHD1" | grep -c . || true))"
+        ok 6 "launchd jobs of apollo-core unchanged ($(printf '%s' "$LAUNCHD1" | grep -c . || true))"
     elif [ -z "$OURS" ]; then
-        ok 6 "no launchd job names \$T; $(printf '%s\n' "$LAUNCHD1" | grep -cvxF -f <(printf '%s\n' "$LAUNCHD0") || true) new dev.apollo.server job(s) from other processes ignored"
+        ok 6 "no launchd job names \$T; $(printf '%s\n' "$LAUNCHD1" | grep -cvxF -f <(printf '%s\n' "$LAUNCHD0") || true) new apollo-core job(s) from other processes ignored"
     else
         not_ok 6 "launchd jobs from this run: $(printf '%s' "$OURS" | tr '\n' ' ')"
     fi

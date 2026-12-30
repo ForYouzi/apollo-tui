@@ -272,6 +272,8 @@ pub enum AppEvent {
         result: Result<Option<String>, String>,
     },
     /// No other process works on the repository now.
+    /// Git was asked about what a request to add or remove a worktree needs.
+    WorktreeAsked(Box<(crate::api::schema::Request, std::sync::mpsc::Sender<String>)>),
     WorktreeTurn(Box<WorktreeTurn>),
     /// Background `git worktree add` completed.
     WorktreeAddFinished(Box<WorktreeAddResult>),

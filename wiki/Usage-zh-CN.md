@@ -160,6 +160,8 @@ apollo tab close <tab-id> --keep-agents
 apollo agent detach <target>
 ```
 
+后台智能体响铃和发送通知的方式，与不在前面的标签页中的智能体相同。
+
 `apollo agent list` 会在 `BACKGROUND AGENTS` 表格中列出后台智能体（JSON 输出中位于 `detached_agents` 字段）。之后可按终端 ID、智能体名称或原窗格 ID 将其重新放回标签页，或将其停止：
 
 ```sh
@@ -180,6 +182,8 @@ apollo agent stop <target>
 智能体完成了工作，但还没有人在任何窗口中看过时，状态是 `done`。只要有一个拥有焦点的窗口显示了它的标签页，状态就变为 `idle`。没有窗口打开时，下一个窗口打开后会显示的标签页视为已看过。所有窗口、命令和桌面应用的结论都一致。报告错误的智能体状态是 `blocked`，因为它需要你处理，但仍可以向它发送提示。
 
 打开多个窗口时，由拥有焦点的窗口响铃、播放声音、发送通知和写入剪贴板。没有窗口拥有焦点时，由最近使用的窗口负责。没有窗口时，这些都不会发生，`apollo notification show` 会返回 `no_foreground_client`。
+
+新窗格中的程序在两秒内因错误结束时，该窗格会立即消失。此时会有一条通知显示退出码和最后几行输出。
 
 如果 `apollo agent start` 失败、用时过长，或停在需要你回答的问题上，名称会重新可用。
 

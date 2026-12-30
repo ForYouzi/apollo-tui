@@ -44,7 +44,7 @@ If the hostname is not on the tab bar, free space there shows `Control Mode`. Wh
 
 ## Command palette
 
-Press `prefix+p` to search by command, group, or shortcut. Words can be in any order; case does not matter. Select with `Up` / `Down` or `Ctrl+p` / `Ctrl+n`, then press `Enter` or click the displayed row. `Esc` clears the query first and closes the palette when the query is empty. Actions use the usual prompts and confirmations. Recent commands belong to the endpoint and its current server boot.
+Press `prefix+p` to search by command, group, or shortcut. Words can be in any order; case does not matter. Select with `Up` / `Down` or `Ctrl+p` / `Ctrl+n`, then press `Enter` or click the displayed row. `Esc` clears the query first and closes the palette when the query is empty. Actions use the usual prompts and confirmations. Recent commands are kept for each machine, also after you close the window.
 
 Choose `Connect to remote` to [add another machine](Remote#add-a-machine), or to [go to, reconnect, edit, turn off or remove a saved one](Remote#manage-machines). Typing a machine name or an address such as `you@devbox` finds it too. Choose `Rename machine` to change only the name of another machine.
 
