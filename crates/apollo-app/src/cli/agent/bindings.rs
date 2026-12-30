@@ -271,6 +271,7 @@ pub(crate) enum Operation {
     Start(AgentStartParams),
     Attach(Attach),
     Explain(Explain),
+    Interrupt(AgentTarget),
     Detach(AgentTarget),
     Reattach(AgentReattachParams),
     Stop(AgentTarget),
@@ -321,6 +322,8 @@ pub(crate) fn command() -> Command {
             .override_usage("apollo agent attach <TARGET> [OPTIONS]"))
         .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
             .group(ArgGroup::new("explain_source").args(["target", "file"]).required(true)))
+        .subcommand(leaf("interrupt", TargetProjection::arguments(), "Tell an agent to stop its work, as with Esc")
+            .override_usage("apollo agent interrupt <TARGET>"))
         .subcommand(leaf("detach", TargetProjection::arguments(), "Detach an agent from its tab and keep it running in the background")
             .override_usage("apollo agent detach <TARGET>"))
         .subcommand(leaf("reattach", AgentReattachProjection::arguments(), "Bring a detached background agent back into a tab")
@@ -365,6 +368,7 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         "start" => Operation::Start(AgentStartProjection::from_matches(matches)?),
         "attach" => Operation::Attach(AttachProjection::from_matches(matches)?),
         "explain" => Operation::Explain(ExplainProjection::from_matches(matches)?),
+        "interrupt" => Operation::Interrupt(TargetProjection::from_matches(matches)?),
         "detach" => Operation::Detach(TargetProjection::from_matches(matches)?),
         "reattach" => Operation::Reattach(AgentReattachProjection::from_matches(matches)?),
         "stop" => Operation::Stop(TargetProjection::from_matches(matches)?),

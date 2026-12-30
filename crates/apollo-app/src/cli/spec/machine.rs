@@ -60,6 +60,7 @@ pub(super) fn command() -> Command {
         .subcommand(profile_command("remove", "Remove a saved SSH machine"))
         .subcommand(profile_command("enable", "Enable a saved SSH machine"))
         .subcommand(profile_command("disable", "Disable a saved SSH machine"))
+        .subcommand(profile_command("update", "Update apollo-core on a machine, or here with local"))
 }
 
 fn profile_command(name: &'static str, about: &'static str) -> Command {

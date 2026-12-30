@@ -257,6 +257,22 @@ mod tests {
             actual.remove("tab.detach_close").as_deref(),
             Some("738d6be2b9b63025dd1a3d5496916842f35e70eea6bda91019d09a458c1bc669")
         );
+        for (method, shape) in [
+            (
+                "agent.interrupt",
+                "0127eb27fbaa3dc8cb29b0412116f455f3b8234ebdc869b85f1cdfb2f33ca097",
+            ),
+            (
+                "agent.start",
+                "2c70813601c631682efb857fe6286384ba1d6ddafbbb8d420ad6e548522c74a7",
+            ),
+            (
+                "pane.move",
+                "eaed63cf205db2dc043ecce9e1a79cdca7f6e2521b364226bbf3121affadce7c",
+            ),
+        ] {
+            assert_eq!(actual.remove(method).as_deref(), Some(shape), "{method}");
+        }
         assert_eq!(
             actual.remove("agent.detach").as_deref(),
             Some("77ad86302c6a7386df868a3982f5f4f387d43450d6bd907b07d15f5f0f4f57fd")

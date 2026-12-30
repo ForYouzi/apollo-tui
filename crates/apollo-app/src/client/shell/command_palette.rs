@@ -1,7 +1,10 @@
+use super::machine_box::Ask;
 use super::*;
 
 #[path = "command_catalog.rs"]
 mod catalog;
+#[path = "command_lines.rs"]
+mod lines;
 use crate::api::schema::Method;
 use crate::input::{ApolloCommand, KeybindAction, KeybindMatch};
 use crossterm::event::KeyModifiers;
@@ -32,7 +35,15 @@ enum PaletteAction {
     Apollo(ApolloCommand),
     /// The list of machines, with this search.
     Remote(String),
-    RenameMachine,
+    /// The box with the form of a new machine.
+    AddMachine,
+    Machine(Ask),
+    /// Sends the row's `projected` request as it is.
+    Send,
+    FoldWorktrees {
+        key: String,
+        fold: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +114,7 @@ impl PaletteRow {
     fn recent_target(&self) -> Option<&str> {
         match &self.action {
             PaletteAction::Custom { id, .. } => Some(id),
+            PaletteAction::Send => self.projected.as_deref().and_then(lines::target_of),
             PaletteAction::Focus(
                 ClientEndpointFocusTarget::Pane(id)
                 | ClientEndpointFocusTarget::Tab(id)
@@ -196,7 +208,7 @@ impl ClientShellState {
     }
 
     pub(super) fn palette_target_current(&self, row: &PaletteRow) -> bool {
-        if matches!(row.action, PaletteAction::Remote(_) | PaletteAction::RenameMachine) {
+        if matches!(row.action, PaletteAction::Remote(_) | PaletteAction::AddMachine | PaletteAction::Machine(_)) {
             return true;
         }
         if row.stamp.is_none() || self.palette_stamp(&row.endpoint) != row.stamp {
@@ -368,12 +380,27 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
-            PaletteAction::RenameMachine => {
-                self.open_machine_rename(None);
+            PaletteAction::AddMachine => {
+                self.add_machine();
+                outcome.repaint = true;
+                return;
+            }
+            PaletteAction::Machine(ask) => {
+                self.ask_machine(*ask, None);
                 outcome.repaint = true;
                 return;
             }
             PaletteAction::About => self.open_about(),
+            PaletteAction::Send => {
+                if let Some(method) = shown.projected.as_deref() {
+                    self.push_endpoint_method(method.clone(), outcome);
+                }
+            }
+            PaletteAction::FoldWorktrees { key, fold } => {
+                let endpoint = self.active_endpoint_id.clone();
+                self.set_collapsed_group(&endpoint, key.clone(), *fold);
+                self.persist_chrome_preferences(outcome);
+            }
             PaletteAction::TabDetachClose => {
                 if let Some(tab_id) = shown.tab.clone() {
                     self.request_tab_detach_close(tab_id, outcome);
@@ -406,6 +433,7 @@ impl ClientShellState {
                 PaletteAction::Binding(KeybindAction::ToggleSidebar)
                     | PaletteAction::WorkspaceScope(_)
                     | PaletteAction::TreeFold { .. }
+                    | PaletteAction::FoldWorktrees { .. }
                     | PaletteAction::Apollo(
                         ApolloCommand::Narrower
                             | ApolloCommand::Wider

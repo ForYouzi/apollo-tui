@@ -47,6 +47,7 @@ agent.focus	agent focus	stays	tests/core_agents.rs::a_command_that_goes_to_an_ag
 agent.start	agent start	stays	tests/core_agents.rs::an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_ready
 agent.prompt	agent prompt	stays	tests/core_agents.rs::a_prompt_is_typed_as_each_agent_needs_it_and_waits_for_its_turn
 agent.wait	agent wait	stays	tests/core_agents.rs::a_command_waits_for_an_agent_that_only_shows_how_it_is
+agent.interrupt	agent interrupt	stays	tests/core_agents.rs::an_agent_is_interrupted_with_the_key_it_knows
 agent.detach	agent detach	stays	tests/core_agents.rs::an_agent_in_the_background_goes_on_and_comes_back
 agent.reattach	agent reattach	stays	tests/core_agents.rs::an_agent_in_the_background_goes_on_and_comes_back
 agent.stop	agent stop	stays	tests/core_agents.rs::a_late_stop_ends_no_other_agent

@@ -146,6 +146,16 @@ The same holds after core or the computer restarts. An empty shell is not an age
 
 The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+` new-tab button. A named agent in another split does not lend its name to a focused shell. On older servers without per-tab focus, an ambiguous split uses a folder instead. When a tab has no usable folder, Apollo uses the workspace’s starting folder, then `Tab`. See [Configuration](Configuration) for every tab key.
 
+## Interrupt an agent
+
+Choose `Interrupt agent` in the [command palette](Keybindings#command-palette), or run:
+
+```sh
+apollo agent interrupt <target>
+```
+
+An agent that reports its state gets `Esc`, any other `Ctrl+c`. The agent stays open and waits for your next prompt. The command doesn't wait for the agent to stop.
+
 ## Background agents
 
 Closing a tab normally stops every terminal in it. To close a tab while keeping its running agents alive in the background, use `--keep-agents`:
@@ -169,7 +179,7 @@ apollo agent reattach <target> [--workspace <id>] [--tab <id> --split right|down
 apollo agent stop <target>
 ```
 
-In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach` or `Stop`.
+In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. `Send agent to background`, `Bring back agent` and `Stop background agent` are [in the palette](Keybindings#command-palette) too. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach` or `Stop`.
 
 Saved sessions preserve detached agents alongside open workspaces, including when every tab has been closed. Live hooks and status updates continue reaching detached agents until they are reattached or stopped.
 

@@ -25,6 +25,8 @@ impl ClientShellState {
             method,
             Method::PaneClose(_)
                 | Method::TabClose(_)
+                | Method::TabDetachClose(_)
+                | Method::AgentDetach(_)
                 | Method::WorkspaceClose(_)
                 | Method::PopupClose(_)
                 | Method::PluginPaneClose(_)
