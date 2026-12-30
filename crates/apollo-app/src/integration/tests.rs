@@ -39,7 +39,7 @@ impl Home {
     }
 
     fn state(&self, agent: Agent) -> IntegrationStatusKind {
-        let states = hook_states();
+        let states = hook_states().unwrap();
         let (_, hook) = states.iter().find(|(one, _)| *one == agent).unwrap();
         hook.state
     }
@@ -61,7 +61,7 @@ impl Drop for Home {
 fn a_hook_is_written_updated_and_removed() {
     let home = Home::new();
     let claude = |state| {
-        let all = integration_recommendations();
+        let all = integration_recommendations().unwrap();
         let one = all.into_iter().find(|one| one.label == "claude").unwrap();
         assert_eq!(one.state, state);
         (one.available, one.needs_install())
@@ -88,7 +88,7 @@ fn a_hook_is_written_updated_and_removed() {
         format!("installed claude integration hook to {}", hook.display())
     );
     #[cfg(unix)]
-    assert!(is_program(&hook));
+    assert!(programs::is_program(&hook));
     assert!(fs::read_to_string(&settings)
         .unwrap()
         .contains("apollo-agent-state"));
@@ -135,7 +135,7 @@ fn a_file_that_cannot_be_changed_safely_stops_all() {
         }],
         ..Plan::default()
     };
-    let error = carry_out(plan).unwrap_err().to_string();
+    let error = carry_out(place(), plan).unwrap_err().to_string();
     assert!(error.contains("changed meanwhile"), "{error}");
 }
 
@@ -157,9 +157,78 @@ fn every_target_of_the_api_has_a_hook() {
     for target in IntegrationTarget::ALL {
         let name = integration_target_label(target);
         assert_eq!(agent_with_hook(name), Some(agent_of(target)));
-        assert!(!commands_of(agent_of(target)).is_empty());
+        assert!(!programs::commands_of(agent_of(target), Os::HERE).is_empty());
     }
     assert_eq!(agent_with_hook("antigravity_cli"), Some(Agent::Antigravity));
     assert_eq!(agent_with_hook("letta"), Some(Agent::Letta));
     assert_eq!(agent_with_hook("gemini"), None);
+}
+
+/// The same on another machine, whose files and programs only its core reaches.
+#[cfg(unix)]
+#[test]
+fn hooks_are_put_on_another_machine_through_its_core() {
+    use crate::place::there_tests::Machine;
+
+    let Some(there) = Machine::work_there("hooks") else {
+        return;
+    };
+    let home = there.root.join("h");
+    let write = |path: &str, text: &str| {
+        let path = home.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    };
+    let program = |path: &str, text: &str| make_executable(&write(path, text)).unwrap();
+    let qwen = || {
+        let all = integration_recommendations().unwrap();
+        let one = all.into_iter().find(|one| one.label == "qwen").unwrap();
+        (one.available, one.state)
+    };
+    use IntegrationStatusKind::*;
+    assert_eq!(qwen(), (false, NotInstalled));
+    program("bin/qwen", "#!/bin/sh\n");
+    assert_eq!(qwen(), (true, NotInstalled));
+
+    // Its settings are a link, and stay one.
+    let real = write("dotfiles/settings.json", "{\"theme\": \"dark\"}\n");
+    fs::create_dir_all(home.join(".qwen")).unwrap();
+    let link = home.join(".qwen/settings.json");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let told = install(Agent::Qwen).unwrap();
+    assert!(
+        told[0].contains(&home.join(".qwen").display().to_string()),
+        "{told:?}"
+    );
+    assert_eq!(qwen(), (true, Current));
+    assert_eq!(fs::read_link(&link).unwrap(), real);
+    let text = fs::read_to_string(&real).unwrap();
+    assert!(text.contains("\"theme\": \"dark\"") && text.contains("apollo-agent-state"));
+    uninstall(Agent::Qwen).unwrap();
+    assert_eq!(qwen(), (true, NotInstalled));
+    let text = fs::read_to_string(&real).unwrap();
+    assert!(!text.contains("apollo-agent-state"), "{text}");
+
+    // The variable of a login shell there moves the folder of Claude Code, and it is missing.
+    let error = install(Agent::Claude).unwrap_err().to_string();
+    assert!(error.contains("/moved = there"), "{error}");
+
+    let settings = write(".config/opencode/tui.jsonc", "{}");
+    fs::hard_link(&settings, home.join("linked")).unwrap();
+    let error = install(Agent::OpenCode).unwrap_err().to_string();
+    assert!(error.contains("multiple hard links"), "{error}");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "{}");
+
+    // Codex keeps its program beside its settings, and Kimi is too old.
+    program(
+        ".codex/packages/standalone/releases/1/bin/codex",
+        "#!/bin/sh\n",
+    );
+    let all = integration_recommendations().unwrap();
+    assert!(all.iter().any(|one| one.label == "codex" && one.available));
+    fs::create_dir_all(home.join(".kimi-code")).unwrap();
+    program("bin/kimi", "#!/bin/sh\necho kimi-code 0.1.0\n");
+    let error = install(Agent::Kimi).unwrap_err().to_string();
+    assert!(error.contains("too old"), "{error}");
 }

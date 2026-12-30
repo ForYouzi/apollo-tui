@@ -39,7 +39,7 @@ fn integration_status(args: &[String]) -> std::io::Result<i32> {
         return Ok(0);
     }
 
-    for (agent, hook) in crate::integration::hook_states() {
+    for (agent, hook) in crate::integration::hook_states()? {
         let note = if agent == Agent::Letta {
             " (experimental)"
         } else {

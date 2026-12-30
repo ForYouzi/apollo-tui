@@ -296,7 +296,7 @@ done
     );
     std::fs::write(&body, text).unwrap();
     // A shell is no agent for its hook.
-    let start = format!("#!/bin/bash\nexec -a {name} bash '{}'\n", body.display());
+    let start = format!("#!/bin/bash\nexec -a {name} bash '{}' \"$@\"\n", body.display());
     program(world, name, &start);
 }
 
@@ -332,6 +332,50 @@ fn a_hook_that_only_talks_to_core_is_heard_with_no_window_open() {
         run(&world, &pane, name);
         assert!(agent(&world, &pane)["agent_session"].is_null());
     }
+}
+
+/// What the terminal of a pane says about how its agent starts again.
+fn way_back(world: &World, terminal: &str) -> Value {
+    let record = world.call("terminal.get", json!({"terminal": terminal}));
+    let label = record["labels"]["apollo.resume"].as_str().unwrap_or("null");
+    serde_json::from_str(label).unwrap()
+}
+
+/// Nobody has to open a window for it, and no hook has to be there.
+#[test]
+fn a_terminal_says_how_its_agent_starts_again() {
+    let Some(world) = world("back") else { return };
+    let hook = hook_of(&world, "claude", ".claude/settings.json");
+    with_hook(&world, "claude", &hook);
+    let (first, terminal) = pane(&world);
+    run(&world, &first, "claude --model opus --permission-mode plan");
+    // Its hook tells the folder of its settings: not every process shows it.
+    types(&world, &first, "session one");
+    wait_until("its way back is known", || !way_back(&world, &terminal).is_null());
+    let label = way_back(&world, &terminal);
+    let argv = ["claude", "--model", "opus", "--permission-mode", "plan", "--resume"];
+    let argv = [&argv[..], &["{conversation}"]].concat();
+    assert_eq!((&label["agent"], &label["argv"]), (&json!("claude"), &json!(argv)));
+    assert_eq!(label["pid"], document(&world, &terminal)["owner"]["pid"]);
+    // A later one says it again, for itself.
+    types(&world, &first, "quit");
+    wait_until("it ended", || {
+        !world.run(&["agent", "get", &first]).status.success()
+    });
+    run(&world, &first, "claude --model sonnet");
+    types(&world, &first, "session two");
+    wait_until("the way back of the next one is known", || {
+        way_back(&world, &terminal)["argv"][2] == "sonnet"
+    });
+
+    // A person who wants a shell gets one, also from core alone.
+    world.configure("onboarding = false\n[session]\nresume_agents_on_restore = false\n");
+    works(&world, &["server", "stop"]);
+    let (second, terminal) = pane(&world);
+    run(&world, &second, "claude --model opus");
+    wait_until("it says that it does not come back", || {
+        way_back(&world, &terminal)["argv"] == json!([])
+    });
 }
 
 fn send(world: &World, pane: &str, report: &Value, seq: u64) {

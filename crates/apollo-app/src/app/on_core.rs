@@ -405,7 +405,7 @@ impl App {
             recovery: Recovery::new(resumes_agents),
             ending: Vec::new(),
             agents: Agents::default(),
-            watch: AgentWatch::new(&me),
+            watch: AgentWatch::new(&me, resumes_agents),
             seen: Seen::default(),
             hooks: PluginHooks::new(&me),
             background: Default::default(),

@@ -1642,6 +1642,10 @@ impl AppState {
                 }
                 Vec::new()
             }
+            AppEvent::HooksSeen(now) => {
+                self.integration_recommendations = now;
+                Vec::new()
+            }
             AppEvent::WorktreeAsked(_) | AppEvent::WorktreeTurn(_) => Vec::new(),
             AppEvent::WorktreeAddFinished(_) => Vec::new(),
             AppEvent::WorktreeRemoveFinished(_) => Vec::new(),

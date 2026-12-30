@@ -12,7 +12,7 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// Check before changing assets as well as immediately before replacing a config.
 /// This is deliberately not config parsing or a transaction across multiple files.
-pub(super) fn check_config_target(path: &Path) -> io::Result<()> {
+pub(crate) fn check_config_target(path: &Path) -> io::Result<()> {
     reject_hard_links(path)?;
     crate::platform::check_config_write_target(&resolve_target(path)?)
 }
@@ -24,12 +24,16 @@ fn reject_hard_links(path: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     if metadata.is_file() && crate::platform::config_file_link_count(path)? > 1 {
-        return Err(io::Error::other(format!(
-            "cannot update {}: config has multiple hard links; use a separate file or a symlink before retrying",
-            path.display()
-        )));
+        return Err(has_more_names(path));
     }
     Ok(())
+}
+
+pub(crate) fn has_more_names(path: &Path) -> io::Error {
+    io::Error::other(format!(
+        "cannot update {}: config has multiple hard links; use a separate file or a symlink before retrying",
+        path.display()
+    ))
 }
 
 // Unlike canonicalize, this also follows dangling symlinks on a first install.
@@ -62,7 +66,7 @@ fn resolve_target(path: &Path) -> io::Result<PathBuf> {
     )))
 }
 
-pub(super) fn write_config(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+pub(crate) fn write_config(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     check_config_target(path)?;
     let target = resolve_target(path)?;
     if crate::platform::write_existing_config(&target, contents.as_ref())? {

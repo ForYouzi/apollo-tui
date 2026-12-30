@@ -1,7 +1,7 @@
 //! The hooks of agents. The crate `apollo-agents` knows what belongs into which file, and this does
-//! it on this computer.
+//! it where the panes are.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,17 +10,27 @@ use apollo_agents::hooks::{self, Files, Machine, Plan, Step};
 use apollo_agents::{Agent, Os};
 
 use crate::api::schema::IntegrationTarget;
+use crate::place::{place, Found, Place};
 
 mod config_file;
 mod env;
+mod programs;
 
 pub(crate) use apollo_agents::hooks::{Hook, HookState as IntegrationStatusKind};
+pub(crate) use config_file::{check_config_target, has_more_names, write_config};
 #[cfg(test)]
 pub(crate) use env::integration_env_lock;
 pub(crate) use env::{
     apply_pane_base_env, home_dir, APOLLO_PANE_ID_ENV_VAR, APOLLO_TAB_ID_ENV_VAR,
     APOLLO_WORKSPACE_ID_ENV_VAR,
 };
+
+/// How often to plan when somebody else changes a file meanwhile.
+const TRIES: usize = 3;
+/// A file is not any more what the plan was made for.
+const CHANGED: io::ErrorKind = io::ErrorKind::ResourceBusy;
+
+type Planner = fn(Agent, &Machine, &dyn Files) -> Result<Plan, String>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct IntegrationRecommendation {
@@ -80,70 +90,113 @@ pub(crate) fn uninstall_target(target: IntegrationTarget) -> io::Result<Vec<Stri
 }
 
 pub(crate) fn install(agent: Agent) -> io::Result<Vec<String>> {
+    let place = place();
     let warning = match hooks::needed_version(agent) {
         Some(needed) => {
-            let asked = crate::noninteractive_process::command(needed.argv[0])
-                .args(&needed.argv[1..])
-                .output();
-            let answer = asked.ok().filter(|output| output.status.success());
-            let answer = answer.map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+            let answer = programs::ask(place, needed.argv);
             needed.check(answer.as_deref()).map_err(io::Error::other)?
         }
         None => None,
     };
-    let plan = hooks::install(agent, &machine()?, &Disk).map_err(io::Error::other)?;
-    let mut told = carry_out(plan)?;
+    let mut told = change(place, agent, hooks::install)?;
     told.extend(warning);
     tracing::info!("installed the hooks of {}", hooks::name(agent));
     Ok(told)
 }
 
 pub(crate) fn uninstall(agent: Agent) -> io::Result<Vec<String>> {
-    let plan = hooks::remove(agent, &machine()?, &Disk).map_err(io::Error::other)?;
-    let told = carry_out(plan)?;
+    let told = change(place(), agent, hooks::remove)?;
     tracing::info!("removed the hooks of {}", hooks::name(agent));
     Ok(told)
 }
 
-fn machine() -> io::Result<Machine> {
-    let variable = |name: &&str| Some(((*name).to_owned(), std::env::var(name).ok()?));
+fn machine(place: &Place) -> io::Result<Machine> {
+    let facts = place.facts();
+    let home = match place {
+        Place::Here(_) => home_dir()?,
+        Place::There { .. } => facts.home.clone(),
+    };
     Ok(Machine {
-        os: Os::HERE,
-        home: home_dir()?.to_string_lossy().into_owned(),
-        env: hooks::VARIABLES.iter().filter_map(variable).collect(),
+        os: Os::read(&facts.os),
+        home: home.to_string_lossy().into_owned(),
+        env: place.variables(hooks::VARIABLES)?,
     })
 }
 
-struct Disk;
+/// The files that a plan can ask for, read in one trip.
+struct Looked(BTreeMap<String, Result<Found, String>>);
 
-impl Files for Disk {
+impl Looked {
+    fn at(place: &Place, paths: impl IntoIterator<Item = String>) -> Self {
+        let paths: BTreeSet<String> = paths.into_iter().collect();
+        let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let found = place.look_at(&files).into_iter();
+        let found = found.map(|found| found.map_err(|error| error.to_string()));
+        Self(paths.into_iter().zip(found).collect())
+    }
+
+    fn found(&self, path: &str) -> Result<&Found, String> {
+        match self.0.get(path) {
+            Some(Ok(found)) => Ok(found),
+            Some(Err(why)) => Err(format!("cannot read {path}: {why}")),
+            None => Err(format!("nobody looked at {path}")),
+        }
+    }
+}
+
+impl Files for Looked {
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
-        read(path).map_err(|error| format!("cannot read {path}: {error}"))
+        match self.found(path)? {
+            Found::File(bytes) => Ok(Some(bytes.clone())),
+            Found::Nothing => Ok(None),
+            Found::Folder | Found::Other => Err(format!("cannot read {path}: it is no file")),
+        }
     }
 
     fn is_folder(&self, path: &str) -> Result<bool, String> {
-        Ok(Path::new(path).is_dir())
+        Ok(*self.found(path)? == Found::Folder)
     }
 }
 
-fn read(path: &str) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+/// Plans and does it. When somebody else writes meanwhile, it plans again.
+fn change(place: &Place, agent: Agent, planner: Planner) -> io::Result<Vec<String>> {
+    let machine = machine(place)?;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let files = Looked::at(place, hooks::needs(agent, &machine));
+        let plan = planner(agent, &machine, &files).map_err(io::Error::other)?;
+        match carry_out(place, plan) {
+            Err(error) if error.kind() == CHANGED && tries < TRIES => {}
+            done => return done,
+        }
     }
 }
 
-/// Writes what a plan says. Nothing is written when a file of the person can't be.
-fn carry_out(plan: Plan) -> io::Result<Vec<String>> {
-    for step in &plan.steps {
-        if let Step::Change { path, before, .. } = step {
-            config_file::check_config_target(Path::new(path))?;
-            if read(path)? != *before {
-                return Err(io::Error::other(format!(
-                    "{path} was changed meanwhile; try again"
-                )));
-            }
+/// Writes what a plan says. Nothing is written when a file of the person can't be, or has something
+/// else than the plan was made for.
+fn carry_out(place: &Place, plan: Plan) -> io::Result<Vec<String>> {
+    let (paths, before): (Vec<PathBuf>, Vec<&Option<Vec<u8>>>) = plan
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Change { path, before, .. } => Some((PathBuf::from(path), before)),
+            _ => None,
+        })
+        .unzip();
+    for ((found, before), path) in place.look_at(&paths).into_iter().zip(before).zip(&paths) {
+        let same = match (found?, before) {
+            (Found::File(now), Some(before)) => now == *before,
+            (Found::Nothing, None) => true,
+            _ => false,
+        };
+        if !same {
+            let why = format!("{} was changed meanwhile; try again", path.display());
+            return Err(io::Error::new(CHANGED, why));
+        }
+        // A link that leads nowhere yet is checked when it is written.
+        if place.is_here() || before.is_some() {
+            place.may_replace(path)?;
         }
     }
     for step in plan.steps {
@@ -152,23 +205,11 @@ fn carry_out(plan: Plan) -> io::Result<Vec<String>> {
                 path,
                 bytes,
                 program,
-            } => {
-                make_folder_of(&path)?;
-                fs::write(&path, bytes)?;
-                if program {
-                    make_executable(Path::new(&path))?;
-                }
-            }
-            Step::Change { path, after, .. } => {
-                make_folder_of(&path)?;
-                config_file::write_config(Path::new(&path), after)?;
-            }
-            Step::Remove { path } => match fs::remove_file(path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            },
+            } => place.put(Path::new(&path), &bytes, program)?,
+            Step::Change { path, after, .. } => place.write(Path::new(&path), &after)?,
+            Step::Remove { path } => place.remove_file(Path::new(&path))?,
             // Somebody may have put something there.
-            Step::RemoveFolder { path } => drop(fs::remove_dir(path)),
+            Step::RemoveFolder { path } => place.remove_empty_folder(Path::new(&path)),
         }
     }
     if plan.trouble.is_empty() {
@@ -178,11 +219,7 @@ fn carry_out(plan: Plan) -> io::Result<Vec<String>> {
     }
 }
 
-fn make_folder_of(path: &str) -> io::Result<()> {
-    Path::new(path).parent().map_or(Ok(()), fs::create_dir_all)
-}
-
-fn make_executable(_path: &Path) -> io::Result<()> {
+pub(crate) fn make_executable(_path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -192,117 +229,44 @@ fn make_executable(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The hook of each agent on this computer.
-pub(crate) fn hook_states() -> Vec<(Agent, Hook)> {
-    let Ok(machine) = machine() else {
-        return Vec::new();
-    };
-    let state = |agent| Some((agent, hooks::check(agent, &machine, &Disk).ok()??));
-    hooks::AGENTS.into_iter().filter_map(state).collect()
+/// The hook of each agent, where the panes are.
+pub(crate) fn hook_states() -> io::Result<Vec<(Agent, Hook)>> {
+    let place = place();
+    let machine = machine(place)?;
+    let paths = hooks::AGENTS.map(|agent| hooks::needs(agent, &machine));
+    let files = Looked::at(place, paths.into_iter().flatten());
+    let state = |agent| Some((agent, hooks::check(agent, &machine, &files).ok()??));
+    Ok(hooks::AGENTS.into_iter().filter_map(state).collect())
 }
 
-pub(crate) fn integration_recommendations() -> Vec<IntegrationRecommendation> {
-    let hooks: BTreeMap<_, _> = hook_states()
+/// Takes trips when the panes are on another machine: not for the thread that draws there.
+pub(crate) fn integration_recommendations() -> io::Result<Vec<IntegrationRecommendation>> {
+    let hooks: BTreeMap<_, _> = hook_states()?
         .into_iter()
         .map(|(agent, hook)| (agent.label(), hook))
         .collect();
-    IntegrationTarget::ALL
-        .iter()
-        .filter_map(|target| {
-            let agent = agent_of(*target);
-            let hook = hooks.get(agent.label())?;
-            let commands = commands_of(agent);
-            Some(IntegrationRecommendation {
-                target: *target,
-                label: integration_target_label(*target),
-                command: commands[0],
-                available: hook.state != IntegrationStatusKind::NotInstalled
-                    || commands.iter().any(|command| command_available(command))
-                    || is_beside_path(agent),
-                state: hook.state,
-            })
+    let place = place();
+    let installed = programs::Installed::at(place, &machine(place)?)?;
+    let recommend = |target: &IntegrationTarget| {
+        let agent = agent_of(*target);
+        let hook = hooks.get(agent.label())?;
+        Some(IntegrationRecommendation {
+            target: *target,
+            label: integration_target_label(*target),
+            command: installed.commands_of(agent)[0],
+            available: hook.state != IntegrationStatusKind::NotInstalled || installed.has(agent),
+            state: hook.state,
         })
-        .collect()
-}
-
-/// The programs that show that an agent is installed.
-fn commands_of(agent: Agent) -> &'static [&'static str] {
-    match agent {
-        Agent::Pi => &["pi"],
-        Agent::Omp => &["omp"],
-        Agent::Claude => &["claude"],
-        Agent::Codex => &["codex"],
-        Agent::GithubCopilot => &["copilot"],
-        Agent::Devin => &["devin"],
-        Agent::Droid => &["droid"],
-        Agent::Kimi => &["kimi"],
-        Agent::OpenCode => &["opencode"],
-        Agent::Kilo => &["kilo", "kilo-code"],
-        Agent::Hermes => &["hermes"],
-        Agent::Qodercli if cfg!(windows) => &["qodercli", "qoder", "qoderclicn", "qodercn"],
-        Agent::Qodercli => &["qodercli"],
-        Agent::Qwen => &["qwen"],
-        Agent::Cursor => &["cursor-agent"],
-        Agent::Mastracode => &["mastracode"],
-        Agent::Antigravity => &["agy"],
-        Agent::Grok => &["grok"],
-        _ => &["letta"],
-    }
-}
-
-fn command_available(command: &str) -> bool {
-    let Some(paths) = std::env::var_os("PATH") else {
-        return false;
     };
-    let ends: &[&str] = if cfg!(windows) && !command.contains('.') {
-        &["", ".exe", ".cmd", ".bat", ".ps1"]
-    } else {
-        &[""]
-    };
-    std::env::split_paths(&paths).any(|folder| {
-        ends.iter()
-            .any(|end| is_program(&folder.join(format!("{command}{end}"))))
-    })
-}
-
-fn is_program(path: &Path) -> bool {
-    let Ok(metadata) = path.metadata() else {
-        return false;
-    };
-    #[cfg(unix)]
-    let may_run = {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    };
-    #[cfg(not(unix))]
-    let may_run = true;
-    metadata.is_file() && may_run
-}
-
-/// Installers that keep the program in the folder of its settings.
-fn is_beside_path(agent: Agent) -> bool {
-    let folder = || Some(PathBuf::from(hooks::needs(agent, &machine().ok()?).pop()?));
-    match agent {
-        Agent::Codex => {
-            let name = if cfg!(windows) { "codex.exe" } else { "codex" };
-            folder()
-                .and_then(|folder| fs::read_dir(folder.join("packages/standalone/releases")).ok())
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|release| is_program(&release.path().join("bin").join(name)))
-        }
-        Agent::Hermes if cfg!(windows) => folder().is_some_and(|folder| {
-            ["hermes.exe", "bin/hermes.exe", "Scripts/hermes.exe"]
-                .iter()
-                .any(|name| is_program(&folder.join(name)))
-        }),
-        _ => false,
-    }
+    Ok(IntegrationTarget::ALL
+        .iter()
+        .filter_map(recommend)
+        .collect())
 }
 
 pub(crate) fn print_outdated_update_notice() -> bool {
     let commands: Vec<String> = hook_states()
+        .unwrap_or_default()
         .into_iter()
         .filter(|(agent, hook)| {
             *agent != Agent::Letta && hook.state == IntegrationStatusKind::Outdated

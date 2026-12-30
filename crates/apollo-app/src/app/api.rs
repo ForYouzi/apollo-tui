@@ -1426,14 +1426,10 @@ impl App {
                 };
             }
             Method::PaneSendKeys(params) => return self.handle_pane_send_keys(request.id, params),
-            Method::IntegrationList(_) => {
-                return self.handle_integration_list(request.id);
-            }
-            Method::IntegrationInstall(params) => {
-                return self.handle_integration_install(request.id, params);
-            }
-            Method::IntegrationUninstall(params) => {
-                return self.handle_integration_uninstall(request.id, params);
+            Method::IntegrationList(_)
+            | Method::IntegrationInstall(_)
+            | Method::IntegrationUninstall(_) => {
+                return self.handle_integration(request.id, &request.method);
             }
             Method::PluginLink(params) => {
                 return self.handle_plugin_link(request.id, params);

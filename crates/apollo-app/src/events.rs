@@ -273,9 +273,11 @@ pub enum AppEvent {
         segment_index: usize,
         result: Result<Option<String>, String>,
     },
-    /// No other process works on the repository now.
+    /// How it is with the hooks of the agents on the other machine.
+    HooksSeen(Vec<crate::integration::IntegrationRecommendation>),
     /// Git was asked about what a request to add or remove a worktree needs.
     WorktreeAsked(Box<(crate::api::schema::Request, std::sync::mpsc::Sender<String>)>),
+    /// No other process works on the repository now.
     WorktreeTurn(Box<WorktreeTurn>),
     /// Background `git worktree add` completed.
     WorktreeAddFinished(Box<WorktreeAddResult>),
