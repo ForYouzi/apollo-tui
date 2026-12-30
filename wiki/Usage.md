@@ -63,9 +63,9 @@ A plugin is a folder with an `apollo-plugin.toml`. `apollo plugin install OWNER/
 
 - **Actions** run at once, in the background. An action goes on when its window closes.
 - **Event hooks** run once for each event, also when no window is open: `apollo workspace create` runs the `workspace.created` hooks.
-- **Start hooks** run once each time core starts, with the first window or command that uses it.
+- **Start hooks** run once when a session begins, with the first window or command that uses it. A session begins when core starts and no terminal has a program that ran before: after the computer started, or after `server stop`. When core restarts or crashes and the programs live on, start hooks do not run again. The rule is the same on another machine.
 
-Core notes each hook before it runs. If the Apollo process that should run it ends or crashes, another one runs it: a window or the helper within about 10 seconds, or else the next command. When nobody knows whether a hook ran, it runs again. So after a crash a hook can run twice; write hooks so that this does no harm. When a process crashes in the middle of a change, a hook can also run for a change that did not happen. The helper runs the hooks for agents. When it was gone for a while, `pane.agent_detected` and `pane.agent_status_changed` hooks hear only how each agent is afterwards. Hooks that wait are lost only when core itself ends.
+Core notes each hook before it runs. If the Apollo process that should run it ends or crashes, another one runs it: a window or the helper within about 10 seconds, or else the next command. Each command of a hook gets a mark in the moment it begins, and no command begins twice with the same mark. So a hook runs once, also when somebody dies while it starts. If the command itself is ended in the moment it begins, it does not run again, and `plugin log list` calls it interrupted. When a process crashes in the middle of a change, a hook can run for a change that did not happen. The helper runs the hooks for agents. When it was gone for a while, `pane.agent_detected` and `pane.agent_status_changed` hooks hear only how each agent is afterwards. Hooks that wait are lost only when core itself ends.
 
 `apollo plugin log list` shows the last runs with their output and exit code. A run is a file, `plugin-logs/<plugin>/<number>.json` in the state folder, or in `sessions/<name>/plugin-logs/` there for a named session. Apollo keeps the last 200 runs of each plugin, and 64 KiB each of output and errors. At most 32 commands of plugins run at the same time. A run ends when its command ends. A program that the command leaves in the background goes on, but what it prints later is not in the log.
 
@@ -86,6 +86,27 @@ A command of a plugin runs in the plugin's folder and gets these variables:
 | `APC_SESSION`, `APC_TERMINAL_ID` | The session of core, and the terminal of the pane |
 
 `APOLLO_SOCKET_PATH` is gone. A script that wrote to the socket itself uses `apollo api call` instead.
+
+### Plugins on another machine
+
+A plugin works on the machine where it is installed. Put `--machine <name>` before the command: `apollo --machine office plugin install OWNER/REPO`, `plugin link /full/path`, `plugin list`, `plugin log list`. The files, the list and the runs are on that machine, and commands and panes of the plugin run there. Git has to be there to install from GitHub. 
+
+Actions and hooks go on when the connection ends. The helper on your computer runs the hooks there, as it does here. While no helper is connected to that machine, a small script of Apollo runs the hooks for `pane.agent_detected`, `pane.agent_status_changed` and `pane.exited`, and the start hooks when a session begins there. It is in one terminal of core named `apollo-hooks`, and it is gone when no plugin there has a hook. All it needs is in the folder `apollo.plugins` in the state folder there. A newer Apollo puts its newer script there, and an older one leaves that alone. Hooks for all other events run with the window or command that makes the change. If that one dies before it ran them, the script does so after about a minute. When the helper is gone or loses the connection, hooks about agents wait up to about 20 seconds.
+
+`apollo` is not on that machine, so plugins there use `apc`. Another program can have that name too, so `apollo-core` is safer: it is the same program. `APC_TERMINAL_ID` names the terminal of the pane. `APOLLO_BIN_PATH` leads to a program that only says this and ends with code 127.
+
+| Here | There |
+| --- | --- |
+| `pane list`, `agent list` | `apc ls` |
+| `pane read <pane>` | `apc read "$APC_TERMINAL_ID"` |
+| `pane run <pane> <text>` | `apc send "$APC_TERMINAL_ID" <text>` |
+| `pane send-keys <pane> <keys>` | `apc keys "$APC_TERMINAL_ID" <keys>` |
+| `pane process-info` | `apc ps "$APC_TERMINAL_ID"` |
+| `pane report-agent <pane> --state working` | `apc report working --terminal "$APC_TERMINAL_ID"` |
+| `pane report-metadata` | `apc label "$APC_TERMINAL_ID" key=value` |
+| `agent wait <agent>` | `apc wait "$APC_TERMINAL_ID"` |
+
+There is nothing for workspaces, tabs, splits, focus and notifications.
 
 ## Workspace tree
 

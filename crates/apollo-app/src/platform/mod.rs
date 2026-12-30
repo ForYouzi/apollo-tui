@@ -3,6 +3,8 @@
 //! Centralizes OS-dependent behavior behind a clean boundary so core
 //! modules don't scatter `#[cfg]` branches through product logic.
 
+use crate::start_program::StartProgram as _;
+
 pub(crate) mod desktop;
 pub(crate) mod mailbox_credentials;
 
@@ -238,12 +240,12 @@ pub(crate) fn spawn_separate_session(
                 Ok(())
             });
         }
-        Ok((command.spawn()?, SeparateSession {}))
+        Ok((command.start()?, SeparateSession {}))
     }
     #[cfg(windows)]
     {
         configure_status_command(command);
-        let mut child = command.spawn()?;
+        let mut child = command.start()?;
         match StatusCommandGuard::for_child(&child) {
             Ok(job) => Ok((child, SeparateSession { job })),
             Err(error) => {

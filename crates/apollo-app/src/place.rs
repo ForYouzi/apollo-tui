@@ -6,6 +6,7 @@
 //! `run`, `read_text`, `stat` and `make_folder` can take a trip to the other machine, so they are
 //! never called on the thread that draws. The path verbs only look at the text of a path.
 
+use crate::start_program::StartProgram as _;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -793,7 +794,7 @@ fn run_here(run: &Run<'_>) -> io::Result<Ended> {
     if let Some(cwd) = run.cwd {
         command.current_dir(cwd);
     }
-    let mut child = command.spawn()?;
+    let mut child = command.start()?;
     if let (Some(mut stdin), Some(input)) = (child.stdin.take(), run.input) {
         let input = input.to_vec();
         crate::thread_spawn::spawn_named("apollo-program-input", move || {

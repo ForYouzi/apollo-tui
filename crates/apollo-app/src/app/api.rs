@@ -765,8 +765,7 @@ impl App {
         if let Some(event) = self.hold_event(event) {
             // Every process finds out these events by itself; one runs the hooks for all.
             if self.runs_own_hooks(&event) {
-                self.run_plugin_event_hooks(&event);
-                self.heard_agents();
+                self.run_agent_hooks(&event);
             }
             self.event_hub.push(event);
         }

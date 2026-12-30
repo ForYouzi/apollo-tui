@@ -1,6 +1,7 @@
 //! The guided setup of a machine: what the setup process tells the window, one
 //! JSON object per line, and what the window may show of it.
 
+use crate::start_program::StartProgram as _;
 use std::io::{self, Read as _, Write as _};
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,7 +168,7 @@ pub(crate) fn machine_in_this_terminal(arguments: &[&str]) -> io::Result<bool> {
         .arg("machine")
         .args(arguments)
         .stdout(io::stderr())
-        .status()?;
+        .start_and_wait()?;
     Ok(status.success())
 }
 
@@ -348,7 +349,7 @@ impl Setup {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()?;
+            .start()?;
         let (done, cancelled) = (self.sender.clone(), Arc::clone(&self.cancelled));
         std::thread::spawn(move || {
             let output = super::process::wait_with_output(child, limit, cancelled, MOST_SAID);

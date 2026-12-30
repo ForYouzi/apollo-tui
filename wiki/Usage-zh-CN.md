@@ -63,9 +63,9 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 - **操作**立即在后台运行。窗口关闭后，操作会继续运行。
 - **事件钩子**对每个事件运行一次，没有打开窗口时也会运行：`apollo workspace create` 会运行 `workspace.created` 钩子。
-- **启动钩子**在 core 每次启动后运行一次，由第一个使用它的窗口或命令触发。
+- **启动钩子**在会话开始时运行一次，由第一个使用它的窗口或命令触发。core 启动且没有终端带有之前就在运行的程序时，会话才算开始：电脑启动之后，或 `server stop` 之后。如果 core 重启或崩溃而程序继续运行，启动钩子不会再次运行。其他机器上的规则相同。
 
-core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进程结束或崩溃，另一个进程会运行它：窗口或辅助进程会在约 10 秒内运行，否则由下一个命令运行。如果无法确定某个钩子是否运行过，它会再运行一次。因此崩溃后一个钩子可能运行两次；编写钩子时请确保重复运行不会造成损害。如果进程在更改中途崩溃，钩子也可能为一个并未发生的更改运行。辅助进程运行有关智能体的钩子。如果它有一段时间不在，`pane.agent_detected` 和 `pane.agent_status_changed` 钩子之后只会收到每个智能体当时的状态。只有 core 本身结束时，等待中的钩子才会丢失。
+core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进程结束或崩溃，另一个进程会运行它：窗口或辅助进程会在约 10 秒内运行，否则由下一个命令运行。钩子的每个命令在开始的那一刻都会得到一个标记，带有同一标记的命令不会开始两次。因此即使有进程在启动钩子时结束，钩子也只运行一次。如果命令本身在开始的那一刻被结束，它不会再次运行，`plugin log list` 会将其显示为已中断。如果进程在更改中途崩溃，钩子可能为一个并未发生的更改运行。辅助进程运行有关智能体的钩子。如果它有一段时间不在，`pane.agent_detected` 和 `pane.agent_status_changed` 钩子之后只会收到每个智能体当时的状态。只有 core 本身结束时，等待中的钩子才会丢失。
 
 `apollo plugin log list` 显示最近的运行及其输出和退出码。每次运行是一个文件，即状态文件夹中的 `plugin-logs/<plugin>/<number>.json`；具名会话则位于其中的 `sessions/<name>/plugin-logs/`。Apollo 为每个插件保留最近 200 次运行，输出和错误各保留 64 KiB。最多同时运行 32 个插件命令。命令结束时，运行也随之结束。命令留在后台的程序会继续运行，但它之后输出的内容不会进入日志。
 
@@ -86,6 +86,27 @@ core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进�
 | `APC_SESSION`, `APC_TERMINAL_ID` | core 的会话，以及窗格的终端 |
 
 `APOLLO_SOCKET_PATH` 已移除。自行写入该套接字的脚本请改用 `apollo api call`。
+
+### 其他机器上的插件
+
+插件在安装它的机器上工作。在命令前加上 `--machine <name>`：`apollo --machine office plugin install OWNER/REPO`、`plugin link /full/path`、`plugin list`、`plugin log list`。文件、列表和运行记录都在那台机器上，插件的命令和窗格也在那里运行。从 GitHub 安装时，那里需要有 Git。
+
+连接结束后，操作和钩子会继续运行。你电脑上的辅助进程会像在本机一样运行那里的钩子。没有辅助进程连接到那台机器时，Apollo 的一个小型脚本会运行 `pane.agent_detected`、`pane.agent_status_changed` 和 `pane.exited` 的钩子；会话在那里开始时，它也会运行启动钩子。它位于 core 的一个名为 `apollo-hooks` 的终端中；那里没有插件使用钩子时，它就会消失。它需要的所有内容都在那里状态文件夹的 `apollo.plugins` 文件夹中。较新的 Apollo 会把较新的脚本放到那里，较旧的 Apollo 不会改动它。其他事件的钩子由做出更改的窗口或命令运行。如果该窗口或命令在运行钩子之前就结束了，脚本会在约一分钟后运行它们。如果辅助进程不在了或失去连接，有关智能体的钩子最多等待约 20 秒。
+
+那台机器上没有 `apollo`，因此那里的插件使用 `apc`。其他程序也可能叫这个名字，因此使用 `apollo-core` 更可靠：它是同一个程序。`APC_TERMINAL_ID` 是该窗格的终端。`APOLLO_BIN_PATH` 指向一个只会说明这一点并以代码 127 结束的程序。
+
+| 这里 | 那里 |
+| --- | --- |
+| `pane list`, `agent list` | `apc ls` |
+| `pane read <pane>` | `apc read "$APC_TERMINAL_ID"` |
+| `pane run <pane> <text>` | `apc send "$APC_TERMINAL_ID" <text>` |
+| `pane send-keys <pane> <keys>` | `apc keys "$APC_TERMINAL_ID" <keys>` |
+| `pane process-info` | `apc ps "$APC_TERMINAL_ID"` |
+| `pane report-agent <pane> --state working` | `apc report working --terminal "$APC_TERMINAL_ID"` |
+| `pane report-metadata` | `apc label "$APC_TERMINAL_ID" key=value` |
+| `agent wait <agent>` | `apc wait "$APC_TERMINAL_ID"` |
+
+工作区、标签页、拆分、焦点和通知没有对应的命令。
 
 ## 工作区树
 

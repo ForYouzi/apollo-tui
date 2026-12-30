@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 const PLUGIN_CONFIG_PATH_COMPONENT_MAX_CHARS: usize = 120;
 
 pub(crate) fn managed_plugins_dir() -> PathBuf {
-    crate::config::config_dir().join("plugins")
+    let config = crate::plugin_there::there()
+        .map_or_else(crate::config::config_dir, |there| there.config_dir());
+    config.join("plugins")
 }
 
 pub(crate) fn managed_checkout_path(plugin_id: &str) -> PathBuf {
@@ -51,12 +53,17 @@ pub(crate) fn plugin_config_dir(plugin_id: &str) -> PathBuf {
 }
 
 pub(crate) fn plugin_state_dir(plugin_id: &str) -> PathBuf {
-    crate::config::state_dir()
+    let state = crate::plugin_there::there()
+        .map_or_else(crate::config::state_dir, |there| there.state_dir());
+    state
         .join("plugins")
         .join(plugin_path_component(plugin_id))
 }
 
 pub(crate) fn ensure_plugin_user_dirs(plugin_id: &str) -> std::io::Result<()> {
+    if let Some(there) = crate::plugin_there::there() {
+        return there.make_folders(&[&plugin_config_dir(plugin_id), &plugin_state_dir(plugin_id)]);
+    }
     ensure_plugin_config_dir(plugin_id)?;
     std::fs::create_dir_all(plugin_state_dir(plugin_id))?;
     Ok(())

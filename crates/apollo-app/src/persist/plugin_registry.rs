@@ -81,6 +81,10 @@ fn registry_lock_path() -> PathBuf {
 pub(crate) fn with_registry_lock<T>(
     operation: impl FnOnce() -> std::io::Result<T>,
 ) -> std::io::Result<T> {
+    if crate::plugin_there::there().is_some() {
+        // A lock on a file doesn't reach another machine. A change there looks at the file again.
+        return operation();
+    }
     let lock_path = registry_lock_path();
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -141,8 +145,11 @@ fn save(registry: &Registry) -> std::io::Result<()> {
 
 /// Changes the plugins, one process at a time.
 pub fn update<T>(
-    mutation: impl FnOnce(&mut Vec<InstalledPluginInfo>) -> T,
+    mut mutation: impl FnMut(&mut Vec<InstalledPluginInfo>) -> T,
 ) -> std::io::Result<(T, Vec<InstalledPluginInfo>)> {
+    if let Some(there) = crate::plugin_there::there() {
+        return update_there(&there, mutation);
+    }
     with_registry_lock(|| {
         let mut registry = newest()?;
         let mut plugins = registry.plugins();
@@ -152,6 +159,58 @@ pub fn update<T>(
         share(&registry);
         Ok((result, registry.plugins()))
     })
+}
+
+/// The same on another machine. Core there writes the file only if it still is as it was read, so
+/// sessions and computers can't undo what another one did.
+fn update_there<T>(
+    there: &crate::plugin_there::There,
+    mut mutation: impl FnMut(&mut Vec<InstalledPluginInfo>) -> T,
+) -> std::io::Result<(T, Vec<InstalledPluginInfo>)> {
+    for _ in 0..TRIES {
+        let (text, mut registry) = newest_there(there)?;
+        let mut plugins = registry.plugins();
+        let result = mutation(&mut plugins);
+        registry.change(plugins);
+        if save_there(there, text.as_deref(), &registry)? {
+            share(&registry);
+            return Ok((result, registry.plugins()));
+        }
+    }
+    Err(std::io::Error::other("others keep changing the plugins"))
+}
+
+/// Whether it was written: false when the file is no longer `before`.
+fn save_there(
+    there: &crate::plugin_there::There,
+    before: Option<&str>,
+    registry: &Registry,
+) -> std::io::Result<bool> {
+    let text = serde_json::to_string_pretty(registry)?;
+    match there.replace(&registry_path(), before, &text) {
+        Err(error) if is_conflict(&error) => Ok(false),
+        written => written.map(|()| true),
+    }
+}
+
+/// The file there and the registry with the last change.
+fn newest_there(
+    there: &crate::plugin_there::There,
+) -> std::io::Result<(Option<String>, Registry)> {
+    let text = match there.read(&registry_path()) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let registry: Registry = text
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?
+        .unwrap_or_default();
+    let (copy, _) = copy_of_core()?;
+    let newer = copy.revision > registry.revision;
+    Ok((text, if newer { copy } else { registry }))
 }
 
 /// Adds the plugins of the file that Apollo had before, except those that are here already, and
@@ -165,8 +224,9 @@ pub(crate) fn add_from(path: &Path) -> std::io::Result<Vec<String>> {
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     let (added, _) = update(|plugins| {
         let new: Vec<_> = old
-            .into_iter()
+            .iter()
             .filter(|plugin| plugins.iter().all(|one| one.plugin_id != plugin.plugin_id))
+            .cloned()
             .collect();
         let added = new.iter().map(|plugin| plugin.plugin_id.clone()).collect();
         plugins.extend(new);
@@ -200,6 +260,12 @@ pub fn load() -> Vec<InstalledPluginInfo> {
     }
 }
 
+/// The plugins as they are now, also when another session changed them.
+pub(crate) fn try_load_anew() -> std::io::Result<Vec<InstalledPluginInfo>> {
+    SHARED.store(u64::MAX, Ordering::Relaxed);
+    try_load()
+}
+
 fn load_from_path(path: &Path) -> std::io::Result<Registry> {
     if !path.exists() {
         return Ok(Registry::default());
@@ -211,6 +277,19 @@ fn load_from_path(path: &Path) -> std::io::Result<Registry> {
 
 /// The registry with the last change, which file and core both have afterwards.
 fn newest() -> std::io::Result<Registry> {
+    if let Some(there) = crate::plugin_there::there() {
+        if SHARED.load(Ordering::Relaxed) != u64::MAX {
+            // It costs a trip, so only `try_load_anew` looks at the file again.
+            return copy_of_core().map(|(copy, _)| copy);
+        }
+        let (text, registry) = newest_there(&there)?;
+        if registry.revision > 0 && text.is_none() {
+            // Somebody removed the file, and core still knows the plugins.
+            save_there(&there, None, &registry)?;
+        }
+        share(&registry);
+        return Ok(registry);
+    }
     let registry = load_from_path(&registry_path())?;
     if crate::core::active().is_none() || registry.revision == SHARED.load(Ordering::Relaxed) {
         return Ok(registry);
@@ -242,16 +321,15 @@ fn copy_of_core() -> std::io::Result<(Registry, u64)> {
 
 /// Gives core the registry. If that fails, the next process that looks does it.
 fn share(registry: &Registry) {
-    let Some(core) = crate::core::active() else {
+    if crate::core::active().is_none() {
         return;
-    };
+    }
     for _ in 0..TRIES {
         let written = copy_of_core().and_then(|(copy, version)| {
             if copy.revision >= registry.revision {
                 return Ok(());
             }
-            let write = json!({"name": DOCUMENT, "value": registry, "version": version});
-            core.call("doc.set", write).map(drop).map_err(Into::into)
+            write_document(registry, version)
         });
         match written {
             Ok(()) => return SHARED.store(registry.revision, Ordering::Relaxed),
@@ -264,6 +342,12 @@ fn share(registry: &Registry) {
             }
         }
     }
+}
+
+fn write_document(registry: &Registry, version: u64) -> std::io::Result<()> {
+    let core = crate::core::active().ok_or(std::io::ErrorKind::NotConnected)?;
+    let write = json!({"name": DOCUMENT, "value": registry, "version": version});
+    core.call("doc.set", write).map(drop).map_err(Into::into)
 }
 
 fn is_conflict(error: &std::io::Error) -> bool {

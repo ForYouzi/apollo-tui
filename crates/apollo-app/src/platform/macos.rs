@@ -1,3 +1,4 @@
+use crate::start_program::StartProgram as _;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::fd::RawFd;
@@ -569,7 +570,7 @@ pub fn read_clipboard_text() -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .start()
         .ok()?;
     let stdout = child.stdout.take()?;
     let read = match read_limited_reader(stdout, MAX_CLIPBOARD_TEXT_BYTES) {
@@ -606,7 +607,7 @@ pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .start()
         .map(Some)
 }
 
@@ -627,7 +628,7 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .start_and_wait()
         .ok()?;
 
     if !status.success() {
@@ -754,7 +755,7 @@ fn bundle_identifier_available(bundle_id: &str, command: &mut impl FnMut(&str) -
         .arg(query)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output();
+        .start_and_read();
 
     match output {
         Ok(output) if output.status.success() => !output.stdout.is_empty(),
@@ -800,7 +801,7 @@ fn run_notification_command(mut command: Command) -> std::io::Result<bool> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .start_and_wait()
     {
         Ok(status) => status,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -816,7 +817,7 @@ fn run_clipboard_command(command: &ClipboardCommand, bytes: &[u8]) -> bool {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .start()
     {
         Ok(child) => child,
         Err(_) => return false,

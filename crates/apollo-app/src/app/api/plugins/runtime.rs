@@ -13,6 +13,7 @@ impl App {
         command: Vec<String>,
         context: &PluginInvocationContext,
         event_json: Option<String>,
+        once: Option<String>,
     ) -> Result<PluginCommandLogInfo, (&'static str, String)> {
         if command.is_empty() {
             return Err((
@@ -22,20 +23,20 @@ impl App {
         }
         let context_json = serde_json::to_string(context)
             .map_err(|err| ("invalid_plugin_context", err.to_string()))?;
-        super::env::ensure_plugin_user_dirs(plugin)
-            .map_err(|err| ("plugin_user_dir_create_failed", err.to_string()))?;
-        let mut env = super::env::plugin_path_env(plugin);
+        // On another machine the script does this, and says where they are.
+        let mut env = if crate::plugin_there::there().is_some() {
+            Vec::new()
+        } else {
+            super::env::ensure_plugin_user_dirs(plugin)
+                .map_err(|err| ("plugin_user_dir_create_failed", err.to_string()))?;
+            super::env::plugin_path_env(plugin)
+        };
         env.extend([
             ("APOLLO_ENV".to_string(), "1".to_string()),
             ("APOLLO_PLUGIN_ID".to_string(), plugin.plugin_id.clone()),
             ("APOLLO_PLUGIN_CONTEXT_JSON".to_string(), context_json),
         ]);
-        if let Ok(current_exe) = crate::platform::launch_executable() {
-            env.push((
-                "APOLLO_BIN_PATH".to_string(),
-                current_exe.display().to_string(),
-            ));
-        }
+        env.extend(super::env::program_env());
         let terminal = context
             .focused_pane_id
             .as_deref()
@@ -66,6 +67,7 @@ impl App {
             event,
             argv: command,
             env,
+            once,
         })
     }
 
@@ -80,7 +82,10 @@ impl App {
         }
     }
 
-    pub(crate) fn run_plugin_startup_hooks(&mut self) {
+    /// Starts the start hooks of all plugins. With an `id`, none of them starts twice for that.
+    /// False when nobody knows whether all of them started.
+    pub(crate) fn start_startup_hooks(&mut self, id: Option<&str>) -> bool {
+        let mut known = true;
         self.clean_up_plugin_files();
         let mut context = self.current_plugin_context("plugin.startup");
         context.invocation_source = Some("startup".to_string());
@@ -95,7 +100,7 @@ impl App {
             .collect::<Vec<_>>();
         plugins.sort_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
         for plugin in plugins {
-            for startup in plugin.startup.clone() {
+            for (place, startup) in plugin.startup.clone().into_iter().enumerate() {
                 if ensure_platform_supported(
                     &effective_platforms(&startup.platforms, &plugin.platforms).clone(),
                     "startup",
@@ -104,16 +109,28 @@ impl App {
                 {
                     continue;
                 }
-                let _ = self.start_plugin_command(
+                let started = self.start_plugin_command(
                     &plugin,
                     None,
                     Some("startup".to_string()),
                     startup.command,
                     &context,
                     None,
+                    id.map(|id| mark(id, &plugin, place)),
                 );
+                known &= is_known(&started);
             }
         }
+        known
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_plugin_startup_hooks(&mut self) {
+        self.start_startup_hooks(None);
+    }
+
+    pub(crate) fn run_plugin_event_hooks(&mut self, event: &crate::api::schema::EventEnvelope) {
+        self.start_event_hooks(event, None);
     }
 
     /// Whether an installed plugin wants to hear about this.
@@ -121,7 +138,7 @@ impl App {
         if !crate::api::schema::PLUGIN_HOOK_EVENT_KINDS.contains(&event) {
             return false;
         }
-        if self.refresh_installed_plugins().is_err() {
+        if self.know_installed_plugins().is_err() {
             return false;
         }
         self.state.installed_plugins.values().any(|plugin| {
@@ -129,13 +146,19 @@ impl App {
         })
     }
 
-    pub(crate) fn run_plugin_event_hooks(&mut self, event: &crate::api::schema::EventEnvelope) {
+    /// Starts the hooks for an event. `id` and the answer are as for the start hooks.
+    pub(crate) fn start_event_hooks(
+        &mut self,
+        event: &crate::api::schema::EventEnvelope,
+        id: Option<&str>,
+    ) -> bool {
+        let mut known = true;
         let event_name = event.event.dot_name();
         if !crate::api::schema::PLUGIN_HOOK_EVENT_KINDS.contains(&event.event) {
-            return;
+            return true;
         }
-        if self.refresh_installed_plugins().is_err() {
-            return;
+        if self.know_installed_plugins().is_err() {
+            return false;
         }
         let plugins = self
             .state
@@ -149,12 +172,12 @@ impl App {
             .cloned()
             .collect::<Vec<_>>();
         if plugins.is_empty() {
-            return;
+            return true;
         }
         let event_json = serde_json::to_string(event).ok();
         let context = self.plugin_context_for_event(event, event_name);
         for plugin in plugins {
-            for hook in plugin.events.clone() {
+            for (place, hook) in plugin.events.clone().into_iter().enumerate() {
                 if hook.on != event_name {
                     continue;
                 }
@@ -166,15 +189,28 @@ impl App {
                 {
                     continue;
                 }
-                let _ = self.start_plugin_command(
+                let started = self.start_plugin_command(
                     &plugin,
                     None,
                     Some(event_name.to_string()),
                     hook.command.clone(),
                     &context,
                     event_json.clone(),
+                    id.map(|id| mark(id, &plugin, place)),
                 );
+                known &= is_known(&started);
             }
         }
+        known
     }
+}
+
+/// The mark of a hook for an event, the same for everybody who may start it.
+fn mark(id: &str, plugin: &InstalledPluginInfo, place: usize) -> String {
+    let plugin = crate::plugin_paths::plugin_path_component(&plugin.plugin_id);
+    crate::plugin_there::once(id, &plugin, place)
+}
+
+fn is_known<T>(started: &Result<T, (&'static str, String)>) -> bool {
+    !matches!(started, Err((crate::plugin_there::UNKNOWN, _)))
 }

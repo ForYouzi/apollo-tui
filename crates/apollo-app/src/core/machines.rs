@@ -1,6 +1,7 @@
 //! The other machines. The core of this computer knows them, dials them and keeps the list, which
 //! the Apollo app shows too. A process that works on one talks to the core there.
 
+use crate::start_program::StartProgram as _;
 use std::io::IsTerminal as _;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -344,7 +345,7 @@ pub(crate) fn update(core: &Core, name: &str) -> Result<(), CoreError> {
 /// Installs the newest core on this computer with `apollo-core update`, which says on its error
 /// output what is wrong. Whether it worked.
 pub(crate) fn update_here() -> std::io::Result<bool> {
-    let status = program(None)?.arg("update").status()?;
+    let status = program(None)?.arg("update").start_and_wait()?;
     Ok(status.success())
 }
 

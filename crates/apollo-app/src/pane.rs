@@ -2419,7 +2419,8 @@ impl PaneRuntime {
         if let Some(cwd) = cmd.get_cwd() {
             run.current_dir(cwd);
         }
-        Some(run.output().unwrap())
+        run.stderr(std::process::Stdio::piped());
+        Some(crate::start_program::StartProgram::start_and_read(&mut run).unwrap())
     }
 
     pub(crate) fn test_with_channel_capacity(

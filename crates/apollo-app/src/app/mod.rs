@@ -80,6 +80,17 @@ pub(crate) fn load_plugin_manifest(
     api::plugins::load_plugin_manifest(path, enabled)
 }
 
+/// The system that commands of plugins run on.
+pub(crate) fn plugin_platform() -> crate::api::schema::PluginPlatform {
+    api::plugins::current_platform()
+}
+
+pub(crate) fn reload_plugin_manifests(
+    entries: Vec<crate::api::schema::InstalledPluginInfo>,
+) -> Vec<crate::api::schema::InstalledPluginInfo> {
+    api::plugins::reload_plugin_manifests(entries)
+}
+
 /// Full application: AppState + runtime concerns (event channels, async I/O).
 #[derive(Debug, Clone)]
 pub(crate) struct OverlayPaneState {
@@ -205,10 +216,7 @@ fn load_plugin_registry(
         tracing::error!("cannot read the plugins: {}", crate::logging::known(&err));
         Vec::new()
     });
-    let entries = crate::persist::plugin_registry::reload_manifests(entries, |path, enabled| {
-        crate::app::api::plugins::load_plugin_manifest(path, enabled).map_err(|(_, msg)| msg)
-    });
-    entries
+    api::plugins::reload_plugin_manifests(entries)
         .into_iter()
         .map(|plugin| (plugin.plugin_id.clone(), plugin))
         .collect()
