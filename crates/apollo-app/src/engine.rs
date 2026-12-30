@@ -34,7 +34,7 @@ pub(crate) fn role() -> Option<Role> {
     ROLE.get().copied()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn test_role(role: Role) {
     assert!(ROLE.set(role).is_ok());
 }

@@ -3034,6 +3034,7 @@ mod tests {
         // An overlay needs a window, which a command does not have.
         crate::engine::test_role(crate::engine::Role::Command);
         let (mut app, ..) = app_with_scrollback_runtime();
+        app.state.active = Some(0);
         let error = app.open_focused_scrollback_in_editor().unwrap_err();
         assert_eq!(error.to_string(), "no apollo window is open");
         assert!(home.join("asked").exists());

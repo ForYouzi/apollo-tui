@@ -379,15 +379,12 @@ impl crate::core::Viewer for Missed {
     }
 }
 
-/// One core is this computer, the other one the machine that this process works on.
+/// This process keeps copies of the documents of its machine, and somebody else changes them.
 #[test]
 fn a_document_that_somebody_deletes_on_another_machine_is_gone_here() {
-    let (Some(here), Some(there)) = (Machine::new("dhere"), Machine::new("dthere")) else {
+    let Some(there) = Machine::new("dthere") else {
         return;
     };
-    let home = Core::connect(here.command(&["connect"])).unwrap();
-    let machine = json!({"id": "there", "name": "there", "target": "box"});
-    crate::core::machines::work_on(&home, serde_json::from_value(machine).unwrap()).unwrap();
     // The line, which this test holds up later. Its shell says the number and becomes the program.
     let pid = there.root.join("line");
     let mut line = there.command(&[]);
@@ -399,7 +396,7 @@ fn a_document_that_somebody_deletes_on_another_machine_is_gone_here() {
         .collect();
     line = Command::new("/bin/sh");
     line.args(["-c", &script]).arg(program).env_clear().envs(environment);
-    let core = Core::connect(line).unwrap();
+    let core = Core::connect_far(line).unwrap();
     let other = Core::connect(there.command(&["connect"])).unwrap();
     let write = |core: &Core, name: &str, value: Value, version: u64| {
         let write = json!({"name": name, "value": value, "version": version});

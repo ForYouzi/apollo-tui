@@ -455,7 +455,7 @@ impl Core {
     }
 
     /// Keeps documents: each call takes a trip to another machine.
-    pub(super) fn connect_far(command: Command) -> Result<Arc<Self>, CoreError> {
+    pub(crate) fn connect_far(command: Command) -> Result<Arc<Self>, CoreError> {
         Self::connect_with(command, Some(Mutex::default()))
     }
 

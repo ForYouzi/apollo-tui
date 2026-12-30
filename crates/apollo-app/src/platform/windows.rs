@@ -3716,12 +3716,6 @@ mod tests {
         }
     }
 
-    fn argv_strings(argv: &[std::ffi::OsString]) -> Vec<String> {
-        argv.iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-    }
-
     #[test]
     fn detached_custom_command_uses_cmd() {
         let expected_shell = std::env::var_os("ComSpec")
