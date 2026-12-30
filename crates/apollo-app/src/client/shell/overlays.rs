@@ -1422,7 +1422,8 @@ fn render_confirm_close_overlay(
     c: &ClientConfirmCloseOverlay,
     p: &Palette,
 ) -> Option<OverlayRender> {
-    let q = popup(b.area, 64, 6)?;
+    let more = u16::from(c.ends_too.is_some());
+    let q = popup(b.area, 64, 6 + more)?;
     let i = panel(b, q, p.red, p.panel_bg)?;
     put_text(
         b,
@@ -1443,7 +1444,11 @@ fn render_confirm_close_overlay(
         &format!(" {}", c.detail),
         Style::default().fg(p.text).bg(p.panel_bg),
     );
-    let rs = row(i, &[13, 12], 2, 3);
+    if let Some(ends_too) = &c.ends_too {
+        let style = Style::default().fg(p.text).bg(p.panel_bg);
+        put_text(b, i.x, i.y + 2, i.width, &format!(" {ends_too}"), style);
+    }
+    let rs = row(i, &[13, 12], 2, 3 + more);
     let [ok, cancel] = rs.as_slice() else {
         return None;
     };

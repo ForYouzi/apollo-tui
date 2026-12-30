@@ -488,3 +488,129 @@ fn the_next_agent_is_the_next_in_the_list_also_in_the_background() {
         assert_eq!(next, ["pane_1", CHILD, "pane_2", "t9"]);
     }
 }
+
+/// Three agents below the one in the pane, and one that lives on when that one ends.
+fn family(window: &mut Window, status: [AgentStatus; 4]) {
+    let mut core = window.shell.snapshot.as_deref().unwrap().clone();
+    let one = core.agents[1].clone();
+    core.agents.truncate(1);
+    let ids = ["t3", "t4", "t5", "t6"];
+    core.agents.extend(ids.iter().zip(status).map(|(id, status)| {
+        let mut agent = one.clone();
+        (agent.pane_id, agent.agent_status) = (id.to_string(), status);
+        agent
+    }));
+    core.revision += 1;
+    let by = |id: &str| Starter {
+        id: id.into(),
+        name: "someone".into(),
+    };
+    let below = [("t3", "pane_1"), ("t4", "t3"), ("t5", "t4"), ("t6", "pane_1")];
+    let facts = SessionFacts {
+        children: below.map(|(id, starter)| (id.to_owned(), by(starter))).into(),
+        going_on: vec!["t6".into()],
+        ..Default::default()
+    };
+    let revision = core.revision;
+    let snapshot = EndpointSnapshot {
+        core,
+        session_facts: Some(facts),
+    };
+    window
+        .shell
+        .install_endpoint_snapshot(&ClientEndpointId::Local, 1, snapshot, true);
+    let mut shown = surface();
+    shown.projection_revision = revision;
+    window.shell.set_pane_surface(shown);
+    // The box closed long ago.
+    window.shell.late_close = Default::default();
+    window.draw();
+}
+
+#[test]
+fn closing_asks_while_agents_that_were_started_there_are_not_done() {
+    use AgentStatus::{Blocked, Done, Idle, Unknown, Working};
+    let one = Some("1 agent started here is not done and ends too.");
+    let three = Some("3 agents started here are not done and end too.");
+    for (status, says) in [
+        ([Idle, Idle, Working, Idle], one),
+        ([Blocked, Idle, Done, Idle], one),
+        ([Working, Blocked, Working, Idle], three),
+        ([Idle, Done, Unknown, Idle], None),
+        // It goes on in the background.
+        ([Idle, Idle, Idle, Working], None),
+    ] {
+        let mut window = Window::new(Idle);
+        // Another tab, so that nothing else asks.
+        let mut core = window.shell.snapshot.as_deref().unwrap().clone();
+        let mut tab = core.tabs[0].clone();
+        (tab.tab_id, tab.focused) = ("tab_2".into(), false);
+        core.tabs.push(tab);
+        core.revision += 1;
+        window.shell.snapshot = Some(Box::new(core));
+        family(&mut window, status);
+        for (key, title) in [("x", "Close pane?"), ("X", "Close tab?")] {
+            window.keys("\x1b");
+            window.keys("\x02");
+            let asked = requests(window.keys(key));
+            let shown = window.draw();
+            let Some(says) = says else {
+                assert_eq!(asked.len(), 1, "{key} {status:?}: {shown}");
+                continue;
+            };
+            assert!(asked.is_empty(), "{key} {status:?}: {asked:?}");
+            assert!(shown.contains(title) && shown.contains(says), "{shown}");
+            let closed = requests(window.keys("\r"));
+            assert_eq!(closed.len(), 1, "one question is enough: {closed:?}");
+            family(&mut window, status);
+        }
+    }
+}
+
+#[test]
+fn a_question_that_comes_anyway_says_it_too() {
+    use AgentStatus::{Idle, Working};
+    let mut window = Window::new(Idle);
+    family(&mut window, [Idle, Working, Idle, Idle]);
+    // The only tab: its workspace closes with it.
+    window.keys("\x02");
+    assert!(requests(window.keys("x")).is_empty());
+    let shown = window.draw();
+    let says = "1 agent started here is not done and ends too.";
+    assert!(shown.contains("Close workspace?") && shown.contains(says), "{shown}");
+    assert!(shown.contains("1 pane"), "{shown}");
+    let closed = requests(window.keys("\r"));
+    assert!(matches!(closed[..], [(_, Method::PaneClose(_))]), "{closed:?}");
+
+    let mut window = Window::new(Idle);
+    family(&mut window, [Idle, Working, Idle, Idle]);
+    window
+        .shell
+        .ask_to_end_agent("t3".into(), &mut ClientShellInput::default());
+    let shown = window.draw();
+    assert!(shown.contains("End reviewer?") && shown.contains(says), "{shown}");
+}
+
+#[test]
+fn a_question_of_the_agent_in_the_box_is_no_news() {
+    let mut window = Window::new(AgentStatus::Blocked);
+    window.shell.config.toast_delivery = crate::config::ToastDelivery::Apollo;
+    window.shell.config.toast_delay_seconds = 0;
+    let asks = |child: &str| crate::protocol::SemanticNotification {
+        kind: crate::protocol::SemanticNotificationKind::NeedsAttention,
+        title: "reviewer needs you".into(),
+        body: Some("shop · 1".into()),
+        sound: None,
+        agent: None,
+        workspace_id: None,
+        tab_id: None,
+        pane_id: Some(child.into()),
+        position: None,
+    };
+    let now = std::time::Instant::now();
+    let local = ClientEndpointId::Local;
+    window.shell.receive_notification(&local, asks(CHILD), now);
+    assert!(window.shell.visible_notification.is_none());
+    window.shell.receive_notification(&local, asks("t8"), now);
+    assert!(window.shell.visible_notification.is_some());
+}

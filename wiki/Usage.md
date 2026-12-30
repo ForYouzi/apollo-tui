@@ -209,7 +209,7 @@ Saved sessions preserve detached agents alongside open workspaces, including whe
 
 ### Agents that agents started
 
-An agent can start another one with `apc run`. That one has no pane. The sidebar shows it directly below the agent that started it, one step to the right and with `↳` before its icon. The same goes for the `workspaces` view, the palette and the other lists of agents. It stays there in every order, and moves along with the agent above it. When it needs you, both go up in the priority order. It never says `done` and never rings.
+An agent can start another one with `apc run`. That one has no pane. The sidebar shows it directly below the agent that started it, one step to the right and with `↳` before its icon. The same goes for the `workspaces` view, the palette and the other lists of agents. It stays there in every order, and moves along with the agent above it. When it needs you, both go up in the priority order. It never says `done`. When it asks you something, Apollo tells you once, like any other agent: `<name> needs you`, with the workspace and tab where it was started.
 
 Click it, press `Enter` on it or go to it with the keys for agents to look at it in a box over your tab. The box has a field for text:
 
@@ -227,7 +227,7 @@ Right-click the entry or the title of the box for more:
 
 `apollo agent list` shows these agents in a `STARTED BY AGENTS` table with their terminal IDs and who started them (under `children` in JSON output). `apollo agent focus`, `rename`, `reattach` and `stop` take their ID or the name in the list.
 
-When you close the agent that started them, the agents below it end as well, unless you kept them. One that lives on without the agent that started it is in the `BACKGROUND` section, and so are the agents below one that you keep there.
+When you close the agent that started them, the agents below it end as well, unless you kept them. While some of them work or wait for you, Apollo asks first, also before it closes their pane, tab or workspace. Commands don't ask, and neither does Apollo with `confirm_close = false`. One that lives on without the agent that started it is in the `BACKGROUND` section, and so are the agents below one that you keep there.
 
 ### Agents without a window
 

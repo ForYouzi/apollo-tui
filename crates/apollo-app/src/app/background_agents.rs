@@ -25,6 +25,8 @@ pub(crate) struct BackgroundNotice {
     pub agent: Option<Agent>,
     /// The workspace that it came from.
     pub context: String,
+    /// The terminal of one that another agent started. A click goes there.
+    pub child: Option<String>,
 }
 
 struct Pending {
@@ -55,13 +57,20 @@ pub(super) fn look(state: &AppState, id: &TerminalId) -> Option<Look> {
     let detached = state
         .detached_terminals
         .iter()
-        .find(|detached| detached.terminal_id == *id)?;
+        .find(|detached| detached.terminal_id == *id);
+    // Nobody waits to see what a child finished: who started it looks after that.
+    let is_child = || state.children.iter().any(|child| child.terminal_id == *id);
+    let seen = match detached {
+        Some(detached) => detached.seen,
+        None if is_child() => true,
+        None => return None,
+    };
     let terminal = state.terminals.get(id)?;
     Some(Look {
         state: terminal.state,
         label: terminal.effective_agent_label().map(str::to_owned),
         agent: terminal.effective_known_agent(),
-        seen: detached.seen,
+        seen,
     })
 }
 
@@ -89,6 +98,7 @@ impl App {
                     label,
                     agent,
                     context: self.background_context(id),
+                    child: None,
                 },
                 state: now.state,
                 since: Instant::now(),
@@ -102,6 +112,65 @@ impl App {
                 None => {}
             }
         }
+    }
+
+    /// The same for an agent that another one started. Only its questions are news for a person.
+    pub(super) fn note_child(&mut self, id: &TerminalId, before: Option<Look>) {
+        let (Some(before), Some(now)) = (before, look(&self.state, id)) else {
+            return;
+        };
+        if before.state == now.state {
+            return;
+        }
+        let asks = news(&before, &now)
+            .filter(|(kind, ..)| *kind == ToastKind::NeedsAttention)
+            .filter(|_| !self.began_in_overlay(id));
+        let notice = asks.and_then(|(kind, _, agent)| {
+            Some(BackgroundNotice {
+                kind,
+                label: self.name_of(id)?,
+                agent,
+                context: self.starter_context(id),
+                child: Some(id.to_string()),
+            })
+        });
+        let Some(on) = &mut self.on_core else { return };
+        match notice {
+            Some(notice) => drop(on.background.agents.insert(
+                id.clone(),
+                Pending {
+                    notice,
+                    state: now.state,
+                    since: Instant::now(),
+                    found: false,
+                },
+            )),
+            None => drop(on.background.agents.remove(id)),
+        }
+    }
+
+    /// What runs in an overlay is only there for the person who opened it.
+    fn began_in_overlay(&self, id: &TerminalId) -> bool {
+        let first = self.child(id).and_then(|child| child.starters.last());
+        let pane = first.and_then(|first| {
+            crate::shared::apply::pane_of_terminal(&self.state, first)
+        });
+        pane.is_some_and(|pane| self.overlay_panes.contains_key(&pane))
+    }
+
+    /// Where the pane is in which it all began.
+    fn starter_context(&self, id: &TerminalId) -> String {
+        let first = self.child(id).and_then(|child| child.starters.last());
+        let place = first.and_then(|first| {
+            let pane = crate::shared::apply::pane_of_terminal(&self.state, first)?;
+            let (ws_idx, _) = self.find_pane(pane)?;
+            let workspace = self.state.workspaces.get(ws_idx)?;
+            let name = workspace.display_name_from_terminals(&self.state.terminals);
+            Some(super::actions::notification_context(workspace, &name, ws_idx, pane))
+        });
+        place
+            .or_else(|| first.map(|first| self.background_context(first)))
+            .unwrap_or_default()
     }
 
     fn background_context(&self, id: &TerminalId) -> String {
@@ -140,12 +209,16 @@ impl App {
         }
         let (due, later) = std::mem::take(&mut on.background.agents)
             .into_iter()
-            .partition::<HashMap<_, _>, _>(|(_, pending)| pending.since.elapsed() >= delay);
+            // The screen of a window knows a child, and waits there as for one in a pane.
+            .partition::<HashMap<_, _>, _>(|(_, pending)| {
+                pending.notice.child.is_some() || pending.since.elapsed() >= delay
+            });
         on.background.agents = later;
         due.into_iter()
             // Meanwhile it may do something else, or be in a pane again.
             .filter(|(id, pending)| {
-                (delay.is_zero() && !pending.found)
+                let at_once = delay.is_zero() || pending.notice.child.is_some();
+                (at_once && !pending.found)
                     || look(&self.state, id).is_some_and(|now| now.state == pending.state)
             })
             .map(|(_, pending)| pending.notice)

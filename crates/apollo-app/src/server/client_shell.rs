@@ -47,6 +47,7 @@ pub(super) fn same_metadata_except_running_elapsed(
                 agent_details,
                 terminal_commands,
                 children,
+                going_on,
                 kept,
                 installed_agents,
                 notice,
@@ -56,6 +57,7 @@ pub(super) fn same_metadata_except_running_elapsed(
                 && detached_agents == &candidate.detached_agents
                 && agent_details == &candidate.agent_details
                 && children == &candidate.children
+                && going_on == &candidate.going_on
                 && kept == &candidate.kept
                 && installed_agents == &candidate.installed_agents
                 && notice == &candidate.notice
@@ -139,6 +141,11 @@ pub(super) fn snapshot_with_completions(
         children: children
             .iter()
             .map(|child| (child.info.pane_id.clone(), child.starter.clone()))
+            .collect(),
+        going_on: children
+            .iter()
+            .filter(|child| child.goes_on)
+            .map(|child| child.info.pane_id.clone())
             .collect(),
         kept: snapshot
             .agents

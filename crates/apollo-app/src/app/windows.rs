@@ -177,10 +177,12 @@ fn needs_window(method: &Method) -> bool {
     )
 }
 
-/// The pane that a request is about.
-fn pane_of(method: &Method) -> Option<String> {
+/// The pane or the agent that a request is about.
+fn subject_of(method: &Method) -> Option<String> {
     let request = serde_json::to_value(method).ok()?;
-    request["params"]["pane_id"].as_str().map(str::to_owned)
+    let params = &request["params"];
+    let subject = params["pane_id"].as_str().or(params["target"].as_str());
+    subject.map(str::to_owned)
 }
 
 fn view_file() -> std::path::PathBuf {
@@ -809,8 +811,14 @@ impl App {
         &mut self,
         message: crate::api::ApiRequestMessage,
     ) -> Option<crate::api::ApiRequestMessage> {
-        let about = self.windows_seen().is_some_and(|windows| {
-            pane_of(&message.request.method).is_some_and(|pane| windows.asks_about.contains(&pane))
+        let has_own = |windows: &Windows| !windows.asks_about.is_empty();
+        let subject = subject_of(&message.request.method)
+            .filter(|_| self.windows_seen().is_some_and(has_own));
+        let about = subject.is_some_and(|subject| {
+            let of_window = |windows: &Windows| windows.asks_about.contains(&subject);
+            // An agent also has a name and a terminal, which only the window can tell.
+            let is_agent = message.request.method.operation().name.starts_with("agent.");
+            self.windows_seen().is_some_and(of_window) || is_agent && !self.knows_agent(&subject)
         });
         let asks = if about || needs_window(&message.request.method) {
             self.windows().and_then(|windows| windows.asks.clone())
@@ -825,6 +833,12 @@ impl App {
         };
         self.ask(&window, message);
         None
+    }
+
+    fn knows_agent(&self, target: &str) -> bool {
+        self.resolve_agent_target(target).is_ok()
+            || self.resolve_detached_agent_index(target).is_ok()
+            || self.child_target(target).is_some()
     }
 
     fn window_that_shows(&self, pane: &str) -> Option<String> {

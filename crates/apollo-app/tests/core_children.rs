@@ -365,6 +365,91 @@ fn a_stop_takes_an_agent_without_a_pane_for_ours() {
     assert_eq!(world.state(&world.session), "stopped");
 }
 
+/// What the desktop was asked to show.
+fn told() -> Vec<String> {
+    let mut asked = world::own_folders::asked_of_the_desktop();
+    asked.retain(|line| line.starts_with("terminal-notifier") || line.starts_with("notify-send"));
+    asked
+}
+
+#[test]
+fn a_child_that_asks_calls_the_person_once() {
+    let Some((world, first, pane, terminal)) = desk("child-asks") else {
+        return;
+    };
+    let file = world.root.join("c/apollo/config.toml");
+    let more = "\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n";
+    let config = std::fs::read_to_string(&file)
+        .or_else(|_| std::fs::read_to_string(world.root.join("c/apollo-dev/config.toml")));
+    world.configure(&format!("{}{more}", config.unwrap()));
+    assert!(world.run(&["server", "reload-config"]).status.success());
+    let workspace = pane.split_once(':').unwrap().0;
+    for args in [
+        ["workspace", "rename", workspace, "shop"],
+        ["tab", "rename", &format!("{workspace}:t1"), "login"],
+    ] {
+        assert!(world.run(&args).status.success());
+    }
+    let made = world.run(&["tab", "create", "--workspace", workspace, "--no-focus"]);
+    assert!(made.status.success());
+    let child = started(&world, &terminal, &["--name", "tests", "codex"]);
+    first.wait_for("tests");
+    let second = Window::open_known(&world);
+    second.wait_for("tests");
+    second.types("\x1b[O");
+    first.types("\x1b[I");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    let tell = |state: &str| {
+        world.call(
+            "terminal.report",
+            json!({"terminal": child, "state": state}),
+        );
+    };
+    tell("working");
+    tell("blocked");
+    wait_until("the person is called", || !told().is_empty());
+    // Time for a second one, and for its end, which is no news.
+    tell("working");
+    tell("done");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let told = told();
+    assert_eq!(told.len(), 1, "{told:#?}");
+    for part in ["tests needs you", "shop", "login"] {
+        assert!(told[0].contains(part), "{told:#?}");
+    }
+}
+
+#[test]
+fn only_a_person_is_asked_before_children_end() {
+    let Some((world, window, pane, terminal)) = desk("child-ask-close") else {
+        return;
+    };
+    let made = world.run(&["tab", "create", "--no-focus"]);
+    assert!(made.status.success());
+    let child = started(&world, &terminal, &["codex"]);
+    window.wait_for("↳");
+    world.call(
+        "terminal.report",
+        json!({"terminal": child, "state": "working"}),
+    );
+    wait_until("it works", || {
+        list(&window)
+            .iter()
+            .any(|row| row.contains("↳") && row.contains("working"))
+    });
+    window.types(&format!("{PREFIX}x"));
+    window.wait_for("1 agent started here is not done and ends too.");
+    window.types("\x1b");
+    window.wait_without("ends too");
+    assert!(!has_ended(&world, &terminal));
+
+    assert!(world.run(&["pane", "close", &pane]).status.success());
+    wait_until("both ended", || {
+        has_ended(&world, &terminal) && has_ended(&world, &child)
+    });
+}
+
 #[test]
 fn a_child_can_be_interrupted_named_and_ended() {
     let Some((world, window, _, terminal)) = desk("child-end") else {

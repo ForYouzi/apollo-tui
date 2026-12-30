@@ -602,6 +602,7 @@ impl ClientShellState {
                 detach_close_params: None,
                 title: format!("End {}?", tree::agent_label(agent)),
                 detail: "Its program ends now.".into(),
+                ends_too: self.ends_with(vec![target.clone()]),
                 end_agent: Some(target),
             },
         ));
