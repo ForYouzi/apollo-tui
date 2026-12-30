@@ -163,23 +163,41 @@ impl Config {
 const OF_THE_MACHINE: [&str; 5] = ["keys", "terminal", "session", "worktrees", "advanced"];
 
 /// The settings of this computer for a window on another machine, whose own settings are `there`.
-/// Without any (`Ok("")`) it has the defaults, such as its login shell. When nobody could read them
-/// a window keeps those it has, and starts no agent that they may forbid.
+/// Without any (`Ok("")`) it has the defaults, such as its login shell. A window keeps what it has
+/// of a section that has a mistake, or of all when nobody could read them, and starts no agent that
+/// they may forbid. The rest of that file is about windows on that machine, so nothing is said of it.
 pub(crate) fn for_machine(
     here: LoadedConfig,
     machine: &str,
     there: Result<&str, String>,
 ) -> LoadedConfig {
     let there = match there {
-        Ok(there) => load_from_str(there),
-        Err(why) => {
-            let mut unread = load_from_str("");
-            unread.config.session.resume_agents_on_restore = false;
-            unread.diagnostics = vec![format!("the settings there can't be read: {why}")];
-            unread.invalid_sections = OF_THE_MACHINE.map(str::to_owned).to_vec();
-            unread
-        }
+        Ok(there) => there
+            .parse::<toml::Table>()
+            .map_err(|error| format!("config parse error: {error}")),
+        Err(why) => Err(format!("the settings there can't be read: {why}")),
     };
+    let mut there = match there {
+        Ok(mut table) => {
+            table.retain(|section, _| OF_THE_MACHINE.contains(&section));
+            let mut read = load_live_config_from_table(&table);
+            for told in &mut read.diagnostics {
+                // A window that opens has nothing to keep.
+                let end = told.rfind("; keeping current ").unwrap_or(told.len());
+                told.truncate(end);
+            }
+            read.diagnostics.extend(read.config.collect_diagnostics());
+            read
+        }
+        Err(why) => LoadedConfig {
+            config: Config::default(),
+            diagnostics: vec![why],
+            invalid_sections: OF_THE_MACHINE.map(str::to_owned).to_vec(),
+        },
+    };
+    if there.invalid_sections.iter().any(|section| section == "session") {
+        there.config.session.resume_agents_on_restore = false;
+    }
     let ours = |section: &String| !OF_THE_MACHINE.contains(&section.as_str());
     let told = there.diagnostics.into_iter();
     LoadedConfig {
@@ -440,10 +458,13 @@ fn load_live_config_with_content() -> (Result<LoadedConfig, Vec<String>>, Option
 }
 
 fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>> {
-    let table = &content
+    let table = content
         .parse::<toml::Table>()
         .map_err(|err| vec![format!("config parse error: {err}; keeping current config")])?;
+    Ok(load_live_config_from_table(&table))
+}
 
+fn load_live_config_from_table(table: &toml::Table) -> LoadedConfig {
     let mut config = Config::default();
     let mut diagnostics = unknown_top_level_section_diagnostics(table);
     diagnostics.extend(unknown_top_level_config_key_diagnostics(table));
@@ -556,11 +577,11 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
     name_what_replaced_a_setting(&mut diagnostics);
     diagnostics.extend(config.theme.diagnostics());
 
-    Ok(LoadedConfig {
+    LoadedConfig {
         config,
         diagnostics,
         invalid_sections,
-    })
+    }
 }
 
 fn unknown_top_level_sections_from_str(content: &str) -> (Vec<String>, Vec<String>) {
@@ -1228,6 +1249,28 @@ mod tests {
         let two = ["box: one\nmore of it".to_owned(), "box: two".to_owned()];
         assert_eq!(shown(&two).as_deref(), Some("box: one (and 1 more)"));
         assert_eq!(shown(&["one here".to_owned(), "box: two".to_owned()]), None);
+        // One mistake in the file costs nothing else, and what is not about the machine is not told.
+        let read = |there: &str| super::for_machine(here(), "box", Ok(there));
+        let shut = "[session]\nresume_agents_on_restore = false\n";
+        for more in [
+            "[apollo.ui]\ntab_zoom_text = \"Z\"\n",
+            "[ui]\nsidebar_width = \"wide\"\n",
+            "[ui.sound]\npath = \"not/here.mp3\"\n",
+        ] {
+            let loaded = read(&format!("{shut}{more}"));
+            assert_eq!((resumes(&loaded), loaded.diagnostics), (false, Vec::new()), "{more}");
+        }
+        let one = read(&format!("{shut}[terminal]\ndefault_shell = 7\n"));
+        assert_eq!((resumes(&one), &one.invalid_sections[..]), (false, &["terminal".to_owned()][..]));
+        assert!(one.diagnostics[0].starts_with("box: invalid terminal config: "));
+        assert!(!one.diagnostics[0].contains("keeping"), "{:?}", one.diagnostics);
+        let no_word = read("[session]\nresume_agents_on_restore = \"no\"\n");
+        assert!(!resumes(&no_word), "a window that opens starts no agent");
+        let broken = read(&format!("{shut}[terminal\n"));
+        assert!(!resumes(&broken));
+        assert_eq!(broken.invalid_sections, super::OF_THE_MACHINE);
+        assert!(broken.diagnostics[0].starts_with("box: config parse error: "));
+
         // A window that reads them again keeps what it has.
         assert!(unread.invalid_sections.contains(&"terminal".to_owned()));
     }

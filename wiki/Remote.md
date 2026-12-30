@@ -85,7 +85,7 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 Apollo itself is not needed there. If it is installed, a window on your computer does not start it.
 
-Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. Shells, start folders, scrollback, worktree folders and key commands there follow the Apollo config of that machine: `[terminal]`, `[session]`, `[worktrees]`, `[advanced]` and `[keys]`. Without one, they have the defaults, such as the login shell there. Colors, sounds and the sidebar are those of your computer.
+Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. Shells, start folders, scrollback, worktree folders and key commands there follow the Apollo config of that machine: `[terminal]`, `[session]`, `[worktrees]`, `[advanced]` and `[keys]`. Without one, they have the defaults, such as the login shell there. When one of these sections has a mistake, the window says so, and a reload keeps what it had. Colors, sounds and the sidebar are those of your computer.
 
 When the connection is lost, or core there restarts, the window stays and connects again by itself. The programs there run on meanwhile.
 
