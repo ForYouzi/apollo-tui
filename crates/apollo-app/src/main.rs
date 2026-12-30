@@ -27,6 +27,7 @@ mod core;
 mod detect;
 mod engine;
 mod events;
+mod git_process;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
 mod helper;
@@ -42,6 +43,7 @@ mod noninteractive_process;
 mod pane;
 use ghostty_vt::pane_graphics_files;
 mod persist;
+mod place;
 mod platform;
 mod plugin_command;
 mod plugin_installations;
@@ -78,6 +80,9 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 # Show first-run notification setup on startup (off by default).
 # onboarding = false
+
+# What Apollo writes to its log: "error", "info" or "debug".
+# log = "info"
 
 [theme]
 # Built-in themes: catppuccin, terminal, tokyo-night, dracula, nord,
@@ -617,6 +622,7 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
+    logging::start(&raw_args);
     if !brand::IS_COMPANION {
         #[cfg(windows)]
         if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
@@ -743,6 +749,7 @@ fn main() -> io::Result<()> {
     if args.get(1).map(|s| s.as_str()) == Some("client") {
         let loaded_config = config::Config::load();
         exit_if_nested_disabled(&loaded_config.config);
+        logging::started();
         return client::run_client(None);
     }
 
@@ -908,7 +915,7 @@ fn main() -> io::Result<()> {
         println!("  --help, -h          Show this help");
         println!();
         println!("Config: {}", config::config_path().display());
-        println!("Logs:   {}", logging::help_log_paths_summary());
+        println!("Logs:   {}", logging::path().display());
         println!("Env:    APOLLO_CONFIG_PATH overrides config file path");
         println!("Home:   https://github.com/ForYouzi/apollo-tui");
         println!();
@@ -1011,7 +1018,9 @@ fn main() -> io::Result<()> {
 
     if let Some(remote_launch) = remote_launch {
         let remote_target = remote_launch.target.clone();
+        logging::started();
         if let Err(err) = remote::run_remote(remote_launch) {
+            tracing::error!("ended: {}", logging::known(&err));
             eprintln!("error: {err}");
             remote::print_remote_error_hint(&err, &remote_target);
             std::process::exit(1);
@@ -1024,7 +1033,9 @@ fn main() -> io::Result<()> {
 
     let saved_federation =
         client::endpoint::EndpointCatalog::load().is_ok_and(|catalog| catalog.has_enabled_ssh());
+    logging::started();
     if let Err(err) = server::autodetect::auto_detect_launch(saved_federation, launch_workspace) {
+        tracing::error!("ended: {}", logging::known(&err));
         eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
         std::process::exit(1);
     }

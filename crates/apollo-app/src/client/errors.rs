@@ -24,6 +24,26 @@ pub enum ClientError {
     Protocol(protocol::FramingError),
 }
 
+impl ClientError {
+    /// The same without what others said.
+    pub(super) fn for_log(&self) -> String {
+        match self {
+            Self::Workspace(_) => "no such workspace".to_owned(),
+            Self::ConnectionFailed(error) => {
+                format!("cannot connect: {}", crate::logging::known(error))
+            }
+            Self::HandshakeRejected { version, .. } => {
+                format!("the other side has version {version} and refused")
+            }
+            Self::ServerShutdown { .. } => "the session was stopped".to_owned(),
+            Self::ConnectionLost(error) => {
+                format!("lost the connection: {}", crate::logging::known(error))
+            }
+            Self::Protocol(_) => "an answer was not readable".to_owned(),
+        }
+    }
+}
+
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

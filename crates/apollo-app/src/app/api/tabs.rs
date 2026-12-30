@@ -102,10 +102,6 @@ impl App {
                     self.state.workspaces[ws_idx].tabs[tab_idx].root_pane,
                 );
                 if let Some(label) = label {
-                    let workspace_id = self.state.workspaces[ws_idx].id.clone();
-                    let tab_id = self.public_tab_id(ws_idx, tab_idx).unwrap_or_else(|| {
-                        crate::workspace::public_tab_id_for_number(&workspace_id, tab_idx + 1)
-                    });
                     if let Some(tab) = self
                         .state
                         .workspaces
@@ -113,7 +109,6 @@ impl App {
                         .and_then(|ws| ws.tabs.get_mut(tab_idx))
                     {
                         tab.set_custom_name(label);
-                        crate::logging::tab_renamed(&workspace_id, &tab_id);
                     }
                 }
                 if focus {
@@ -146,10 +141,6 @@ impl App {
         let Some((ws_idx, tab_idx)) = self.parse_tab_id(&params.tab_id) else {
             return tab_not_found(id, &params.tab_id);
         };
-        let workspace_id = self.state.workspaces[ws_idx].id.clone();
-        let tab_id = self.public_tab_id(ws_idx, tab_idx).unwrap_or_else(|| {
-            crate::workspace::public_tab_id_for_number(&workspace_id, tab_idx + 1)
-        });
         let Some(tab) = self
             .state
             .workspaces
@@ -159,7 +150,6 @@ impl App {
             return tab_not_found(id, &params.tab_id);
         };
         tab.set_custom_name(params.label.clone());
-        crate::logging::tab_renamed(&workspace_id, &tab_id);
         self.schedule_session_save();
         self.emit_event(EventEnvelope {
             event: EventKind::TabRenamed,

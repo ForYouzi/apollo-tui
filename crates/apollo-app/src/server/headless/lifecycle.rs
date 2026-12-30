@@ -12,10 +12,10 @@ pub(super) fn wait_for_live_handoff_response_write(
     match response_write_complete.recv_timeout(LIVE_HANDOFF_RESPONSE_WRITE_TIMEOUT) {
         Ok(()) => {}
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            warn!("timed out waiting for live handoff response write; old server exiting");
+            tracing::debug!("nobody read the last answer");
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            warn!("live handoff response writer disconnected; old server exiting");
+            tracing::debug!("nobody read the last answer");
         }
     }
 }
@@ -26,7 +26,7 @@ impl HeadlessServer {
         &mut self,
         params: crate::api::schema::ServerLiveHandoffParams,
     ) -> io::Result<()> {
-        info!("starting live handoff");
+        tracing::debug!("gives everything to a new server");
         let import_exe = params.import_exe.as_deref().map(std::path::PathBuf::from);
         let socket_path = crate::server::handoff::handoff_socket_path();
         let token = format!(
@@ -127,8 +127,6 @@ impl HeadlessServer {
                 return Err(err);
             }
         };
-        let child_pid = import_child.id();
-        info!(pid = child_pid, socket = %socket_path.display(), "spawned handoff import server");
 
         let mut fds = Vec::new();
         let duplicate_result = (|| {
@@ -219,7 +217,6 @@ impl HeadlessServer {
             if !pane_by_terminal.contains_key(&terminal_id) {
                 continue;
             }
-            debug!(terminal = %terminal_id, "preserving pane runtime for handoff");
             runtime.preserve_for_handoff();
         }
         crate::server::handoff::wait_owned_ack(&mut stream);
@@ -231,7 +228,7 @@ impl HeadlessServer {
         self.shutting_down = true;
         self.app.state.should_quit = true;
         self.app.policy.persist_session = false;
-        info!("live handoff completed; old server exiting");
+        tracing::debug!("gave everything to a new server");
     }
 
     #[cfg(not(unix))]
@@ -315,7 +312,7 @@ impl HeadlessServer {
                 .take_reason()
                 .unwrap_or(ShutdownReason::Unknown)
         };
-        info!(%reason, "server shutdown initiated");
+        tracing::debug!("ends: {reason}");
         self.shutting_down = true;
 
         // Clear client-local host graphics, then send ServerShutdown to all connected clients.
@@ -337,7 +334,6 @@ impl HeadlessServer {
     /// Completes the shutdown sequence: send ServerShutdown to clients,
     /// close client connections, remove socket files, and clean up.
     pub(super) async fn complete_shutdown(&mut self) -> io::Result<()> {
-        info!("completing server shutdown");
         self.reject_late_client_connections().await;
 
         // Send ServerShutdown to all remaining clients.
@@ -369,10 +365,9 @@ impl HeadlessServer {
             remove_socket_file_if_owned(&self.client_socket_path, &self.client_socket_identity)
         {
             if err.kind() != io::ErrorKind::NotFound {
-                warn!(
-                    path = %self.client_socket_path.display(),
-                    err = %err,
-                    "failed to remove client socket on shutdown"
+                tracing::debug!(
+                    "cannot remove the socket of the windows: {}",
+                    crate::logging::known(&err)
                 );
             }
         }

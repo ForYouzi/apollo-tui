@@ -194,7 +194,7 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
         let _ends_too = EndsProcess;
         let failed = ready.clone();
         if let Err(error) = crate::server::headless::run_engine(ready) {
-            tracing::error!(%error, "the engine ended");
+            tracing::error!("cannot go on: {}", crate::logging::known(&error));
             if let Err(std::sync::mpsc::SendError(Err(error))) = failed.send(Err(error)) {
                 // It worked before. The panic hook of a window gives the terminal back.
                 panic!("Apollo cannot go on: {error}");

@@ -269,6 +269,9 @@ impl EndpointSupervisors {
             return false;
         }
         state.in_flight = false;
+        if let ConnectTarget::Ssh(profile) = &state.target {
+            log_machine(&profile.label, status);
+        }
         let retry_after_resume = std::mem::take(&mut state.retry_after_resume);
         match status {
             ClientEndpointStatus::Online => {
@@ -536,6 +539,41 @@ fn connect_once(
         writer,
         negotiation,
     })
+}
+
+/// One line when a machine is there, away or needs a person. Each try in between is `debug`.
+fn log_machine(label: &str, status: ClientEndpointStatus) {
+    use crate::logging::{began, over};
+    use tracing::{debug, error, info};
+
+    let label = crate::logging::quoted(label);
+    let [here, away, stuck] = ["is here", "is away", "is stuck"].map(|is| format!("{label} {is}"));
+    match status {
+        ClientEndpointStatus::Online => {
+            over(&away);
+            over(&stuck);
+            if began(&here) {
+                info!("machine {label} connected");
+            }
+        }
+        ClientEndpointStatus::Attention => {
+            over(&here);
+            if began(&stuck) {
+                error!("machine {label} is out of reach until a person helps: open it in Apollo");
+            } else {
+                debug!("machine {label} still needs a person");
+            }
+        }
+        ClientEndpointStatus::Connecting | ClientEndpointStatus::Reconnecting => {
+            over(&here);
+            if began(&away) {
+                info!("machine {label} is out of reach");
+            } else {
+                debug!("machine {label} is still out of reach");
+            }
+        }
+        ClientEndpointStatus::Disabled => {}
+    }
 }
 
 fn failure_needs_attention(error: &std::io::Error) -> bool {

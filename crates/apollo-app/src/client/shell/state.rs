@@ -1127,6 +1127,7 @@ pub(crate) struct ClientShellState {
     pub(super) replaying_url_click: bool,
     pub(super) selection: Option<crate::selection::Selection<String>>,
     pub(super) last_pane_click: Option<ClientPaneClick>,
+    pub(super) late_close: super::late_close::LateClose,
     pub(super) selection_autoscroll: Option<ClientSelectionAutoscroll>,
     pub(super) selection_autoscroll_deadline: Option<std::time::Instant>,
     pub(super) selection_highlight_clear_deadline: Option<std::time::Instant>,
@@ -1332,6 +1333,7 @@ impl ClientShellState {
             replaying_url_click: false,
             selection: None,
             last_pane_click: None,
+            late_close: Default::default(),
             selection_autoscroll: None,
             selection_autoscroll_deadline: None,
             selection_highlight_clear_deadline: None,
@@ -1895,6 +1897,7 @@ impl ClientShellState {
                 Some(_) => {}
             }
         }
+        self.note_left_pane(&snapshot);
         self.snapshot = Some(snapshot);
         self.reconcile_pending_workspace_highlight();
         self.reconcile_workspace_pin();
@@ -1978,6 +1981,10 @@ impl ClientShellState {
             .popup
             .as_deref()
             .map(|popup| popup.terminal_id.clone());
+        if previous_popup.is_some() && next_popup.is_none() {
+            let front = self.snapshot.as_deref().and_then(|now| now.focused_pane_id.clone());
+            self.note_left_view(front);
+        }
         if previous_popup != next_popup {
             self.command_dialog_request = None;
             if next_popup.is_some() && matches!(self.overlay, Some(ClientShellOverlay::Settings(_)))

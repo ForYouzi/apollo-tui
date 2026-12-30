@@ -1,11 +1,12 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::place::place;
+
 const DEFAULT_WORKTREE_PREFIX: &str = "worktree";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorktreeCommand {
-    pub program: String,
     pub args: Vec<String>,
 }
 
@@ -137,24 +138,41 @@ fn usable_home_component(value: Option<OsString>) -> Option<OsString> {
 }
 
 pub(crate) fn expand_tilde_absolute_path(path: &str) -> PathBuf {
-    let path = expand_tilde_path(path);
-    if path.is_absolute() {
-        path
+    let expanded = place().expand_home(path);
+    if place().is_absolute(&expanded) {
+        expanded
     } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(&path))
-            .unwrap_or(path)
+        place().join(&place().start_folder(), path)
     }
 }
 
 pub(crate) fn canonical_or_original(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    place().real_path(path)
 }
 
-fn repository_git_command(repo_root: &Path, trust_repository: bool) -> std::process::Command {
-    let mut command = crate::noninteractive_process::command("git");
-    command.args(repository_git_args(repo_root, trust_repository));
-    command
+/// Asks git something about a repository.
+fn ask_git(
+    repo_root: &Path,
+    trust_repository: bool,
+    question: &[&str],
+) -> Result<crate::place::Ended, String> {
+    ask_git_for(crate::git_process::PATIENCE, repo_root, trust_repository, question)
+}
+
+fn ask_git_for(
+    limit: std::time::Duration,
+    repo_root: &Path,
+    trust_repository: bool,
+    question: &[&str],
+) -> Result<crate::place::Ended, String> {
+    let mut args = repository_git_args(repo_root, trust_repository);
+    args.extend(question.iter().map(|&word| word.to_owned()));
+    crate::git_process::run(&args, limit).map_err(|err| err.to_string())
+}
+
+/// Whether git gets at the repository at all. Without that nothing may be ended or changed.
+pub(crate) fn repository_answers(repo_root: &Path, trust_repository: bool) -> Result<(), String> {
+    ask_git(repo_root, trust_repository, &["rev-parse", "--git-common-dir"]).map(drop)
 }
 
 fn repository_git_args(repo_root: &Path, trust_repository: bool) -> Vec<String> {
@@ -169,7 +187,8 @@ fn repository_git_args(repo_root: &Path, trust_repository: bool) -> Vec<String> 
 }
 
 pub(crate) fn default_checkout_path(root: &Path, repo_name: &str, branch: &str) -> PathBuf {
-    root.join(repo_name).join(branch_to_path_slug(branch))
+    let folder = place().join(root, repo_name);
+    place().join(&folder, &branch_to_path_slug(branch))
 }
 
 pub(crate) fn build_worktree_remove_command(
@@ -185,10 +204,7 @@ pub(crate) fn build_worktree_remove_command(
     }
     args.push(path.display().to_string());
 
-    WorktreeCommand {
-        program: "git".to_string(),
-        args,
-    }
+    WorktreeCommand { args }
 }
 
 pub(crate) fn is_dirty_worktree_remove_error(message: &str) -> bool {
@@ -216,24 +232,13 @@ pub(crate) fn checkout_has_dirty_files(
     path: &Path,
     trust_repository: bool,
 ) -> Result<bool, String> {
-    let output = repository_git_command(path, trust_repository)
-        .args(["status", "--porcelain", "--untracked-files=all"])
-        .output()
-        .map_err(|err| err.to_string())?;
-
-    if output.status.success() {
+    let question = ["status", "--porcelain", "--untracked-files=all"];
+    let limit = crate::git_process::COUNT;
+    let output = ask_git_for(limit, path, trust_repository, &question)?;
+    if output.succeeded() {
         return Ok(!output.stdout.is_empty());
     }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !stderr.is_empty() {
-        Err(stderr)
-    } else if !stdout.is_empty() {
-        Err(stdout)
-    } else {
-        Err(format!("git status failed with status {}", output.status))
-    }
+    Err(output.failure("git status"))
 }
 
 pub(crate) fn build_worktree_add_new_branch_command(
@@ -252,10 +257,7 @@ pub(crate) fn build_worktree_add_new_branch_command(
         path.display().to_string(),
         base.to_string(),
     ]);
-    WorktreeCommand {
-        program: "git".to_string(),
-        args,
-    }
+    WorktreeCommand { args }
 }
 
 pub(crate) fn build_worktree_add_existing_branch_command(
@@ -271,10 +273,7 @@ pub(crate) fn build_worktree_add_existing_branch_command(
         path.display().to_string(),
         branch.to_string(),
     ]);
-    WorktreeCommand {
-        program: "git".to_string(),
-        args,
-    }
+    WorktreeCommand { args }
 }
 
 fn local_branch_exists(
@@ -282,27 +281,13 @@ fn local_branch_exists(
     branch: &str,
     trust_repository: bool,
 ) -> Result<bool, String> {
-    let output = repository_git_command(repo_root, trust_repository)
-        .args(["show-ref", "--verify", "--quiet"])
-        .arg(format!("refs/heads/{branch}"))
-        .output()
-        .map_err(|err| err.to_string())?;
-
-    if output.status.success() {
-        return Ok(true);
-    }
-    if output.status.code() == Some(1) {
-        return Ok(false);
-    }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !stderr.is_empty() {
-        Err(stderr)
-    } else if !stdout.is_empty() {
-        Err(stdout)
-    } else {
-        Err(format!("git show-ref failed with status {}", output.status))
+    let name = format!("refs/heads/{branch}");
+    let question = ["show-ref", "--verify", "--quiet", &name];
+    let output = ask_git(repo_root, trust_repository, &question)?;
+    match output.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(output.failure("git show-ref")),
     }
 }
 
@@ -322,25 +307,12 @@ pub(crate) fn run_worktree_add_command(
 }
 
 pub(crate) fn run_worktree_command(command: &WorktreeCommand) -> Result<(), String> {
-    let output = crate::noninteractive_process::command(&command.program)
-        // Removal errors are classified by Git's English diagnostics.
-        .env("LC_ALL", "C")
-        .args(&command.args)
-        .output()
+    let output = crate::git_process::run(&command.args, crate::git_process::WORK)
         .map_err(|err| err.to_string())?;
-
-    if output.status.success() {
+    if output.succeeded() {
         return Ok(());
     }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let message = if stderr.is_empty() { stdout } else { stderr };
-    Err(if message.is_empty() {
-        format!("{} failed with status {}", command.program, output.status)
-    } else {
-        message
-    })
+    Err(output.failure("git worktree"))
 }
 
 pub(crate) fn run_worktree_remove_command_with_recovery(
@@ -352,7 +324,8 @@ pub(crate) fn run_worktree_remove_command_with_recovery(
 ) -> Result<(), String> {
     match run_worktree_command(command) {
         Ok(()) => Ok(()),
-        Err(err) if force && is_not_working_tree_remove_error(&err) => {
+        // On another machine only git removes something.
+        Err(err) if force && place().is_here() && is_not_working_tree_remove_error(&err) => {
             if worktree_list_contains_path(repo_root, path, trust_repository)? {
                 return Err(err);
             }
@@ -405,17 +378,13 @@ fn leftover_worktree_checkout_matches_repo(
 }
 
 fn git_common_worktrees_dir(repo_root: &Path, trust_repository: bool) -> Option<PathBuf> {
-    let output = repository_git_command(repo_root, trust_repository)
-        .args(["rev-parse", "--git-common-dir"])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
+    let question = ["rev-parse", "--git-common-dir"];
+    let output = ask_git(repo_root, trust_repository, &question).ok()?;
+    if !output.succeeded() {
         return None;
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let common_dir = stdout.trim();
+    let common_dir = output.text();
     if common_dir.is_empty() {
         None
     } else {
@@ -504,22 +473,14 @@ pub(crate) fn list_existing_worktrees(
 ) -> Result<Vec<ExistingWorktree>, String> {
     #[cfg(test)]
     test_list_gate::wait(repo_root);
-    let output = repository_git_command(repo_root, trust_repository)
-        .args(["worktree", "list", "--porcelain"])
-        .output()
-        .map_err(|err| err.to_string())?;
-
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return Ok(parse_worktree_list_porcelain(&stdout));
+    let question = ["worktree", "list", "--porcelain"];
+    let output = ask_git(repo_root, trust_repository, &question)?;
+    if output.succeeded() {
+        return Ok(parse_worktree_list_porcelain(&String::from_utf8_lossy(
+            &output.stdout,
+        )));
     }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    Err(if stderr.is_empty() {
-        format!("git worktree list failed with status {}", output.status)
-    } else {
-        stderr
-    })
+    Err(output.failure("git worktree list"))
 }
 
 #[cfg(test)]
@@ -833,7 +794,6 @@ prunable stale
             false,
             false,
         );
-        assert_eq!(command.program, "git");
         assert_eq!(
             command.args,
             vec![
@@ -955,7 +915,6 @@ prunable stale
             "HEAD",
             false,
         );
-        assert_eq!(command.program, "git");
         assert_eq!(
             command.args,
             vec![
@@ -979,7 +938,6 @@ prunable stale
             "worktree/brave-river",
             false,
         );
-        assert_eq!(command.program, "git");
         assert_eq!(
             command.args,
             vec![

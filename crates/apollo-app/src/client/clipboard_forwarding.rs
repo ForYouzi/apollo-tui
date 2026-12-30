@@ -8,7 +8,7 @@ pub(super) fn decode_clipboard_payload(data: &str) -> Option<Vec<u8>> {
 
 pub(super) fn forward_clipboard(data: &str) -> bool {
     let Some(bytes) = decode_clipboard_payload(data) else {
-        warn!("received invalid clipboard payload from server");
+        error!("a copied text came damaged: it is not in the clipboard");
         return false;
     };
     crate::selection::write_osc52_bytes(&bytes)

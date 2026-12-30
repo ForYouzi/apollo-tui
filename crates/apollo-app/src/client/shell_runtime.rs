@@ -79,16 +79,15 @@ pub(super) fn dispatch_client_shell_actions(
                     match crate::platform::open_url(&url) {
                         Ok(Some(child)) => detached_process_children.push(child),
                         Ok(None) => {}
-                        Err(err) => warn!(err = %err, url = %url, "failed to open pane URL"),
+                        Err(err) => {
+                            error!("cannot open a link: {}", crate::logging::known(&err));
+                        }
                     }
                 }
             }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
             shell::ClientShellAction::Keybind(action) => {
-                debug!(
-                    ?action,
-                    "client shell action awaits its presentation family"
-                );
+                debug!("this window has nothing to do for the key of {action:?}");
             }
         }
     }
@@ -286,8 +285,8 @@ pub(super) fn select_endpoint_for_activation(
     if !catalog.select_endpoint(&intent.endpoint_id) {
         return false;
     }
-    if let Err(error) = catalog.store_selection_to_path(path) {
-        warn!(%error, "failed to persist desired endpoint selection");
+    if catalog.store_selection_to_path(path).is_err() {
+        error!("cannot save which machine this window shows");
     }
     true
 }

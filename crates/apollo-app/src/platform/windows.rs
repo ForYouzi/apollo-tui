@@ -2547,6 +2547,14 @@ fn process_runtime_marker_from_handle(process: HANDLE) -> Option<Option<String>>
     ))
 }
 
+/// A variable that a process was started with, empty without one. `None`: it can't be read.
+pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
+    let process = ProcessHandle::open(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+    let parameters = read_process_parameters(process.0)?;
+    let environment = read_process_environment(process.0, parameters.environment)?;
+    Some(environment_variable_from_utf16(&environment, name).unwrap_or_default())
+}
+
 fn read_process_environment(process: HANDLE, address: *const c_void) -> Option<Vec<u16>> {
     if address.is_null() {
         return None;
@@ -2843,10 +2851,7 @@ impl OwnedProcess {
     pub(crate) fn force_stop(&self) {
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
         if unsafe { TerminateProcess((self.0).0, 1) } == 0 {
-            tracing::warn!(
-                error = %std::io::Error::last_os_error(),
-                "could not stop a process"
-            );
+            tracing::error!("cannot stop a process: {}", std::io::Error::last_os_error());
             return;
         }
         unsafe { WaitForSingleObject((self.0).0, 2000) };
@@ -3382,22 +3387,14 @@ fn send_vk_tap_with(vk: u16, mut inject: impl FnMut(&[INPUT]) -> u32) -> bool {
         // dropped key-up, but report that restoration state is still required.
         let key_up = [inputs[1]];
         let up_sent = inject(&key_up);
-        tracing::warn!(
-            vk,
-            sent,
-            expected = inputs.len(),
-            key_up_retry_sent = up_sent,
-            "SendInput dropped the IME toggle key-up; retried key-up"
+        tracing::debug!(
+            "the release of the input method's key was lost, sent again: {}",
+            up_sent == 1
         );
         return true;
     }
 
-    tracing::warn!(
-        vk,
-        sent,
-        expected = inputs.len(),
-        "SendInput did not inject the IME toggle key tap"
-    );
+    tracing::debug!("the input method's key was not sent");
     false
 }
 
@@ -3424,10 +3421,7 @@ pub(crate) fn switch_to_ascii_input_source() -> Option<InputSourceRestore> {
         let fg_thread = GetWindowThreadProcessId(fg, null_mut());
         let langid = (GetKeyboardLayout(fg_thread) as usize as u32) & 0xFFFF;
         let Some(toggle_vk) = toggle_key_for_language(langid) else {
-            tracing::debug!(
-                langid = format!("{langid:#06x}"),
-                "prefix IME switch: no toggle key for keyboard language, leaving IME as-is"
-            );
+            tracing::debug!("no key switches the input method of language {langid:#06x}");
             return None;
         };
 
@@ -3437,7 +3431,7 @@ pub(crate) fn switch_to_ascii_input_source() -> Option<InputSourceRestore> {
             return None;
         }
         let Some(open) = read_ime_open_status(ime_hwnd) else {
-            tracing::debug!("prefix IME switch skipped: IME open-status read timed out");
+            tracing::debug!("the input method didn't say its state: it stays");
             return None;
         };
         if !ime_open(open) {
@@ -3448,7 +3442,7 @@ pub(crate) fn switch_to_ascii_input_source() -> Option<InputSourceRestore> {
         // The bounded cross-process status read can take long enough for focus
         // to change. Recheck immediately before using the global input queue.
         if GetForegroundWindow() != fg {
-            tracing::debug!("prefix IME switch skipped: foreground window changed");
+            tracing::debug!("another window is in front: the input method stays");
             return None;
         }
 
@@ -3456,16 +3450,9 @@ pub(crate) fn switch_to_ascii_input_source() -> Option<InputSourceRestore> {
         // restoration when the toggle actually landed, so we never try to
         // restore a switch that never happened.
         if !send_vk_tap(toggle_vk) {
-            tracing::warn!(
-                langid = format!("{langid:#06x}"),
-                "prefix IME switch: toggle injection failed, leaving IME as-is"
-            );
             return None;
         }
-        tracing::debug!(
-            langid = format!("{langid:#06x}"),
-            "switched host IME to ASCII for prefix mode"
-        );
+        tracing::debug!("the input method is off for the prefix");
         Some(InputSourceRestore {
             toggle_vk,
             origin_hwnd: fg as isize,
@@ -3503,9 +3490,7 @@ impl Drop for InputSourceRestore {
             // so the toggle never lands on a different application.
             let fg = GetForegroundWindow();
             if fg.is_null() || fg as isize != self.origin_hwnd {
-                tracing::debug!(
-                    "prefix IME restore skipped: foreground window changed since switch"
-                );
+                tracing::debug!("another window is in front: the input method stays off");
                 return;
             }
 
@@ -3517,23 +3502,23 @@ impl Drop for InputSourceRestore {
                 return;
             }
             let Some(open) = read_ime_open_status(ime_hwnd) else {
-                tracing::debug!("prefix IME restore skipped: IME open-status read timed out");
+                tracing::debug!("the input method didn't say its state: it stays off");
                 return;
             };
             if ime_open(open) {
-                tracing::debug!("prefix IME restore skipped: IME already back to native input");
+                tracing::debug!("the input method is on already");
                 return;
             }
 
             // The bounded cross-process status read can take long enough for
             // focus to change. Recheck immediately before using SendInput.
             if GetForegroundWindow() != fg {
-                tracing::debug!("prefix IME restore skipped: foreground window changed");
+                tracing::debug!("another window is in front: the input method stays off");
                 return;
             }
 
             if send_vk_tap(self.toggle_vk) {
-                tracing::debug!("restored host IME after prefix mode");
+                tracing::debug!("the input method is on again");
             }
         }
     }

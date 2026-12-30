@@ -15,8 +15,8 @@ pub(crate) fn monitor_host_shutdown(
         loop {
             match watch_shutdown(&requested, &wake).await {
                 Ok(()) => retry = Duration::from_secs(1),
-                Err(err) => {
-                    tracing::debug!(err = %err, retry_seconds = retry.as_secs(), "host shutdown notification unavailable");
+                Err(_) => {
+                    tracing::debug!("cannot hear when the computer shuts down");
                     tokio::time::sleep(retry).await;
                     retry = (retry * 2).min(Duration::from_secs(60));
                 }
@@ -58,12 +58,11 @@ async fn watch_connection(
             ),
         )
         .await?;
-    tracing::debug!("host shutdown notification ready");
 
     let mut preparing: bool = manager.get_property("PreparingForShutdown").await?;
     loop {
         if preparing {
-            tracing::info!("host shutdown requested; preserving session before pane termination");
+            tracing::info!("the computer shuts down");
             requested.store(true, Ordering::Release);
             wake();
             // Keep the delay lock until the server has saved and drops its monitor.

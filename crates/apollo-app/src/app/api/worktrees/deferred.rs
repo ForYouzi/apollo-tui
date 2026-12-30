@@ -10,11 +10,12 @@ use crate::app::actions::PaneStateUpdate;
 use crate::app::App;
 use crate::events::{ApiWorktreeAddRequest, ApiWorktreeRemoveRequest, AppEvent, WorktreeTurn};
 use crate::layout::PaneId;
+use crate::place::place;
 use crate::shared::sync::SystemClock;
 
 use super::super::responses::{encode_error, encode_success};
 use super::lease::{NotTaken, RepositoryLease};
-use super::{absolute_user_path, ApiFailure, WorktreeSource};
+use super::{absolute_user_path, ask_git, git_space, ApiFailure, WorktreeSource};
 
 impl App {
     pub(crate) fn handle_deferred_worktree_api_request(
@@ -29,15 +30,50 @@ impl App {
                 true
             }
             Method::WorktreeCreate(_) | Method::WorktreeRemove(_) => {
-                self.wait_for_worktree_turn(request, respond_to);
+                self.ask_for_worktree_change(request, respond_to);
                 true
             }
             _ => false,
         }
     }
 
+    /// On another machine git is asked first, away from the thread that draws.
+    fn ask_for_worktree_change(
+        &mut self,
+        request: Request,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) {
+        let folder = match &request.method {
+            Method::WorktreeCreate(params) => params.cwd.as_deref(),
+            _ => None,
+        };
+        let folder = folder
+            .and_then(|folder| absolute_user_path(folder).ok())
+            .filter(|_| !place().is_here());
+        let others = self.unknown_git_folders();
+        if folder.is_none() && others.is_empty() {
+            return self.wait_for_worktree_turn(request, respond_to);
+        }
+        let event_tx = self.event_tx.clone();
+        let spawned = crate::thread_spawn::spawn_named_with(
+            "apollo-worktree-ask",
+            (request, respond_to),
+            move |(request, respond_to)| match ask_git(folder, &others) {
+                Ok(()) => {
+                    let asked = AppEvent::WorktreeAsked(Box::new((request, respond_to)));
+                    let _ = event_tx.blocking_send(asked);
+                }
+                Err(failure) => Self::send_api_response(respond_to, failure.answer(request.id)),
+            },
+        );
+        if let Err(((request, respond_to), err)) = spawned {
+            let failure = worktree_failure(&request.method, err.to_string());
+            Self::send_api_response(respond_to, failure.answer(request.id));
+        }
+    }
+
     /// Lets one process after the other work on a repository.
-    fn wait_for_worktree_turn(
+    pub(crate) fn wait_for_worktree_turn(
         &mut self,
         mut request: Request,
         respond_to: std::sync::mpsc::Sender<String>,
@@ -86,8 +122,21 @@ impl App {
             move |(request, respond_to)| {
                 let clock = Arc::new(SystemClock);
                 let checkout = crate::worktree::canonical_or_original(&about.checkout);
-                let lease = RepositoryLease::take(store, clock, &about.repo_key, &me, &checkout);
-                let failure = match lease {
+                let place_of_branch = checkout.clone();
+                let trust = match &request.method {
+                    Method::WorktreeCreate(params) => params.trust_repository,
+                    Method::WorktreeRemove(params) => params.trust_repository,
+                    _ => false,
+                };
+                // Nothing ends or waits for a repository that doesn't answer.
+                let turn = crate::worktree::repository_answers(&about.repo_root, trust)
+                    .map_err(NotTaken::Failed)
+                    .and_then(|()| {
+                        // Its branch belongs to the answer.
+                        let _ = ask_git(Some(place_of_branch), &[]);
+                        RepositoryLease::take(store, clock, &about.repo_key, &me, &checkout)
+                    });
+                let failure = match turn {
                     Ok(lease) => {
                         let _ = event_tx.blocking_send(AppEvent::WorktreeTurn(Box::new(
                             WorktreeTurn {
@@ -115,7 +164,11 @@ impl App {
         let (request, respond_to) = (turn.request, turn.respond_to);
         // The one before may have changed what this one is about.
         if let Err(error) = self.follow_layout() {
-            tracing::warn!(%error, "could not follow the shared layout");
+            crate::logging::failing!(
+                "layout",
+                "cannot follow the layout: {}",
+                crate::logging::known(&error)
+            );
         }
         let turn = Some((turn.about, turn.lease));
         self.start_api_worktree_change(request, respond_to, turn);
@@ -184,8 +237,7 @@ impl App {
         let git_space = workspace.git_space().cloned().or_else(|| {
             workspace
                 .resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
-                .as_deref()
-                .and_then(crate::workspace::git_space_metadata)
+                .and_then(|folder| git_space(&folder).ok().flatten())
         });
         if git_space.is_some_and(|space| {
             !space.is_linked_worktree
@@ -265,7 +317,7 @@ impl App {
         self.pending_api_worktree_creates
             .insert(checkout_key.clone(), operation_id);
 
-        let parent_dir = checkout_path.parent().map(Path::to_path_buf);
+        let parent_dir = place().parent(&checkout_path);
         let source_workspace_id = source
             .workspace_idx
             .and_then(|idx| self.state.workspaces.get(idx).map(|ws| ws.id.clone()));
@@ -303,7 +355,7 @@ impl App {
             finished,
             move |mut finished| {
                 finished.result = if let Some(parent_dir) = parent_dir {
-                    std::fs::create_dir_all(&parent_dir).map_err(|err| err.to_string())
+                    place().make_folder(&parent_dir).map_err(|err| err.to_string())
                 } else {
                     Ok(())
                 }
@@ -316,6 +368,10 @@ impl App {
                         params.trust_repository,
                     )
                 });
+                if finished.result.is_ok() {
+                    let _ = ask_git(Some(finished.path.clone()), &[]);
+                    finished.path = crate::workspace::checkout_root(&finished.path);
+                }
                 let _ = event_tx.blocking_send(AppEvent::WorktreeAddFinished(Box::new(finished)));
             },
         );
@@ -328,7 +384,7 @@ impl App {
     /// Reports a worker that never started through the normal completion path,
     /// so pending-operation and runtime cleanup stay in one place.
     fn queue_worktree_spawn_failure(&self, finished: AppEvent) {
-        tracing::warn!("failed to spawn worktree operation thread");
+        tracing::error!("cannot start a thread for a worktree");
         match self.event_tx.try_send(finished) {
             Ok(()) => {}
             // The event loop drains this channel, so wait for room on a task
@@ -772,8 +828,8 @@ impl App {
     fn close_panes_of_removed_worktree(&mut self, ws_idx: usize, panes: &[PaneId]) {
         for pane_id in panes {
             if let Some(pane_id) = self.public_pane_id(ws_idx, *pane_id) {
-                if let Err(error) = self.close_pane(String::new(), &PaneTarget { pane_id }) {
-                    tracing::warn!(error, "a pane of a removed worktree stays");
+                if self.close_pane(String::new(), &PaneTarget { pane_id }).is_err() {
+                    tracing::error!("a pane of a removed worktree stays");
                 }
             }
         }

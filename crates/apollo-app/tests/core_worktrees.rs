@@ -53,14 +53,27 @@ fn slow_removal(world: &World, repo: &Path, started: &Path, go: &Path) -> String
     let slow = repo.with_file_name("slow");
     std::fs::create_dir(&slow).unwrap();
     let script = format!(
-        "#!/bin/sh\ncase \" $* \" in *' worktree remove '*) {} ;; esac\nPATH=/usr/bin:/bin exec git \"$@\"\n",
+        "case \" $* \" in *' worktree remove '*) echo $$ > '{}.pid'; {} ;; esac",
+        started.display(),
         waits(started, go)
     );
-    std::fs::write(slow.join("git"), script).unwrap();
-    std::fs::set_permissions(slow.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    path_with_git(world, &slow, &script)
+}
+
+/// A `PATH` with a git that runs `script` first. It is in `folder`.
+fn path_with_git(world: &World, folder: &Path, script: &str) -> String {
+    let git = folder.join("git");
+    let script = format!("#!/bin/sh\n{script}\nPATH=/usr/bin:/bin exec git \"$@\"\n");
+    std::fs::write(&git, script).unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
     let environment = world.environment();
     let path = environment.iter().find(|(name, _)| *name == "PATH");
-    format!("{}:{}", slow.display(), path.unwrap().1)
+    format!("{}:{}", folder.display(), path.unwrap().1)
+}
+
+fn is_running(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    unsafe { libc::kill(pid, 0) == 0 }
 }
 
 /// Says that it started, and waits for a sign to go on.
@@ -1051,6 +1064,9 @@ fn panes_wait_as_long_as_git_works_and_no_longer_than_its_process_lives() {
     wait_until("git works", || started.exists());
     removal.kill().unwrap();
     removal.wait().unwrap();
+    let pid = std::fs::read_to_string(started.with_extension("pid")).unwrap();
+    let pid = pid.trim().parse().unwrap();
+    wait_until("git ends with its command", || !is_running(pid));
     // Its lease of 15 seconds counts as work.
     std::thread::sleep(Duration::from_secs(16));
     age_pending(&world, 90_000);
@@ -1058,5 +1074,70 @@ fn panes_wait_as_long_as_git_works_and_no_longer_than_its_process_lives() {
         !panes().contains(&pane)
     });
     std::fs::write(&go, "").unwrap();
+    assert_layout_fits(&world);
+}
+
+/// The disk of the repository is gone: whoever reads its config waits for ever.
+#[test]
+fn a_silent_repository_ends_no_program_and_leaves_no_git() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(world) = World::new("silent") else {
+        return;
+    };
+    let repo = repository(&world);
+    let made = create(&world, &repo, "one");
+    let workspace = text(&made["workspace"]["workspace_id"]);
+    let config = repo.join(".git/config");
+    let content = std::fs::read(&config).unwrap();
+    std::fs::remove_file(&config).unwrap();
+    let mut fifo = world.command("mkfifo", &[config.to_str().unwrap()]);
+    assert!(fifo.status().unwrap().success());
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&config)
+        .unwrap();
+
+    let started = repo.with_file_name("started");
+    let folder = repo.with_file_name("noted");
+    std::fs::create_dir(&folder).unwrap();
+    let path = path_with_git(
+        &world,
+        &folder,
+        &format!("echo $$ >> '{}'", started.display()),
+    );
+    let gits = || -> Vec<i32> {
+        let started = std::fs::read_to_string(&started).unwrap_or_default();
+        started.lines().map(|pid| pid.parse().unwrap()).collect()
+    };
+    let before = running(&world);
+    let remove = ["worktree", "remove", "--workspace", workspace, "--force"];
+    let command = || {
+        let mut command = world.apollo(&remove);
+        command.env("PATH", &path);
+        command
+    };
+    let begun = Instant::now();
+    let output = command().output().unwrap();
+    assert_eq!(error_of(&output), "worktree_remove_failed", "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("the repository does not answer"), "{said}");
+    assert!(begun.elapsed() < Duration::from_secs(60));
+    assert_eq!(running(&world), before);
+    wait_until("no git is left", || !gits().into_iter().any(is_running));
+
+    let count = gits().len();
+    assert!(count > 0);
+    let mut killed = command().stderr(Stdio::null()).spawn().unwrap();
+    wait_until("git waits", || gits().len() > count);
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    wait_until("no git is left", || !gits().into_iter().any(is_running));
+
+    std::fs::remove_file(&config).unwrap();
+    drop(held);
+    std::fs::write(&config, content).unwrap();
+    assert!(command().output().unwrap().status.success());
     assert_layout_fits(&world);
 }

@@ -7235,10 +7235,7 @@ fn terminal_bell_targets_foreground_client_only() {
     );
     server.foreground_client_id = Some(2);
 
-    let changed = server.handle_internal_event_with_forwarding(AppEvent::TerminalBell {
-        pane_id: crate::layout::PaneId::from_raw(1),
-        count: 3,
-    });
+    let changed = server.handle_internal_event_with_forwarding(AppEvent::TerminalBell { count: 3 });
 
     assert!(!changed);
     match read_server_message(
@@ -7257,10 +7254,7 @@ fn terminal_bell_targets_foreground_client_only() {
     );
 
     server.foreground_client_id = None;
-    server.handle_internal_event_with_forwarding(AppEvent::TerminalBell {
-        pane_id: crate::layout::PaneId::from_raw(1),
-        count: 1,
-    });
+    server.handle_internal_event_with_forwarding(AppEvent::TerminalBell { count: 1 });
     assert!(
         foreground_control_rx
             .recv_timeout(Duration::from_millis(50))

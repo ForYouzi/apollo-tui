@@ -1,0 +1,611 @@
+//! Where the state code works: this computer, or another machine that core reaches.
+//!
+//! Everything that touches files, programs or paths of that machine goes through here. A path of
+//! another machine is never opened or tested on this computer, also when it exists here.
+//!
+//! `run`, `read_text`, `stat` and `make_folder` can take a trip to the other machine, so they are
+//! never called on the thread that draws. The path verbs only look at the text of a path.
+// Until the engine of another machine calls `work_at`.
+#![allow(dead_code)]
+
+use std::io::{self, Read, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use serde_json::{json, Value};
+
+use crate::core::Core;
+
+/// How long core's answer may take longer than the program it runs.
+const ANSWER: Duration = Duration::from_secs(20);
+const MAKE_FOLDER: Duration = Duration::from_secs(10);
+
+/// What a machine says about itself. It does not change while an engine runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct Facts {
+    /// `linux`, `macos` or `windows`.
+    pub(crate) os: String,
+    #[serde(default)]
+    pub(crate) arch: String,
+    #[serde(default)]
+    pub(crate) user: String,
+    pub(crate) home: PathBuf,
+    /// The login shell.
+    #[serde(default)]
+    pub(crate) shell: String,
+    /// Where programs keep their settings, such as `~/.config`.
+    #[serde(default)]
+    pub(crate) config_home: PathBuf,
+}
+
+impl Facts {
+    pub(crate) fn is_windows(&self) -> bool {
+        self.os == "windows"
+    }
+
+    fn of_this_computer() -> Self {
+        let text = |name: &str| std::env::var(name).unwrap_or_default();
+        let home = crate::integration::home_dir().unwrap_or_default();
+        let config_home = match std::env::var_os("XDG_CONFIG_HOME") {
+            Some(folder) if !folder.is_empty() => folder.into(),
+            _ if cfg!(windows) => PathBuf::from(text("APPDATA")),
+            _ => home.join(".config"),
+        };
+        Self {
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            user: text(if cfg!(windows) { "USERNAME" } else { "USER" }),
+            home,
+            shell: text(if cfg!(windows) { "COMSPEC" } else { "SHELL" }),
+            config_home,
+        }
+    }
+}
+
+/// A program to run without a terminal.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Run<'a> {
+    pub(crate) argv: &'a [&'a str],
+    /// Without it: the home folder there, and here where core or this process is.
+    pub(crate) cwd: Option<&'a Path>,
+    /// On top of the variables of this process here, and of those that programs get there.
+    pub(crate) env: &'a [(&'a str, &'a str)],
+    pub(crate) input: Option<&'a [u8]>,
+    /// After this time it is ended.
+    pub(crate) limit: Duration,
+}
+
+/// How a program ended. A code other than 0 is no error of `run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Ended {
+    /// `None` when a signal or the time limit ended it.
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    pub(crate) timed_out: bool,
+}
+
+impl Ended {
+    pub(crate) fn succeeded(&self) -> bool {
+        self.code == Some(0)
+    }
+
+    /// What it wrote, without the end of the line.
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).trim().to_owned()
+    }
+
+    /// Why it failed, in its own words if it has some. `what` names the program.
+    pub(crate) fn failure(&self, what: &str) -> String {
+        let said = String::from_utf8_lossy(&self.stderr).trim().to_owned();
+        let said = if said.is_empty() { self.text() } else { said };
+        match self.code {
+            _ if !said.is_empty() => said,
+            Some(code) => format!("{what} failed with exit code {code}"),
+            None => format!("{what} was ended by a signal"),
+        }
+    }
+}
+
+/// What a path leads to; links are followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    File,
+    Folder,
+    Other,
+}
+
+#[derive(Clone)]
+pub(crate) enum Place {
+    /// This computer.
+    Here(Facts),
+    /// The machine of the core that this process is connected to.
+    There { core: Arc<Core>, facts: Facts },
+}
+
+static PLACE: OnceLock<Place> = OnceLock::new();
+
+/// The place of this process. It is this computer unless [`work_at`] said otherwise before.
+pub(crate) fn place() -> &'static Place {
+    PLACE.get_or_init(Place::here)
+}
+
+/// Lets this process work on another machine. Call it before anything asks for [`place`].
+pub(crate) fn work_at(place: Place) -> io::Result<()> {
+    PLACE
+        .set(place)
+        .map_err(|_| io::Error::other("this process works somewhere already"))
+}
+
+impl Place {
+    pub(crate) fn here() -> Self {
+        Self::Here(Facts::of_this_computer())
+    }
+
+    pub(crate) fn facts(&self) -> &Facts {
+        match self {
+            Self::Here(facts) | Self::There { facts, .. } => facts,
+        }
+    }
+
+    pub(crate) fn is_here(&self) -> bool {
+        matches!(self, Self::Here(_))
+    }
+
+    /// The home folder, as shells know it.
+    pub(crate) fn home(&self) -> Option<PathBuf> {
+        match self {
+            Self::Here(_) => std::env::var_os("HOME").map(PathBuf::from),
+            Self::There { facts, .. } => Some(facts.home.clone()),
+        }
+    }
+
+    /// Where a program starts when nobody says it: where this one did, or there at home.
+    pub(crate) fn start_folder(&self) -> PathBuf {
+        match self {
+            Self::Here(_) => std::env::current_dir().unwrap_or_else(|_| "/".into()),
+            Self::There { facts, .. } => facts.home.clone(),
+        }
+    }
+
+    /// Runs a program to its end. It ends with this process. An error means that it did not start
+    /// or that core can't tell.
+    pub(crate) fn run(&self, run: &Run<'_>) -> io::Result<Ended> {
+        match self {
+            Self::Here(_) => match crate::core::active() {
+                Some(core) => {
+                    // Core has other variables than this process.
+                    let own = std::env::vars_os();
+                    let own = own.filter_map(|(name, value)| {
+                        Some((name.into_string().ok()?, value.into_string().ok()?))
+                    });
+                    run_by_core(core, run, run.cwd, own)
+                }
+                None => run_here(run),
+            },
+            Self::There { core, facts } => {
+                run_by_core(core, run, Some(run.cwd.unwrap_or(&facts.home)), [])
+            }
+        }
+    }
+
+    /// The text of a file. `NotFound` when it isn't there, `InvalidData` when it is no text.
+    pub(crate) fn read_text(&self, path: &Path) -> io::Result<String> {
+        match self {
+            Self::Here(_) => std::fs::read_to_string(path),
+            Self::There { core, .. } => {
+                let answer = core
+                    .call("file.read", json!({"path": text(path)}))
+                    .map_err(|error| {
+                        if error.kind == "not_text" {
+                            io::Error::new(io::ErrorKind::InvalidData, error)
+                        } else {
+                            error.into()
+                        }
+                    })?;
+                Ok(answer["text"].as_str().unwrap_or_default().to_owned())
+            }
+        }
+    }
+
+    /// `None` when nothing is there, or only a link that leads nowhere.
+    pub(crate) fn stat(&self, path: &Path) -> io::Result<Option<Kind>> {
+        match self {
+            Self::Here(_) => match std::fs::metadata(path) {
+                Ok(found) if found.is_dir() => Ok(Some(Kind::Folder)),
+                Ok(found) if found.is_file() => Ok(Some(Kind::File)),
+                Ok(_) => Ok(Some(Kind::Other)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            },
+            Self::There { core, .. } => {
+                let answer = core.call("file.stat", json!({"path": text(path)}))?;
+                Ok(kind_of(&answer))
+            }
+        }
+    }
+
+    /// Makes a folder and those above it. It may be there already.
+    pub(crate) fn make_folder(&self, path: &Path) -> io::Result<()> {
+        let Self::There { facts, .. } = self else {
+            return std::fs::create_dir_all(path);
+        };
+        let path = text(path);
+        // PowerShell takes the path from a variable, so nothing in it is read as a command.
+        let windows = [
+            "powershell.exe",
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$null = [System.IO.Directory]::CreateDirectory($env:APOLLO_FOLDER)",
+        ];
+        let unix = ["mkdir", "-p", "--", path.as_str()];
+        let ended = self.run(&Run {
+            argv: if facts.is_windows() { &windows } else { &unix },
+            env: &[("APOLLO_FOLDER", path.as_str())],
+            limit: MAKE_FOLDER,
+            ..Run::default()
+        })?;
+        if ended.succeeded() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&ended.stderr);
+        Err(io::Error::other(format!(
+            "could not make the folder {path}: {}",
+            said.trim()
+        )))
+    }
+
+    /// The path without links. There it stays as it is: git and shells give such paths anyway.
+    pub(crate) fn real_path(&self, path: &Path) -> PathBuf {
+        match self {
+            Self::Here(_) => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            Self::There { .. } => path.to_path_buf(),
+        }
+    }
+
+    /// How the system wants a folder in which a program starts.
+    pub(crate) fn launch_folder(&self, path: &Path) -> PathBuf {
+        match self {
+            Self::Here(_) => crate::platform::normalize_cwd_for_launch(path),
+            Self::There { .. } => path.to_path_buf(),
+        }
+    }
+
+    /// Whether a program can say that it is in this folder. There nobody looks.
+    pub(crate) fn may_be_folder(&self, path: &Path) -> bool {
+        match self {
+            Self::Here(_) => path.is_absolute() && path.is_dir(),
+            Self::There { .. } => self.is_absolute(path),
+        }
+    }
+
+    pub(crate) fn is_absolute(&self, path: &Path) -> bool {
+        match self {
+            Self::Here(_) => path.is_absolute(),
+            Self::There { facts, .. } => is_absolute(&text(path), facts.is_windows()),
+        }
+    }
+
+    /// `path` as seen from `folder`. An absolute one stays as it is.
+    pub(crate) fn join(&self, folder: &Path, path: &str) -> PathBuf {
+        match self {
+            Self::Here(_) => folder.join(path),
+            Self::There { facts, .. } => {
+                join(&text(folder), path, facts.is_windows()).into()
+            }
+        }
+    }
+
+    /// The folder that a path is in.
+    pub(crate) fn parent(&self, path: &Path) -> Option<PathBuf> {
+        match self {
+            Self::Here(_) => path.parent().map(Path::to_path_buf),
+            Self::There { facts, .. } => {
+                parent(&text(path), facts.is_windows()).map(PathBuf::from)
+            }
+        }
+    }
+
+    /// The last part of a path, if it has one.
+    pub(crate) fn name(&self, path: &Path) -> Option<String> {
+        match self {
+            Self::Here(_) => path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            Self::There { facts, .. } => name(&text(path), facts.is_windows()),
+        }
+    }
+
+    /// Puts the home folder in place of `~` at the start. `~name` stays as it is.
+    pub(crate) fn expand_home(&self, path: &str) -> PathBuf {
+        let Self::There { facts, .. } = self else {
+            return crate::worktree::expand_tilde_path(path);
+        };
+        let windows = facts.is_windows();
+        let rest = path
+            .strip_prefix('~')
+            .filter(|rest| rest.is_empty() || rest.starts_with(|c| is_separator(c, windows)));
+        match rest.map(|rest| rest.trim_start_matches(|c| is_separator(c, windows))) {
+            Some("") => facts.home.clone(),
+            Some(rest) => join(&text(&facts.home), rest, windows).into(),
+            None => path.into(),
+        }
+    }
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn is_separator(c: char, windows: bool) -> bool {
+    c == '/' || (windows && c == '\\')
+}
+
+fn is_absolute(path: &str, windows: bool) -> bool {
+    if !windows {
+        return path.starts_with('/');
+    }
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    drive || path.starts_with("\\\\")
+}
+
+fn join(folder: &str, path: &str, windows: bool) -> String {
+    if is_absolute(path, windows) || folder.is_empty() {
+        return path.to_owned();
+    }
+    if path.is_empty() || folder.ends_with(|c| is_separator(c, windows)) {
+        return format!("{folder}{path}");
+    }
+    let between = if windows { '\\' } else { '/' };
+    format!("{folder}{between}{path}")
+}
+
+fn parent(path: &str, windows: bool) -> Option<String> {
+    let last = name(path, windows)?;
+    let path = path.trim_end_matches(|c| is_separator(c, windows));
+    let folder = path.strip_suffix(&last)?;
+    let short = folder.trim_end_matches(|c| is_separator(c, windows));
+    // `/` and `C:\` keep their separator.
+    let is_root = short.is_empty() || (windows && short.ends_with(':'));
+    Some(if is_root { folder } else { short }.to_owned())
+}
+
+fn name(path: &str, windows: bool) -> Option<String> {
+    let path = path.trim_end_matches(|c| is_separator(c, windows));
+    let last = path.rsplit(|c| is_separator(c, windows)).next()?;
+    let drive = windows && last.len() == 2 && last.ends_with(':');
+    (!matches!(last, "" | "." | "..") && !drive).then(|| last.to_owned())
+}
+
+fn kind_of(answer: &Value) -> Option<Kind> {
+    if answer["exists"] != true {
+        return None;
+    }
+    let kind = match answer["kind"].as_str() {
+        Some("link") => answer["to_kind"].as_str(),
+        kind => kind,
+    };
+    match kind {
+        Some("file") => Some(Kind::File),
+        Some("folder") => Some(Kind::Folder),
+        Some("missing") => None,
+        _ => Some(Kind::Other),
+    }
+}
+
+fn run_by_core(
+    core: &Core,
+    run: &Run<'_>,
+    cwd: Option<&Path>,
+    variables: impl IntoIterator<Item = (String, String)>,
+) -> io::Result<Ended> {
+    let own = run.env.iter();
+    let own = own.map(|&(name, value)| (name.to_owned(), value.to_owned()));
+    let env: std::collections::BTreeMap<_, _> = variables.into_iter().chain(own).collect();
+    let mut params = json!({
+        "argv": run.argv,
+        "env": env,
+        "timeout": run.limit.as_secs().clamp(1, 3600),
+    });
+    if let Some(cwd) = cwd {
+        params["cwd"] = json!(text(cwd));
+    }
+    if let Some(input) = run.input {
+        params["input"] = json!(BASE64.encode(input));
+    }
+    ended(&core.call_for("machine.exec", params, run.limit + ANSWER)?)
+}
+
+fn ended(answer: &Value) -> io::Result<Ended> {
+    if answer["truncated"] == true {
+        return Err(io::Error::other("the program wrote too much"));
+    }
+    let bytes = |name: &str| {
+        BASE64
+            .decode(answer[name].as_str().unwrap_or_default())
+            .map_err(io::Error::other)
+    };
+    Ok(Ended {
+        code: answer["code"].as_i64().and_then(|code| code.try_into().ok()),
+        stdout: bytes("stdout")?,
+        stderr: bytes("stderr")?,
+        timed_out: answer["timed_out"] == true,
+    })
+}
+
+/// The same without core.
+fn run_here(run: &Run<'_>) -> io::Result<Ended> {
+    let (program, args) = run
+        .argv
+        .split_first()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no program to run"))?;
+    let mut command = crate::noninteractive_process::command(program);
+    command
+        .args(args)
+        .envs(run.env.iter().copied())
+        .stdin(if run.input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(cwd) = run.cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = command.spawn()?;
+    if let (Some(mut stdin), Some(input)) = (child.stdin.take(), run.input) {
+        let input = input.to_vec();
+        crate::thread_spawn::spawn_named("apollo-program-input", move || {
+            // A program may end without reading all of it.
+            let _ = stdin.write_all(&input);
+        })?;
+    }
+    let (stdout, stderr) = (read(child.stdout.take())?, read(child.stderr.take())?);
+    let end = Instant::now() + run.limit;
+    let mut pause = Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            // One that waits for a disk may not end; nobody waits for it.
+            let _ = child.try_wait();
+            break None;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(20));
+    };
+    // What it started can keep them open.
+    let all = |pipe: Receiver<Vec<u8>>| pipe.recv_timeout(Duration::from_secs(1));
+    let (stdout, stderr) = (all(stdout), all(stderr));
+    Ok(Ended {
+        code: status.and_then(|status| status.code()),
+        timed_out: status.is_none() || stdout.is_err() || stderr.is_err(),
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
+    })
+}
+
+fn read(pipe: Option<impl Read + Send + 'static>) -> io::Result<Receiver<Vec<u8>>> {
+    let (send, received) = channel();
+    if let Some(mut pipe) = pipe {
+        crate::thread_spawn::spawn_named("apollo-program-output", move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            let _ = send.send(bytes);
+        })?;
+    }
+    Ok(received)
+}
+
+#[cfg(all(test, unix))]
+mod there_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_of_another_system_is_read_by_its_own_rules() {
+        assert!(is_absolute("/srv/app", false) && !is_absolute("srv", false));
+        assert!(!is_absolute(r"C:\work", false));
+        for path in [r"C:\work", "c:/work", r"\\server\share"] {
+            assert!(is_absolute(path, true), "{path}");
+        }
+        for path in ["C:work", "/work", "work", "C:"] {
+            assert!(!is_absolute(path, true), "{path}");
+        }
+        assert_eq!(join("/srv", "app", false), "/srv/app");
+        assert_eq!(join("/", "app", false), "/app");
+        assert_eq!(join("/srv", "/etc", false), "/etc");
+        assert_eq!(join(r"C:\work", "app", true), r"C:\work\app");
+        assert_eq!(join(r"C:\", "app", true), r"C:\app");
+        assert_eq!(join(r"C:\work", r"D:\x", true), r"D:\x");
+        assert_eq!(name("/srv/app/", false).as_deref(), Some("app"));
+        assert_eq!(name(r"C:\work\app", true).as_deref(), Some("app"));
+        assert_eq!(name(r"C:\work\app", false).as_deref(), Some(r"C:\work\app"));
+        assert_eq!(parent("/srv/app/", false).as_deref(), Some("/srv"));
+        assert_eq!(parent("/srv", false).as_deref(), Some("/"));
+        assert_eq!(parent(r"C:\work\app", true).as_deref(), Some(r"C:\work"));
+        assert_eq!(parent(r"C:\work", true).as_deref(), Some(r"C:\"));
+        assert_eq!(parent("/", false), None);
+        for (path, windows) in [("/", false), (r"C:\", true), ("..", false), ("", true)] {
+            assert_eq!(name(path, windows), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_link_is_what_it_leads_to() {
+        let kind = |answer: Value| kind_of(&answer);
+        assert_eq!(kind(json!({"exists": false})), None);
+        assert_eq!(kind(json!({"exists": true, "kind": "folder"})), Some(Kind::Folder));
+        let link = |to: &str| json!({"exists": true, "kind": "link", "to_kind": to});
+        assert_eq!(kind(link("folder")), Some(Kind::Folder));
+        assert_eq!(kind(link("missing")), None);
+        assert_eq!(kind(link("unknown")), Some(Kind::Other));
+    }
+
+    #[test]
+    fn an_answer_of_core_becomes_the_end_of_a_program() {
+        let said = json!({
+            "code": 3, "stdout": BASE64.encode("out"), "stderr": BASE64.encode("why"),
+            "timed_out": false, "truncated": false, "ms": 1,
+        });
+        let program = ended(&said).unwrap();
+        assert_eq!((program.code, program.succeeded()), (Some(3), false));
+        assert_eq!((program.stdout, program.stderr), (b"out".to_vec(), b"why".to_vec()));
+        let mut cut = said;
+        cut["truncated"] = json!(true);
+        assert!(ended(&cut).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_here_gets_its_input_and_ends_in_time() {
+        let here = Place::here();
+        let run = |argv: &[&str], limit| {
+            here.run(&Run {
+                argv,
+                input: Some(b"hello"),
+                env: &[("WHO", "me")],
+                limit: Duration::from_millis(limit),
+                ..Run::default()
+            })
+            .unwrap()
+        };
+        let program = run(&["/bin/sh", "-c", "cat; printf \"$WHO\" >&2; exit 4"], 10_000);
+        assert_eq!(program.code, Some(4));
+        assert_eq!((program.stdout, program.stderr), (b"hello".to_vec(), b"me".to_vec()));
+        for slow in [&["/bin/sleep", "30"][..], &["/bin/sh", "-c", "sleep 30; :"]] {
+            let begun = Instant::now();
+            let slow = run(slow, 50);
+            assert!(slow.timed_out && slow.code.is_none());
+            assert!(begun.elapsed() < Duration::from_secs(20));
+        }
+        let line = "i=0; while [ $i -lt 20000 ]; do echo 0123456789; i=$((i+1)); done; \
+                    echo wrong >&2; exit 3";
+        let long = run(&["/bin/sh", "-c", line], 60_000);
+        assert_eq!((long.code, long.stdout.len()), (Some(3), 220_000));
+        assert_eq!(long.failure("sh"), "wrong");
+    }
+}

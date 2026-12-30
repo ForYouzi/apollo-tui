@@ -179,8 +179,8 @@ impl std::fmt::Display for ServerQuitSignal {
 pub(crate) fn spawn_server_signal_monitor(
     on_quit: impl Fn(ServerQuitSignal) + Send + Sync + 'static,
 ) {
-    if let Err(err) = ctrlc::set_handler(move || on_quit(ServerQuitSignal::ConsoleControl)) {
-        tracing::warn!(%err, "failed to install server stop handler");
+    if ctrlc::set_handler(move || on_quit(ServerQuitSignal::ConsoleControl)).is_err() {
+        tracing::error!("no handler for console control events");
     }
 }
 
@@ -403,7 +403,7 @@ pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std:
     match macos::spawn_launchd_job(command) {
         Ok(_label) => Ok(0),
         Err(err) => {
-            tracing::info!(%err, "starting the server directly instead of through launchd");
+            tracing::debug!("starting without launchd: {}", crate::logging::known(&err));
             command.spawn().map(|child| child.id())
         }
     }
@@ -798,6 +798,16 @@ pub fn process_agent_hint(_pid: u32) -> Option<crate::detect::Agent> {
     None
 }
 
+/// The value of a variable in `NAME=value` strings with a zero after each, empty without one.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn variable_in(environ: &[u8], name: &str) -> String {
+    environ
+        .split(|&byte| byte == 0)
+        .find_map(|record| record.strip_prefix(name.as_bytes())?.strip_prefix(b"="))
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+        .unwrap_or_default()
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn parse_agent_env_hint(environ: &[u8]) -> Option<crate::detect::Agent> {
     for record in environ.split(|&byte| byte == 0) {
@@ -1021,6 +1031,17 @@ mod tests {
             pane_custom_command_pty_builder("echo hello").get_argv(),
             &expected
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_process_tells_its_variables() {
+        let environ = b"PATHS=x\0PATH=/bin:/a=b\0EMPTY=\0";
+        assert_eq!(variable_in(environ, "PATH"), "/bin:/a=b");
+        assert_eq!(variable_in(environ, "EMPTY"), "");
+        assert_eq!(variable_in(environ, "OTHER"), "");
+        let path = std::env::var("PATH").ok();
+        assert_eq!(process_variable(std::process::id(), "PATH"), path);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

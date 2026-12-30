@@ -70,7 +70,6 @@ impl App {
                 if let Some(label) = params.label {
                     if let Some(workspace) = self.state.workspaces.get_mut(index) {
                         workspace.set_custom_name(label);
-                        crate::logging::workspace_renamed(&workspace.id);
                     }
                 }
                 self.emit_workspace_open_events(index);
@@ -113,7 +112,6 @@ impl App {
             return workspace_not_found(id, &params.workspace_id);
         };
         ws.set_custom_name(params.label.clone());
-        crate::logging::workspace_renamed(&ws.id);
         self.schedule_session_save();
         self.emit_event(EventEnvelope {
             event: EventKind::WorkspaceRenamed,

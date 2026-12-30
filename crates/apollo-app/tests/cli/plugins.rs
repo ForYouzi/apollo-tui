@@ -365,7 +365,8 @@ fn plugin_update_refreshes_selected_then_all_github_plugins() {
             .unwrap(),
     );
     assert_ne!(first_installation, second_installation);
-    assert!(first_installation.join("apollo-plugin.toml").exists());
+    // Nothing uses the files of the first one any more, so they can go.
+    assert!(second_installation.join("apollo-plugin.toml").exists());
     let malformed = run_named_cli(
         &config_home,
         &runtime_dir,

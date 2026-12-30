@@ -40,7 +40,10 @@ pub(crate) fn monitor_host_power(
     let registration = match Registration::new(sender) {
         Ok(registration) => registration,
         Err(error) => {
-            tracing::debug!(%error, "host power notifications unavailable");
+            tracing::debug!(
+                "cannot hear when the computer sleeps: {}",
+                crate::logging::known(&error)
+            );
             return None;
         }
     };

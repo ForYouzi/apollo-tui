@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 use super::App;
 use crate::api::schema::{Method, PaneTarget, Request};
 use crate::engine::Role;
-use crate::shared::apply::{restore_view, view, View};
+use crate::layout::PaneId;
+use crate::shared::apply::{has_pane, restore_view, view, View};
 use crate::shared::sync::{Clock, SystemClock};
 use crate::terminal::TerminalId;
 
@@ -35,6 +36,9 @@ struct OpenWindow {
     /// The terminals on its screen.
     #[serde(default)]
     shows: Vec<String>,
+    /// Those of them that a zoomed pane hides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hides: Vec<String>,
     /// The ids of panes that only this window has, such as an overlay.
     #[serde(default)]
     private: Vec<String>,
@@ -73,6 +77,7 @@ pub(super) struct Windows {
     used_at: Option<Instant>,
     /// The window that a command found open.
     asks: Option<String>,
+    saved: Saved,
     /// The panes that only that window has.
     asks_about: Vec<String>,
     waiting: Vec<Waiting>,
@@ -126,15 +131,62 @@ fn view_file() -> std::path::PathBuf {
     crate::session::data_dir().join("view.json")
 }
 
-/// The place where the last window was.
-fn saved_view() -> View {
-    std::fs::read(view_file())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// Where the last window was.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    view: View,
+    /// Where it was before focused panes went because their programs ended. When the computer
+    /// shuts down shells can end before core, and those panes come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<View>,
 }
 
+impl Saved {
+    fn read() -> Self {
+        std::fs::read(view_file())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// The view changed from `last`. `ended` are the panes whose programs ended just now.
+    fn follow(&mut self, last: View, new: View, ended: &[String]) {
+        if ended.is_empty() {
+            self.before = None;
+        } else if self.before.is_none() && last.panes.iter().any(|pane| ended.contains(pane)) {
+            self.before = Some(last);
+        }
+        self.view = new;
+    }
+
+    /// The place to go back to.
+    fn place(self, state: &crate::app::state::AppState) -> View {
+        let all_back = |before: &View| before.panes.iter().all(|pane| has_pane(state, pane));
+        self.before.filter(all_back).unwrap_or(self.view)
+    }
+}
+
+/// The panes whose programs ended just now, and that core may give back.
+fn just_ended() -> Vec<String> {
+    let Some(shared) = crate::engine::shared() else {
+        return Vec::new();
+    };
+    let ended = shared.layout().0.ended.into_iter();
+    ended
+        .filter_map(|entry| Some(entry.place?.pane))
+        .collect()
+}
+
+/// Keeps where the next window begins.
 pub(crate) fn save_view(view: &View) {
+    save(&Saved {
+        view: view.clone(),
+        before: None,
+    });
+}
+
+fn save(view: &Saved) {
     let file = view_file();
     // Another window may write at the same time: each writes a file of its own first.
     let new = file.with_extension(format!("json.{}", std::process::id()));
@@ -147,8 +199,15 @@ pub(crate) fn save_view(view: &View) {
             std::fs::write(&new, bytes)?;
             std::fs::rename(&new, &file)
         });
+    if saved.is_ok() {
+        crate::logging::works("place of this window");
+    }
     if let Err(error) = saved {
-        tracing::warn!(%error, "could not save where this window looks");
+        crate::logging::failing!(
+            "place of this window",
+            "the place of this window was not saved: {}",
+            crate::logging::known(&error)
+        );
     }
 }
 
@@ -167,7 +226,7 @@ impl App {
                 }
                 (Some(name), window.view)
             }
-            None => (None, saved_view()),
+            None => (None, Saved::read().place(&self.state)),
         };
         restore_view(&mut self.state, &place);
         self.accept_current_focus_without_events();
@@ -287,13 +346,16 @@ impl App {
             return;
         }
         let area = self.state.view.terminal_area;
+        let drawn = self.drawn_terminals();
+        let shows = self.terminals_in_front();
         let mut window = OpenWindow {
             pid: std::process::id(),
-            shows: self
-                .terminals_in_front()
+            hides: shows
                 .iter()
+                .filter(|id| !drawn.contains(id))
                 .map(ToString::to_string)
                 .collect(),
+            shows: shows.iter().map(ToString::to_string).collect(),
             focused,
             private: self.private_panes(),
             view: view(&self.state),
@@ -320,10 +382,13 @@ impl App {
         }
         window.expires_ms = now_ms + EXPIRES_MS;
         windows.renew_at = Some(now + RENEW);
-        windows.told = window.clone();
+        let last = std::mem::replace(&mut windows.told, window.clone());
         let version = windows.version;
         if moved {
-            save_view(&window.view);
+            windows
+                .saved
+                .follow(last.view, window.view.clone(), &just_ended());
+            save(&windows.saved);
         }
         if renew {
             // One that crashed told nothing.
@@ -382,20 +447,73 @@ impl App {
             .collect()
     }
 
+    /// Those of them that are drawn: a zoomed pane hides the others.
+    pub(super) fn drawn_terminals(&self) -> Vec<TerminalId> {
+        let tab = self
+            .state
+            .active
+            .and_then(|at| self.state.workspaces.get(at)?.active_tab());
+        tab.into_iter()
+            .flat_map(|tab| {
+                let shown = tab.zoomed.then(|| tab.layout.focused());
+                let panes = tab.panes.iter();
+                panes.filter(move |(pane, _)| shown.is_none_or(|shown| shown == **pane))
+            })
+            .map(|(_, pane)| pane.attached_terminal_id.clone())
+            .collect()
+    }
+
     /// Whether a person sees this terminal in this window.
     pub(super) fn looks_at(&self, id: &TerminalId) -> bool {
         crate::engine::has_window()
             && self.state.outer_terminal_focus != Some(false)
-            && self.terminals_in_front().contains(id)
+            && self.drawn_terminals().contains(id)
     }
 
-    /// Whether a person sees this terminal in any window.
+    /// Whether a person sees this terminal in any window, or, when none is open, will see it
+    /// first in the next one.
     pub(super) fn is_looked_at(&self, id: &TerminalId) -> bool {
-        self.looks_at(id)
-            || self.open_windows().iter().any(|(_, window)| {
-                window.focused != Some(false)
-                    && window.shows.iter().any(|shown| shown == id.as_str())
-            })
+        if self.looks_at(id) {
+            return true;
+        }
+        let windows = self.open_windows();
+        if windows.is_empty() {
+            return self.opens_with(id);
+        }
+        windows.iter().any(|(_, window)| {
+            window.focused != Some(false)
+                && window.shows(id.as_str())
+                && !window.hides.iter().any(|hidden| hidden == id.as_str())
+        })
+    }
+
+    /// Whether this terminal is in the tab that the next window opens with.
+    fn opens_with(&self, id: &TerminalId) -> bool {
+        let View {
+            workspace,
+            tabs,
+            panes,
+            zoomed,
+        } = Saved::read().view;
+        let in_front = |place: &&crate::workspace::Workspace| Some(&place.id) == workspace.as_ref();
+        let Some(place) = self.state.workspaces.iter().find(in_front) else {
+            return self.drawn_terminals().contains(id);
+        };
+        let name = |tab: &crate::workspace::Tab| {
+            crate::workspace::public_tab_id_for_number(&place.id, tab.number)
+        };
+        let tab = place.tabs.iter().find(|tab| tabs.contains(&name(tab)));
+        let tab = tab.or_else(|| place.active_tab());
+        let is_shown = |tab: &crate::workspace::Tab, pane: PaneId| {
+            let public = place.public_pane_number(pane).map(|number| {
+                crate::workspace::public_pane_id_for_number(&place.id, number)
+            });
+            !zoomed.contains(&name(tab)) || public.is_some_and(|public| panes.contains(&public))
+        };
+        tab.is_some_and(|tab| {
+            let mut panes = tab.panes.iter();
+            panes.any(|(pane, shown)| shown.attached_terminal_id == *id && is_shown(tab, *pane))
+        })
     }
 
     /// Whether this is the window that acts for all: the one with the focus, else the one used
@@ -578,7 +696,12 @@ impl App {
             return None;
         }
         let request = serde_json::from_value(message["request"].take())
-            .map_err(|error| tracing::warn!(%error, "a request for this window is not readable"))
+            .map_err(|error| {
+                tracing::debug!(
+                    "a request for this window is not readable: {}",
+                    crate::logging::known(&error)
+                )
+            })
             .ok()?;
         let core = self.core()?;
         let (respond_to, response) = std::sync::mpsc::channel::<String>();
@@ -619,5 +742,35 @@ fn patience(method: &Method) -> Duration {
         "agent.wait" | "agent.prompt" | "agent.start" | "agent.stop" | "agent.read"
         | "agent.reattach" => Duration::from_secs(24 * 60 * 60),
         _ => PATIENCE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(pane: &str) -> View {
+        View {
+            panes: vec![pane.into(), "w2:p1".into()],
+            ..View::default()
+        }
+    }
+
+    #[test]
+    fn the_place_before_the_shells_ended_is_kept() {
+        let ended = |panes: &[&str]| panes.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let mut saved = Saved::default();
+        saved.follow(at("w1:p1"), at("w1:p2"), &[]);
+        assert_eq!(saved.before, None, "a person went there");
+        // The focused one ended, then the one that got the focus.
+        saved.follow(at("w1:p2"), at("w1:p3"), &ended(&["w1:p2"]));
+        saved.follow(at("w1:p3"), at("w1:p4"), &ended(&["w1:p2", "w1:p3"]));
+        assert_eq!((saved.view.clone(), saved.before.clone()), (at("w1:p4"), Some(at("w1:p2"))));
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(serde_json::from_str::<Saved>(&text).unwrap(), saved);
+        // Another pane ended, and a person goes on.
+        saved.follow(at("w1:p4"), at("w1:p5"), &[]);
+        saved.follow(at("w1:p5"), at("w1:p6"), &ended(&["w1:p9"]));
+        assert_eq!(saved.before, None);
     }
 }

@@ -37,7 +37,7 @@ pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
             crate::platform::forward_remote_bridge_stdio(stream, false)
         }
         [flag] if flag == "--check" => {
-            println!("apollo-api-bridge-v1");
+            println!("{}", attach::API_BRIDGE);
             Ok(())
         }
         _ => Err(std::io::Error::new(

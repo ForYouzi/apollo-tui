@@ -53,10 +53,12 @@ pub(super) fn raw_console_reader_loop(
         if let Some(trace) = trace
             .filter(|trace| !trace.raw_keys.is_empty() || !trace.mapped_event_groups.is_empty())
         {
-            tracing::info!(
-                raw_keys = ?trace.raw_keys,
-                mapped_event_groups = ?trace.mapped_event_groups,
-                "windows input trace: input batch"
+            write_trace(
+                MAPPER_TRACE,
+                &format!(
+                    "raw_keys={:?} mapped_event_groups={:?}",
+                    trace.raw_keys, trace.mapped_event_groups
+                ),
             );
         }
         if !handoff_open {
@@ -65,9 +67,19 @@ pub(super) fn raw_console_reader_loop(
     }
 }
 
+/// The file for all keys and what became of them, when `scripts/test_windows_input.ps1` asks for
+/// it. The log never has what a person types.
+#[cfg(windows)]
+const MAPPER_TRACE: &str = "APOLLO_WINDOWS_INPUT_TRACE";
+
 #[cfg(windows)]
 pub(super) fn trace_input_transport(value: &str) {
-    let Some(path) = std::env::var_os("APOLLO_WINDOWS_INPUT_TRACE_FILE") else {
+    write_trace("APOLLO_WINDOWS_INPUT_TRACE_FILE", value);
+}
+
+#[cfg(windows)]
+fn write_trace(variable: &str, value: &str) {
+    let Some(path) = std::env::var_os(variable) else {
         return;
     };
     if let Ok(mut output) = OpenOptions::new().create(true).append(true).open(path) {
@@ -1593,7 +1605,7 @@ fn windows_record_modifiers(key: WindowsKeyRecord) -> crossterm::event::KeyModif
 
 #[cfg(windows)]
 fn windows_input_trace_enabled() -> bool {
-    std::env::var_os("APOLLO_WINDOWS_INPUT_TRACE").is_some()
+    std::env::var_os(MAPPER_TRACE).is_some()
 }
 
 #[cfg(test)]

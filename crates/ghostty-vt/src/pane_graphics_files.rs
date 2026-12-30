@@ -276,7 +276,7 @@ impl Drop for ExportFile {
     fn drop(&mut self) {
         if let Err(err) = fs::remove_file(&self.path) {
             if err.kind() != io::ErrorKind::NotFound {
-                tracing::warn!(target: LOG_TARGET, path = %self.path.display(), err = %err, "failed to remove decoded graphics export");
+                tracing::debug!(target: LOG_TARGET, "cannot remove {}: {}", self.path.display(), err.kind());
             }
         }
     }
@@ -327,7 +327,7 @@ impl Drop for Generation {
     fn drop(&mut self) {
         if let Err(err) = fs::remove_dir_all(&self.root) {
             if err.kind() != io::ErrorKind::NotFound {
-                tracing::warn!(target: LOG_TARGET, path = %self.root.display(), err = %err, "failed to remove pane graphics directory");
+                tracing::debug!(target: LOG_TARGET, "cannot remove {}: {}", self.root.display(), err.kind());
             }
         }
     }
@@ -487,7 +487,7 @@ fn remove_stale_generations(base: &Path) {
             continue;
         }
         if let Err(err) = fs::remove_dir_all(entry.path()) {
-            tracing::warn!(target: LOG_TARGET, path = %entry.path().display(), err = %err, "failed to remove stale pane graphics directory");
+            tracing::debug!(target: LOG_TARGET, "cannot remove {}: {}", entry.path().display(), err.kind());
         }
     }
 }

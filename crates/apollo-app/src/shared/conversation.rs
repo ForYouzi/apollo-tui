@@ -1,12 +1,20 @@
 //! Which terminal goes on with a conversation, from what the documents
 //! `tui.agent.<terminal>` say: `{kind, session: {kind, value, source, agent},
-//! resume: {source, agent, argv}, owner: {started_ms}}`.
+//! resume: {source, agent, argv}, owner: {pid, started_ms},
+//! options: {session, started_ms, argv}}`.
+//!
+//! `options.argv` starts the agent as this process of it was started, without the conversation.
+//! Null says that it can't come back as it was. It counts for that session and process only.
+//!
+//! For an agent that ended just now, `ended` has its `session`, `resume` and `owner`.
 
 use serde_json::Value;
 
 use super::names;
 use super::sync::{SetError, Store};
-use crate::agent_resume::{self, AgentResumePlan, PersistedAgentSession, ReportedAgentResume};
+use crate::agent_resume::{
+    self, options, AgentResumePlan, PersistedAgentSession, ReportedAgentResume,
+};
 
 pub(crate) const PREFIX: &str = "tui.agent.";
 const TRIES: usize = 8;
@@ -40,8 +48,26 @@ pub(crate) struct Decision {
     pub lost: Vec<String>,
 }
 
+/// What a document says about a conversation.
+struct Held {
+    /// The same for two terminals that have the same conversation.
+    key: String,
+    /// `None` when its agent can't come back as it was, or nobody noted how it was started.
+    conversation: Option<Conversation>,
+    /// It is known that the agent can't come back.
+    refused: bool,
+}
+
 /// `folder` tells the same command of two agents apart.
-fn read(document: &Value, folder: &str) -> Option<Conversation> {
+fn read(document: &Value, folder: &str) -> Option<Held> {
+    open(document, folder).or_else(|| {
+        let mut ended = document["ended"].clone();
+        ended.as_object_mut()?.insert("options".into(), document["options"].clone());
+        open(&ended, folder)
+    })
+}
+
+fn open(document: &Value, folder: &str) -> Option<Held> {
     let text = |value: &Value| value.as_str().map(str::to_owned);
     let session = &document["session"];
     let persisted = || {
@@ -63,20 +89,75 @@ fn read(document: &Value, folder: &str) -> Option<Conversation> {
         Some(given.plan(std::path::Path::new(folder)))
     };
     let session = persisted();
-    let plan = given().or_else(|| {
-        let session = session.as_ref()?;
-        agent_resume::plan(&session.source, &session.agent, &session.session_ref)
-    })?;
-    Some(Conversation { session, plan })
+    if let Some(plan) = given() {
+        return Some(Held {
+            key: plan.dedupe_key.clone(),
+            conversation: Some(Conversation { session, plan }),
+            refused: false,
+        });
+    }
+    let session = session?;
+    let plain = agent_resume::plan(&session.source, &session.agent, &session.session_ref)?;
+    let key = plain.dedupe_key.clone();
+    let (plan, refused) = if options::folder_variable(&session.agent).is_none() {
+        (Some(plain), false)
+    } else {
+        // Without its options it could do more than it was allowed to.
+        let noted = options_of(document);
+        let start = noted
+            .and_then(|noted| serde_json::from_value::<Vec<String>>(noted["argv"].clone()).ok());
+        let plan = start.and_then(|start| options::plan(&session, &start));
+        let refused = noted.is_some() && plan.is_none();
+        (plan, refused)
+    };
+    let conversation = plan.map(|plan| Conversation {
+        session: Some(session),
+        plan,
+    });
+    Some(Held {
+        key,
+        conversation,
+        refused,
+    })
+}
+
+/// What a document says about the options of the process and conversation that it has.
+fn options_of(document: &Value) -> Option<&Value> {
+    let options = &document["options"];
+    let fits = options["session"] == document["session"]["value"]
+        && options["started_ms"] == document["owner"]["started_ms"];
+    (options.is_object() && fits).then_some(options)
+}
+
+/// The agent and its process whose options a document doesn't have yet.
+pub(crate) fn without_options(document: &Value) -> Option<(&str, u64, u64)> {
+    let session = &document["session"];
+    let agent = session["agent"].as_str().or(document["kind"].as_str())?;
+    options::folder_variable(agent)?;
+    if !session["value"].is_string() || options_of(document).is_some() {
+        return None;
+    }
+    let owner = &document["owner"];
+    Some((agent, owner["pid"].as_u64()?, owner["started_ms"].as_u64()?))
+}
+
+/// Notes how the agent of a document starts again.
+pub(crate) fn note_options(document: &mut Value, argv: Option<Vec<String>>) {
+    document["options"] = serde_json::json!({
+        "session": document["session"]["value"],
+        "started_ms": document["owner"]["started_ms"],
+        "argv": argv,
+    });
 }
 
 /// Later is newer. One that runs comes before one that waits: nothing starts a conversation that
-/// goes on somewhere.
-fn rank(candidate: &Candidate, document: &Value) -> (bool, u64, usize, String) {
-    let started = document["owner"]["started_ms"].as_u64().unwrap_or(0);
+/// goes on somewhere. And one that can come back comes before one that can't.
+fn rank(candidate: &Candidate, held: &Held, document: &Value) -> (bool, bool, u64, usize, String) {
+    let owner = document["owner"].as_object().or(document["ended"]["owner"].as_object());
+    let started = owner.and_then(|owner| owner["started_ms"].as_u64()).unwrap_or(0);
     let id = candidate.terminal.clone();
     // t10 is newer than t9.
-    (candidate.runs, started, id.len(), id)
+    (candidate.runs, !held.refused, started, id.len(), id)
 }
 
 /// Leaves the conversation of `terminal` to one of `candidates`, the newest, and takes it out of
@@ -91,22 +172,22 @@ pub(crate) fn decide(
     for candidate in candidates {
         let name = document(&candidate.terminal);
         let (value, version) = store.get(&name)?;
-        if let Some(conversation) = read(&value, &candidate.cwd) {
-            known.push((candidate, name, value, version, conversation));
+        if let Some(held) = read(&value, &candidate.cwd) {
+            known.push((candidate, name, value, version, held));
         }
     }
     let Some(key) = known
         .iter()
         .find(|(candidate, ..)| candidate.terminal == terminal)
-        .map(|(.., conversation)| conversation.plan.dedupe_key.clone())
+        .map(|(.., held)| held.key.clone())
     else {
         return Ok(decision);
     };
-    known.retain(|(.., conversation)| conversation.plan.dedupe_key == key);
-    known.sort_by_key(|(candidate, _, value, ..)| rank(candidate, value));
-    if let Some((candidate, .., conversation)) = known.pop() {
+    known.retain(|(.., held)| held.key == key);
+    known.sort_by_key(|(candidate, _, value, _, held)| rank(candidate, held, value));
+    if let Some((candidate, .., held)) = known.pop() {
         if candidate.terminal == terminal {
-            decision.keeps = Some(conversation);
+            decision.keeps = held.conversation;
         }
     }
     for (candidate, name, value, version, _) in known {
@@ -126,12 +207,17 @@ fn give_up(
     (key, folder): (&str, &str),
 ) -> Result<bool, String> {
     for _ in 0..TRIES {
-        if read(&value, folder).is_none_or(|now| now.plan.dedupe_key != key) {
+        if read(&value, folder).is_none_or(|now| now.key != key) {
             return Ok(false);
         }
         value["session"] = Value::Null;
         if let Some(fields) = value.as_object_mut() {
             fields.remove("resume");
+        }
+        if let Some(ended) = value.get_mut("ended").and_then(Value::as_object_mut) {
+            ended.remove("session");
+            ended.remove("resume");
+            ended.remove("owner");
         }
         match store.set(name, value, version, &[]) {
             Ok(_) => return Ok(true),
@@ -204,6 +290,8 @@ mod tests {
             "session": {"kind": "id", "value": session, "source": "apollo:claude", "agent": "claude"},
             "name": "builder",
             "owner": {"pid": 7, "started_ms": started_ms},
+            "options": {"session": session, "started_ms": started_ms,
+                        "argv": ["claude", "--permission-mode", "plan"]},
             "later": {"kept": true},
         })
     }
@@ -218,11 +306,44 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_ended_just_before_its_terminal_goes_on_unless_another_has_its_conversation() {
+        let ended = |session: &str| {
+            let mut document = claude(session, 3);
+            let (session, owner) = (document["session"].take(), document["owner"].take());
+            document["kind"] = Value::Null;
+            document["ended"] =
+                json!({"kind": "claude", "at_ms": 5, "session": session, "owner": owner});
+            document
+        };
+        let store = Fake::with(&[("t1", ended("s1")), ("t2", ended("s2")), ("t3", claude("s2", 6))]);
+        let all = waiting(&["t1", "t2", "t3"]);
+        let keeps = |terminal| {
+            let decision = decide(&store, terminal, &all).unwrap();
+            decision.keeps.map(|conversation| conversation.plan.argv)
+        };
+        let again = |session| ["claude", "--permission-mode", "plan", "--resume", session];
+        assert_eq!(keeps("t1").unwrap(), again("s1"));
+        assert_eq!(keeps("t2"), None);
+        assert_eq!(keeps("t3").unwrap(), again("s2"));
+        let given_up = store.get(&document("t2")).unwrap().0;
+        assert_eq!(given_up["ended"], json!({"kind": "claude", "at_ms": 5}));
+
+        // What is noted of an earlier process says nothing about this one.
+        let mut other = ended("s1");
+        other["ended"]["owner"]["started_ms"] = json!(4);
+        let store = Fake::with(&[("t1", other)]);
+        assert_eq!(decide(&store, "t1", &waiting(&["t1"])).unwrap().keeps, None);
+    }
+
+    #[test]
     fn an_agent_with_a_session_goes_on_with_its_own_command() {
         let store = Fake::with(&[("t1", claude("s1", 5)), ("t2", claude("s2", 6))]);
         let decision = decide(&store, "t1", &waiting(&["t1", "t2"])).unwrap();
         let keeps = decision.keeps.unwrap();
-        assert_eq!(keeps.plan.argv, ["claude", "--resume", "s1"]);
+        assert_eq!(
+            keeps.plan.argv,
+            ["claude", "--permission-mode", "plan", "--resume", "s1"]
+        );
         assert_eq!(keeps.session.unwrap().session_ref.value, "s1");
         assert!(decision.lost.is_empty());
         assert_eq!(store.session("t2"), "s2");
@@ -254,6 +375,34 @@ mod tests {
         let decision = decide(&store, "t2", &candidates).unwrap();
         assert_eq!(decision.keeps, None);
         assert_eq!(decision.lost, ["t2"]);
+    }
+
+    #[test]
+    fn an_agent_comes_back_only_when_it_is_known_how_it_was_started() {
+        let mut unknown = claude("s", 5);
+        assert_eq!(without_options(&unknown), None);
+        unknown["owner"]["started_ms"] = json!(6);
+        assert_eq!(without_options(&unknown), Some(("claude", 7, 6)));
+        let mut refused = unknown.clone();
+        note_options(&mut refused, None);
+        assert_eq!(without_options(&refused), None);
+        for document in [&unknown, &refused] {
+            let store = Fake::with(&[("t1", document.clone())]);
+            let decision = decide(&store, "t1", &waiting(&["t1"])).unwrap();
+            assert_eq!(decision, Decision::default());
+            assert_eq!(store.session("t1"), "s");
+        }
+
+        // While it runs, nothing else opens its conversation.
+        let store = Fake::with(&[("t1", unknown.clone()), ("t2", claude("s", 9))]);
+        let mut candidates = waiting(&["t1", "t2"]);
+        candidates[0].runs = true;
+        assert_eq!(decide(&store, "t2", &candidates).unwrap().keeps, None);
+        // One that can't come back is not in the way of one that can.
+        note_options(&mut unknown, None);
+        let store = Fake::with(&[("t2", unknown), ("t1", claude("s", 1))]);
+        let decision = decide(&store, "t1", &waiting(&["t1", "t2"])).unwrap();
+        assert!(decision.keeps.is_some());
     }
 
     #[test]

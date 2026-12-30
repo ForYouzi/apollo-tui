@@ -378,8 +378,13 @@ impl Running {
     /// Ends what is Apollo's. Panes come back at the next start. Core ends with it when nothing
     /// else lives there, or with `all`. Says how many terminals of other programs live on.
     pub(crate) fn stop(self, all: bool) -> Result<usize, CoreError> {
-        self.core
-            .call("events.emit", json!({"topic": STOP_TOPIC}))?;
+        // A command ends right after it, so the log says it here too.
+        tracing::info!("stops session {}", named(self.session.as_deref()));
+        let by = crate::logging::own_name();
+        self.core.call(
+            "events.emit",
+            json!({"topic": STOP_TOPIC, "data": {"by": by}}),
+        )?;
         std::thread::sleep(LEAVE_TIME);
         park_ours(&self.core)?;
         let others = terminals(&self.core)?.others.len();

@@ -613,6 +613,13 @@ pub(crate) fn view(state: &AppState) -> View {
     view
 }
 
+pub(crate) fn has_pane(state: &AppState, id: &str) -> bool {
+    state.workspaces.iter().any(|workspace| {
+        let mut numbers = workspace.public_pane_numbers.values();
+        numbers.any(|number| public_pane_id_for_number(&workspace.id, *number) == id)
+    })
+}
+
 /// Go back to a place. What no longer exists is left as it is.
 pub(crate) fn restore_view(state: &mut AppState, view: &View) {
     for workspace in &mut state.workspaces {

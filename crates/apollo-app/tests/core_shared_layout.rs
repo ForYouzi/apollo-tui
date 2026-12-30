@@ -269,8 +269,12 @@ fn a_person_closes_one_client_and_goes_on_in_the_other() {
             to: beside(&right, Split::Right, 0.5),
         });
         app.does(&Intent::Rename {
-            what: What::Pane(shop),
+            what: What::Pane(shop.clone()),
             name: Some("server".into()),
+        });
+        app.does(&Intent::Rename {
+            what: What::Tab("w1:t1".into()),
+            name: Some("shop-tab".into()),
         });
         let (_, second) = app.starts("op-4", "lab-of-app", &folder, new("lab"));
         (one, second, places(&app.layout().0))
@@ -280,7 +284,7 @@ fn a_person_closes_one_client_and_goes_on_in_the_other() {
 
     // The person closed the app and opens the TUI.
     let mut window = Window::open(&world, &[]);
-    for text in ["one-of-app", "two-of-app", "three-of-app", "server"] {
+    for text in ["one-of-app", "two-of-app", "three-of-app", "shop-tab"] {
         window.wait_for(text);
     }
     assert_eq!(programs(&world), before, "no program was started or ended");
@@ -416,10 +420,11 @@ fn measure(world: &World, line: Duration) {
     };
 
     // The app changes something, and the window draws it.
-    let first = app.layout().0.workspaces[0].tabs[0].root.clone();
+    let tab = app.layout().0.workspaces[0].tabs[0].clone();
+    let first = tab.root;
     let begun = Instant::now();
     app.does(&Intent::Rename {
-        what: What::Pane(first.clone()),
+        what: What::Tab(tab.id),
         name: Some("renamed-by-app".into()),
     });
     note(
@@ -478,4 +483,63 @@ fn a_long_line_adds_only_its_own_time() {
     let line = Duration::from_millis(100);
     slow_line(&mut world, line);
     measure(&world, line);
+}
+
+/// What a script subscribed to comes also for a change of the app, which tells no events.
+#[test]
+fn a_script_hears_what_the_app_changes() {
+    let Some(world) = World::new("hear") else {
+        return;
+    };
+    world.create_workspace();
+    let mut listener = world
+        .apollo(&["api", "subscribe"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = BufReader::new(listener.stdout.take().unwrap());
+    let (tell, heard) = channel();
+    std::thread::spawn(move || {
+        for line in output.lines().map_while(Result::ok) {
+            let _ = tell.send((Instant::now(), line));
+        }
+    });
+    let hears = |what: &[&str]| loop {
+        let (at, line) = heard.recv_timeout(PATIENCE).expect("no such event");
+        if what.iter().all(|what| line.contains(what)) {
+            return at;
+        }
+    };
+    hears(&["subscription_started"]);
+    let mut app = Other::open(&world);
+    let tab = app.layout().0.workspaces[0].tabs[0].clone();
+    app.does(&Intent::Rename {
+        what: What::Tab(tab.id.clone()),
+        name: Some("renamed-by-app".into()),
+    });
+    let written = Instant::now();
+    let at = hears(&["tab", "renamed-by-app"]);
+    let took = at.saturating_duration_since(written);
+    eprintln!("a script heard it after {} ms", took.as_millis());
+    assert!(took < AT_ONCE, "{took:?}");
+    // Those of our own changes come once, and not again from the layout.
+    world.json(&["tab", "rename", &tab.id, "renamed-here"]);
+    hears(&["renamed-here"]);
+    app.does(&Intent::Close {
+        what: What::Tab(tab.id),
+        by: Writer::here("another"),
+        layout: None,
+        now_ms: 1,
+    });
+    let mut again = 0;
+    loop {
+        let (_, line) = heard.recv_timeout(PATIENCE).expect("no such event");
+        again += usize::from(line.contains("renamed-here") && line.contains("renamed\""));
+        if line.contains("workspace_closed") || line.contains("workspace.closed") {
+            break;
+        }
+    }
+    assert_eq!(again, 0);
+    let _ = listener.kill();
+    let _ = listener.wait();
 }

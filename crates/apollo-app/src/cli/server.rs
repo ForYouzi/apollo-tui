@@ -322,9 +322,7 @@ fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
 
     eprintln!(
         "live handoff complete; server log: {}",
-        crate::session::data_dir()
-            .join("apollo-server.log")
-            .display()
+        crate::logging::path().display()
     );
     Ok(0)
 }
