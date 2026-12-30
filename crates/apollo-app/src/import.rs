@@ -6,7 +6,8 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,8 +15,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::agent_resume::options;
 use crate::api::client::{ApiClient, ApiClientError, ConnectionTarget};
-use crate::api::schema::{EmptyParams, Method, PingParams, Request};
+use crate::api::schema::{EmptyParams, Method, PaneProcessInfoParams, PingParams, Request};
 use crate::app::on_core::Documents;
 use crate::config::Config;
 use crate::core::{Attach, Core};
@@ -23,7 +25,7 @@ use crate::pane::{PaneLaunchEnv, PaneShellConfig};
 use crate::shared::layout::Layout;
 use crate::shared::sync::{Clock, Emit, SetError, Store, SystemClock};
 use make::{change, imported, layout, Host, Maker};
-use plan::{plan, NewTerminal, Plan};
+use plan::{plan, CommandLine, NewTerminal, Plan};
 
 /// `{sessions: {<old session>: {told_ms}}}`
 const NOTE: &str = "tui.import";
@@ -76,7 +78,16 @@ pub(crate) fn run(args: &[String]) -> io::Result<i32> {
     let host = OnCore::new(crate::core::connect()?, Config::load().config);
     let old = saved.ask();
     let title = saved.title();
-    let planned = |layout: &Layout| plan(&snapshot, layout, &imported(layout, title), Path::is_dir);
+    let command_lines = CommandLines::new(&old);
+    let planned = |layout: &Layout| {
+        plan(
+            &snapshot,
+            layout,
+            &imported(layout, title),
+            Path::is_dir,
+            |agent, pane| command_lines.of(agent, pane),
+        )
+    };
     let (now, _) = layout(&host).map_err(io::Error::other)?;
     let first = planned(&now);
     let nothing_new = || println!("Everything of session {title} is here already.");
@@ -214,6 +225,48 @@ fn call(socket: &Path, method: Method) -> Result<Value, ApiClientError> {
     let mut answer = ApiClient::for_target(ConnectionTarget::SocketPath(socket.to_owned()))
         .request_value_with_timeout(&request, PATIENCE)?;
     Ok(answer["result"].take())
+}
+
+/// How agents run in the panes of an old server. It is asked once for each pane.
+struct CommandLines {
+    socket: Option<PathBuf>,
+    known: RefCell<HashMap<String, Value>>,
+}
+
+impl CommandLines {
+    fn new(old: &OldServer) -> Self {
+        let socket = match old {
+            OldServer::Runs { socket, .. } => Some(socket.clone()),
+            _ => None,
+        };
+        Self {
+            socket,
+            known: RefCell::default(),
+        }
+    }
+
+    fn of(&self, agent: &str, pane: &str) -> Option<CommandLine> {
+        let socket = self.socket.as_ref()?;
+        let mut known = self.known.borrow_mut();
+        let answer = known.entry(pane.to_owned()).or_insert_with(|| {
+            let pane_id = Some(pane.to_owned());
+            call(
+                socket,
+                Method::PaneProcessInfo(PaneProcessInfoParams { pane_id }),
+            )
+            .unwrap_or_default()
+        });
+        let processes = answer["process_info"]["foreground_processes"].as_array()?;
+        processes.iter().find_map(|process| {
+            let argv: Vec<String> = serde_json::from_value(process["argv"].clone()).ok()?;
+            if !options::runs(agent, &argv) {
+                return None;
+            }
+            let pid = process["pid"].as_u64()?.try_into().ok()?;
+            let folder = crate::platform::process_variable(pid, options::folder_variable(agent)?);
+            Some((argv, folder))
+        })
+    }
 }
 
 /// The other saved sessions, and how to import them.
@@ -408,11 +461,6 @@ fn not_brought(saved: &OldSession, old: &OldServer, plan: &Plan) -> String {
             "  the programs: the old server does not answer, so they may still run there. Every pane here gets a new shell\n"
         }
     });
-    if plan.terminals.iter().any(|new| new.session.is_some()) {
-        text.push_str(
-            "  options that a person typed to start an agent: the old server did not save them\n",
-        );
-    }
     for line in &plan.missing {
         text.push_str(&format!("  {line}\n"));
     }
@@ -428,28 +476,44 @@ fn report(old: &OldServer, made: &Plan) -> String {
             .unwrap_or_else(|| crate::workspace::fallback_label_from_cwd(Path::new(&space.cwd)));
         text.push_str(&format!("  {}  {name}\n", space.id));
     }
-    let agents: Vec<String> = made
+    let (as_before, unknown): (Vec<_>, Vec<_>) = made
         .terminals
         .iter()
-        .filter_map(|new| {
-            let plan = new.agent()?;
-            Some(format!("  {}  {}\n", new.pane, plan.argv.join(" ")))
-        })
-        .collect();
-    if !agents.is_empty() {
-        text.push_str(match old {
+        .filter_map(|new| Some((new, new.command()?)))
+        .partition(|(new, _)| new.agent().is_some());
+    let mut tell = |agents: Vec<(&NewTerminal, Vec<String>)>, head: &str| {
+        if !agents.is_empty() {
+            text.push_str(&format!("\n{head}\n"));
+        }
+        for (new, argv) in agents {
+            text.push_str(&format!("  {}  {}\n", new.pane, argv.join(" ")));
+        }
+    };
+    tell(
+        as_before,
+        match old {
             OldServer::None => {
-                "\nThese agents go on with their conversation in the next Apollo window:\n"
+                "These agents go on with their conversation in the next Apollo window:"
             }
             OldServer::Runs { .. } => {
-                "\nThese agents still run in the old server. Stop them there, then go on here with:\n"
+                "These agents still run in the old server. Stop them there, then go on here with:"
             }
             OldServer::Silent => {
-                "\nThe old server does not answer, so these agents may still run there. None was started here. Make sure that they have ended, then go on here with:\n"
+                "The old server does not answer, so these agents may still run there. None was started here. Make sure that they have ended, then go on here with:"
             }
-        });
-        agents.iter().for_each(|line| text.push_str(line));
-    }
+        },
+    );
+    tell(
+        unknown,
+        match old {
+            OldServer::None => {
+                "How these agents were started could not be read, so none was started here: it could have more rights than before. To go on, start them in their pane:"
+            }
+            _ => {
+                "How these agents were started could not be read, and they may still run in the old server. None was started here. Make sure that they have ended, and mind that they could have more rights with:"
+            }
+        },
+    );
     text.push_str("\nThe old files are unchanged.\n");
     text
 }

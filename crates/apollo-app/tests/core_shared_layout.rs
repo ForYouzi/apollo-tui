@@ -222,6 +222,14 @@ fn shows_after(window: &Window, begun: Instant, text: &str) -> Duration {
     begun.elapsed()
 }
 
+/// On its own: with the next byte, Escape would be another key.
+fn leave_control_mode(window: &Window) {
+    window.types("\x1b");
+    world::wait_until("the end of the control mode", || {
+        !window.shows("Control Mode")
+    });
+}
+
 fn beside(pane: &str, split: Split, ratio: f32) -> Spot {
     Spot::Beside {
         pane: pane.into(),
@@ -341,10 +349,10 @@ fn a_person_closes_one_client_and_goes_on_in_the_other() {
     send(&first, "echo typed-$((40+2))\r");
     window.wait_for("typed-42");
     window.types(&format!("{CONTROL}-"));
-    window.types("\x1b");
+    leave_control_mode(&window);
     world::wait_until("the split of the TUI", || programs(&world).len() == 5);
     window.types(&format!("{CONTROL}c"));
-    window.types("\x1b");
+    leave_control_mode(&window);
     world::wait_until("the tab of the TUI", || programs(&world).len() == 6);
     window.types("echo here-$((40+2))\r");
     window.wait_for("here-42");
@@ -455,7 +463,7 @@ fn measure(world: &World, line: Duration) {
             count(layout) == 4 && layout.pending.is_empty()
         }),
     );
-    window.types("\x1b");
+    leave_control_mode(&window);
     // A change of a client crosses its line three times at most, and then the other one hears it.
     assert!(slowest < AT_ONCE + 4 * line, "{slowest:?}");
 }

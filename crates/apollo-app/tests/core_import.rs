@@ -43,8 +43,9 @@ fn save(world: &Desk, session: &str) {
             "public_tab_numbers": [2], "next_public_tab_number": 3,
             "tabs": [{"custom_name": "code", "layout": split, "zoomed": false, "focused": 4,
                 "root_pane": 3, "panes": {
-                    "3": {"cwd": one, "label": "left"},
+                    "3": {"cwd": one, "label": "left", "agent_session": claude("typed")},
                     "4": {"cwd": two, "agent_session": claude("front"),
+                          "launch_argv": ["claude", "--permission-mode", "plan", "go"],
                           "unmanaged_alias": {"name": "builder", "owner": "claude"}}}}]
         }, {
             "id": "w5", "identity_cwd": "/not/there",
@@ -53,7 +54,7 @@ fn save(world: &Desk, session: &str) {
         }],
         "detached_agents": [{"pane_id": 12, "origin_public_pane_id": "w2:p3",
             "origin_workspace_id": "w2", "detached_at_unix_ms": 77,
-            "pane": {"cwd": one, "agent_session": claude("back")}}]
+            "pane": {"cwd": one, "agent_session": claude("back"), "launch_argv": ["claude"]}}]
     });
     let folder = old_folder(world, session);
     std::fs::create_dir_all(folder.join("session-snapshots")).unwrap();
@@ -104,6 +105,14 @@ fn old_server(world: &Desk) {
                     {"workspace_id": "w5", "label": "there", "pane_count": 1}]}),
                 Some("agent.list") => json!({"type": "agent_list", "agents": [
                     {"workspace_id": "w2", "agent": "claude", "name": "builder"}]}),
+                // What a person typed there. This process stands for the agent.
+                Some("pane.process_info") if request["params"]["pane_id"] == "w2:p1" => {
+                    let argv = ["claude", "--add-dir", "/a", "--verbose", "go"];
+                    json!({"type": "pane_process_info", "process_info": {"pane_id": "w2:p1",
+                        "foreground_processes": [
+                            {"pid": std::process::id(), "name": "claude", "argv": argv}]}})
+                }
+                Some("pane.process_info") => Value::Null,
                 other => panic!("the old server was asked for {other:?}"),
             };
             let answer = json!({"id": request["id"], "result": result});
@@ -132,7 +141,10 @@ fn a_saved_session_is_made_again_once() {
 
     let told = import(&world, &["import"]);
     assert!(told.contains(&format!("Made: {would}")), "{told}");
-    assert!(told.contains("w2:p6  claude --resume front"), "{told}");
+    let front = "w2:p6  claude --permission-mode plan --resume front";
+    let unknown = "could have more rights than before. To go on, start them in their pane:\n  w2:p1  claude --resume typed\n";
+    assert!(told.contains(front), "{told}");
+    assert!(told.contains(unknown), "{told}");
     let layout = world.layout();
     let shop = &layout["workspaces"][0];
     assert_eq!((&shop["id"], &shop["name"]), (&json!("w2"), &json!("shop")));
@@ -172,8 +184,9 @@ fn a_saved_session_is_made_again_once() {
     starts.sort();
     let started =
         |session: &str, folder: &str| format!("--resume {session} in {}", world.folder(folder));
-    assert_eq!(starts, [started("back", "one"), started("front", "two")]);
-    window.wait_for("agent --resume front");
+    let front = format!("--permission-mode plan {}", started("front", "two"));
+    assert_eq!(starts, [front, started("back", "one")]);
+    window.wait_for("agent --permission-mode plan --resume front");
     world.json(&["workspace", "focus", "w5"]);
     window.wait_for("Saved directory is unavailable");
     assert_eq!(files(&old_folder(&world, &world.session)), before);
@@ -329,6 +342,9 @@ fn agents_of_a_running_server_are_not_started_a_second_time() {
         told.contains("These agents still run in the old server."),
         "{told}"
     );
+    // As it runs there, not as it was saved.
+    let typed = "w2:p1  claude --add-dir /a --verbose --resume typed";
+    assert!(told.contains(typed), "{told}");
     no_agent_starts(&world);
 }
 
@@ -362,7 +378,7 @@ fn agents_of_a_server_that_does_not_answer_are_not_started_either() {
     assert!(told.contains("the old server does not answer"), "{told}");
     let told = import(&world, &["import"]);
     assert!(told.contains("None was started here."), "{told}");
-    assert!(told.contains("w2:p6  claude --resume front"), "{told}");
+    assert!(told.contains("w2:p1  claude --resume typed"), "{told}");
     no_agent_starts(&world);
 }
 
@@ -411,7 +427,8 @@ fn killed_and_made_good(at: usize, name: &str) {
     starts.sort();
     let started =
         |session: &str, folder: &str| format!("--resume {session} in {}", world.folder(folder));
-    assert_eq!(starts, [started("back", "one"), started("front", "two")]);
+    let front = format!("--permission-mode plan {}", started("front", "two"));
+    assert_eq!(starts, [front, started("back", "one")]);
 }
 
 #[test]
