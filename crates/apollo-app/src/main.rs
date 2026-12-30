@@ -417,7 +417,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 [session]
 # Resume supported AI-agent panes into their native conversation sessions after
-# a Apollo server restart. Requires official integrations that report session refs.
+# a restart of the computer or of apollo-core. Requires official integrations that report session refs.
 # resume_agents_on_restore = true
 # Milliseconds between automatic agent restores; 0 starts them without spacing.
 # startup_per_agent_delay_ms = 100
@@ -436,8 +436,6 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 [experimental]
 # Allow launching apollo from inside a apollo-managed pane.
 # allow_nested = false
-# Save recent pane screen history across full server restarts.
-pane_history = false
 # While prefix mode is active, temporarily switch the host input source to
 # an ASCII-capable mode so prefix commands register even when an IME is
 # active, then restore the previous input source when prefix mode exits. On

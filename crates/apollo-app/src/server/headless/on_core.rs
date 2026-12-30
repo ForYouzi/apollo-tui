@@ -12,11 +12,15 @@ impl HeadlessServer {
             CoreNews::Ask(message) => {
                 self.app.asked(*message).is_some_and(|message| self.answer_public_request(message))
             }
-            CoreNews::Reply(_) | CoreNews::Event(_) => {
+            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Folder(..) => {
                 self.app.handle_core_news(news);
                 false
             }
-            CoreNews::Layout | CoreNews::Missed | CoreNews::Lost(_) => {
+            CoreNews::Layout
+            | CoreNews::Missed
+            | CoreNews::Lost(_)
+            | CoreNews::Recovered(..)
+            | CoreNews::Restarted(_) => {
                 let focus_before = self.shell_focus_targets();
                 let focused_tabs_before = self.focused_shell_tabs();
                 self.app.handle_core_news(news);
@@ -34,6 +38,7 @@ impl HeadlessServer {
         let Some(mut message) = self.app.ask_window(message) else {
             return false;
         };
+        self.app.recover_for_command(&message.request.method);
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(&mut message.respond_to, proxy);
         let changed = self.answer_public_request(message);

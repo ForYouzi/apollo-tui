@@ -443,7 +443,9 @@ impl Core {
             Err(error) if error.kind == "lost" => {}
             Err(error) => {
                 tracing::info!(%error, method = open.method, "a stream did not come back");
-                let _ = open.items.send(Item::Close(json!({"reason": "exited"})));
+                let gone = matches!(error.kind.as_str(), "not_found" | "finished");
+                let reason = if gone { "removed" } else { "lost" };
+                let _ = open.items.send(Item::Close(json!({"reason": reason})));
             }
         }
     }

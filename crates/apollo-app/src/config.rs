@@ -135,7 +135,16 @@ impl Config {
             .chain(window_title_diagnostics(&self.ui.window_title))
             .chain(self.invalid_sidebar_bounds_diagnostic())
             .chain(self.invalid_headless_size_diagnostic())
+            .chain(self.pane_history_diagnostic())
             .collect()
+    }
+
+    /// Core has this setting now.
+    pub(crate) fn pane_history_diagnostic(&self) -> Option<String> {
+        self.experimental.pane_history.then(|| {
+            "experimental.pane_history is not used any more: set restore_screen = true in apollo-core/config.toml, next to Apollo's config folder, and remove it here"
+                .to_string()
+        })
     }
 
     pub(crate) fn headless_size(&self) -> (u16, u16) {

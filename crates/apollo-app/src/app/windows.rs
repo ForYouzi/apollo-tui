@@ -263,7 +263,7 @@ impl App {
         }
     }
 
-    fn shown_terminals(&self) -> Vec<String> {
+    pub(super) fn shown_terminals(&self) -> Vec<String> {
         self.state
             .active
             .and_then(|at| self.state.workspaces.get(at)?.active_tab())

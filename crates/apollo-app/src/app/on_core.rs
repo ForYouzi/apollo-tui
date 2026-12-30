@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use super::recovery::Recovery;
 use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC};
 use super::App;
 use crate::api::schema::{EventEnvelope, Method};
@@ -36,9 +37,10 @@ pub(crate) struct OnCore {
     /// Events of the change that is going on. They count once it is written.
     staged: Vec<EventEnvelope>,
     windows: Windows,
+    recovery: Recovery,
 }
 
-struct Documents(Arc<Core>);
+pub(super) struct Documents(pub(super) Arc<Core>);
 
 impl Store for Documents {
     fn get(&self, name: &str) -> Result<(Value, u64), String> {
@@ -151,7 +153,11 @@ fn changes_layout(method: &Method) -> bool {
 
 impl App {
     /// Takes over the layout of core, and follows it from now on.
-    pub(crate) fn join_core(&mut self, core: &Arc<Core>) -> std::io::Result<()> {
+    pub(crate) fn join_core(
+        &mut self,
+        core: &Arc<Core>,
+        resumes_agents: bool,
+    ) -> std::io::Result<()> {
         let status = core.call("server.status", json!({}))?;
         let why = status["documents_why"].as_str().unwrap_or_default();
         let told = match status["documents"].as_str() {
@@ -183,6 +189,7 @@ impl App {
             outbox: Vec::new(),
             staged: Vec::new(),
             windows: Windows::default(),
+            recovery: Recovery::new(resumes_agents),
         });
         // Listen first: what changes after the first read is told.
         let news = News(self.event_tx.clone());
@@ -193,6 +200,7 @@ impl App {
         )?;
         self.follow_layout().map_err(other)?;
         self.repair_layout().map_err(other)?;
+        self.follow_terminals(core)?;
         self.find_place();
         self.request_git_identity_refresh(std::time::Instant::now());
         Ok(())
@@ -214,6 +222,10 @@ impl App {
         self.on_core.as_mut().map(|on| &mut on.windows)
     }
 
+    pub(super) fn recovery(&mut self) -> Option<&mut Recovery> {
+        self.on_core.as_mut().map(|on| &mut on.recovery)
+    }
+
     fn follow_layout(&mut self) -> Result<Vec<LayoutEvent>, ChangeError> {
         let Some(shared) = self.on_core.as_ref().map(|on| on.shared.clone()) else {
             return Ok(Vec::new());
@@ -224,7 +236,7 @@ impl App {
         Ok(events)
     }
 
-    fn repair_layout(&mut self) -> Result<(), ChangeError> {
+    pub(super) fn repair_layout(&mut self) -> Result<(), ChangeError> {
         let Some(on) = &self.on_core else {
             return Ok(());
         };
@@ -355,7 +367,8 @@ impl App {
             CoreNews::Missed => self
                 .follow_layout()
                 .map(|events| self.emit_layout_events(&events))
-                .and_then(|()| self.repair_layout()),
+                .and_then(|()| self.repair_layout())
+                .map(|()| self.show_missing_terminals()),
             CoreNews::Event(message) => {
                 self.hear_event(*message);
                 Ok(())
@@ -367,8 +380,20 @@ impl App {
                 return;
             }
             CoreNews::Lost(terminal) => {
-                self.recover_terminal(&terminal);
+                self.terminal_lost(terminal);
                 Ok(())
+            }
+            CoreNews::Recovered(terminal, outcome) => {
+                self.terminal_recovered(&terminal, outcome);
+                Ok(())
+            }
+            CoreNews::Restarted(terminal) => {
+                self.terminal_restarted(&terminal);
+                Ok(())
+            }
+            CoreNews::Folder(terminal, cwd) => {
+                self.terminal_moved(&terminal, cwd);
+                return;
             }
         };
         if let Err(error) = result {
@@ -392,44 +417,21 @@ impl App {
         }
     }
 
-    /// Starts a shell in a terminal whose program was lost, and shows it.
-    fn recover_terminal(&mut self, terminal: &TerminalId) {
-        let Some(core) = self.on_core.as_ref().map(|on| on.core.clone()) else {
-            return;
-        };
-        let Some(pane_id) = crate::shared::apply::pane_of_terminal(&self.state, terminal) else {
-            return;
-        };
-        let Some(cwd) = self.state.terminals.get(terminal).map(|terminal| terminal.cwd.clone())
-        else {
-            return;
-        };
-        let shell = crate::pane::PaneShellConfig::new(
-            &self.state.default_shell,
-            self.state.shell_mode,
-        );
-        let argv = match crate::pane::shell_argv(shell) {
-            Ok(argv) => argv,
-            Err(error) => {
-                tracing::warn!(%error, "no shell to start again");
-                return;
-            }
-        };
-        let mut params = json!({"terminal": terminal.as_str(), "cwd": cwd});
-        if let Some(argv) = argv {
-            params["argv"] = json!(argv);
+    /// Shows the panes that have nothing to show, after news were missed.
+    fn show_missing_terminals(&mut self) {
+        let missing: Vec<_> = self
+            .state
+            .terminals
+            .keys()
+            .filter(|terminal| self.terminal_runtimes.get(terminal).is_none())
+            .filter_map(|terminal| {
+                let pane = crate::shared::apply::pane_of_terminal(&self.state, terminal)?;
+                Some((terminal.clone(), pane))
+            })
+            .collect();
+        for (terminal, pane_id) in missing {
+            self.show_terminal(&terminal, pane_id);
         }
-        match core.call_for("terminal.recover", params, std::time::Duration::from_secs(30)) {
-            Ok(_) => {}
-            // Another process was faster.
-            Err(error) if error.kind == "refused" => {}
-            Err(error) => {
-                tracing::warn!(%error, terminal = terminal.as_str(), "a terminal waits on");
-                return;
-            }
-        }
-        self.terminal_runtimes.remove(terminal);
-        self.show_terminal(terminal, pane_id);
     }
 
     /// Ends the program of a pane that stays in the layout.
@@ -452,7 +454,7 @@ impl App {
     }
 
     /// Shows a terminal of core in a pane.
-    fn show_terminal(&mut self, terminal: &TerminalId, pane_id: PaneId) {
+    pub(super) fn show_terminal(&mut self, terminal: &TerminalId, pane_id: PaneId) {
         let Some(on) = &self.on_core else {
             return;
         };
@@ -470,9 +472,7 @@ impl App {
             }
         };
         if record["waiting"] == true {
-            let _ = self
-                .event_tx
-                .try_send(AppEvent::Core(CoreNews::Lost(terminal.clone())));
+            self.terminal_lost(terminal.clone());
             return;
         }
         let size = |name: &str, or: u16| {

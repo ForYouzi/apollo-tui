@@ -1116,7 +1116,7 @@ pub struct ExperimentalConfig {
     pub allow_nested: bool,
     /// Deprecated compatibility key for `terminal.kitty_graphics`.
     pub kitty_graphics: Option<bool>,
-    /// Persist pane screen history to session-history.json. Default: false.
+    /// Not used any more: `restore_screen` in the config of apollo-core does this.
     pub pane_history: bool,
     /// Expose the focused pane's cursor anchor to the outer terminal even when
     /// the pane requested `?25l`, so macOS native input methods keep tracking
@@ -2105,8 +2105,8 @@ headless_rows = 50
     }
 
     #[test]
-    fn pane_history_persistence_is_opt_in() {
-        assert!(!Config::default().experimental.pane_history);
+    fn pane_history_points_to_the_setting_of_core() {
+        assert_eq!(Config::default().pane_history_diagnostic(), None);
 
         let toml = r#"
 [experimental]
@@ -2114,7 +2114,8 @@ pane_history = true
 "#;
         let config: Config = toml::from_str(toml).unwrap();
 
-        assert!(config.experimental.pane_history);
+        let diagnostics = config.collect_diagnostics();
+        assert!(diagnostics.iter().any(|told| told.contains("restore_screen = true")));
     }
 
     #[test]

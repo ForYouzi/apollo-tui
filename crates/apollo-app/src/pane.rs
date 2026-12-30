@@ -205,6 +205,22 @@ impl PaneLaunchEnv {
         self
     }
 
+    /// Which workspace, tab and pane a program is in.
+    pub(crate) fn identity_variables(&self) -> Vec<(&'static str, String)> {
+        match &self.identity {
+            PaneLaunchIdentity::Managed {
+                workspace_id,
+                tab_id,
+                pane_id,
+            } => vec![
+                (crate::integration::APOLLO_WORKSPACE_ID_ENV_VAR, workspace_id.clone()),
+                (crate::integration::APOLLO_TAB_ID_ENV_VAR, tab_id.clone()),
+                (crate::integration::APOLLO_PANE_ID_ENV_VAR, pane_id.clone()),
+            ],
+            PaneLaunchIdentity::Inherit | PaneLaunchIdentity::OmitPane => Vec::new(),
+        }
+    }
+
     pub(crate) fn without_pane_identity(mut self) -> Self {
         self.identity = PaneLaunchIdentity::OmitPane;
         self
@@ -225,20 +241,11 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     cmd.env(crate::APOLLO_ENV_VAR, crate::APOLLO_ENV_VALUE);
     crate::integration::apply_pane_base_env(cmd);
     crate::platform::apply_pane_runtime_marker(cmd);
-    match &launch_env.identity {
-        PaneLaunchIdentity::Inherit => {}
-        PaneLaunchIdentity::Managed {
-            workspace_id,
-            tab_id,
-            pane_id,
-        } => {
-            cmd.env(crate::integration::APOLLO_WORKSPACE_ID_ENV_VAR, workspace_id);
-            cmd.env(crate::integration::APOLLO_TAB_ID_ENV_VAR, tab_id);
-            cmd.env(crate::integration::APOLLO_PANE_ID_ENV_VAR, pane_id);
-        }
-        PaneLaunchIdentity::OmitPane => {
-            cmd.env_remove(crate::integration::APOLLO_PANE_ID_ENV_VAR);
-        }
+    for (name, value) in launch_env.identity_variables() {
+        cmd.env(name, value);
+    }
+    if launch_env.identity == PaneLaunchIdentity::OmitPane {
+        cmd.env_remove(crate::integration::APOLLO_PANE_ID_ENV_VAR);
     }
 }
 
@@ -2285,6 +2292,10 @@ impl crate::core::Viewer for PaneViewer {
     }
 
     fn closed(&mut self, reason: serde_json::Value) {
+        if reason["reason"].is_null() {
+            // This process looked away.
+            return;
+        }
         let ended = matches!(reason["reason"].as_str(), Some("exited" | "killed" | "removed"));
         if !ended && !self.temporary && crate::engine::shared().is_some() {
             let _ = self.events.blocking_send(AppEvent::Core(CoreNews::Lost(self.id.clone())));
