@@ -578,12 +578,6 @@ impl App {
 
         let closes_workspace = self.state.close_pane_would_close_workspace(ws_idx, pane_id);
         if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            ) {
-                return response;
-            }
             if self.state.confirm_implicit_worktree_group_close(ws_idx) {
                 return encode_error(
                     id,
@@ -2623,7 +2617,6 @@ mod tests {
         // PaneDied removes the detached agent cleanly.
         app.handle_internal_event(crate::events::AppEvent::PaneDied {
             pane_id: pane_a,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
         assert!(app.state.detached_terminals.is_empty());
         assert!(!app.state.terminals.contains_key(&term_a));

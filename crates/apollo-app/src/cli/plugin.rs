@@ -1334,25 +1334,19 @@ fn is_connection_error(err: &std::io::Error) -> bool {
     if super::target::is_remote() {
         return false;
     }
-    // A `server_not_running` marker is a connect failure for recovery purposes:
-    // treating it as a connection error lets plugin commands fall back to the
-    // offline registry. The marker carries (but does not print) a friendly
-    // response, so recovering here prints nothing.
-    super::server_not_running_was_reported(err)
-        || matches!(
-            err.kind(),
-            std::io::ErrorKind::NotFound
-                | std::io::ErrorKind::ConnectionRefused
-                | std::io::ErrorKind::ConnectionAborted
-                | std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::BrokenPipe
-        )
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::BrokenPipe
+    )
 }
 
 /// Without a running core, plugins are changed in their file, which the next start reads.
 fn send_plugin_request(method: Method) -> std::io::Result<serde_json::Value> {
-    if crate::core::in_use() && !super::target::is_remote() && !crate::core::sessions::is_running()?
-    {
+    if !super::target::is_remote() && !crate::core::sessions::is_running()? {
         return Err(std::io::ErrorKind::NotFound.into());
     }
     super::send_request(&Request {

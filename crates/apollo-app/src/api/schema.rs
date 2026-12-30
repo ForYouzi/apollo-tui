@@ -47,7 +47,6 @@ pub struct Request {
 operations::define_operations! {
     Ping(PingParams) => "ping", false, false;
     ServerStop(EmptyParams) => "server.stop", false, false;
-    ServerLiveHandoff(ServerLiveHandoffParams) => "server.live_handoff", false, false;
     ServerReloadConfig(EmptyParams) => "server.reload_config", true, true;
     ServerAgentManifests(EmptyParams) => "server.agent_manifests", false, false;
     ServerReloadAgentManifests(EmptyParams) => "server.reload_agent_manifests", true, false;

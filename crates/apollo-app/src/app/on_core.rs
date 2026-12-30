@@ -468,8 +468,10 @@ impl App {
             Some("lost") => format!("the saved layout was damaged and is lost: {why}"),
             _ => return Ok(()),
         };
-        self.state.config_diagnostic =
-            super::with_recovery_diagnostic(self.state.config_diagnostic.take(), Some(&told));
+        self.state.config_diagnostic = Some(match self.state.config_diagnostic.take() {
+            Some(diagnostic) => format!("{diagnostic}\n{told}"),
+            None => told,
+        });
         Ok(())
     }
 
@@ -587,7 +589,6 @@ impl App {
             if let Some(pane_id) = self.note_ended(&terminal) {
                 self.handle_internal_event(AppEvent::PaneDied {
                     pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Exited,
                 });
             }
         }
@@ -1026,7 +1027,6 @@ impl App {
         crate::core::kill(&on.core, terminal.as_str(), move |_| {
             let _ = events.blocking_send(AppEvent::PaneDied {
                 pane_id,
-                exit_reason: crate::platform::ChildExitReason::Exited,
             });
             drop(ended);
         });

@@ -136,7 +136,6 @@ pub enum AppEvent {
     /// A pane's child process exited.
     PaneDied {
         pane_id: PaneId,
-        exit_reason: crate::platform::ChildExitReason,
     },
     /// A worktree-removal runtime could not be restored normally.
     WorktreeRuntimeRestoreFailed { pane_id: PaneId, operation_id: u64 },
@@ -260,12 +259,6 @@ pub enum AppEvent {
     GitStatusRefreshed {
         results: Vec<WorkspaceGitStatus>,
         cache_updates: Vec<(std::path::PathBuf, GitStatusCacheEntry)>,
-    },
-    /// Background validation of a saved membership after session restore.
-    RestoredWorktreeSpaceChecked {
-        workspace_id: String,
-        expected: crate::workspace::WorktreeSpaceMembership,
-        valid: bool,
     },
     /// A configured tab bar status command finished.
     TabBarCommandFinished {

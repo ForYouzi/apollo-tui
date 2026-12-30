@@ -23,25 +23,11 @@ pub(crate) use super::unix_common::{
     ClientStreamReader,
 };
 
-mod bootstrap;
-pub(crate) use bootstrap::{configure_server_daemon_context, prepare_server_process};
-
-mod shutdown;
-pub(crate) use shutdown::monitor_host_shutdown;
 mod power;
 pub(crate) use power::monitor_host_power;
 
-mod launchd_spawn;
-pub(crate) use launchd_spawn::{leave_launchd_job, spawn_launchd_job};
-
 #[cfg(test)]
 mod config_file_tests;
-
-#[cfg(test)]
-mod input_tests;
-
-mod input;
-pub(crate) use input::PtyInputGuard;
 
 pub(crate) fn config_file_link_count(path: &Path) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
@@ -376,19 +362,6 @@ pub(crate) fn switch_to_ascii_input_source() -> Option<InputSourceRestore> {
     }
 
     Some(InputSourceRestore { previous: current })
-}
-
-pub fn raise_server_nofile_limit() {
-    match raise_nofile_limit(SERVER_NOFILE_LIMIT_TARGET) {
-        Ok(None) => {}
-        Ok(Some((previous, target))) => {
-            tracing::debug!("the limit of open files was {previous} and is {target}");
-        }
-        Err(err) => tracing::info!(
-            "the limit of open files stays as low as it was: {}",
-            crate::logging::known(&err)
-        ),
-    }
 }
 
 fn raise_nofile_limit(

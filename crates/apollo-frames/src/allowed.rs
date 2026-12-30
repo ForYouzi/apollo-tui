@@ -31,7 +31,7 @@ const ALLOWED: [Allowed; 5] = [
         was: "APOLLO_BIN_PATH=/apollo/apollo-server",
         now: "APOLLO_BIN_PATH=/apollo/apollo",
         line: "F2",
-        why: "there is no apollo-server any more",
+        why: "Apollo is one program: v0.5.8 had apollo-server for this",
     },
     Allowed {
         frame: "identity/02-attributes.txt",

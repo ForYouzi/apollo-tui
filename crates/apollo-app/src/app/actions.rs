@@ -1626,22 +1626,6 @@ impl AppState {
                 let _ = cache_updates;
                 Vec::new()
             }
-            AppEvent::RestoredWorktreeSpaceChecked {
-                workspace_id,
-                expected,
-                valid,
-            } => {
-                if !valid {
-                    if let Some(workspace) = self.workspaces.iter_mut().find(|workspace| {
-                        workspace.id == workspace_id
-                            && workspace.worktree_space.as_ref() == Some(&expected)
-                    }) {
-                        workspace.worktree_space = None;
-                        self.session_dirty = true;
-                    }
-                }
-                Vec::new()
-            }
             AppEvent::WorktreeAsked(_) | AppEvent::WorktreeTurn(_) => Vec::new(),
             AppEvent::WorktreeAddFinished(_) => Vec::new(),
             AppEvent::WorktreeRemoveFinished(_) => Vec::new(),
@@ -3825,7 +3809,6 @@ mod tests {
         let deadline = state.next_pending_agent_notification_deadline().unwrap();
         state.handle_app_event(AppEvent::PaneDied {
             pane_id: bg_pane_id,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         assert!(state.pending_agent_notifications.is_empty());

@@ -1939,9 +1939,6 @@ impl App {
             Ok(bytes) => bytes,
             Err(key) => return encode_error(id, "invalid_key", format!("unsupported key {key}")),
         };
-        if let Err(err) = runtime.validate_input_submission(&bytes) {
-            return encode_error(id, "pane_send_failed", err.to_string());
-        }
         if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
             return encode_error(id, "pane_send_failed", err.to_string());
         }
@@ -1967,10 +1964,6 @@ impl App {
         let workspace_id = self.public_workspace_id(ws_idx);
         let layout_update_target = self.layout_update_target_after_pane_removal(ws_idx, pane_id);
         if self.state.close_pane_would_close_workspace(ws_idx, pane_id) {
-            self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            )?;
             if self.state.confirm_implicit_worktree_group_close(ws_idx) {
                 return Err(encode_error(
                     id,

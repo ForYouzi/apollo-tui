@@ -21,71 +21,6 @@ impl TerminalRuntime {
         self.0.shutdown();
     }
 
-    #[cfg(unix)]
-    pub fn duplicate_handoff_fd(&self) -> std::io::Result<std::os::fd::RawFd> {
-        self.0.duplicate_handoff_fd()
-    }
-
-    #[cfg(unix)]
-    pub fn preserve_for_handoff(self) {
-        self.0.preserve_for_handoff()
-    }
-
-    #[cfg(unix)]
-    pub fn assume_handoff_ownership(&mut self) {
-        self.0.assume_handoff_ownership();
-    }
-
-    #[cfg(unix)]
-    pub fn set_handoff_reader_paused(&self, paused: bool) {
-        self.0.set_handoff_reader_paused(paused);
-    }
-
-    #[cfg(unix)]
-    pub fn pause_handoff_reader(&self, timeout: std::time::Duration) -> std::io::Result<()> {
-        self.0.pause_handoff_reader(timeout)
-    }
-
-    #[cfg(unix)]
-    pub fn handoff_runtime_state(
-        &self,
-        pane_id: u32,
-    ) -> crate::handoff_runtime::HandoffRuntimeState {
-        self.0.handoff_runtime_state(pane_id)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn latest_program_status_report(&self) -> Option<crate::pane::ProgramStatusReport> {
-        self.0.latest_program_status_report()
-    }
-
-    #[cfg(unix)]
-    pub fn handoff_history_ansi(&self) -> Option<String> {
-        self.0.handoff_history_ansi()
-    }
-
-    #[cfg(unix)]
-    pub fn from_handoff_fd(
-        import: crate::handoff_runtime::ImportedHandoffRuntime,
-        scrollback_limit_bytes: usize,
-        host_terminal_theme: crate::terminal_theme::TerminalTheme,
-        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
-        events: mpsc::Sender<AppEvent>,
-        render_notify: Arc<Notify>,
-        render_dirty: Arc<RenderSignal>,
-    ) -> std::io::Result<Self> {
-        crate::pane::PaneRuntime::from_handoff_fd(
-            import,
-            scrollback_limit_bytes,
-            host_terminal_theme,
-            host_terminal_appearance,
-            events,
-            render_notify,
-            render_dirty,
-        )
-        .map(Self)
-    }
-
     // Wrapper mirrors pane runtime construction arguments.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
@@ -112,41 +47,6 @@ impl TerminalRuntime {
             host_terminal_appearance,
             shell_config,
             launch_env,
-            events,
-            render_notify,
-            render_dirty,
-        )
-        .map(Self)
-    }
-
-    // Wrapper mirrors pane runtime construction arguments.
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn_with_initial_history(
-        pane_id: PaneId,
-        rows: u16,
-        cols: u16,
-        cwd: std::path::PathBuf,
-        scrollback_limit_bytes: usize,
-        host_terminal_theme: crate::terminal_theme::TerminalTheme,
-        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
-        shell_config: crate::pane::PaneShellConfig<'_>,
-        launch_env: &crate::pane::PaneLaunchEnv,
-        initial_history_ansi: Option<&str>,
-        events: mpsc::Sender<AppEvent>,
-        render_notify: Arc<Notify>,
-        render_dirty: Arc<RenderSignal>,
-    ) -> std::io::Result<Self> {
-        crate::pane::PaneRuntime::spawn_with_initial_history(
-            pane_id,
-            rows,
-            cols,
-            cwd,
-            scrollback_limit_bytes,
-            host_terminal_theme,
-            host_terminal_appearance,
-            shell_config,
-            launch_env,
-            initial_history_ansi,
             events,
             render_notify,
             render_dirty,
@@ -235,65 +135,12 @@ impl TerminalRuntime {
         self.0.apply_host_terminal_appearance(appearance);
     }
 
-    pub fn begin_graceful_release(&self, agent: crate::detect::Agent) {
-        self.0.begin_graceful_release(agent);
-    }
-
     pub fn reset_agent_detection(&self) {
         self.0.reset_agent_detection();
     }
 
-    #[cfg(test)]
-    pub(crate) fn agent_detection_reset_notify_for_test(
-        &self,
-    ) -> std::sync::Arc<tokio::sync::Notify> {
-        self.0.agent_detection_reset_notify_for_test()
-    }
-
-    pub(crate) fn sync_detection_authority(&self, terminal: &super::TerminalState) {
-        self.0.sync_detection_authority(terminal);
-    }
-
-    pub(crate) fn sync_detection_authority_with_ack(
-        &self,
-        terminal: &super::TerminalState,
-        handled_at: Option<std::time::Instant>,
-    ) {
-        self.0.sync_detection_authority_with_ack(terminal, handled_at);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn detection_event_handled_at_for_test(&self) -> Option<std::time::Instant> {
-        self.0.detection_event_handled_at_for_test()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn queue_program_status_for_test(&self, status: Option<crate::detect::ProgramStatus>) {
-        self.0.queue_program_status_for_test(status);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn detection_authority_for_test(
-        &self,
-    ) -> (
-        crate::pane::DetectionAuthority,
-        Option<crate::detect::Agent>,
-        bool,
-    ) {
-        self.0.detection_authority_for_test()
-    }
-
-    pub(crate) fn accept_reported_shell_return(&self, observed_at: std::time::Instant) -> bool {
-        self.0.accept_reported_shell_return(observed_at)
-    }
-
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
         self.0.resize(rows, cols, cell_width_px, cell_height_px);
-    }
-
-    #[cfg(unix)]
-    pub fn nudge_child_redraw_after_handoff(&self) {
-        self.0.nudge_child_redraw_after_handoff();
     }
 
     pub fn scroll_up(&self, lines: usize) {
@@ -512,10 +359,6 @@ impl TerminalRuntime {
         self.0.try_send_bytes(bytes)
     }
 
-    pub(crate) fn validate_input_submission(&self, bytes: &[u8]) -> std::io::Result<()> {
-        self.0.validate_input_submission(bytes)
-    }
-
     pub fn queue_user_input_submission(
         &self,
         text: Bytes,
@@ -610,10 +453,6 @@ impl TerminalRuntime {
 
     pub fn cwd(&self) -> Option<std::path::PathBuf> {
         self.0.cwd()
-    }
-
-    pub fn cwd_for_persistence(&self) -> Option<std::path::PathBuf> {
-        self.0.cwd_for_persistence()
     }
 
     pub fn follow_cwd(&self) -> Option<std::path::PathBuf> {
@@ -719,11 +558,6 @@ impl TerminalRuntime {
 #[cfg(test)]
 impl TerminalRuntime {
     #[cfg(unix)]
-    pub(crate) fn test_start_basic_detection(&mut self) -> mpsc::Receiver<crate::events::AppEvent> {
-        self.0.test_start_basic_detection()
-    }
-
-    #[cfg(unix)]
     pub(crate) async fn test_wait_for_detection_reads(&self, expected: usize) {
         self.0.test_wait_for_detection_reads(expected).await;
     }
@@ -747,11 +581,6 @@ impl TerminalRuntime {
     pub(crate) fn test_with_channel(cols: u16, rows: u16) -> (Self, mpsc::Receiver<Bytes>) {
         let (runtime, rx) = crate::pane::PaneRuntime::test_with_channel(cols, rows);
         (Self(runtime), rx)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn test_with_actor(actor: crate::pty::actor::PtyIoActorHandle) -> Self {
-        Self(crate::pane::PaneRuntime::test_with_actor(actor))
     }
 
     pub(crate) fn test_with_channel_capacity(

@@ -29,7 +29,6 @@ impl RemoteKeybindings {
 pub(crate) struct RemoteLaunch {
     pub(crate) target: String,
     pub(crate) keybindings: RemoteKeybindings,
-    pub(crate) live_handoff: bool,
 }
 
 pub(crate) fn extract_remote_args(
@@ -43,18 +42,12 @@ pub(crate) fn extract_remote_args(
     let mut remote_target = None;
     let mut keybindings = RemoteKeybindings::Local;
     let mut keybindings_seen = false;
-    let mut live_handoff = false;
     let mut index = 1;
     while index < args.len() {
         let arg = &args[index];
         if arg == "--" {
             cleaned.extend_from_slice(&args[index..]);
             break;
-        }
-        if arg == "--handoff" {
-            live_handoff = true;
-            index += 1;
-            continue;
         }
         if arg == "--remote" {
             if remote_target.is_some() {
@@ -104,13 +97,9 @@ pub(crate) fn extract_remote_args(
     let remote = remote_target.map(|target| RemoteLaunch {
         target,
         keybindings,
-        live_handoff,
     });
     if remote.is_none() && keybindings_seen {
         return Err("--remote-keybindings requires --remote".to_string());
-    }
-    if remote.is_none() && live_handoff {
-        cleaned.push("--handoff".to_string());
     }
 
     Ok((cleaned, remote))

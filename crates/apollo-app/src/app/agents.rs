@@ -468,10 +468,6 @@ impl App {
             return Err(AgentStartError::InvalidTimeout);
         }
 
-        runtime
-            .validate_input_submission(&bytes)
-            .map_err(|err| AgentStartError::InputFailed(err.to_string()))?;
-
         let now = Instant::now();
         let begin = |terminal: &mut crate::terminal::TerminalState| {
             terminal.begin_managed_agent(

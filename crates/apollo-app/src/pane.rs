@@ -19,15 +19,12 @@ use crate::detect::{Agent, AgentState};
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::place::{place, Facts, Place};
-use crate::pty::actor::{PtyIoActor, PtyIoActorConfig, PtyIoActorHandle, PtyReadResult};
 use crate::render_signal::RenderSignal;
 use crate::shared::sync::{Clock as _, SystemClock};
 use crate::terminal::command::{changed_observation, CommandObservation};
 
 mod agent_detection;
 mod background_agent;
-#[cfg(all(test, unix))]
-mod status_handoff_tests;
 mod cursor;
 mod input;
 mod kitty_keyboard;
@@ -60,8 +57,6 @@ pub use self::{
 };
 
 pub(crate) use self::screen_watch::Watched;
-#[cfg(unix)]
-pub(crate) use self::terminal::ProgramStatusReport;
 
 pub(crate) struct TerminalDirtyPatchSnapshot {
     pub patch: TerminalDirtyPatchOutcome,
@@ -248,38 +243,10 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PendingAgentRelease {
-    agent: Agent,
-    until: std::time::Instant,
-}
-
-#[derive(Clone, Copy, Default)]
-struct SpawnInitialState<'a> {
-    detected_agent: Option<Agent>,
-    history_ansi: Option<&'a str>,
-    windows_powershell_prompt_cwd_reporting: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentDetection {
     Enabled,
     Disabled,
-}
-
-fn active_pending_release(
-    pending_release: &Mutex<Option<PendingAgentRelease>>,
-    now: std::time::Instant,
-) -> Option<Agent> {
-    let mut pending_release = pending_release.lock().ok()?;
-    match *pending_release {
-        Some(pending) if now < pending.until => Some(pending.agent),
-        Some(_) => {
-            *pending_release = None;
-            None
-        }
-        None => None,
-    }
 }
 
 async fn publish_state_changed_event(
@@ -309,42 +276,6 @@ async fn publish_state_changed_event(
         .await;
 }
 
-async fn publish_agent_process_detected_event(
-    state_events: mpsc::Sender<AppEvent>,
-    pane_id: PaneId,
-    agent: Agent,
-    observed_at: std::time::Instant,
-) {
-    // Nobody reads the events any more when that fails.
-    let _ = state_events
-        .send(AppEvent::AgentProcessDetected {
-            pane_id,
-            agent,
-            observed_at,
-        })
-        .await;
-}
-
-async fn publish_terminal_command_observation(
-    state_events: &mpsc::Sender<AppEvent>,
-    pane_id: PaneId,
-    observation: CommandObservation,
-    observed_at: std::time::Instant,
-    previous: &mut Option<CommandObservation>,
-) {
-    let Some(observation) = changed_observation(previous, observation) else {
-        return;
-    };
-    // Nobody reads the events any more when that fails.
-    let _ = state_events
-        .send(AppEvent::TerminalCommandObserved {
-            pane_id,
-            observation,
-            observed_at,
-        })
-        .await;
-}
-
 async fn publish_codex_prompt_observation(
     state_events: &mpsc::Sender<AppEvent>,
     pane_id: PaneId,
@@ -368,380 +299,13 @@ async fn publish_codex_prompt_observation(
         .await;
 }
 
-#[derive(Debug, Clone, Copy)]
-struct AgentDetectionPublishUpdate {
-    state: AgentState,
-    visible_idle: bool,
-    visible_blocker: bool,
-    visible_working: bool,
-    process_exited: bool,
-}
-
-async fn apply_agent_detection_publish_update(
-    state_events: mpsc::Sender<AppEvent>,
-    pane_id: PaneId,
-    agent: Option<Agent>,
-    update: AgentDetectionPublishUpdate,
-    observed_at: std::time::Instant,
-    state: &mut AgentState,
-    last_visible_idle: &mut bool,
-    last_visible_blocker: &mut bool,
-    last_visible_working: &mut bool,
-    last_visible_signal_refresh: &mut Option<std::time::Instant>,
-    foreground_shell_exit_reported: &mut bool,
-) {
-    *state = update.state;
-    *last_visible_idle = update.visible_idle;
-    *last_visible_blocker = update.visible_blocker;
-    *last_visible_working = update.visible_working;
-    *last_visible_signal_refresh = if update.visible_blocker || update.visible_working {
-        Some(observed_at)
-    } else {
-        None
-    };
-    if update.process_exited {
-        *foreground_shell_exit_reported = true;
-    }
-    publish_state_changed_event(
-        state_events,
-        pane_id,
-        agent,
-        update.state,
-        update.visible_blocker,
-        update.visible_working,
-        update.process_exited,
-        observed_at,
-    )
-    .await;
-}
-
 const AGENT_MISS_CONFIRMATION_ATTEMPTS: u8 = 6;
 const SELF_REPORTED_AGENT_SHELL_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
-
-fn identify_agent_process_for_job(job: &crate::platform::ForegroundJob) -> Option<(Agent, u32)> {
-    if let Some(agent) = crate::platform::process_agent_hint(job.process_group_id) {
-        return Some((agent, job.process_group_id));
-    }
-    if let Some((agent, _)) = identify_process_group_leader_in_job(job) {
-        return Some((agent, job.process_group_id));
-    }
-    if let Some(hinted) =
-        agent_hint_for_non_leader_foreground_job_members(job, crate::platform::process_agent_hint)
-    {
-        return Some(hinted);
-    }
-    crate::detect::identify_agent_process_in_job(job).map(|(agent, _, pid)| (agent, pid))
-}
-
-fn probe_live_background_known_agent(
-    shell_pid: u32,
-    expected_agent: Option<Agent>,
-    tracked: Option<(Agent, u32, u64)>,
-) -> Option<(Agent, u32, u64)> {
-    if shell_pid == 0 {
-        return None;
-    }
-    let foreground_pgid = crate::detect::foreground_process_group_id(shell_pid);
-    if let Some((agent, proc_pid, start_token)) =
-        tracked.filter(|(agent, _, _)| expected_agent.is_none_or(|expected| *agent == expected))
-    {
-        if let Some(group) =
-            crate::platform::live_pane_process_group(shell_pid, proc_pid, start_token)
-        {
-            if group != shell_pid && Some(group) != foreground_pgid {
-                return Some((agent, proc_pid, start_token));
-            }
-        }
-    }
-    for job in crate::platform::background_jobs(shell_pid) {
-        if job.process_group_id == shell_pid || Some(job.process_group_id) == foreground_pgid {
-            continue;
-        }
-        let Some((agent, proc_pid)) = identify_agent_process_for_job(&job) else {
-            continue;
-        };
-        if expected_agent.is_some_and(|expected| agent != expected)
-            || proc_pid == 0
-            || proc_pid == shell_pid
-        {
-            continue;
-        }
-        if let Some(start_token) = crate::platform::process_start_token(proc_pid) {
-            return Some((agent, proc_pid, start_token));
-        }
-    }
-    None
-}
-
-async fn live_background_agent_for_program_status_clear(
-    shell_pid: u32,
-    expected_agent: Option<Agent>,
-    agent_job: &mut AgentJobTracker,
-) -> Option<Agent> {
-    if shell_pid == 0 {
-        return None;
-    }
-    let tracked = match expected_agent {
-        Some(agent) => agent_job
-            .tracked_process_for(agent)
-            .map(|(pid, start_token)| (agent, pid, start_token)),
-        None => agent_job.tracked_process(),
-    };
-    let found = if crate::brand::IS_APOLLO_SERVER {
-        tokio::task::spawn_blocking(move || {
-            probe_live_background_known_agent(shell_pid, expected_agent, tracked)
-        })
-        .await
-        .ok()
-        .flatten()
-    } else {
-        probe_live_background_known_agent(shell_pid, expected_agent, tracked)
-    };
-    if let Some((agent, proc_pid, start_token)) = found {
-        agent_job.track_background_process(agent, proc_pid, start_token);
-        return Some(agent);
-    }
-    None
-}
-
-/// Apollo cannot attribute raw PTY escape bytes to a specific writer process,
-/// so returning to an idle shell always releases self-reported status. When
-/// the pane still holds a live background known-agent job (for example after
-/// Ctrl-Z or a server handoff), seed `AgentJobTracker` and carry that agent so
-/// `TerminalState` clears only `ProgramStatus` while preserving the agent's
-/// identity, hook authority, session, and alias until that job exits.
-#[allow(clippy::too_many_arguments)]
-async fn report_self_reported_agent_shell_return(
-    active: &AtomicBool,
-    authority: u8,
-    expected_known_agent: &Mutex<SyncedExpectedAgents>,
-    agent_job: &mut AgentJobTracker,
-    batch_state: &mut ProgramStatusBatchState,
-    pid: u32,
-    now: std::time::Instant,
-    last_check: &mut Option<std::time::Instant>,
-    state_events: &mpsc::Sender<AppEvent>,
-    pane_id: PaneId,
-) -> bool {
-    if pid == 0 || !active.load(Ordering::Acquire) {
-        *last_check = None;
-        return false;
-    }
-    if last_check
-        .is_some_and(|last| now.duration_since(last) < SELF_REPORTED_AGENT_SHELL_RECHECK)
-    {
-        return false;
-    }
-    *last_check = Some(now);
-    let expected_agent = (authority == DetectionAuthority::Program as u8)
-        .then(|| read_expected_known_agent(expected_known_agent))
-        .flatten();
-    let tracked = match expected_agent {
-        Some(agent) => agent_job
-            .tracked_process_for(agent)
-            .map(|(pid, start_token)| (agent, pid, start_token)),
-        None => agent_job.tracked_process(),
-    };
-    let outcome = if crate::brand::IS_APOLLO_SERVER {
-        tokio::task::spawn_blocking(move || {
-            if !crate::detect::pane_shell_is_idle(pid) {
-                return None;
-            }
-            Some(probe_live_background_known_agent(
-                pid,
-                expected_agent,
-                tracked,
-            ))
-        })
-        .await
-        .ok()
-        .flatten()
-    } else if crate::detect::pane_shell_is_idle(pid) {
-        Some(probe_live_background_known_agent(
-            pid,
-            expected_agent,
-            tracked,
-        ))
-    } else {
-        None
-    };
-    let Some(live_bg) = outcome else {
-        return false;
-    };
-    let live_background_agent = if let Some((agent, proc_pid, start_token)) = live_bg {
-        agent_job.track_background_process(agent, proc_pid, start_token);
-        Some(agent)
-    } else {
-        None
-    };
-    if state_events
-        .send(AppEvent::ReportedAgentShellReturned {
-            pane_id,
-            live_background_agent,
-            observed_at: now,
-        })
-        .await
-        .is_err()
-    {
-        return false;
-    }
-    // Shell return changes the same authority as an OSC clear. Do not let a
-    // later inbox inherit the fallback from before that change was handled.
-    batch_state.last_forwarded_at = Some(batch_state.last_forwarded_at.map_or(now, |at| at.max(now)));
-    batch_state.pending_clear = Some(live_background_agent);
-    true
-}
 
 /// How long a batch waits for AppState to apply a forwarded clear before it
 /// handles the reports queued behind it.
 const PROGRAM_STATUS_CLEAR_SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 const PROGRAM_STATUS_CLEAR_SYNC_POLL: std::time::Duration = std::time::Duration::from_millis(5);
-
-#[derive(Debug, Clone, Copy, Default)]
-struct ProgramStatusBatchState {
-    last_synced_generation: u64,
-    last_forwarded_at: Option<std::time::Instant>,
-    /// A forwarded clear AppState has not acknowledged yet. Its handoff agent
-    /// is the fallback if AppState never syncs.
-    pending_clear: Option<Option<Agent>>,
-    active: bool,
-    fallback_agent: Option<Agent>,
-    expected_agent: Option<Agent>,
-}
-
-impl ProgramStatusBatchState {
-    /// Adopt a newer AppState sync only once it has applied every report this
-    /// task already forwarded; otherwise the local state is newer.
-    fn should_adopt(&self, synced: &SyncedExpectedAgents) -> bool {
-        synced.sync_generation != self.last_synced_generation
-            && self.last_forwarded_at.is_none_or(|forwarded| {
-                synced
-                    .handled_status_at
-                    .is_some_and(|applied| applied >= forwarded)
-            })
-    }
-
-    fn adopt(&mut self, synced: &SyncedExpectedAgents) {
-        self.last_synced_generation = synced.sync_generation;
-        self.pending_clear = None;
-        self.active = synced.program_active;
-        self.fallback_agent = synced.program_status_fallback;
-        self.expected_agent = synced.expected;
-    }
-
-    fn adopt_if_current(&mut self, synced: &SyncedExpectedAgents) -> bool {
-        let current = self.should_adopt(synced);
-        if current {
-            self.adopt(synced);
-        }
-        current
-    }
-}
-
-/// After a clear, hooks and fallback identity are decided by TerminalState.
-/// Before handling any report that follows a forwarded clear, wait for
-/// AppState to apply it instead of predicting its result, so the report
-/// starts from the real state. This holds across inbox drains.
-async fn sync_pending_clear(
-    expected_known_agent: &Mutex<SyncedExpectedAgents>,
-    batch_state: &mut ProgramStatusBatchState,
-) {
-    let Some(live_background_agent) = batch_state.pending_clear else {
-        return;
-    };
-    let deadline = tokio::time::Instant::now() + PROGRAM_STATUS_CLEAR_SYNC_WAIT;
-    loop {
-        if batch_state.adopt_if_current(&read_synced_expected_agents(expected_known_agent)) {
-            return;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            break;
-        }
-        tokio::time::sleep(PROGRAM_STATUS_CLEAR_SYNC_POLL).await;
-    }
-    // AppState did not apply the clear in time (for example, the pane closed).
-    // Fall back to the background agent that the clear itself handed off.
-    batch_state.pending_clear = None;
-    batch_state.active = false;
-    batch_state.fallback_agent = live_background_agent;
-    batch_state.expected_agent = live_background_agent;
-}
-
-// Status reports wake detection without advancing its process recheck cadence.
-#[allow(clippy::too_many_arguments)]
-async fn wait_for_detection_reset(
-    delay: std::time::Duration,
-    detect_reset: &Notify,
-    expected_known_agent: &Mutex<SyncedExpectedAgents>,
-    batch_state: &mut ProgramStatusBatchState,
-    child_pid: &AtomicU32,
-    agent_job: &mut AgentJobTracker,
-    terminal: &PaneTerminal,
-    state_events: &mpsc::Sender<AppEvent>,
-    pane_id: PaneId,
-) -> bool {
-    if !crate::brand::IS_APOLLO_SERVER {
-        return tokio::select! {
-            _ = tokio::time::sleep(delay) => false,
-            _ = detect_reset.notified() => true,
-        };
-    }
-    let tick = tokio::time::sleep(delay);
-    tokio::pin!(tick);
-    loop {
-        tokio::select! {
-            _ = &mut tick => return false,
-            _ = detect_reset.notified() => return true,
-            _ = terminal.program_status_ready.notified() => {}
-        }
-        let shell_pid = child_pid.load(Ordering::Acquire);
-        batch_state.adopt_if_current(&read_synced_expected_agents(expected_known_agent));
-        let mut reports = terminal.take_program_status_reports();
-        while let Some((observed_at, status)) = reports.pop_front() {
-            sync_pending_clear(expected_known_agent, batch_state).await;
-            batch_state.last_forwarded_at = Some(observed_at);
-            let mut forwarded_clear = false;
-            let live_background_agent = match status {
-                Some(reported) => {
-                    batch_state.active = true;
-                    batch_state.expected_agent = reported.agent.or(batch_state.fallback_agent);
-                    None
-                }
-                None if batch_state.active => {
-                    forwarded_clear = true;
-                    live_background_agent_for_program_status_clear(
-                        shell_pid,
-                        batch_state.expected_agent,
-                        agent_job,
-                    )
-                    .await
-                }
-                // An unsolicited clear has no program status to hand off.
-                None => None,
-            };
-            if state_events
-                .send(AppEvent::ProgramStatusChanged {
-                    pane_id,
-                    status,
-                    live_background_agent,
-                    observed_at,
-                })
-                .await
-                .is_err()
-            {
-                return false;
-            }
-            if forwarded_clear {
-                // Until AppState acknowledges this clear, assume it handed off
-                // to the agent it found; the next report waits for the sync.
-                batch_state.pending_clear = Some(live_background_agent);
-                batch_state.active = false;
-                batch_state.fallback_agent = live_background_agent;
-                batch_state.expected_agent = live_background_agent;
-            }
-        }
-    }
-}
 
 const PROCESS_RECHECK_IDENTIFIED: std::time::Duration = std::time::Duration::from_secs(5);
 const PROCESS_RECHECK_MISSING_FOREGROUND_GROUP: std::time::Duration =
@@ -751,12 +315,6 @@ const PROCESS_ACQUISITION_FAST_WINDOW: std::time::Duration = std::time::Duration
 const PROCESS_ACQUISITION_FAST_RECHECK: std::time::Duration = std::time::Duration::from_millis(500);
 const PROCESS_ACQUISITION_SLOW_RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
 const PROCESS_ACQUISITION_IDLE_RESET: std::time::Duration = std::time::Duration::from_secs(2);
-
-#[derive(Debug, Clone, Copy)]
-struct AgentDetectionPresence {
-    current_agent: Option<Agent>,
-    consecutive_misses: u8,
-}
 
 #[cfg(unix)]
 fn absolute_process_cwd(pid: u32) -> Option<std::path::PathBuf> {
@@ -786,191 +344,6 @@ fn foreground_member_cwd_different_from_shell(
         }
     }
     None
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ForegroundShellAgentAction {
-    ObserveProbe,
-    HoldBackgroundAgent,
-    ReportProcessExit,
-    ReportReplacementProcess,
-    ClearAgent,
-}
-
-fn foreground_shell_agent_action(
-    previous_agent: Option<Agent>,
-    new_agent: Option<Agent>,
-    foreground_is_pane_shell: bool,
-    process_exit_reported: bool,
-    agent_job: AgentJobStatus,
-) -> ForegroundShellAgentAction {
-    let Some(previous_agent) = previous_agent else {
-        return ForegroundShellAgentAction::ObserveProbe;
-    };
-    if process_exit_reported {
-        return if new_agent == Some(previous_agent) {
-            ForegroundShellAgentAction::ReportReplacementProcess
-        } else if new_agent.is_none() {
-            ForegroundShellAgentAction::ClearAgent
-        } else {
-            ForegroundShellAgentAction::ObserveProbe
-        };
-    }
-    if agent_job == AgentJobStatus::ReplacedInFront {
-        // The held agent's identity must not pass to the new process.
-        return ForegroundShellAgentAction::ReportProcessExit;
-    }
-    if new_agent.is_some() {
-        return ForegroundShellAgentAction::ObserveProbe;
-    }
-    match agent_job {
-        AgentJobStatus::Background => return ForegroundShellAgentAction::HoldBackgroundAgent,
-        AgentJobStatus::ExitedInBackground => return ForegroundShellAgentAction::ReportProcessExit,
-        AgentJobStatus::Unknown | AgentJobStatus::ReplacedInFront => {}
-    }
-
-    if foreground_is_pane_shell {
-        // Do not clear identity immediately. First publish an idle process-exit
-        // transition for the previous agent so notifications and wait-agent callers
-        // observe completion before the pane becomes unknown.
-        return ForegroundShellAgentAction::ReportProcessExit;
-    }
-
-    ForegroundShellAgentAction::ObserveProbe
-}
-
-/// Drops retained OSC evidence when changing away from an identified agent.
-/// First acquisition keeps bytes that the newly identified process may have
-/// emitted before the process probe recognized it.
-fn clear_osc_evidence_for_agent_transition(terminal: &PaneTerminal, previous_agent: Option<Agent>) {
-    if previous_agent.is_some() {
-        terminal.clear_agent_osc_state();
-    }
-}
-
-fn apply_foreground_shell_agent_action(
-    agent_presence: &mut AgentDetectionPresence,
-    action: ForegroundShellAgentAction,
-    previous_agent: Option<Agent>,
-    new_agent: Option<Agent>,
-    pending_foreground_shell_clear: &mut bool,
-    foreground_shell_exit_reported: &mut bool,
-) -> bool {
-    match action {
-        ForegroundShellAgentAction::ReportReplacementProcess => {
-            *pending_foreground_shell_clear = false;
-            *foreground_shell_exit_reported = false;
-            agent_presence.observe_process_probe(previous_agent);
-            true
-        }
-        ForegroundShellAgentAction::HoldBackgroundAgent => {
-            *pending_foreground_shell_clear = false;
-            *foreground_shell_exit_reported = false;
-            agent_presence.observe_process_probe(previous_agent)
-        }
-        ForegroundShellAgentAction::ReportProcessExit => {
-            *pending_foreground_shell_clear = true;
-            false
-        }
-        ForegroundShellAgentAction::ClearAgent => {
-            *pending_foreground_shell_clear = false;
-            *foreground_shell_exit_reported = false;
-            agent_presence.clear_current_agent()
-        }
-        ForegroundShellAgentAction::ObserveProbe => {
-            *pending_foreground_shell_clear = false;
-            *foreground_shell_exit_reported = false;
-            agent_presence.observe_process_probe(new_agent)
-        }
-    }
-}
-
-/// Process facts used to tell a backgrounded agent from an exited one.
-trait AgentProcessLiveness {
-    fn start_token(&self, pid: u32) -> Option<u64>;
-    fn live_process_group(&self, shell_pid: u32, pid: u32, start_token: u64) -> Option<u32>;
-}
-
-struct PlatformAgentProcesses;
-
-impl AgentProcessLiveness for PlatformAgentProcesses {
-    fn start_token(&self, pid: u32) -> Option<u64> {
-        crate::platform::process_start_token(pid)
-    }
-
-    fn live_process_group(&self, shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
-        crate::platform::live_pane_process_group(shell_pid, pid, start_token)
-    }
-}
-
-/// One foreground probe result, after a suppressed agent has been filtered out.
-#[derive(Debug, Clone, Copy)]
-struct ForegroundAgentObservation {
-    shell_pid: u32,
-    agent: Option<Agent>,
-    agent_pid: Option<u32>,
-    process_group_id: Option<u32>,
-    foreground_is_pane_shell: bool,
-}
-
-/// Applies one foreground probe to the pane's agent presence. Returns the
-/// chosen action and whether the current agent changed.
-fn observe_foreground_agent(
-    agent_presence: &mut AgentDetectionPresence,
-    agent_job: &mut AgentJobTracker,
-    pending_foreground_shell_clear: &mut bool,
-    foreground_shell_exit_reported: &mut bool,
-    observation: ForegroundAgentObservation,
-    processes: &impl AgentProcessLiveness,
-) -> (ForegroundShellAgentAction, bool) {
-    let previous_agent = agent_presence.current_agent();
-    let same_agent_in_front = previous_agent.is_some()
-        && observation.agent == previous_agent
-        && !*foreground_shell_exit_reported;
-    let agent_job_status = if same_agent_in_front
-        && agent_job.replaced_in_front(observation.agent_pid, |pid| processes.start_token(pid))
-    {
-        AgentJobStatus::ReplacedInFront
-    } else {
-        agent_job.status(
-            previous_agent.is_some()
-                && observation.agent.is_none()
-                && !*foreground_shell_exit_reported,
-            observation.shell_pid,
-            observation.process_group_id,
-            |shell_pid, pid, start_token| processes.live_process_group(shell_pid, pid, start_token),
-        )
-    };
-    let action = foreground_shell_agent_action(
-        previous_agent,
-        observation.agent,
-        observation.foreground_is_pane_shell,
-        *foreground_shell_exit_reported,
-        agent_job_status,
-    );
-    let changed = apply_foreground_shell_agent_action(
-        agent_presence,
-        action,
-        previous_agent,
-        observation.agent,
-        pending_foreground_shell_clear,
-        foreground_shell_exit_reported,
-    );
-    agent_job.observe(
-        agent_job_status,
-        agent_presence.current_agent(),
-        observation.agent,
-        observation.agent_pid,
-        |pid| processes.start_token(pid),
-    );
-    (action, changed)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DetectionAuthority {
-    Process,
-    Hook,
-    Program,
 }
 
 /// Lifecycle-hook authority normally skips steady-state probes, but a held
@@ -1262,467 +635,6 @@ fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessPr
     )
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct SyncedExpectedAgents {
-    program_active: bool,
-    expected: Option<Agent>,
-    program_status_fallback: Option<Agent>,
-    handled_status_at: Option<std::time::Instant>,
-    sync_generation: u64,
-}
-
-fn read_synced_expected_agents(
-    expected_known_agent: &Mutex<SyncedExpectedAgents>,
-) -> SyncedExpectedAgents {
-    match expected_known_agent.lock() {
-        Ok(guard) => *guard,
-        Err(poisoned) => *poisoned.into_inner(),
-    }
-}
-
-fn read_expected_known_agent(expected_known_agent: &Mutex<SyncedExpectedAgents>) -> Option<Agent> {
-    read_synced_expected_agents(expected_known_agent).expected
-}
-
-fn seeded_agent_for_detection_reset(
-    detection_authority: &AtomicU8,
-    expected_known_agent: &Mutex<SyncedExpectedAgents>,
-    pending_release: &Mutex<Option<PendingAgentRelease>>,
-    now: std::time::Instant,
-) -> Option<Agent> {
-    if detection_authority.load(Ordering::Acquire) == DetectionAuthority::Program as u8 {
-        return None;
-    }
-    let suppressed_agent = active_pending_release(pending_release, now);
-    read_expected_known_agent(expected_known_agent)
-        .filter(|agent| suppressed_agent != Some(*agent))
-}
-
-// Handoff detection needs both the write-bracketed text revision and detection epoch.
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-fn spawn_basic_detection_task(
-    pane_id: PaneId,
-    child_pid: Arc<AtomicU32>,
-    terminal: Arc<PaneTerminal>,
-    content_seq: Arc<AtomicU64>,
-    detection_content_seq: Arc<AtomicU64>,
-    detection_authority: Arc<AtomicU8>,
-    expected_known_agent: Arc<Mutex<SyncedExpectedAgents>>,
-    self_reported_agent_active: Arc<AtomicBool>,
-    state_events: mpsc::Sender<AppEvent>,
-) -> (
-    tokio::task::AbortHandle,
-    Arc<Notify>,
-    Arc<Mutex<Option<PendingAgentRelease>>>,
-) {
-    let detect_reset_notify = Arc::new(Notify::new());
-    let detect_reset = detect_reset_notify.clone();
-    let pending_release = Arc::new(Mutex::new(None));
-    let pending_release_for_task = pending_release.clone();
-
-    let handle = tokio::spawn(async move {
-        let mut agent_presence = AgentDetectionPresence::from_agent(None);
-        let mut state = AgentState::Unknown;
-        let mut last_visible_idle = false;
-        let mut last_visible_blocker = false;
-        let mut last_visible_working = false;
-        let mut last_visible_signal_refresh = None;
-        let mut last_process_check = std::time::Instant::now();
-        let mut last_foreground_pgid = None;
-        let mut has_process_probe = false;
-        let mut last_command_observation = None;
-        let mut acquisition_started_at = None;
-        let mut last_content_change_at = None;
-        let mut pending_foreground_shell_clear = false;
-        let mut foreground_shell_exit_reported = false;
-        let mut release_was_active = false;
-        let mut pending_restore_probe = false;
-        let mut last_detection_text = DetectionTextCache::default();
-        let mut last_screen_scan_detection_content_seq = None;
-        let mut agent_startup_grace_until = None;
-        let mut pending_idle = PendingIdleConfirmation::default();
-        let mut last_codex_prompt_ready = false;
-        let mut last_self_reported_shell_check = None;
-        let mut agent_job = AgentJobTracker::default();
-        let mut program_status_batch = ProgramStatusBatchState::default();
-
-        loop {
-            let sleep_duration = if pending_idle.active() {
-                AGENT_PENDING_IDLE_RECHECK
-            } else {
-                std::time::Duration::from_millis(300)
-            };
-            if wait_for_detection_reset(
-                sleep_duration,
-                &detect_reset,
-                &expected_known_agent,
-                &mut program_status_batch,
-                &child_pid,
-                &mut agent_job,
-                &terminal,
-                &state_events,
-                pane_id,
-            )
-            .await
-            {
-                publish_codex_prompt_observation(
-                    &state_events,
-                    pane_id,
-                    Some(Agent::Codex),
-                    "",
-                    None,
-                    false,
-                    &mut last_codex_prompt_ready,
-                )
-                .await;
-                let reset_now = std::time::Instant::now();
-                let seeded_agent = seeded_agent_for_detection_reset(
-                    &detection_authority,
-                    &expected_known_agent,
-                    &pending_release_for_task,
-                    reset_now,
-                );
-                agent_presence = AgentDetectionPresence::from_agent(seeded_agent);
-                state = AgentState::Unknown;
-                last_visible_idle = false;
-                last_visible_blocker = false;
-                last_visible_working = false;
-                last_visible_signal_refresh = None;
-                last_process_check = reset_now;
-                last_foreground_pgid = None;
-                has_process_probe = false;
-                acquisition_started_at = None;
-                last_content_change_at = None;
-                pending_foreground_shell_clear = false;
-                foreground_shell_exit_reported = false;
-                release_was_active = false;
-                pending_restore_probe = seeded_agent.is_some();
-                last_detection_text.clear();
-                last_screen_scan_detection_content_seq = None;
-                agent_startup_grace_until = None;
-                pending_idle.clear();
-                if seeded_agent
-                    .is_none_or(|agent| agent_job.tracked_process_for(agent).is_none())
-                {
-                    agent_job = AgentJobTracker::default();
-                }
-            }
-
-            let now = std::time::Instant::now();
-            let suppressed_agent = active_pending_release(&pending_release_for_task, now);
-            if suppressed_agent.is_none() && release_was_active {
-                has_process_probe = false;
-                acquisition_started_at = None;
-                last_content_change_at = None;
-            }
-            release_was_active = suppressed_agent.is_some();
-            let pid = child_pid.load(Ordering::Acquire);
-            let mut agent_changed = false;
-            let mut agent = agent_presence.current_agent();
-            let authority = detection_authority.load(Ordering::Acquire);
-            let shell_return_forwarded = report_self_reported_agent_shell_return(
-                &self_reported_agent_active,
-                authority,
-                &expected_known_agent,
-                &mut agent_job,
-                &mut program_status_batch,
-                pid,
-                now,
-                &mut last_self_reported_shell_check,
-                &state_events,
-                pane_id,
-            )
-            .await;
-            if authority == DetectionAuthority::Program as u8 || shell_return_forwarded {
-                continue;
-            }
-            let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
-            let foreground_pgid = (pid > 0)
-                .then(|| crate::detect::foreground_process_group_id(pid))
-                .flatten();
-            let process_group_changed =
-                foreground_group_changed(foreground_pgid, last_foreground_pgid);
-            let should_check_process = pid > 0 && {
-                let process_probe_input = ProcessProbeInput {
-                    current_agent: agent,
-                    suppressed_agent,
-                    foreground_pgid,
-                    last_foreground_pgid,
-                    has_process_probe,
-                    acquisition_age: acquisition_started_at
-                        .map(|started| now.duration_since(started)),
-                    pending_foreground_shell_clear,
-                    pending_restore_probe,
-                    elapsed_since_process_check: now.duration_since(last_process_check),
-                };
-                should_check_foreground_process(
-                    lifecycle_authority_active,
-                    agent_job.in_background(),
-                    process_probe_input,
-                )
-            };
-
-            if should_check_process {
-                last_process_check = now;
-                let had_process_probe = has_process_probe;
-                has_process_probe = true;
-                let probe = probe_foreground_process(pid, foreground_pgid);
-                publish_terminal_command_observation(
-                    &state_events,
-                    pane_id,
-                    probe.command_observation,
-                    now,
-                    &mut last_command_observation,
-                )
-                .await;
-                let process_group_id = probe.process_group_id;
-                let tracked_process_group_id =
-                    process_group_for_change_tracking(foreground_pgid, process_group_id);
-                let foreground_is_pane_shell = probe.foreground_is_pane_shell;
-                let mut new_agent = probe.agent;
-                if let Some(suppressed_agent) = suppressed_agent {
-                    if new_agent == Some(suppressed_agent) {
-                        new_agent = None;
-                    } else if let Ok(mut pending_release) = pending_release_for_task.lock() {
-                        *pending_release = None;
-                    }
-                }
-                let previous_agent = agent_presence.current_agent();
-                let (foreground_action, changed) = observe_foreground_agent(
-                    &mut agent_presence,
-                    &mut agent_job,
-                    &mut pending_foreground_shell_clear,
-                    &mut foreground_shell_exit_reported,
-                    ForegroundAgentObservation {
-                        shell_pid: pid,
-                        agent: new_agent,
-                        agent_pid: new_agent.and(probe.agent_pid),
-                        process_group_id,
-                        foreground_is_pane_shell,
-                    },
-                    &PlatformAgentProcesses,
-                );
-                last_foreground_pgid = tracked_process_group_id;
-                pending_restore_probe = false;
-                if new_agent.is_some() {
-                    acquisition_started_at = None;
-                    last_content_change_at = None;
-                } else if agent_presence.current_agent().is_none()
-                    && had_process_probe
-                    && process_group_changed
-                {
-                    acquisition_started_at = Some(now);
-                }
-                if changed {
-                    agent = agent_presence.current_agent();
-                    agent_changed = previous_agent != agent
-                        || foreground_action
-                            == ForegroundShellAgentAction::ReportReplacementProcess;
-                    if agent_changed {
-                        pending_idle.clear();
-                        last_codex_prompt_ready = false;
-                        last_screen_scan_detection_content_seq = None;
-                        // A replacement agent must not inherit OSC evidence
-                        // from the previous process; a first acquisition keeps
-                        // the evidence its own process already emitted.
-                        clear_osc_evidence_for_agent_transition(&terminal, previous_agent);
-                        if let Some(agent) = agent {
-                            agent_startup_grace_until = Some(now + AGENT_STARTUP_GRACE_WINDOW);
-                            state = AgentState::Unknown;
-                            last_visible_idle = false;
-                            last_visible_blocker = false;
-                            last_visible_working = false;
-                            last_visible_signal_refresh = None;
-                            publish_agent_process_detected_event(
-                                state_events.clone(),
-                                pane_id,
-                                agent,
-                                now,
-                            )
-                            .await;
-                        } else {
-                            agent_startup_grace_until = None;
-                        }
-                    }
-                }
-            }
-
-            let process_exited = pending_foreground_shell_clear
-                && agent.is_some()
-                && !foreground_shell_exit_reported;
-
-            // The visible screen belongs to another job while the agent waits
-            // in the background, so it says nothing about the agent's state.
-            if (lifecycle_authority_active || agent_job.in_background()) && !process_exited {
-                pending_idle.clear();
-                continue;
-            }
-
-            if let Some(until) = agent_startup_grace_until {
-                if process_exited {
-                    agent_startup_grace_until = None;
-                    pending_idle.clear();
-                } else {
-                    if now < until {
-                        pending_idle.clear();
-                        continue;
-                    }
-                    agent_startup_grace_until = None;
-                    last_screen_scan_detection_content_seq = None;
-                    pending_idle.clear();
-                    continue;
-                }
-            }
-
-            let current_detection_content_seq = if agent.is_some() {
-                Some(detection_content_seq.load(Ordering::Relaxed))
-            } else {
-                None
-            };
-            match decide_detection_screen_read(DetectionScreenReadInput {
-                state,
-                agent,
-                pending_idle_active: pending_idle.active(),
-                agent_changed,
-                process_exited,
-                current_detection_content_seq,
-                last_screen_scan_detection_content_seq,
-            }) {
-                DetectionScreenReadDecision::Read => {}
-                DetectionScreenReadDecision::Skip => continue,
-            }
-
-            let content_changed = last_detection_text
-                .refresh(&content_seq, || terminal.detection_text_for_cache());
-            last_screen_scan_detection_content_seq = current_detection_content_seq;
-            let osc_title = terminal.agent_osc_title();
-            let osc_progress = terminal.agent_osc_progress();
-            let screen_detection =
-                last_detection_text.classify(agent, &osc_title, &osc_progress, process_exited);
-            let content = &last_detection_text.text;
-            publish_codex_prompt_observation(
-                &state_events,
-                pane_id,
-                agent,
-                content,
-                screen_detection.as_ref(),
-                process_exited,
-                &mut last_codex_prompt_ready,
-            )
-            .await;
-            let Some(screen_detection) = screen_detection else {
-                pending_idle.clear();
-                continue;
-            };
-            sync_content_change_acquisition(
-                agent_presence.current_agent(),
-                suppressed_agent,
-                process_group_changed,
-                content_changed,
-                now,
-                &mut acquisition_started_at,
-                &mut last_content_change_at,
-            );
-            match decide_screen_detection_publish(
-                ScreenDetectionPublishInput {
-                    screen_detection,
-                    current_state: state,
-                    last_visible_idle,
-                    last_visible_blocker,
-                    last_visible_working,
-                    last_visible_signal_refresh,
-                    process_exited,
-                    agent_changed,
-                    now,
-                },
-                &mut pending_idle,
-            ) {
-                DetectionPublishDecision::NoPublish => {}
-                DetectionPublishDecision::Publish {
-                    state: new_state,
-                    visible_idle,
-                    visible_blocker,
-                    visible_working,
-                    process_exited: publish_process_exited,
-                } => {
-                    apply_agent_detection_publish_update(
-                        state_events.clone(),
-                        pane_id,
-                        agent,
-                        AgentDetectionPublishUpdate {
-                            state: new_state,
-                            visible_idle,
-                            visible_blocker,
-                            visible_working,
-                            process_exited: publish_process_exited,
-                        },
-                        now,
-                        &mut state,
-                        &mut last_visible_idle,
-                        &mut last_visible_blocker,
-                        &mut last_visible_working,
-                        &mut last_visible_signal_refresh,
-                        &mut foreground_shell_exit_reported,
-                    )
-                    .await;
-                }
-            }
-        }
-    });
-
-    (handle.abort_handle(), detect_reset_notify, pending_release)
-}
-
-impl AgentDetectionPresence {
-    fn from_agent(current_agent: Option<Agent>) -> Self {
-        Self {
-            current_agent,
-            consecutive_misses: 0,
-        }
-    }
-
-    fn current_agent(&self) -> Option<Agent> {
-        self.current_agent
-    }
-
-    fn clear_current_agent(&mut self) -> bool {
-        if self.current_agent.is_none() {
-            self.consecutive_misses = 0;
-            return false;
-        }
-        self.current_agent = None;
-        self.consecutive_misses = 0;
-        true
-    }
-
-    fn observe_process_probe(&mut self, identified_agent: Option<Agent>) -> bool {
-        match identified_agent {
-            Some(agent) => {
-                self.consecutive_misses = 0;
-                if Some(agent) == self.current_agent {
-                    return false;
-                }
-                self.current_agent = Some(agent);
-                true
-            }
-            None => {
-                if self.current_agent.is_none() {
-                    self.consecutive_misses = 0;
-                    return false;
-                }
-                self.consecutive_misses = self.consecutive_misses.saturating_add(1);
-                if self.consecutive_misses < AGENT_MISS_CONFIRMATION_ATTEMPTS {
-                    return false;
-                }
-                self.current_agent = None;
-                self.consecutive_misses = 0;
-                true
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // PaneRuntime — PTY, parser, channels, background tasks
 // ---------------------------------------------------------------------------
@@ -1939,27 +851,18 @@ pub struct PaneRuntime {
     persistence_cwd: Mutex<Option<std::path::PathBuf>>,
     /// What core says about folders on another machine, whose processes nobody can look at here.
     told_folders: Mutex<ToldFolders>,
-    cwd_process_exited: Arc<AtomicBool>,
-    child_wait_completed: Option<Arc<AtomicBool>>,
     kitty_keyboard_flags: Arc<AtomicU16>,
     content_seq: Arc<AtomicU64>,
     content_write_lock: Arc<Mutex<()>>,
     detection_content_seq: Arc<AtomicU64>,
-    detection_authority: Arc<AtomicU8>,
-    expected_known_agent: Arc<Mutex<SyncedExpectedAgents>>,
-    self_reported_agent_active: Arc<AtomicBool>,
-    detect_reset_notify: Arc<Notify>,
-    pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
-    preserve_processes_on_drop: bool,
     /// The agent whose screen this process reads.
     watched: tokio::sync::watch::Sender<Option<Watched>>,
     // Task handles for deterministic shutdown
     compression: TerminalCompressionTask,
-    detect_handle: Option<tokio::task::AbortHandle>,
+    detect_handle: tokio::task::AbortHandle,
 }
 
 enum PaneRuntimeIo {
-    Actor(PtyIoActorHandle),
     Core(Box<crate::core::CoreTerminal>),
     #[cfg(test)]
     TestChannel {
@@ -1969,121 +872,17 @@ enum PaneRuntimeIo {
 }
 
 impl PaneRuntimeIo {
-    fn shutdown(&self) {
+    /// Only a unit test has a pane without core.
+    fn core(&self) -> Option<&crate::core::CoreTerminal> {
         match self {
-            PaneRuntimeIo::Actor(actor) => actor.shutdown(),
-            PaneRuntimeIo::Core(_) => {}
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => {}
-        }
-    }
-
-    #[cfg(unix)]
-    fn duplicate_handoff_fd(&self) -> std::io::Result<std::os::fd::RawFd> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.duplicate_for_handoff(),
-            PaneRuntimeIo::Core(_) => Err(std::io::ErrorKind::Unsupported.into()),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => {
-                Err(std::io::Error::other("test runtime has no PTY master fd"))
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    fn foreground_process_group_id(&self) -> Option<u32> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.foreground_process_group_id(),
-            PaneRuntimeIo::Core(_) => None,
+            PaneRuntimeIo::Core(terminal) => Some(terminal),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => None,
         }
     }
 
-    #[cfg(unix)]
-    fn begin_handoff(&self, timeout: std::time::Duration) -> std::io::Result<()> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.begin_handoff(timeout),
-            PaneRuntimeIo::Core(_) => Err(std::io::ErrorKind::Unsupported.into()),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => Ok(()),
-        }
-    }
-
-    #[cfg(unix)]
-    fn set_handoff_paused(&self, paused: bool) -> std::io::Result<()> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => {
-                if paused {
-                    actor.begin_handoff(std::time::Duration::from_secs(1))
-                } else {
-                    actor.rollback_handoff()
-                }
-            }
-            PaneRuntimeIo::Core(_) => Err(std::io::ErrorKind::Unsupported.into()),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => Ok(()),
-        }
-    }
-
-    #[cfg(unix)]
-    fn release_after_commit(&self) -> std::io::Result<()> {
-        match self {
-            PaneRuntimeIo::Actor(actor) => actor.release_after_commit(),
-            PaneRuntimeIo::Core(_) => Err(std::io::ErrorKind::Unsupported.into()),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => Ok(()),
-        }
-    }
-
-    fn resize(
-        &self,
-        rows: u16,
-        cols: u16,
-        cell_width_px: u32,
-        cell_height_px: u32,
-        terminal_responses: Vec<Bytes>,
-    ) {
-        match self {
-            PaneRuntimeIo::Actor(actor) => {
-                actor.resize(
-                    rows,
-                    cols,
-                    cell_width_px,
-                    cell_height_px,
-                    terminal_responses,
-                );
-            }
-            // Core tells the program about its size and answers for it.
-            PaneRuntimeIo::Core(_) => {}
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { resize_tx, .. } => {
-                let _ = resize_tx.send((rows, cols, cell_width_px, cell_height_px));
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    fn nudge_child_redraw_after_handoff(
-        &self,
-        rows: u16,
-        cols: u16,
-        cell_width_px: u32,
-        cell_height_px: u32,
-    ) {
-        match self {
-            PaneRuntimeIo::Actor(actor) => {
-                actor.nudge_child_redraw_after_handoff(rows, cols, cell_width_px, cell_height_px);
-            }
-            PaneRuntimeIo::Core(_) => {}
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => {}
-        }
-    }
-
     fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
         match self {
-            PaneRuntimeIo::Actor(actor) => actor.try_write_user_input(bytes),
             PaneRuntimeIo::Core(terminal) => terminal
                 .input(&bytes)
                 .map_err(|_| mpsc::error::TrySendError::Closed(bytes)),
@@ -2094,7 +893,6 @@ impl PaneRuntimeIo {
 
     fn write_terminal_response(&self, response: impl FnOnce() -> Option<Bytes>) {
         match self {
-            PaneRuntimeIo::Actor(actor) => actor.write_terminal_response(response),
             // The change counts here, but core tells the program about it.
             PaneRuntimeIo::Core(_) => drop(response()),
             #[cfg(test)]
@@ -2114,15 +912,6 @@ impl PaneRuntimeIo {
         deadline: Option<std::time::Instant>,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
         match self {
-            PaneRuntimeIo::Actor(actor) => {
-                #[cfg(windows)]
-                return actor.queue_user_input_submission(text, enter, delay, deadline);
-                #[cfg(unix)]
-                {
-                    let _ = deadline;
-                    actor.queue_user_input_submission(text, enter, delay)
-                }
-            }
             PaneRuntimeIo::Core(terminal) => {
                 let _ = deadline;
                 Ok(terminal.submit(text, enter, delay))
@@ -2282,7 +1071,7 @@ fn is_temporary(agent_detection: AgentDetection) -> bool {
     agent_detection != AgentDetection::Enabled || crate::engine::is_private()
 }
 
-type OnRead = Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>;
+type OnRead = Box<dyn FnMut(&[u8]) -> Vec<Bytes> + Send>;
 
 /// Shows what core sends about a pane's terminal.
 #[derive(Clone)]
@@ -2320,7 +1109,7 @@ impl PaneViewer {
         self.content_seq.store(*seen & REVISION, Ordering::Release);
     }
 
-    fn read(&self, bytes: &[u8]) -> PtyReadResult {
+    fn read(&self, bytes: &[u8]) -> Vec<Bytes> {
         let mut on_read = self
             .on_read
             .lock()
@@ -2333,7 +1122,7 @@ impl crate::core::Viewer for PaneViewer {
     fn data(&mut self, bytes: &[u8]) -> Vec<Bytes> {
         /// A size report of mode 2048, which core sends itself.
         const SIZE_REPORT: &[u8] = b"\x1b[48;";
-        let mut answers = self.read(bytes).terminal_responses;
+        let mut answers = self.read(bytes);
         self.note_content(bytes);
         answers.retain(|answer| !answer.starts_with(SIZE_REPORT));
         answers
@@ -2411,127 +1200,18 @@ impl crate::core::Viewer for PaneViewer {
             let _ = self.events.blocking_send(AppEvent::Core(news));
             return;
         }
-        let exit_reason = if ended {
-            crate::platform::ChildExitReason::Exited
-        } else {
-            crate::platform::ChildExitReason::Interrupted
-        };
         let _ = self.events.blocking_send(AppEvent::PaneDied {
             pane_id: self.pane_id,
-            exit_reason,
         });
     }
 }
 
 impl Drop for PaneRuntime {
     fn drop(&mut self) {
-        // Abort detection task immediately and terminate the owned session.
-        // The PTY actor shuts down before the process/session policy runs.
-        if let Some(handle) = &self.detect_handle {
-            handle.abort();
-        }
+        // The program runs on in core.
+        self.detect_handle.abort();
         self.compression.abort();
-        self.io.shutdown();
-        if !self.preserve_processes_on_drop {
-            shutdown_pane_processes(
-                self.child_pid.load(Ordering::Acquire),
-                self.child_wait_completed.as_deref(),
-            );
-        }
     }
-}
-
-fn process_alive_for_shutdown(
-    pid: u32,
-    child_pid: u32,
-    child_wait_completed: bool,
-    process_exists: impl FnOnce(u32) -> bool,
-) -> bool {
-    if pid == child_pid && child_wait_completed {
-        return false;
-    }
-    process_exists(pid)
-}
-
-fn wait_for_processes_to_exit(
-    pids: &[u32],
-    child_pid: u32,
-    child_wait_completed: Option<&AtomicBool>,
-    timeout: std::time::Duration,
-) -> bool {
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        let child_wait_completed =
-            child_wait_completed.is_some_and(|flag| flag.load(Ordering::Acquire));
-        if pids.iter().all(|pid| {
-            !process_alive_for_shutdown(
-                *pid,
-                child_pid,
-                child_wait_completed,
-                crate::platform::process_exists,
-            )
-        }) {
-            return true;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
-fn shutdown_pane_processes(
-    child_pid: u32,
-    child_wait_completed: Option<&AtomicBool>,
-) {
-    if child_pid == 0 {
-        return;
-    }
-
-    let mut pids = crate::platform::session_processes(child_pid);
-    if pids.is_empty() {
-        pids.push(child_pid);
-    }
-    pids.sort_unstable();
-    pids.dedup();
-
-    for (signal, grace) in [
-        (
-            crate::platform::Signal::Hangup,
-            std::time::Duration::from_millis(250),
-        ),
-        (
-            crate::platform::Signal::Terminate,
-            std::time::Duration::from_millis(250),
-        ),
-        (
-            crate::platform::Signal::Kill,
-            std::time::Duration::from_millis(250),
-        ),
-    ] {
-        crate::platform::signal_processes(&pids, signal);
-        if wait_for_processes_to_exit(&pids, child_pid, child_wait_completed, grace) {
-            return;
-        }
-    }
-
-    tracing::debug!("a program is still there after it was ended");
-}
-
-#[cfg(unix)]
-fn truncate_handoff_history(history: String, max_bytes: usize) -> String {
-    if history.len() <= max_bytes {
-        return history;
-    }
-    let mut start = history.len().saturating_sub(max_bytes);
-    while !history.is_char_boundary(start) {
-        start += 1;
-    }
-    let Some(newline_offset) = history[start..].find('\n') else {
-        return String::new();
-    };
-    start += newline_offset + 1;
-    history[start..].to_owned()
 }
 
 fn pane_shell(configured_shell: &str) -> String {
@@ -2968,104 +1648,18 @@ fn publish_reported_cwd(
 }
 
 impl PaneRuntime {
-    pub fn shutdown(mut self) {
-        if let Some(handle) = self.detect_handle.take() {
-            handle.abort();
-        }
-        self.compression.abort();
-        self.io.shutdown();
-        self.preserve_processes_on_drop = true;
-        if let PaneRuntimeIo::Core(terminal) = &self.io {
+    /// Ends the program too, if nothing but this pane has it.
+    pub fn shutdown(self) {
+        if let Some(terminal) = self.io.core() {
             // A pane of the layout ends when the layout without it is written.
             if terminal.is_temporary() || crate::engine::shared().is_none() {
                 terminal.kill();
             }
-            return;
         }
-        shutdown_pane_processes(
-            self.child_pid.load(Ordering::Acquire),
-            self.child_wait_completed.as_deref(),
-        );
-    }
-
-    #[cfg(unix)]
-    pub fn duplicate_handoff_fd(&self) -> std::io::Result<std::os::fd::RawFd> {
-        self.io.duplicate_handoff_fd()
-    }
-
-    #[cfg(unix)]
-    pub fn preserve_for_handoff(mut self) {
-        if let Err(err) = self.io.release_after_commit() {
-            tracing::debug!("a pane was not given over: {}", crate::logging::known(&err));
-        }
-        if let Some(handle) = self.detect_handle.take() {
-            handle.abort();
-        }
-        self.compression.abort();
-        self.preserve_processes_on_drop = true;
-    }
-
-    #[cfg(unix)]
-    pub fn assume_handoff_ownership(&mut self) {
-        self.preserve_processes_on_drop = false;
-    }
-
-    #[cfg(unix)]
-    pub fn set_handoff_reader_paused(&self, paused: bool) {
-        if let Err(err) = self.io.set_handoff_paused(paused) {
-            tracing::debug!("a pane was not given over: {}", crate::logging::known(&err));
-        }
-    }
-
-    #[cfg(unix)]
-    pub fn pause_handoff_reader(&self, timeout: std::time::Duration) -> std::io::Result<()> {
-        self.io.begin_handoff(timeout)
-    }
-
-    #[cfg(unix)]
-    pub fn handoff_runtime_state(
-        &self,
-        pane_id: u32,
-    ) -> crate::handoff_runtime::HandoffRuntimeState {
-        let child_pid = self.child_pid.load(Ordering::Acquire);
-        let (rows, cols, cell_width_px, cell_height_px) = self.current_size.get();
-        crate::handoff_runtime::HandoffRuntimeState {
-            pane_id,
-            child_pid,
-            rows,
-            cols,
-            cell_width_px,
-            cell_height_px,
-            keyboard_protocol_flags: match self.keyboard_protocol() {
-                crate::input::KeyboardProtocol::Legacy => 0,
-                crate::input::KeyboardProtocol::Kitty { flags } => flags,
-            },
-            keyboard_protocol_ansi: self.terminal.kitty_keyboard_state_ansi(),
-            input_state: self.input_state(),
-            terminal_title: self.terminal_title(),
-            initial_history_ansi: None,
-            agent_state: None,
-            program_status: None,
-        }
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn latest_program_status_report(&self) -> Option<terminal::ProgramStatusReport> {
-        self.terminal.latest_program_status_report()
-    }
-
-    #[cfg(unix)]
-    pub fn handoff_history_ansi(&self) -> Option<String> {
-        if self.terminal.alternate_screen_active() {
-            return None;
-        }
-        self.snapshot_history().map(|history| {
-            truncate_handoff_history(history, crate::server::handoff::MAX_REPLAY_BYTES_PER_PANE)
-        })
     }
 
     pub fn apply_host_terminal_theme(&self, theme: crate::terminal_theme::TerminalTheme) {
-        if let PaneRuntimeIo::Core(terminal) = &self.io {
+        if let Some(terminal) = self.io.core() {
             terminal.theme(&theme);
         }
         self.terminal.apply_host_terminal_theme(theme);
@@ -3075,7 +1669,7 @@ impl PaneRuntime {
         &self,
         appearance: Option<crate::terminal_theme::HostAppearance>,
     ) {
-        if let (PaneRuntimeIo::Core(terminal), Some(appearance)) = (&self.io, appearance) {
+        if let (Some(terminal), Some(appearance)) = (self.io.core(), appearance) {
             terminal.appearance(appearance);
         }
         self.io
@@ -3098,40 +1692,6 @@ impl PaneRuntime {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
-        Self::spawn_with_initial_history(
-            pane_id,
-            rows,
-            cols,
-            cwd,
-            scrollback_limit_bytes,
-            host_terminal_theme,
-            host_terminal_appearance,
-            shell_config,
-            launch_env,
-            None,
-            events,
-            render_notify,
-            render_dirty,
-        )
-    }
-
-    // Runtime construction needs to thread PTY size, environment, theme, and render hooks together.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn spawn_with_initial_history(
-        pane_id: PaneId,
-        rows: u16,
-        cols: u16,
-        cwd: std::path::PathBuf,
-        scrollback_limit_bytes: usize,
-        host_terminal_theme: crate::terminal_theme::TerminalTheme,
-        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
-        shell_config: PaneShellConfig<'_>,
-        launch_env: &PaneLaunchEnv,
-        initial_history_ansi: Option<&str>,
-        events: mpsc::Sender<AppEvent>,
-        render_notify: Arc<Notify>,
-        render_dirty: Arc<RenderSignal>,
-    ) -> std::io::Result<Self> {
         let windows_powershell_prompt_cwd_reporting =
             uses_windows_powershell_pane_shell(shell_config);
         let cmd = shell_command(&cwd, shell_config, launch_env)?;
@@ -3147,11 +1707,7 @@ impl PaneRuntime {
             render_dirty,
             PaneProgram::Start(cmd),
             "failed to spawn shell",
-            SpawnInitialState {
-                detected_agent: None,
-                history_ansi: initial_history_ansi,
-                windows_powershell_prompt_cwd_reporting,
-            },
+            windows_powershell_prompt_cwd_reporting,
             AgentDetection::Enabled,
         )
     }
@@ -3182,7 +1738,7 @@ impl PaneRuntime {
             render_dirty,
             PaneProgram::Found(record),
             "failed to show a terminal of core",
-            SpawnInitialState::default(),
+            false,
             AgentDetection::Enabled,
         )
     }
@@ -3220,7 +1776,7 @@ impl PaneRuntime {
             render_dirty,
             PaneProgram::Start(cmd),
             "failed to spawn command pane",
-            SpawnInitialState::default(),
+            false,
             agent_detection,
         )
     }
@@ -3267,228 +1823,9 @@ impl PaneRuntime {
             render_dirty,
             PaneProgram::Start(cmd),
             "failed to spawn argv command pane",
-            SpawnInitialState::default(),
+            false,
             agent_detection,
         )
-    }
-
-    #[cfg(unix)]
-    pub fn from_handoff_fd(
-        import: crate::handoff_runtime::ImportedHandoffRuntime,
-        scrollback_limit_bytes: usize,
-        host_terminal_theme: crate::terminal_theme::TerminalTheme,
-        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
-        events: mpsc::Sender<AppEvent>,
-        render_notify: Arc<Notify>,
-        render_dirty: Arc<RenderSignal>,
-    ) -> std::io::Result<Self> {
-        let crate::handoff_runtime::ImportedHandoffRuntime { master_fd, state } = import;
-        let crate::handoff_runtime::HandoffRuntimeState {
-            pane_id,
-            child_pid,
-            rows,
-            cols,
-            cell_width_px,
-            cell_height_px,
-            keyboard_protocol_flags,
-            keyboard_protocol_ansi,
-            input_state,
-            terminal_title,
-            initial_history_ansi,
-            agent_state: _,
-            program_status,
-        } = state;
-        let pane_id = PaneId::from_raw(pane_id);
-        use std::os::fd::FromRawFd;
-
-        let master_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(master_fd) };
-
-        let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
-        let mut terminal = crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes)
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        terminal
-            .resize(cols, rows, cell_width_px, cell_height_px)
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        if crate::kitty_graphics::is_enabled() {
-            crate::kitty_graphics::enable_for_pane(&mut terminal)
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
-        }
-        let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
-        pane_terminal.apply_host_terminal_theme(host_terminal_theme);
-        let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
-        pane_terminal.seed_terminal_title(terminal_title);
-        if let Some(input_state) = input_state {
-            pane_terminal.seed_handoff_input_state(input_state);
-        }
-        if let Some(ansi) = keyboard_protocol_ansi.as_deref() {
-            pane_terminal.seed_keyboard_protocol_ansi(ansi);
-        } else {
-            pane_terminal.seed_keyboard_protocol_flags(keyboard_protocol_flags);
-        }
-        if let Some(ansi) = initial_history_ansi.as_deref() {
-            pane_terminal.seed_history_ansi(ansi);
-        }
-        let terminal = Arc::new(PaneTerminal::new(pane_terminal));
-        let compression = TerminalCompressionTask::spawn(terminal.clone());
-        let child_pid = Arc::new(AtomicU32::new(child_pid));
-        let reported_cwd = Arc::new(Mutex::new(None));
-        let cwd_process_exited = Arc::new(AtomicBool::new(false));
-        let kitty_keyboard_flags = Arc::new(AtomicU16::new(keyboard_protocol_flags));
-        let content_seq = Arc::new(AtomicU64::new(0));
-        let content_write_lock = Arc::new(Mutex::new(()));
-        let detection_content_seq = Arc::new(AtomicU64::new(0));
-
-        let io = {
-            let terminal = terminal.clone();
-            let response_writer = response_tx.clone();
-            let render_notify = render_notify.clone();
-            let render_dirty = render_dirty.clone();
-            let content_seq = content_seq.clone();
-            let content_write_lock = content_write_lock.clone();
-            let detection_content_seq = detection_content_seq.clone();
-            let child_pid = child_pid.clone();
-            let read_events = events.clone();
-            let reported_cwd = reported_cwd.clone();
-            let compression_wake = compression.notifier();
-            let rt = tokio::runtime::Handle::current();
-            let delay_rt = rt.clone();
-            let on_read = Box::new(move |bytes: &[u8]| {
-                let _content_write_guard = match content_write_lock.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                content_seq.fetch_add(1, Ordering::AcqRel);
-                let shell_pid = child_pid.load(Ordering::Acquire);
-                let result =
-                    terminal.process_pty_bytes(pane_id, shell_pid, bytes, &response_writer);
-                content_seq.fetch_add(1, Ordering::Release);
-                drop(_content_write_guard);
-                compression_wake.wake();
-                terminal.queue_program_status_reports(result.program_status_reports);
-                publish_terminal_bells(result.terminal_bells, &read_events);
-                observe_detection_content_change(bytes, &detection_content_seq);
-                let title_requested =
-                    result.terminal_title_changed && render_dirty.request_terminal_title(pane_id);
-                let render_requested = result.request_render && render_dirty.request_pty(pane_id);
-                if title_requested || render_requested {
-                    render_notify.notify_one();
-                }
-                if let Some(delay) = result.render_delay {
-                    let render_notify = render_notify.clone();
-                    let render_dirty = render_dirty.clone();
-                    delay_rt.spawn(async move {
-                        tokio::time::sleep(delay).await;
-                        if render_dirty.request_pty(pane_id) {
-                            render_notify.notify_one();
-                        }
-                    });
-                }
-                if let Some(cwd) = result.reported_cwd.clone() {
-                    publish_reported_cwd(pane_id, cwd, &reported_cwd, &read_events);
-                }
-                for content in result.clipboard_writes {
-                    if read_events.try_send(AppEvent::ClipboardWrite { content }).is_err() {
-                        tracing::error!("what a program copied did not reach the clipboard");
-                    }
-                }
-                PtyReadResult {
-                    terminal_responses: result.terminal_responses,
-                }
-            });
-            let exit_events = events.clone();
-            let cwd_process_exited = cwd_process_exited.clone();
-            let on_reader_exit = Box::new(move || {
-                cwd_process_exited.store(true, Ordering::Release);
-                // Imported handoff panes have no child wait handle, so their exit cause is
-                // unknowable. Checkpoint conservatively; normal autosave settles clean exits.
-                let _ = rt.block_on(exit_events.send(AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Handoff,
-                }));
-            });
-            PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
-                pane_id: pane_id.raw(),
-                master_fd,
-                initially_quiesced: true,
-                on_read,
-                on_reader_exit: Some(on_reader_exit),
-            })?)
-        };
-
-        let authority = if crate::brand::IS_APOLLO_SERVER && program_status.is_some() {
-            DetectionAuthority::Program
-        } else {
-            DetectionAuthority::Process
-        };
-        let detection_authority = Arc::new(AtomicU8::new(authority as u8));
-        let handoff_fallback = crate::brand::IS_APOLLO_SERVER
-            .then(|| {
-                program_status.as_ref().and_then(|status| {
-                    status
-                        .fallback_agent_label
-                        .as_deref()
-                        .and_then(crate::detect::parse_agent_label)
-                })
-            })
-            .flatten();
-        let handoff_expected = crate::brand::IS_APOLLO_SERVER
-            .then(|| {
-                program_status.as_ref().and_then(|status| {
-                    status
-                        .agent
-                        .as_deref()
-                        .or(status.fallback_agent_label.as_deref())
-                        .and_then(crate::detect::parse_agent_label)
-                })
-            })
-            .flatten();
-        let expected_known_agent = Arc::new(Mutex::new(SyncedExpectedAgents {
-            program_active: authority == DetectionAuthority::Program,
-            expected: handoff_expected,
-            program_status_fallback: handoff_fallback,
-            handled_status_at: None,
-            sync_generation: 1,
-        }));
-        let self_reported_agent_active = Arc::new(AtomicBool::new(
-            crate::brand::IS_APOLLO_SERVER && program_status.is_some(),
-        ));
-        let (detect_handle, detect_reset_notify, pending_release) = spawn_basic_detection_task(
-            pane_id,
-            child_pid.clone(),
-            terminal.clone(),
-            content_seq.clone(),
-            detection_content_seq.clone(),
-            detection_authority.clone(),
-            expected_known_agent.clone(),
-            self_reported_agent_active.clone(),
-            events,
-        );
-
-        Ok(Self {
-            pane_id,
-            terminal,
-            io,
-            current_size: Cell::new((rows, cols, cell_width_px, cell_height_px)),
-            child_pid,
-            reported_cwd,
-            persistence_cwd: Mutex::new(None),
-            told_folders: Mutex::default(),
-            cwd_process_exited,
-            child_wait_completed: None,
-            kitty_keyboard_flags,
-            content_seq,
-            content_write_lock,
-            detection_content_seq,
-            detection_authority,
-            expected_known_agent,
-            self_reported_agent_active,
-            detect_reset_notify,
-            pending_release,
-            preserve_processes_on_drop: true,
-            watched: tokio::sync::watch::Sender::new(None),
-            compression,
-            detect_handle: Some(detect_handle),
-        })
     }
 
     // Runtime construction needs to thread PTY size, environment, theme, render hooks, and detection policy together.
@@ -3505,9 +1842,15 @@ impl PaneRuntime {
         render_dirty: Arc<RenderSignal>,
         program: PaneProgram,
         spawn_error_message: &'static str,
-        initial_state: SpawnInitialState<'_>,
+        windows_powershell_prompt_cwd_reporting: bool,
         agent_detection: AgentDetection,
     ) -> std::io::Result<Self> {
+        let Some(core) = crate::core::active() else {
+            #[cfg(test)]
+            return Ok(Self::test_without_core(pane_id, rows, cols, scrollback_limit_bytes));
+            #[cfg(not(test))]
+            return Err(std::io::ErrorKind::NotConnected.into());
+        };
         let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
         let mut terminal = crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -3519,52 +1862,28 @@ impl PaneRuntime {
         pane_terminal.apply_host_terminal_theme(host_terminal_theme);
         let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
         pane_terminal.set_windows_powershell_prompt_cwd_reporting(
-            initial_state.windows_powershell_prompt_cwd_reporting,
+            windows_powershell_prompt_cwd_reporting,
         );
-        if let Some(ansi) = initial_state.history_ansi {
-            pane_terminal.seed_history_ansi(ansi);
-        }
         let terminal = Arc::new(PaneTerminal::new(pane_terminal));
         let compression = TerminalCompressionTask::spawn(terminal.clone());
         let kitty_keyboard_flags = Arc::new(AtomicU16::new(0));
         let content_write_lock = Arc::new(Mutex::new(()));
 
-        let on_core = crate::core::active().map(|core| {
-            let view = crate::core::Attach {
-                cols,
-                rows,
-                cell: (0, 0),
-                theme: host_terminal_theme,
-                appearance: host_terminal_appearance,
-            };
-            (core, view)
-        });
+        let view = crate::core::Attach {
+            cols,
+            rows,
+            cell: (0, 0),
+            theme: host_terminal_theme,
+            appearance: host_terminal_appearance,
+        };
         let started = matches!(program, PaneProgram::Start(_));
-        let (spawned, record) = match (program, &on_core) {
-            (PaneProgram::Found(record), _) => (None, record),
-            (PaneProgram::Start(cmd), Some((core, view))) => {
-                let record = run_on_core(core, &cmd, scrollback_limit_bytes, agent_detection, view)
-                    .inspect_err(
-                        |err| {
-                            tracing::error!(
-                                "{spawn_error_message}: {}",
-                                crate::logging::known(err)
-                            );
-                        },
-                    )?;
-                (None, record)
-            }
-            (PaneProgram::Start(cmd), None) => {
-                let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
-                    .inspect_err(
-                        |err| {
-                            tracing::error!(
-                                "{spawn_error_message}: {}",
-                                crate::logging::known(err)
-                            );
-                        },
-                    )?;
-                (Some(spawned), serde_json::Value::Null)
+        let record = match program {
+            PaneProgram::Found(record) => record,
+            PaneProgram::Start(cmd) => {
+                run_on_core(core, &cmd, scrollback_limit_bytes, agent_detection, &view)
+                    .inspect_err(|err| {
+                        tracing::error!("{spawn_error_message}: {}", crate::logging::known(err));
+                    })?
             }
         };
 
@@ -3573,7 +1892,6 @@ impl PaneRuntime {
             render_dirty.request_terminal_title(pane_id);
         }
 
-        // --- Child watcher task ---
         let child_pid = Arc::new(AtomicU32::new(0));
         let reported_cwd = Arc::new(Mutex::new(None));
         if let Some(pid) = pid_here(&record) {
@@ -3584,59 +1902,9 @@ impl PaneRuntime {
             shell: folder(&record),
             front: folder(&record["foreground"]),
         };
-        let child_wait_completed = Arc::new(AtomicBool::new(false));
         let content_seq = Arc::new(AtomicU64::new(0));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
-        let detection_authority = Arc::new(AtomicU8::new(DetectionAuthority::Process as u8));
-        let expected_known_agent = Arc::new(Mutex::new(SyncedExpectedAgents {
-            program_active: false,
-            expected: initial_state.detected_agent,
-            program_status_fallback: initial_state.detected_agent,
-            handled_status_at: None,
-            sync_generation: 1,
-        }));
-        let self_reported_agent_active = Arc::new(AtomicBool::new(false));
-        let mut pty = None;
-        if let Some(spawned) = spawned {
-            let child_pid = child_pid.clone();
-            let child_wait_completed = child_wait_completed.clone();
-            let events = events.clone();
-            let child = spawned.child;
-            #[cfg(unix)]
-            {
-                pty = Some(spawned.master_fd);
-            }
-            #[cfg(windows)]
-            {
-                pty = Some(spawned.master);
-            }
-            if let Some(pid) = child.process_id() {
-                child_pid.store(pid, Ordering::Release);
-            }
-            tokio::spawn(async move {
-                let exit_reason = match crate::pty::backend::wait_for_child(child).await {
-                    Ok(status) => {
-                        crate::platform::classify_child_exit(&status)
-                    }
-                    Err(e) => {
-                        tracing::debug!(
-                            "the end of a program is not known: {}",
-                            crate::logging::known(&e)
-                        );
-                        crate::platform::ChildExitReason::WaitFailed
-                    }
-                };
-                child_wait_completed.store(true, Ordering::Release);
-                let _ = events
-                    .send(AppEvent::PaneDied {
-                        pane_id,
-                        exit_reason,
-                    })
-                    .await;
-            });
-        }
 
-        let shown_by_core = on_core.is_some();
         let pane_terminal = terminal.clone();
         let size_content_seq = content_seq.clone();
         let size_content_write_lock = content_write_lock.clone();
@@ -3670,13 +1938,7 @@ impl PaneRuntime {
                 drop(_content_write_guard);
                 compression_wake.wake();
                 // Core tells about bells and the clipboard once, and not again after a paint.
-                if !shown_by_core {
-                    publish_terminal_bells(result.terminal_bells, &events);
-                }
                 if agent_detection == AgentDetection::Enabled {
-                    if !shown_by_core {
-                        terminal.queue_program_status_reports(result.program_status_reports);
-                    }
                     observe_detection_content_change(bytes, &detection_content_seq);
                 }
                 let title_requested =
@@ -3698,548 +1960,68 @@ impl PaneRuntime {
                 if let Some(cwd) = result.reported_cwd.clone() {
                     publish_reported_cwd(pane_id, cwd, &reported_cwd, &events);
                 }
-                for content in result.clipboard_writes.into_iter().filter(|_| !shown_by_core) {
-                    if events.try_send(AppEvent::ClipboardWrite { content }).is_err() {
-                        tracing::error!("what a program copied did not reach the clipboard");
-                    }
-                }
-                PtyReadResult {
-                    terminal_responses: result.terminal_responses,
-                }
+                result.terminal_responses
             });
-            match (on_core, pty) {
-                (Some((core, view)), _) => {
-                    let id = record["address"].as_str().unwrap_or_default();
-                    let temporary = is_temporary(agent_detection);
-                    let shows = crate::engine::has_window();
-                    let viewer = PaneViewer {
-                        pane_id,
-                        id: crate::terminal::TerminalId::of_core(id),
-                        temporary,
-                        seen: (!shows).then_some(0),
-                        reported_cwd: told_cwd,
-                        on_read: Arc::new(Mutex::new(on_read)),
-                        terminal: pane_terminal,
-                        content_seq: size_content_seq,
-                        content_write_lock: size_content_write_lock,
-                        render_notify: size_render_notify,
-                        render_dirty: size_render_dirty,
-                        events: exit_events,
-                    };
-                    let part = if shows {
-                        crate::core::Part::Use
-                    } else {
-                        crate::core::Part::Observe
-                    };
-                    let shown = crate::core::CoreTerminal::new(
-                        core,
-                        id,
-                        view,
-                        part,
-                        temporary,
-                        Box::new(move || Box::new(viewer.clone())),
-                    );
-                    // A pane that was there already is shown when it comes on the screen.
-                    if shows && started && !temporary {
-                        // At once with what follows, such as the layout that has the new pane.
-                        shown.attach_later()?;
-                    } else if shows && temporary {
-                        shown.attach(false).inspect_err(|_| {
-                            const OP: &str = crate::shared::repair::OP_LABEL;
-                            if let (true, Some(op)) = (temporary, record["labels"][OP].as_str()) {
-                                // It runs, but nobody would see it.
-                                crate::core::end_own(core, (OP, op));
-                            }
-                        })?;
-                    }
-                    PaneRuntimeIo::Core(Box::new(shown))
-                }
-                (None, Some(master)) => {
-                    PaneRuntimeIo::Actor(PtyIoActor::spawn(PtyIoActorConfig {
-                        pane_id: pane_id.raw(),
-                        #[cfg(unix)]
-                        master_fd: master,
-                        #[cfg(windows)]
-                        master,
-                        initially_quiesced: false,
-                        on_read,
-                        on_reader_exit: None,
-                    })?)
-                }
-                (None, None) => return Err(std::io::Error::other("the pane has no terminal")),
-            }
-        };
-        // A window that ends leaves the programs in core alone.
-        let preserve_processes_on_drop = matches!(io, PaneRuntimeIo::Core(_));
-
-        // --- Detection task ---
-        let watched = tokio::sync::watch::Sender::new(None);
-        let (detect_handle, detect_reset_notify, pending_release) = if preserve_processes_on_drop {
-            // Core tells about the processes, and one process of Apollo about the screens.
-            let watch = screen_watch::ScreenWatch {
+            let id = record["address"].as_str().unwrap_or_default();
+            let temporary = is_temporary(agent_detection);
+            let shows = crate::engine::has_window();
+            let viewer = PaneViewer {
                 pane_id,
-                shell_pid: child_pid.clone(),
-                terminal: terminal.clone(),
-                content_seq: content_seq.clone(),
-                detection_content_seq: detection_content_seq.clone(),
-                events: events.clone(),
-                render_notify: render_notify.clone(),
-                render_dirty: render_dirty.clone(),
-                watched: watched.subscribe(),
+                id: crate::terminal::TerminalId::of_core(id),
+                temporary,
+                seen: (!shows).then_some(0),
+                reported_cwd: told_cwd,
+                on_read: Arc::new(Mutex::new(on_read)),
+                terminal: pane_terminal,
+                content_seq: size_content_seq,
+                content_write_lock: size_content_write_lock,
+                render_notify: size_render_notify,
+                render_dirty: size_render_dirty,
+                events: exit_events,
             };
-            let handle = tokio::spawn(watch.run());
-            (
-                Some(handle.abort_handle()),
-                Arc::new(Notify::new()),
-                Arc::new(Mutex::new(None)),
-            )
-        } else if agent_detection == AgentDetection::Enabled {
-            use crate::detect;
-            use std::time::{Duration, Instant};
-
-            const TICK_UNIDENTIFIED: Duration = Duration::from_millis(500);
-            const TICK_IDENTIFIED: Duration = Duration::from_millis(300);
-            const TICK_PENDING_RELEASE: Duration = Duration::from_millis(50);
-
-            let child_pid = child_pid.clone();
-            let terminal = terminal.clone();
-            let state_events = events.clone();
-            let text_content_seq = content_seq.clone();
-            let detection_content_seq = detection_content_seq.clone();
-            let detection_authority_for_task = detection_authority.clone();
-            let expected_known_agent_for_task = expected_known_agent.clone();
-            let self_reported_agent_active_for_task = self_reported_agent_active.clone();
-            let render_notify = render_notify.clone();
-            let render_dirty = render_dirty.clone();
-            let detect_reset_notify = Arc::new(Notify::new());
-            let detect_reset = detect_reset_notify.clone();
-            let pending_release = Arc::new(Mutex::new(None));
-            let pending_release_for_task = pending_release.clone();
-
-            let handle = tokio::spawn(async move {
-                let mut agent_presence =
-                    AgentDetectionPresence::from_agent(initial_state.detected_agent);
-                let mut state = AgentState::Idle;
-                let mut last_visible_idle = initial_state.detected_agent.is_some();
-                let mut last_process_check = Instant::now();
-                #[cfg(windows)]
-                let mut last_observation = (Instant::now(), Some(0));
-                let mut last_foreground_pgid = None;
-                let mut has_process_probe = false;
-                let mut last_command_observation = None;
-                let mut acquisition_started_at = None;
-                let mut last_content_change_at = None;
-                let mut pending_foreground_shell_clear = false;
-                let mut foreground_shell_exit_reported = false;
-                let mut release_was_active = false;
-                let mut pending_restore_probe = initial_state.detected_agent.is_some();
-                let mut last_visible_blocker = false;
-                let mut last_visible_working = false;
-                let mut last_visible_signal_refresh = None;
-                let mut last_detection_text = DetectionTextCache::default();
-                let mut last_screen_scan_detection_content_seq = None;
-                let mut agent_startup_grace_until = None;
-                let mut pending_idle = PendingIdleConfirmation::default();
-                let mut last_codex_prompt_ready = false;
-                let mut last_self_reported_shell_check = None;
-                let mut agent_job = AgentJobTracker::default();
-                let mut program_status_batch = ProgramStatusBatchState::default();
-
-                tokio::time::sleep(Duration::from_millis(50)).await;
-
-                loop {
-                    let now_for_tick = Instant::now();
-                    let tick = if active_pending_release(&pending_release_for_task, now_for_tick)
-                        .is_some()
-                        || terminal.has_transient_default_color_override()
-                    {
-                        TICK_PENDING_RELEASE
-                    } else if pending_idle.active() {
-                        AGENT_PENDING_IDLE_RECHECK
-                    } else if agent_presence.current_agent().is_none()
-                        && detection_authority_for_task.load(Ordering::Acquire)
-                            != DetectionAuthority::Program as u8
-                    {
-                        TICK_UNIDENTIFIED
-                    } else {
-                        TICK_IDENTIFIED
-                    };
-                    if wait_for_detection_reset(
-                        tick,
-                        &detect_reset,
-                        &expected_known_agent_for_task,
-                        &mut program_status_batch,
-                        &child_pid,
-                        &mut agent_job,
-                        &terminal,
-                        &state_events,
-                        pane_id,
-                    )
-                    .await
-                    {
-                        publish_codex_prompt_observation(
-                            &state_events,
-                            pane_id,
-                            Some(Agent::Codex),
-                            "",
-                            None,
-                            false,
-                            &mut last_codex_prompt_ready,
-                        )
-                        .await;
-                        let reset_now = Instant::now();
-                        let seeded_agent = seeded_agent_for_detection_reset(
-                            &detection_authority_for_task,
-                            &expected_known_agent_for_task,
-                            &pending_release_for_task,
-                            reset_now,
-                        );
-                        agent_presence = AgentDetectionPresence::from_agent(seeded_agent);
-                        state = AgentState::Unknown;
-                        last_visible_idle = false;
-                        last_process_check = reset_now;
-                        last_foreground_pgid = None;
-                        has_process_probe = false;
-                        acquisition_started_at = None;
-                        last_content_change_at = None;
-                        pending_foreground_shell_clear = false;
-                        foreground_shell_exit_reported = false;
-                        release_was_active = false;
-                        pending_restore_probe = seeded_agent.is_some();
-                        last_visible_blocker = false;
-                        last_visible_working = false;
-                        last_visible_signal_refresh = None;
-                        last_detection_text.clear();
-                        last_screen_scan_detection_content_seq = None;
-                        agent_startup_grace_until = None;
-                        pending_idle.clear();
-                        if seeded_agent
-                            .is_none_or(|agent| agent_job.tracked_process_for(agent).is_none())
-                        {
-                            agent_job = AgentJobTracker::default();
-                        }
+            let part = if shows {
+                crate::core::Part::Use
+            } else {
+                crate::core::Part::Observe
+            };
+            let shown = crate::core::CoreTerminal::new(
+                core,
+                id,
+                view,
+                part,
+                temporary,
+                Box::new(move || Box::new(viewer.clone())),
+            );
+            // A pane that was there already is shown when it comes on the screen.
+            if shows && started && !temporary {
+                // At once with what follows, such as the layout that has the new pane.
+                shown.attach_later()?;
+            } else if shows && temporary {
+                shown.attach(false).inspect_err(|_| {
+                    const OP: &str = crate::shared::repair::OP_LABEL;
+                    if let (true, Some(op)) = (temporary, record["labels"][OP].as_str()) {
+                        // It runs, but nobody would see it.
+                        crate::core::end_own(core, (OP, op));
                     }
-
-                    let now = Instant::now();
-                    let suppressed_agent = active_pending_release(&pending_release_for_task, now);
-                    if suppressed_agent.is_none() && release_was_active {
-                        has_process_probe = false;
-                        acquisition_started_at = None;
-                        last_content_change_at = None;
-                    }
-                    release_was_active = suppressed_agent.is_some();
-                    let pid = child_pid.load(Ordering::Acquire);
-                    let mut agent = agent_presence.current_agent();
-                    let authority = detection_authority_for_task.load(Ordering::Acquire);
-                    let shell_return_forwarded = report_self_reported_agent_shell_return(
-                        &self_reported_agent_active_for_task,
-                        authority,
-                        &expected_known_agent_for_task,
-                        &mut agent_job,
-                        &mut program_status_batch,
-                        pid,
-                        now,
-                        &mut last_self_reported_shell_check,
-                        &state_events,
-                        pane_id,
-                    )
-                    .await;
-                    // Keep theme restoration running even when the program owns detection.
-                    #[allow(clippy::collapsible_if)]
-                    if pid > 0 && terminal.maybe_restore_host_terminal_theme(pid) {
-                        if render_dirty.request_pty(pane_id) {
-                            render_notify.notify_one();
-                        }
-                    }
-                    if authority == DetectionAuthority::Program as u8 || shell_return_forwarded {
-                        continue;
-                    }
-                    let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
-                    let process_probe_input = ProcessProbeInput {
-                        current_agent: agent,
-                        suppressed_agent,
-                        foreground_pgid: last_foreground_pgid,
-                        last_foreground_pgid,
-                        has_process_probe,
-                        acquisition_age: acquisition_started_at
-                            .map(|started| now.duration_since(started)),
-                        pending_foreground_shell_clear,
-                        pending_restore_probe,
-                        elapsed_since_process_check: now.duration_since(last_process_check),
-                    };
-                    #[cfg(windows)]
-                    let content_seq = detection_content_seq.load(Ordering::Relaxed);
-                    #[cfg(windows)]
-                    let last_content_seq = last_observation.1;
-                    #[cfg(windows)]
-                    let foreground_observation_due = should_observe_foreground_process_group(
-                        lifecycle_authority_active,
-                        last_content_seq != Some(content_seq)
-                            && (last_content_seq.is_some()
-                                || now.duration_since(last_observation.0) >= TICK_IDENTIFIED),
-                        now.duration_since(last_observation.0),
-                        process_probe_input,
-                    );
-                    #[cfg(not(windows))]
-                    let foreground_observation_due = true;
-                    let foreground_pgid = match (pid, foreground_observation_due) {
-                        (0, _) => None,
-                        (_, true) => detect::foreground_process_group_id(pid),
-                        _ => last_foreground_pgid,
-                    };
-                    #[cfg(windows)]
-                    if pid > 0 && foreground_observation_due {
-                        let retry =
-                            last_content_seq.is_some() && last_content_seq != Some(content_seq);
-                        last_observation = (now, (!retry).then_some(content_seq));
-                    }
-                    let process_group_changed =
-                        foreground_group_changed(foreground_pgid, last_foreground_pgid);
-                    let should_check_process = pid > 0 && {
-                        let process_probe_input = ProcessProbeInput {
-                            foreground_pgid,
-                            ..process_probe_input
-                        };
-                        should_check_foreground_process(
-                            lifecycle_authority_active,
-                            agent_job.in_background(),
-                            process_probe_input,
-                        )
-                    };
-
-                    let mut agent_changed = false;
-                    if should_check_process {
-                        last_process_check = now;
-                        let had_process_probe = has_process_probe;
-                        has_process_probe = true;
-                        if pid > 0 {
-                            let probe = probe_foreground_process(pid, foreground_pgid);
-                            publish_terminal_command_observation(
-                                &state_events,
-                                pane_id,
-                                probe.command_observation,
-                                now,
-                                &mut last_command_observation,
-                            )
-                            .await;
-                            let process_group_id = probe.process_group_id;
-                            let tracked_process_group_id = process_group_for_change_tracking(
-                                foreground_pgid,
-                                process_group_id,
-                            );
-                            let foreground_is_pane_shell = probe.foreground_is_pane_shell;
-                            let mut new_agent = probe.agent;
-
-                            if let Some(suppressed_agent) = suppressed_agent {
-                                if new_agent == Some(suppressed_agent) {
-                                    new_agent = None;
-                                } else if let Ok(mut pending_release) =
-                                    pending_release_for_task.lock()
-                                {
-                                    *pending_release = None;
-                                }
-                            }
-
-                            let previous_agent = agent_presence.current_agent();
-                            let (foreground_action, changed) = observe_foreground_agent(
-                                &mut agent_presence,
-                                &mut agent_job,
-                                &mut pending_foreground_shell_clear,
-                                &mut foreground_shell_exit_reported,
-                                ForegroundAgentObservation {
-                                    shell_pid: pid,
-                                    agent: new_agent,
-                                    agent_pid: new_agent.and(probe.agent_pid),
-                                    process_group_id,
-                                    foreground_is_pane_shell,
-                                },
-                                &PlatformAgentProcesses,
-                            );
-                            last_foreground_pgid = tracked_process_group_id;
-                            if new_agent.is_some() {
-                                acquisition_started_at = None;
-                                last_content_change_at = None;
-                            } else if agent_presence.current_agent().is_none()
-                                && had_process_probe
-                                && process_group_changed
-                            {
-                                acquisition_started_at = Some(now);
-                            }
-                            pending_restore_probe = false;
-                            if changed {
-                                agent = agent_presence.current_agent();
-                                if agent != previous_agent
-                                    || foreground_action
-                                        == ForegroundShellAgentAction::ReportReplacementProcess
-                                {
-                                    pending_idle.clear();
-                                    last_codex_prompt_ready = false;
-                                    last_screen_scan_detection_content_seq = None;
-                                    // A replacement agent must not inherit OSC
-                                    // evidence from the previous process; a first
-                                    // acquisition keeps the evidence its own
-                                    // process already emitted.
-                                    clear_osc_evidence_for_agent_transition(
-                                        &terminal,
-                                        previous_agent,
-                                    );
-                                    if let Some(agent) = agent {
-                                        agent_startup_grace_until =
-                                            Some(now + AGENT_STARTUP_GRACE_WINDOW);
-                                        state = AgentState::Unknown;
-                                        last_visible_idle = false;
-                                        last_visible_blocker = false;
-                                        last_visible_working = false;
-                                        last_visible_signal_refresh = None;
-                                        publish_agent_process_detected_event(
-                                            state_events.clone(),
-                                            pane_id,
-                                            agent,
-                                            now,
-                                        )
-                                        .await;
-                                    } else {
-                                        agent_startup_grace_until = None;
-                                    }
-                                }
-                                agent_changed = true;
-                            }
-                        }
-                    }
-
-                    let process_exited = pending_foreground_shell_clear
-                        && agent.is_some()
-                        && !foreground_shell_exit_reported;
-
-                    // The visible screen belongs to another job while the agent
-                    // waits in the background, so it says nothing about its state.
-                    if (lifecycle_authority_active || agent_job.in_background()) && !process_exited
-                    {
-                        pending_idle.clear();
-                        continue;
-                    }
-
-                    if let Some(until) = agent_startup_grace_until {
-                        if process_exited {
-                            agent_startup_grace_until = None;
-                            last_screen_scan_detection_content_seq = None;
-                            pending_idle.clear();
-                        } else {
-                            if now < until {
-                                pending_idle.clear();
-                                continue;
-                            }
-                            agent_startup_grace_until = None;
-                            pending_idle.clear();
-                            continue;
-                        }
-                    }
-
-                    let current_detection_content_seq = if agent.is_some() {
-                        Some(detection_content_seq.load(Ordering::Relaxed))
-                    } else {
-                        None
-                    };
-                    match decide_detection_screen_read(DetectionScreenReadInput {
-                        state,
-                        agent,
-                        pending_idle_active: pending_idle.active(),
-                        agent_changed,
-                        process_exited,
-                        current_detection_content_seq,
-                        last_screen_scan_detection_content_seq,
-                    }) {
-                        DetectionScreenReadDecision::Read => {}
-                        DetectionScreenReadDecision::Skip => continue,
-                    }
-
-                    let content_changed =
-                        last_detection_text.refresh(&text_content_seq, || {
-                            terminal.detection_text_for_cache()
-                        });
-                    last_screen_scan_detection_content_seq = current_detection_content_seq;
-                    let osc_title = terminal.agent_osc_title();
-                    let osc_progress = terminal.agent_osc_progress();
-                    let screen_detection =
-                        last_detection_text.classify(agent, &osc_title, &osc_progress, process_exited);
-                    let content = &last_detection_text.text;
-                    publish_codex_prompt_observation(
-                        &state_events,
-                        pane_id,
-                        agent,
-                        content,
-                        screen_detection.as_ref(),
-                        process_exited,
-                        &mut last_codex_prompt_ready,
-                    )
-                    .await;
-                    let Some(screen_detection) = screen_detection else {
-                        pending_idle.clear();
-                        continue;
-                    };
-                    sync_content_change_acquisition(
-                        agent_presence.current_agent(),
-                        suppressed_agent,
-                        process_group_changed,
-                        content_changed,
-                        now,
-                        &mut acquisition_started_at,
-                        &mut last_content_change_at,
-                    );
-                    match decide_screen_detection_publish(
-                        ScreenDetectionPublishInput {
-                            screen_detection,
-                            current_state: state,
-                            last_visible_idle,
-                            last_visible_blocker,
-                            last_visible_working,
-                            last_visible_signal_refresh,
-                            process_exited,
-                            agent_changed,
-                            now,
-                        },
-                        &mut pending_idle,
-                    ) {
-                        DetectionPublishDecision::NoPublish => {}
-                        DetectionPublishDecision::Publish {
-                            state: new_state,
-                            visible_idle,
-                            visible_blocker,
-                            visible_working,
-                            process_exited: publish_process_exited,
-                        } => {
-                            apply_agent_detection_publish_update(
-                                state_events.clone(),
-                                pane_id,
-                                agent,
-                                AgentDetectionPublishUpdate {
-                                    state: new_state,
-                                    visible_idle,
-                                    visible_blocker,
-                                    visible_working,
-                                    process_exited: publish_process_exited,
-                                },
-                                now,
-                                &mut state,
-                                &mut last_visible_idle,
-                                &mut last_visible_blocker,
-                                &mut last_visible_working,
-                                &mut last_visible_signal_refresh,
-                                &mut foreground_shell_exit_reported,
-                            )
-                            .await;
-                        }
-                    }
-                }
-            });
-            (
-                Some(handle.abort_handle()),
-                detect_reset_notify,
-                pending_release,
-            )
-        } else {
-            (None, Arc::new(Notify::new()), Arc::new(Mutex::new(None)))
+                })?;
+            }
+            PaneRuntimeIo::Core(Box::new(shown))
         };
+
+        // Core tells about the processes, and one process of Apollo about the screens.
+        let watched = tokio::sync::watch::Sender::new(None);
+        let watch = screen_watch::ScreenWatch {
+            pane_id,
+            shell_pid: child_pid.clone(),
+            terminal: terminal.clone(),
+            content_seq: content_seq.clone(),
+            detection_content_seq: detection_content_seq.clone(),
+            events: events.clone(),
+            render_notify: render_notify.clone(),
+            render_dirty: render_dirty.clone(),
+            watched: watched.subscribe(),
+        };
+        let detect_handle = tokio::spawn(watch.run()).abort_handle();
 
         Ok(Self {
             pane_id,
@@ -4250,36 +2032,17 @@ impl PaneRuntime {
             reported_cwd,
             persistence_cwd: Mutex::new(None),
             told_folders: Mutex::new(told_folders),
-            cwd_process_exited: child_wait_completed.clone(),
-            child_wait_completed: Some(child_wait_completed),
             kitty_keyboard_flags,
             content_seq,
             content_write_lock,
             detection_content_seq,
-            detection_authority,
-            expected_known_agent,
-            self_reported_agent_active,
-            detect_reset_notify,
-            pending_release,
-            preserve_processes_on_drop,
             watched,
             compression,
             detect_handle,
         })
     }
 
-    pub fn begin_graceful_release(&self, agent: Agent) {
-        if let Ok(mut pending_release) = self.pending_release.lock() {
-            *pending_release = Some(PendingAgentRelease {
-                agent,
-                until: std::time::Instant::now() + RELEASE_REACQUIRE_SUPPRESSION,
-            });
-        }
-        self.detect_reset_notify.notify_one();
-    }
-
     pub fn reset_agent_detection(&self) {
-        self.detect_reset_notify.notify_one();
         self.watched.send_modify(|_| {});
     }
 
@@ -4293,121 +2056,6 @@ impl PaneRuntime {
             }
             other
         });
-    }
-
-    #[cfg(test)]
-    pub(crate) fn agent_detection_reset_notify_for_test(&self) -> Arc<Notify> {
-        self.detect_reset_notify.clone()
-    }
-
-    pub(crate) fn sync_detection_authority(&self, terminal: &crate::terminal::TerminalState) {
-        self.sync_detection_authority_with_ack(terminal, None);
-    }
-
-    pub(crate) fn sync_detection_authority_with_ack(
-        &self,
-        terminal: &crate::terminal::TerminalState,
-        handled_at: Option<std::time::Instant>,
-    ) {
-        let authority = if terminal.program_status_active() {
-            DetectionAuthority::Program
-        } else if terminal.full_lifecycle_hook_authority_active() {
-            DetectionAuthority::Hook
-        } else {
-            DetectionAuthority::Process
-        };
-        let expected_agent = if authority == DetectionAuthority::Program {
-            terminal.effective_known_agent()
-        } else {
-            terminal.live_detected_agent()
-        };
-        let self_reported_active = terminal.self_reported_agent_active();
-        let program_active = authority == DetectionAuthority::Program;
-        let program_status_fallback = terminal.program_status_fallback_known_agent();
-        {
-            let mut expected = match self.expected_known_agent.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            expected.program_active = program_active;
-            expected.expected = expected_agent;
-            expected.program_status_fallback = program_status_fallback;
-            // Publish the acknowledgment and authority together. Rejected shell
-            // returns are handled too: their waiter must resume with unchanged state.
-            expected.handled_status_at = expected
-                .handled_status_at
-                .max(terminal.program_status_applied_at())
-                .max(handled_at);
-            expected.sync_generation = expected.sync_generation.wrapping_add(1);
-        }
-        let previous = self
-            .detection_authority
-            .swap(authority as u8, Ordering::AcqRel);
-        let previous_self_reported = self
-            .self_reported_agent_active
-            .swap(self_reported_active, Ordering::AcqRel);
-        if (previous != authority as u8
-            && (authority == DetectionAuthority::Hook
-                || previous == DetectionAuthority::Program as u8))
-            || (previous_self_reported && !self_reported_active && expected_agent.is_some())
-        {
-            self.detect_reset_notify.notify_one();
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn detection_event_handled_at_for_test(&self) -> Option<std::time::Instant> {
-        read_synced_expected_agents(&self.expected_known_agent).handled_status_at
-    }
-
-    #[cfg(test)]
-    pub(crate) fn queue_program_status_for_test(&self, status: Option<crate::detect::ProgramStatus>) {
-        self.terminal.queue_program_status_reports(vec![status]);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn detection_authority_for_test(&self) -> (DetectionAuthority, Option<Agent>, bool) {
-        let authority = match self.detection_authority.load(Ordering::Acquire) {
-            x if x == DetectionAuthority::Hook as u8 => DetectionAuthority::Hook,
-            x if x == DetectionAuthority::Program as u8 => DetectionAuthority::Program,
-            _ => DetectionAuthority::Process,
-        };
-        (
-            authority,
-            read_expected_known_agent(&self.expected_known_agent),
-            self.self_reported_agent_active.load(Ordering::Acquire),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_detection_authority(
-        &self,
-        authority: DetectionAuthority,
-        expected_agent: Option<Agent>,
-    ) {
-        {
-            let mut expected = match self.expected_known_agent.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            expected.program_active = authority == DetectionAuthority::Program;
-            expected.expected = expected_agent;
-            expected.program_status_fallback = expected_agent;
-            expected.sync_generation = expected.sync_generation.wrapping_add(1);
-        }
-        let previous = self
-            .detection_authority
-            .swap(authority as u8, Ordering::AcqRel);
-        if previous != authority as u8
-            && (authority == DetectionAuthority::Hook
-                || previous == DetectionAuthority::Program as u8)
-        {
-            self.detect_reset_notify.notify_one();
-        }
-    }
-
-    pub(crate) fn accept_reported_shell_return(&self, observed_at: std::time::Instant) -> bool {
-        self.terminal.accept_reported_shell_return(observed_at)
     }
 
     pub(crate) fn current_size(&self) -> (u16, u16) {
@@ -4428,7 +2076,7 @@ impl PaneRuntime {
             return;
         }
         self.current_size.set(size);
-        if let PaneRuntimeIo::Core(terminal) = &self.io {
+        if let Some(terminal) = self.io.core() {
             terminal.resize(cols, rows, (cell_width_px, cell_height_px));
             if !terminal.leads() {
                 // The screen keeps the size that the terminal has. A cell is as large as in this
@@ -4446,27 +2094,16 @@ impl PaneRuntime {
             Err(poisoned) => poisoned.into_inner(),
         };
         self.content_seq.fetch_add(1, Ordering::AcqRel);
-        let terminal_responses = self
-            .terminal
+        self.terminal
             .resize(rows, cols, cell_width_px, cell_height_px);
         self.content_seq.fetch_add(1, Ordering::Release);
         drop(_content_write_guard);
         self.compression.wake();
         mark_detection_content_changed(&self.detection_content_seq);
-        self.io.resize(
-            rows,
-            cols,
-            cell_width_px,
-            cell_height_px,
-            terminal_responses,
-        );
-    }
-
-    #[cfg(unix)]
-    pub fn nudge_child_redraw_after_handoff(&self) {
-        let (rows, cols, cell_width_px, cell_height_px) = self.current_size.get();
-        self.io
-            .nudge_child_redraw_after_handoff(rows, cols, cell_width_px, cell_height_px);
+        #[cfg(test)]
+        if let PaneRuntimeIo::TestChannel { resize_tx, .. } = &self.io {
+            let _ = resize_tx.send((rows, cols, cell_width_px, cell_height_px));
+        }
     }
 
     /// Scroll up by N lines (into scrollback history).
@@ -4482,7 +2119,7 @@ impl PaneRuntime {
     }
 
     pub fn clear_screen(&self) -> Result<(), String> {
-        if let PaneRuntimeIo::Core(terminal) = &self.io {
+        if let Some(terminal) = self.io.core() {
             // Every window gets a new picture, this one too.
             return terminal
                 .clear()
@@ -4776,22 +2413,6 @@ impl PaneRuntime {
         self.io.try_send_bytes(bytes)
     }
 
-    /// Preflight a complete API command without changing input queue semantics.
-    pub(crate) fn validate_input_submission(&self, bytes: &[u8]) -> std::io::Result<()> {
-        match &self.io {
-            #[cfg(unix)]
-            PaneRuntimeIo::Actor(actor) => actor.validate_input_submission(bytes),
-            #[cfg(windows)]
-            PaneRuntimeIo::Actor(_) => {
-                let _ = bytes;
-                Ok(())
-            }
-            PaneRuntimeIo::Core(_) => Ok(()),
-            #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => Ok(()),
-        }
-    }
-
     pub fn queue_user_input_submission(
         &self,
         text: Bytes,
@@ -4826,7 +2447,7 @@ impl PaneRuntime {
         let Ok(bytes) = crate::ghostty::encode_focus(event) else {
             return false;
         };
-        if let PaneRuntimeIo::Core(terminal) = &self.io {
+        if let Some(terminal) = self.io.core() {
             terminal.report(&bytes);
             return true;
         }
@@ -4928,41 +2549,14 @@ impl PaneRuntime {
         crate::platform::pane_process_cwd(pid)
     }
 
-    pub fn cwd_for_persistence(&self) -> Option<std::path::PathBuf> {
-        if !place().is_here() {
-            return self.cwd();
-        }
-        let pid = self.child_pid.load(Ordering::Acquire);
-        let exited = self.cwd_process_exited.load(Ordering::Acquire);
-        if let Some(cwd) = (!exited)
-            .then(|| crate::platform::pane_process_cwd(pid))
-            .flatten()
-            .filter(|cwd| cwd.is_absolute())
-        {
-            // Persistence observations must not change OSC authority or follow-cwd behavior.
-            if let Ok(mut known) = self.persistence_cwd.lock() {
-                *known = Some(cwd.clone());
-            }
-            return Some(cwd);
-        }
-        self.persistence_cwd
-            .lock()
-            .ok()
-            .and_then(|cwd| cwd.clone())
-            .or_else(|| self.reported_cwd.lock().ok().and_then(|cwd| cwd.clone()))
-    }
-
     /// Core's id of the terminal, if core runs it.
     pub(crate) fn core_id(&self) -> Option<&str> {
-        match &self.io {
-            PaneRuntimeIo::Core(terminal) => Some(terminal.id()),
-            _ => None,
-        }
+        self.io.core().map(crate::core::CoreTerminal::id)
     }
 
     /// Follows the terminal and has a say in its size, in a process that shows only this one.
     pub(crate) fn use_alone(&self) -> std::io::Result<()> {
-        if let PaneRuntimeIo::Core(terminal) = &self.io {
+        if let Some(terminal) = self.io.core() {
             terminal.take_part(crate::core::Part::Use);
             terminal.attach(false)?;
         }
@@ -4971,10 +2565,7 @@ impl PaneRuntime {
 
     /// The terminal, if core runs it and it isn't one of this window only, such as a popup.
     pub(crate) fn shared_terminal(&self) -> Option<&crate::core::CoreTerminal> {
-        match &self.io {
-            PaneRuntimeIo::Core(terminal) if !terminal.is_temporary() => Some(terminal),
-            _ => None,
-        }
+        self.io.core().filter(|terminal| !terminal.is_temporary())
     }
 
     /// Takes over where the programs of a terminal are, by its record.
@@ -5007,8 +2598,8 @@ impl PaneRuntime {
             self.child_pid.store(pid, Ordering::Release);
         }
         let size = |name: &str| record[name].as_u64().and_then(|size| size.try_into().ok());
-        if let (PaneRuntimeIo::Core(terminal), Some(cols), Some(rows)) =
-            (&self.io, size("cols"), size("rows"))
+        if let (Some(terminal), Some(cols), Some(rows)) =
+            (self.io.core(), size("cols"), size("rows"))
         {
             terminal.has_size(cols, rows);
         }
@@ -5035,7 +2626,7 @@ impl PaneRuntime {
 
     /// Follows the terminal from now on. Its picture comes later.
     pub(crate) fn follow_later(&self) -> std::io::Result<()> {
-        if let PaneRuntimeIo::Core(terminal) = &self.io {
+        if let Some(terminal) = self.io.core() {
             terminal.attach(true)?;
         }
         Ok(())
@@ -5043,10 +2634,7 @@ impl PaneRuntime {
 
     /// Whether the screen of the terminal is here.
     pub(crate) fn has_screen(&self) -> bool {
-        match &self.io {
-            PaneRuntimeIo::Core(terminal) => terminal.is_attached(),
-            _ => true,
-        }
+        self.io.core().is_none_or(crate::core::CoreTerminal::is_attached)
     }
 
     /// Whether this process reads the screen for its agent.
@@ -5057,7 +2645,7 @@ impl PaneRuntime {
     /// Follows the terminal, if core runs it, and waits for its first picture.
     pub(crate) fn follow(&self) -> std::io::Result<()> {
         const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
-        let PaneRuntimeIo::Core(terminal) = &self.io else {
+        let Some(terminal) = self.io.core() else {
             return Ok(());
         };
         terminal.attach(true)?;
@@ -5083,11 +2671,8 @@ impl PaneRuntime {
         #[cfg(unix)]
         {
             let leader_cwd = self
-                .io
-                .foreground_process_group_id()
-                .or_else(|| {
-                    crate::platform::foreground_process_group_id(self.child_pid()?)
-                })
+                .child_pid()
+                .and_then(crate::platform::foreground_process_group_id)
                 .and_then(usable_process_cwd);
             leader_cwd.or_else(|| self.cwd())
         }
@@ -5107,10 +2692,7 @@ impl PaneRuntime {
         {
             let pid = self.child_pid.load(Ordering::Acquire);
             let shell_cwd = absolute_process_cwd(pid);
-            let foreground_pgid = self
-                .io
-                .foreground_process_group_id()
-                .or_else(|| crate::platform::foreground_process_group_id(pid));
+            let foreground_pgid = crate::platform::foreground_process_group_id(pid);
             let leader_cwd = foreground_pgid.and_then(absolute_process_cwd);
 
             // The group leader's cwd is authoritative (issue #3270): a helper
@@ -5141,10 +2723,13 @@ impl PaneRuntime {
         Self::test_with_channel_and_scrollback_bytes(cols, rows, 0, &[], 4)
     }
 
-    #[cfg(unix)]
-    pub(crate) fn test_with_actor(actor: PtyIoActorHandle) -> Self {
-        let (mut runtime, _) = Self::test_with_channel(80, 24);
-        runtime.io = PaneRuntimeIo::Actor(actor);
+    /// A pane whose program is not there, as a unit test has no core.
+    fn test_without_core(pane_id: PaneId, rows: u16, cols: u16, scrollback: usize) -> Self {
+        let (mut runtime, input) =
+            Self::test_with_channel_and_scrollback_bytes(cols, rows, scrollback, &[], 1024);
+        runtime.pane_id = pane_id;
+        // Nobody reads what is typed, and typing works.
+        std::mem::forget(input);
         runtime
     }
 
@@ -5158,29 +2743,6 @@ impl PaneRuntime {
 
     pub(crate) fn test_with_screen_bytes(cols: u16, rows: u16, bytes: &[u8]) -> Self {
         Self::test_with_scrollback_bytes(cols, rows, 0, bytes)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn test_start_basic_detection(&mut self) -> mpsc::Receiver<AppEvent> {
-        if let Some(handle) = self.detect_handle.take() {
-            handle.abort();
-        }
-        let (events, receiver) = mpsc::channel(8);
-        let (handle, reset, release) = spawn_basic_detection_task(
-            self.pane_id,
-            self.child_pid.clone(),
-            self.terminal.clone(),
-            self.content_seq.clone(),
-            self.detection_content_seq.clone(),
-            self.detection_authority.clone(),
-            self.expected_known_agent.clone(),
-            self.self_reported_agent_active.clone(),
-            events,
-        );
-        self.detect_handle = Some(handle);
-        self.detect_reset_notify = reset;
-        self.pending_release = release;
-        receiver
     }
 
     #[cfg(unix)]
@@ -5316,21 +2878,13 @@ impl PaneRuntime {
                 reported_cwd: Arc::new(Mutex::new(None)),
                 persistence_cwd: Mutex::new(None),
                 told_folders: Mutex::default(),
-                cwd_process_exited: Arc::new(AtomicBool::new(false)),
-                child_wait_completed: None,
                 kitty_keyboard_flags: Arc::new(AtomicU16::new(0)),
                 content_seq: Arc::new(AtomicU64::new(0)),
                 content_write_lock: Arc::new(Mutex::new(())),
                 detection_content_seq: Arc::new(AtomicU64::new(0)),
-                detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
-                expected_known_agent: Arc::new(Mutex::new(SyncedExpectedAgents::default())),
-                self_reported_agent_active: Arc::new(AtomicBool::new(false)),
-                detect_reset_notify: Arc::new(Notify::new()),
-                pending_release: Arc::new(Mutex::new(None)),
-                preserve_processes_on_drop: true,
                 watched: tokio::sync::watch::Sender::new(None),
                 compression,
-                detect_handle: Some(tokio::spawn(async {}).abort_handle()),
+                detect_handle: tokio::spawn(async {}).abort_handle(),
             },
             rx,
         )
@@ -6522,100 +4076,6 @@ mod tests {
         assert_eq!(output, "vt100\n24bit\n");
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn handoff_history_ansi_captures_primary_screen() {
-        let runtime =
-            PaneRuntime::test_with_scrollback_bytes(40, 5, 4096, b"handoff-primary-history\r\n");
-
-        let history = runtime.handoff_history_ansi().unwrap();
-
-        assert!(history.contains("handoff-primary-history"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn handoff_history_ansi_skips_alternate_screen() {
-        let runtime = PaneRuntime::test_with_scrollback_bytes(
-            40,
-            5,
-            4096,
-            b"primary\r\n\x1b[?1049halt-screen",
-        );
-
-        assert!(runtime.handoff_history_ansi().is_none());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn ended_handoff_keeps_persistence_cwd_when_pid_is_reused() {
-        let (runtime, _rx) = PaneRuntime::test_with_channel(80, 24);
-        assert!(runtime.child_wait_completed.is_none());
-        let saved = std::env::temp_dir().join("saved-handoff-cwd");
-        *runtime.persistence_cwd.lock().unwrap() = Some(saved.clone());
-        // A different live process now owns the imported shell's numeric PID.
-        runtime
-            .child_pid
-            .store(std::process::id(), Ordering::Release);
-        runtime.cwd_process_exited.store(true, Ordering::Release);
-        assert_eq!(runtime.cwd_for_persistence(), Some(saved));
-        *runtime.persistence_cwd.lock().unwrap() = None;
-        assert_eq!(runtime.cwd_for_persistence(), None);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn handoff_runtime_state_captures_terminal_input_and_title_state() {
-        let runtime = PaneRuntime::test_with_screen_bytes(
-            80,
-            24,
-            b"\x1b[>5u\x1b[>4;2m\x1b[?1h\x1b[?2004h\x1b[?1004h\x1b[?1002h\x1b[?1006h\x1b[?2031h",
-        );
-
-        runtime.test_process_pty_bytes("\x1b]2;✳ 修复🙂标题\x1b\\".as_bytes());
-        runtime.terminal.clear_agent_osc_state();
-        assert_eq!(runtime.agent_osc_title(), "");
-        let pane = runtime.handoff_runtime_state(12);
-
-        assert_eq!(pane.keyboard_protocol_flags, 5);
-        assert_eq!(pane.terminal_title.as_deref(), Some("✳ 修复🙂标题"));
-        assert_eq!(
-            pane.input_state,
-            Some(InputState {
-                alternate_screen: false,
-                application_cursor: true,
-                bracketed_paste: true,
-                focus_reporting: true,
-                mouse_protocol_mode: crate::input::MouseProtocolMode::ButtonMotion,
-                mouse_protocol_encoding: crate::input::MouseProtocolEncoding::Sgr,
-                mouse_alternate_scroll: true,
-                modify_other_keys: true,
-                color_scheme_reporting: true,
-            })
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn truncate_handoff_history_keeps_recent_utf8_boundary() {
-        let history = format!("old\n{}\nrecent\n", "é".repeat(8));
-
-        let truncated = truncate_handoff_history(history, 20);
-
-        assert_eq!(truncated, "recent\n");
-        assert!(truncated.is_char_boundary(0));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn truncate_handoff_history_drops_partial_long_line() {
-        let history = format!("old\n{}", "x".repeat(64));
-
-        let truncated = truncate_handoff_history(history, 12);
-
-        assert!(truncated.is_empty());
-    }
-
     #[tokio::test]
     async fn compression_permit_survives_an_aborted_async_waiter() {
         let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
@@ -6721,7 +4181,6 @@ mod tests {
         let compression = TerminalCompressionTask::spawn(terminal.clone());
         let runtime = PaneRuntime {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
-            cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
             told_folders: Mutex::default(),
             pane_id,
@@ -6745,7 +4204,7 @@ mod tests {
             preserve_processes_on_drop: true,
             watched: tokio::sync::watch::Sender::new(None),
             compression,
-            detect_handle: Some(tokio::spawn(async {}).abort_handle()),
+            detect_handle: tokio::spawn(async {}).abort_handle(),
         };
 
         assert!(runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
@@ -6764,7 +4223,6 @@ mod tests {
         let compression = TerminalCompressionTask::spawn(terminal.clone());
         let runtime = PaneRuntime {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
-            cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
             told_folders: Mutex::default(),
             pane_id,
@@ -6788,7 +4246,7 @@ mod tests {
             preserve_processes_on_drop: true,
             watched: tokio::sync::watch::Sender::new(None),
             compression,
-            detect_handle: Some(tokio::spawn(async {}).abort_handle()),
+            detect_handle: tokio::spawn(async {}).abort_handle(),
         };
 
         assert!(!runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
@@ -9000,197 +6458,6 @@ mod tests {
         assert_eq!(terminal.agent_name, None);
 
         runtime.shutdown();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn handoff_suspended_program_status_agent_keeps_identity_until_exited() {
-        use std::os::unix::fs::PermissionsExt;
-
-        if !crate::brand::IS_APOLLO_SERVER {
-            return;
-        }
-
-        let dir = std::env::temp_dir().join(format!(
-            "apollo-handoff-suspend-osc-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&dir).unwrap();
-        let fake_pi = dir.join("pi");
-        std::fs::write(
-            &fake_pi,
-            "#!/bin/sh\n\
-             printf '\\033]7501;state=working:app=pi\\007'\n\
-             while true; do sleep 0.2; done\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake_pi, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let pane_id = PaneId::from_raw(47);
-        let (events, mut event_rx) = mpsc::channel(64);
-        let runtime = PaneRuntime::spawn_shell_command(
-            pane_id,
-            24,
-            80,
-            dir.clone(),
-            "exec /bin/sh -i",
-            &PaneLaunchEnv::default(),
-            AgentDetection::Enabled,
-            0,
-            crate::terminal_theme::TerminalTheme::default(),
-            None,
-            events,
-            Arc::new(Notify::new()),
-            Arc::new(RenderSignal::new()),
-        )
-        .unwrap();
-        let shell_pid = runtime.child_pid().expect("spawned shell should have pid");
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !crate::detect::pane_shell_is_idle(shell_pid) {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("interactive shell should reach idle prompt");
-
-        let mut terminal =
-            crate::terminal::TerminalState::new(crate::terminal::TerminalId::alloc(), dir.clone());
-        runtime
-            .try_send_bytes(Bytes::from_static(b"./pi\r"))
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if let Some(AppEvent::ProgramStatusChanged {
-                    status: Some(status),
-                    observed_at,
-                    ..
-                }) = event_rx.recv().await
-                {
-                    terminal.set_program_status_at(Some(status), observed_at);
-                    terminal.set_hook_authority(
-                        "custom:pi".into(),
-                        "pi".into(),
-                        AgentState::Working,
-                        None,
-                        None,
-                    );
-                    terminal.set_agent_name("handoff-reviewer".into());
-                    runtime.sync_detection_authority(&terminal);
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("fake pi should emit OSC 7501 working status");
-
-        // Suspend pi with Ctrl-Z, then hand the live PTY fd over to a fresh runtime whose
-        // AgentJobTracker starts empty (simulating an in-place server restart).
-        runtime.try_send_bytes(Bytes::from_static(b"\x1a")).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while crate::detect::foreground_process_group_id(shell_pid) != Some(shell_pid) {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("shell should return to foreground after Ctrl-Z");
-
-        runtime
-            .pause_handoff_reader(std::time::Duration::from_secs(2))
-            .unwrap();
-        let handoff_fd = runtime.duplicate_handoff_fd().unwrap();
-        let mut handoff_state = runtime.handoff_runtime_state(pane_id.raw());
-        handoff_state.child_pid = shell_pid;
-        handoff_state.program_status =
-            terminal.handoff_program_status(runtime.latest_program_status_report());
-        runtime.preserve_for_handoff();
-
-        let (handoff_events, mut handoff_rx) = mpsc::channel(64);
-        let mut handed_off = PaneRuntime::from_handoff_fd(
-            crate::handoff_runtime::ImportedHandoffRuntime {
-                master_fd: handoff_fd,
-                state: handoff_state,
-            },
-            0,
-            crate::terminal_theme::TerminalTheme::default(),
-            None,
-            handoff_events,
-            Arc::new(Notify::new()),
-            Arc::new(RenderSignal::new()),
-        )
-        .unwrap();
-        handed_off.assume_handoff_ownership();
-        handed_off.set_handoff_reader_paused(false);
-        handed_off.sync_detection_authority(&terminal);
-
-        // Even with an empty initial AgentJobTracker, platform::background_jobs finds the
-        // suspended pi so idle shell clears ProgramStatus while retaining Pi, hook, and alias.
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while terminal.program_status_active() {
-                if let Some(AppEvent::ReportedAgentShellReturned {
-                    live_background_agent,
-                    observed_at,
-                    ..
-                }) = handoff_rx.recv().await
-                {
-                    if handed_off.accept_reported_shell_return(observed_at) {
-                        assert_eq!(live_background_agent, Some(Agent::Pi));
-                        terminal.clear_self_reported_agent_with_background(
-                            live_background_agent,
-                            observed_at,
-                        );
-                        handed_off.sync_detection_authority(&terminal);
-                    }
-                }
-            }
-        })
-        .await
-        .expect("handed-off runtime should preserve suspended pi across shell return");
-
-        assert!(!terminal.program_status_active());
-        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
-        assert_eq!(terminal.agent_name.as_deref(), Some("handoff-reviewer"));
-
-        // Killing the suspended job after handoff releases Pi, hook, and alias.
-        handed_off
-            .try_send_bytes(Bytes::from_static(b"kill -9 %1\r"))
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(8), async {
-            while terminal.effective_agent_label().is_some() || terminal.agent_name.is_some() {
-                if let Some(AppEvent::StateChanged {
-                    agent,
-                    state,
-                    visible_blocker,
-                    visible_working,
-                    process_exited,
-                    observed_at,
-                    ..
-                }) = handoff_rx.recv().await
-                {
-                    terminal.set_detected_state_with_screen_signals_at(
-                        agent,
-                        state,
-                        visible_blocker,
-                        false,
-                        visible_working,
-                        process_exited,
-                        observed_at,
-                    );
-                    handed_off.sync_detection_authority(&terminal);
-                }
-            }
-        })
-        .await
-        .expect("killing handed-off suspended pi must clear identity, hook, and alias");
-
-        assert_eq!(terminal.effective_agent_label(), None);
-        assert_eq!(terminal.agent_name, None);
-
-        handed_off.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

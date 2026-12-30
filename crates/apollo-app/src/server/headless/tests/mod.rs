@@ -194,40 +194,6 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     }
 }
 
-#[test]
-fn companion_direct_handoff_is_rejected_without_state_changes() {
-    if !crate::brand::IS_APOLLO_SERVER {
-        return;
-    }
-    let mut server = test_headless_server();
-    // Put the dispatchers in a state where an accidental call into the inner
-    // handler would return server_unavailable. No import may run in this test.
-    server.shutting_down = true;
-    for client_local in [false, true] {
-        let (respond_to, response) = std::sync::mpsc::channel();
-        let msg = api::ApiRequestMessage {
-            request: api::schema::Request {
-                id: "direct".into(),
-                method: api::schema::Method::ServerLiveHandoff(Default::default()),
-            },
-            respond_to,
-            response_write_complete: None,
-        };
-        let changed = if client_local {
-            server.handle_client_shell_api_request(7, msg)
-        } else {
-            server.handle_api_request_with_shutdown_check(msg)
-        };
-        assert!(!changed);
-        let refusal: api::schema::ErrorResponse =
-            serde_json::from_str(&response.recv().unwrap()).unwrap();
-        assert_eq!(refusal.id, "direct");
-        assert_eq!(refusal.error.code, "handoff_disabled");
-        assert!(!server.handoff_in_progress);
-        assert!(!server.server_stop.is_requested());
-    }
-}
-
 fn shutdown_test_runtimes(server: &mut HeadlessServer) {
     for (_, runtime) in server.app.terminal_runtimes.drain() {
         runtime.shutdown();
@@ -257,22 +223,6 @@ fn read_server_shutdown_reason(bytes: Vec<u8>) -> Option<String> {
         ServerMessage::ServerShutdown { reason } => reason,
         other => panic!("expected shutdown, got {other:?}"),
     }
-}
-
-#[test]
-fn completed_handoff_disables_only_old_server_session_persistence() {
-    let mut server = test_headless_server();
-    server.app.policy = crate::app::AppPolicy::PRODUCTION;
-
-    server.finish_live_handoff_shutdown();
-
-    assert!(!server.app.policy.persist_session);
-    assert!(server.app.policy.restore_session);
-    assert!(server.app.policy.persist_plugin_registry);
-    assert_eq!(
-        server.app.policy.background_updates,
-        crate::app::AppPolicy::PRODUCTION.background_updates
-    );
 }
 
 #[test]
@@ -345,7 +295,6 @@ fn headless_pane_list(server: &mut HeadlessServer) -> Vec<api::schema::PaneInfo>
             method: api::schema::Method::PaneList(api::schema::PaneListParams::default()),
         },
         respond_to,
-        response_write_complete: None,
     });
     let response: api::schema::SuccessResponse =
         serde_json::from_str(&response_rx.recv().unwrap()).unwrap();
@@ -402,7 +351,6 @@ fn headless_api_request_drains_all_pending_internal_events_before_reading_state(
                 method: api::schema::Method::ServerStop(api::schema::EmptyParams::default()),
             },
             respond_to,
-            response_write_complete: None,
         })
     );
     let response = response_rx
@@ -2206,7 +2154,6 @@ async fn client_local_navigation_does_not_emit_global_focus_transitions() {
                 }),
             },
             respond_to,
-            response_write_complete: None,
         },
     );
     server.app.sync_focus_events();
@@ -2296,7 +2243,6 @@ async fn client_local_navigation_emits_pane_focused_only_when_that_client_moves(
                     method,
                 },
                 respond_to,
-                response_write_complete: None,
             },
         );
         let response = response_rx.recv().expect("navigation response");
@@ -2427,7 +2373,6 @@ async fn repeated_layout_action_reapplies_controller_geometry() {
                 ),
             },
             respond_to,
-            response_write_complete: None,
         },
     ));
 
@@ -2471,7 +2416,6 @@ async fn public_close_reapplies_controller_geometry() {
                 }),
             },
             respond_to,
-            response_write_complete: None,
         })
     );
 
@@ -2674,7 +2618,6 @@ async fn public_background_tab_create_preserves_client_locations() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert_eq!(
@@ -2721,7 +2664,6 @@ async fn public_workspace_focus_preserves_each_clients_remembered_tabs() {
             ),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     let first_location = server.clients[&41].shell_location.as_ref().unwrap();
@@ -2801,7 +2743,6 @@ async fn public_agent_focus_replaces_a_diverged_client_shell_projection() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
     let response: crate::api::schema::SuccessResponse =
         serde_json::from_str(&response_rx.recv().expect("agent focus response")).unwrap();
@@ -2876,7 +2817,6 @@ async fn public_api_focus_replaces_every_client_shell_projection() {
             ),
         },
         respond_to,
-        response_write_complete: None,
     });
     assert_eq!(server.app.state.active, Some(1));
     server.render_and_stream();
@@ -3493,7 +3433,6 @@ async fn worktree_discovery_does_not_block_client_typing() {
                 method,
             },
             respond_to,
-            response_write_complete: None,
         });
         entered
             .recv_timeout(Duration::from_secs(5))
@@ -5055,7 +4994,6 @@ async fn host_shutdown_preserves_panes_from_queued_and_selected_death_events() {
     server.app.state.active = Some(0);
     let event = || AppEvent::PaneDied {
         pane_id,
-        exit_reason: crate::platform::ChildExitReason::Exited,
     };
     server.app.event_tx.try_send(event()).unwrap();
     server
@@ -5208,7 +5146,6 @@ fn windows_shutdown_probe_preserves_panes_and_agent_sessions() {
                         ),
                     },
                     respond_to,
-                    response_write_complete: None,
                 });
                 let response: api::schema::ErrorResponse =
                     serde_json::from_str(&response_rx.recv().unwrap()).unwrap();
@@ -5323,7 +5260,6 @@ async fn pane_death_reconciles_each_client_view_and_focus() {
     assert!(
         server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
             pane_id: dead_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited
         })
     );
 
@@ -5392,7 +5328,6 @@ async fn pane_death_reapplies_controller_geometry() {
     assert!(
         server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
             pane_id: dead_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited
         })
     );
 
@@ -5579,7 +5514,6 @@ fn expected_worktree_runtime_exit_does_not_release_agent() {
     assert!(
         server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
             pane_id,
-            exit_reason: crate::platform::ChildExitReason::Exited
         })
     );
 
@@ -7718,7 +7652,6 @@ fn notification_show_api_forwards_one_semantic_client_notification() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);
@@ -7780,7 +7713,6 @@ fn notification_show_api_preserves_colon_in_forwarded_title() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);
@@ -7825,7 +7757,6 @@ fn notification_show_api_validates_empty_title_before_disabled_delivery() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);
@@ -7855,7 +7786,6 @@ fn notification_show_api_reports_no_foreground_client() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);
@@ -7905,7 +7835,6 @@ fn notification_show_api_includes_sound_in_semantic_event() {
                 ),
             },
             respond_to,
-            response_write_complete: None,
         })
     );
 
@@ -7966,7 +7895,6 @@ fn completion_guard_api_report(server: &mut HeadlessServer, method: api::schema:
             method,
         },
         respond_to,
-        response_write_complete: None,
     });
     let response = response_rx
         .recv_timeout(Duration::from_millis(100))
@@ -8025,7 +7953,6 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
             method: report(vec!["/opt/prime/prime-agent", "--resume", "01a0"]),
         },
         respond_to,
-        response_write_complete: None,
     });
     let response = response_rx
         .recv_timeout(Duration::from_millis(100))
@@ -8057,7 +7984,6 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
             ),
         },
         respond_to,
-        response_write_complete: None,
     });
     let response = response_rx
         .recv_timeout(Duration::from_millis(100))
@@ -8440,7 +8366,6 @@ fn stale_api_agent_report_does_not_forward_done_sound() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);

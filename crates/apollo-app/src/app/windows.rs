@@ -657,7 +657,6 @@ impl App {
                     method: Method::PaneFocus(PaneTarget { pane_id }),
                 },
                 respond_to,
-                response_write_complete: None,
             },
         );
         true
@@ -746,7 +745,6 @@ impl App {
         Some(crate::api::ApiRequestMessage {
             request,
             respond_to,
-            response_write_complete: None,
         })
     }
 }

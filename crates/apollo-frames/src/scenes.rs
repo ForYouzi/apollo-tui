@@ -59,7 +59,7 @@ tab_bar_left = [{ type = "text", text = "demo", pad = 1, fg = "#141617", bg = "#
 
 fn open(apollo: &Path, look: HostLook, config: &str) -> Result<Stage, String> {
     let mut world = World::new(apollo, config)?;
-    world.start_server()?;
+    world.start_core();
     let mut stage = Stage::open(world, look, &[])?;
     stage.see("$")?;
     Ok(stage)
@@ -135,7 +135,7 @@ fn desk(stage: &mut Stage) -> Result<Desk, String> {
 fn start(apollo: &Path) -> Result<Stage, String> {
     let first = CONFIG.replace("onboarding = false\n", "");
     let mut world = World::new(apollo, &format!("onboarding = true\n{first}"))?;
-    world.start_server()?;
+    world.start_core();
     let mut stage = Stage::open(world, LOOK, &[])?;
     stage.frame("welcome", "apollo")?;
     stage.keys("enter")?;
@@ -327,8 +327,8 @@ fn reopen(apollo: &Path) -> Result<Stage, String> {
     stage.frame("history", "line 5")?;
     stage.keys("ctrl+q d")?;
     // Every program ends here, as when the computer restarts.
-    stage.world.stop_server();
-    stage.world.start_server()?;
+    stage.world.stop_core();
+    stage.world.start_core();
     stage.reopen(&[])?;
     stage.frame("after-restart", "storefront")?;
     Ok(stage)
@@ -636,7 +636,7 @@ fn remote(apollo: &Path) -> Result<Stage, String> {
 fn machines(apollo: &Path) -> Result<Stage, String> {
     let mut world = World::new(apollo, CONFIG)?;
     world.add_remote()?;
-    world.start_server()?;
+    world.start_core();
     let mut stage = Stage::open(world, LOOK, &[])?;
     stage.see("$")?;
     desk(&mut stage)?;

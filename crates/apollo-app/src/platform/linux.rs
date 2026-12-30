@@ -29,8 +29,6 @@ mod clipboard_tests;
 #[cfg(test)]
 mod config_file_tests;
 
-mod shutdown;
-pub(crate) use shutdown::monitor_host_shutdown;
 mod power;
 pub(crate) use power::monitor_host_power;
 
@@ -242,8 +240,6 @@ fn copy_config_xattrs(source: RawFd, destination: RawFd) -> std::io::Result<()> 
     }
     Ok(())
 }
-
-pub fn raise_server_nofile_limit() {}
 
 pub(crate) fn should_draw_host_cursor_by_default() -> bool {
     running_inside_wsl()

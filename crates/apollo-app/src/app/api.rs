@@ -129,22 +129,16 @@ impl App {
                 self.handle_core_news(news);
                 Vec::new()
             }
-            AppEvent::PaneDied {
-                pane_id,
-                exit_reason,
-            } => {
+            AppEvent::PaneDied { pane_id } => {
                 // A popup or an overlay is not in the layout.
                 let popup = self.state.popup_pane.as_ref();
                 if self.overlay_panes.contains_key(&pane_id)
                     || popup.is_some_and(|popup| popup.pane_id == pane_id)
                 {
-                    return self.handle_internal_event_now(AppEvent::PaneDied {
-                        pane_id,
-                        exit_reason,
-                    });
+                    return self.handle_internal_event_now(AppEvent::PaneDied { pane_id });
                 }
                 let exit = self.note_worktree_runtime_exit(pane_id);
-                self.handle_pane_died(pane_id, exit_reason, exit)
+                self.handle_pane_died(pane_id, exit)
             }
             AppEvent::WorktreeRuntimeRestoreFailed {
                 pane_id,
@@ -154,21 +148,8 @@ impl App {
                     return Vec::new();
                 }
                 let exit = Some(WorktreeRuntimeExit::NotRestored);
-                self.handle_pane_died(pane_id, crate::platform::ChildExitReason::Exited, exit)
+                self.handle_pane_died(pane_id, exit)
             }
-            AppEvent::RestoredWorktreeSpaceChecked {
-                workspace_id,
-                expected,
-                valid,
-            } => self
-                .change_layout(|app| {
-                    app.handle_internal_event_now(AppEvent::RestoredWorktreeSpaceChecked {
-                        workspace_id: workspace_id.clone(),
-                        expected: expected.clone(),
-                        valid,
-                    })
-                })
-                .unwrap_or_default(),
             // These change the layout and answer a request, each once.
             AppEvent::WorktreeReadFinished(result) => {
                 self.handle_api_worktree_read_finished(*result);
@@ -198,7 +179,6 @@ impl App {
     fn handle_pane_died(
         &mut self,
         pane_id: crate::layout::PaneId,
-        exit_reason: crate::platform::ChildExitReason,
         exit: Option<WorktreeRuntimeExit>,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
         if exit == Some(WorktreeRuntimeExit::Expected) {
@@ -224,10 +204,7 @@ impl App {
                     }
                     None => {}
                 }
-                let ended = AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason,
-                };
+                let ended = AppEvent::PaneDied { pane_id };
                 // Its shell could not start a moment ago.
                 let may_respawn = exit != Some(WorktreeRuntimeExit::NotRestored);
                 app.handle_internal_event_as(ended, may_respawn)
@@ -289,34 +266,6 @@ impl App {
             return Vec::new();
         }
 
-        if let AppEvent::RestoredWorktreeSpaceChecked {
-            workspace_id,
-            expected,
-            valid,
-        } = ev
-        {
-            self.pending_restored_worktree_spaces
-                .retain(|(id, space)| id != &workspace_id || space != &expected);
-            let changed_workspace = (!valid)
-                .then(|| {
-                    self.state.workspaces.iter().position(|workspace| {
-                        workspace.id == workspace_id
-                            && workspace.worktree_space.as_ref() == Some(&expected)
-                    })
-                })
-                .flatten();
-            self.state
-                .handle_app_event(AppEvent::RestoredWorktreeSpaceChecked {
-                    workspace_id,
-                    expected,
-                    valid,
-                });
-            if let Some(ws_idx) = changed_workspace {
-                self.emit_workspace_updated(ws_idx);
-            }
-            return Vec::new();
-        }
-
         if let AppEvent::TabBarCommandFinished {
             generation,
             segment_index,
@@ -325,31 +274,6 @@ impl App {
         {
             let _ = self.handle_tab_bar_command_finished(generation, segment_index, result);
             return Vec::new();
-        }
-
-        if let AppEvent::ReportedAgentShellReturned {
-            pane_id,
-            observed_at,
-            ..
-        } = &ev
-        {
-            let terminal_id = self
-                .find_pane(*pane_id)
-                .map(|(_, pane)| pane.attached_terminal_id.clone())
-                .or_else(|| {
-                    self.state
-                        .detached_terminals
-                        .iter()
-                        .find(|detached| detached.pane_id == *pane_id)
-                        .map(|detached| detached.terminal_id.clone())
-                });
-            if terminal_id
-                .and_then(|terminal_id| self.terminal_runtimes.get(&terminal_id))
-                .is_some_and(|runtime| !runtime.accept_reported_shell_return(*observed_at))
-            {
-                self.sync_pane_detection_authority_with_ack(*pane_id, Some(*observed_at));
-                return Vec::new();
-            }
         }
 
         if let AppEvent::PaneDied { pane_id, .. } = &ev {
@@ -368,7 +292,6 @@ impl App {
                     .state
                     .publish_pane_process_exit_if_agent(*pane_id, false)
                 {
-                    self.sync_pane_detection_authority(*pane_id);
                     self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
                     self.emit_pane_state_update(&update);
                 }
@@ -382,26 +305,6 @@ impl App {
                 self.render_notify.notify_one();
                 return Vec::new();
             }
-        }
-
-        let checkpointed_pane_exit = matches!(
-            &ev,
-            AppEvent::PaneDied {
-                pane_id,
-                exit_reason,
-            } if (exit_reason.requires_session_checkpoint()
-                || (*exit_reason == crate::platform::ChildExitReason::Exited
-                    && (self.server_hangup_probe)()))
-                && (self.find_pane(*pane_id).is_some()
-                    || self
-                        .state
-                        .detached_terminals
-                        .iter()
-                        .any(|detached| detached.pane_id == *pane_id))
-                && !self.overlay_panes.contains_key(pane_id)
-        );
-        if checkpointed_pane_exit {
-            self.checkpoint_session_before_pane_exit();
         }
 
         let overlay_state = if let AppEvent::PaneDied { pane_id, .. } = &ev {
@@ -447,17 +350,6 @@ impl App {
             None
         };
 
-        let released_agent = if let AppEvent::HookAgentReleased {
-            pane_id,
-            known_agent,
-            ..
-        } = &ev
-        {
-            known_agent.map(|agent| (*pane_id, agent))
-        } else {
-            None
-        };
-
         let update_ready = if let AppEvent::UpdateReady {
             version,
             install_command,
@@ -473,22 +365,6 @@ impl App {
             } else {
                 None
             };
-        let detection_handled_at = match &ev {
-            AppEvent::ProgramStatusChanged { observed_at, .. }
-            | AppEvent::ReportedAgentShellReturned { observed_at, .. } => Some(*observed_at),
-            _ => None,
-        };
-        let detection_pane = match &ev {
-            AppEvent::ProgramStatusChanged { pane_id, .. }
-            | AppEvent::ReportedAgentShellReturned { pane_id, .. }
-            | AppEvent::AgentProcessDetected { pane_id, .. }
-            | AppEvent::StateChanged { pane_id, .. }
-            | AppEvent::HookStateReported { pane_id, .. }
-            | AppEvent::AgentSessionReported { pane_id, .. }
-            | AppEvent::HookAuthorityCleared { pane_id, .. }
-            | AppEvent::HookAgentReleased { pane_id, .. } => Some(*pane_id),
-            _ => None,
-        };
         let terminal_command_reported = matches!(ev, AppEvent::TerminalCommandObserved { .. });
         let terminal_cwd_reported = matches!(ev, AppEvent::TerminalCwdReported { .. });
         let previous_toast = self.state.toast.clone();
@@ -496,36 +372,8 @@ impl App {
         if update_ready.is_some() {
             self.state.latest_release_notes = crate::release_notes::load_latest();
         }
-        if checkpointed_pane_exit {
-            self.finish_checkpointed_pane_exit();
-        }
         if let Some(agents) = manifest_update_agents {
             self.reset_agent_detection_for_agents(&agents);
-        }
-        if let Some((pane_id, agent)) = released_agent {
-            if pane_updates.iter().any(|update| update.pane_id == pane_id) {
-                if let Some((ws_idx, _)) = self.find_pane(pane_id) {
-                    if let Some(runtime) = self.state.runtime_for_pane_in_workspace(
-                        &self.terminal_runtimes,
-                        ws_idx,
-                        pane_id,
-                    ) {
-                        runtime.begin_graceful_release(agent);
-                    }
-                }
-            } else if let Some(detached) = self
-                .state
-                .detached_terminals
-                .iter()
-                .find(|detached| detached.pane_id == pane_id)
-            {
-                if let Some(runtime) = self.terminal_runtimes.get(&detached.terminal_id) {
-                    runtime.begin_graceful_release(agent);
-                }
-            }
-        }
-        if let Some(pane_id) = detection_pane {
-            self.sync_pane_detection_authority_with_ack(pane_id, detection_handled_at);
         }
         if terminal_command_reported {
             self.render_dirty.request_generic();
@@ -629,36 +477,6 @@ impl App {
         );
         if let Some(toast) = self.state.toast.as_mut() {
             toast.context = context;
-        }
-    }
-
-    fn sync_pane_detection_authority(&self, pane_id: crate::layout::PaneId) {
-        self.sync_pane_detection_authority_with_ack(pane_id, None);
-    }
-
-    fn sync_pane_detection_authority_with_ack(
-        &self,
-        pane_id: crate::layout::PaneId,
-        handled_at: Option<std::time::Instant>,
-    ) {
-        let terminal_id = self
-            .find_pane(pane_id)
-            .map(|(_, pane)| pane.attached_terminal_id.clone())
-            .or_else(|| {
-                self.state
-                    .detached_terminals
-                    .iter()
-                    .find(|detached| detached.pane_id == pane_id)
-                    .map(|detached| detached.terminal_id.clone())
-            });
-        let Some(terminal_id) = terminal_id else {
-            return;
-        };
-        if let (Some(terminal), Some(runtime)) = (
-            self.state.terminals.get(&terminal_id),
-            self.terminal_runtimes.get(&terminal_id),
-        ) {
-            runtime.sync_detection_authority_with_ack(terminal, handled_at);
         }
     }
 
@@ -825,8 +643,7 @@ impl App {
         self.state.pending_agent_notifications.remove(&pane_id);
         let previous_toast = self.state.toast.clone();
         if let Some(update) = self.state.publish_pane_process_exit_if_agent(pane_id, true) {
-            self.sync_pane_detection_authority(pane_id);
-            self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
+                self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
             released.push(update);
         }
         let ws_idx = self.find_pane(pane_id).map(|(ws_idx, _)| ws_idx);
@@ -1129,27 +946,10 @@ impl App {
     fn answer_api_request(&mut self, request: crate::api::schema::Request) -> String {
         self.sync_pending_terminal_titles();
         use crate::api::schema::{
-            ErrorBody, ErrorResponse, Method, ResponseResult, SuccessResponse,
+            Method, ResponseResult, SuccessResponse,
         };
 
         let response = match request.method {
-            Method::ServerStop(_) => {
-                self.state.should_quit = true;
-                SuccessResponse {
-                    id: request.id,
-                    result: ResponseResult::Ok {},
-                }
-            }
-            Method::ServerLiveHandoff(_) => {
-                let response = ErrorResponse {
-                    id: request.id,
-                    error: ErrorBody {
-                        code: "unsupported_in_app_mode".into(),
-                        message: "live handoff is only supported by the headless server".into(),
-                    },
-                };
-                return serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
-            }
             Method::ServerReloadConfig(_) => {
                 let report = self.reload_config();
                 SuccessResponse {
@@ -2246,7 +2046,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: overlay_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         let overlay_tab = &app.state.workspaces[0].tabs[0];
@@ -2275,7 +2074,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: dead_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         let events = event_hub.events_after(0);
@@ -2431,7 +2229,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: overlay_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         let events = event_hub.events_after(0);
@@ -2457,7 +2254,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: overlay_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         let tab = &app.state.workspaces[0].tabs[0];
@@ -2477,7 +2273,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: overlay_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         let tab = &app.state.workspaces[0].tabs[0];
@@ -2519,7 +2314,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         assert!(
@@ -2719,75 +2513,6 @@ mod tests {
             app.state.toast.as_ref().map(|toast| toast.context.as_str()),
             Some("__apollo_original__ · 1")
         );
-    }
-
-    #[test]
-    fn detached_pane_interrupted_exit_checkpoints_session_before_removal() {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let config_home = std::env::temp_dir().join(format!(
-            "apollo-detached-pane-checkpoint-{}-{stamp}",
-            std::process::id()
-        ));
-        std::env::set_var("XDG_CONFIG_HOME", &config_home);
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-
-        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(
-            &crate::config::Config::default(),
-            crate::app::AppPolicy::TEST,
-            None,
-            api_rx,
-            crate::api::EventHub::default(),
-        );
-        app.policy.persist_session = true;
-        let pane_id = crate::layout::PaneId::alloc();
-        let terminal_id = crate::terminal::TerminalId::alloc();
-        let terminal = crate::terminal::TerminalState::new(
-            terminal_id.clone(),
-            std::env::current_dir().unwrap(),
-        );
-        app.state.terminals.insert(terminal_id.clone(), terminal);
-        app.state
-            .detached_terminals
-            .push(crate::app::state::DetachedTerminalState {
-                terminal_id,
-                pane_id,
-                origin_public_pane_id: Some("w1:p1".into()),
-                origin_public_pane_id_aliases: Vec::new(),
-                origin_workspace_id: Some("w1".into()),
-                origin_tab_label: Some("bg".into()),
-                seen: true,
-                detached_at_unix_ms: 1_700_000_000_000,
-            });
-        assert!(crate::persist::load().is_none());
-
-        app.handle_internal_event(AppEvent::PaneDied {
-            pane_id,
-            exit_reason: crate::platform::ChildExitReason::Interrupted,
-        });
-
-        assert!(app.state.detached_terminals.is_empty());
-        let checkpoint =
-            crate::persist::load().expect("checkpoint must be saved before detached pane removal");
-        assert_eq!(checkpoint.detached_agents.len(), 1);
-        assert_eq!(
-            checkpoint.detached_agents[0]
-                .origin_public_pane_id
-                .as_deref(),
-            Some("w1:p1")
-        );
-
-        app.save_session_on_shutdown();
-        let persisted =
-            crate::persist::load().expect("shutdown must preserve detached pane exit checkpoint");
-        assert_eq!(persisted.detached_agents.len(), 1);
-
-        std::env::remove_var("XDG_CONFIG_HOME");
-        let _ = std::fs::remove_dir_all(config_home);
     }
 
     #[tokio::test]

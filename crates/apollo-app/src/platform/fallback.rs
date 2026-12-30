@@ -116,9 +116,6 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// Unsupported platform stub.
-pub fn raise_server_nofile_limit() {}
-
 pub(crate) fn should_draw_host_cursor_by_default() -> bool {
     false
 }
@@ -169,12 +166,7 @@ pub(crate) fn scrollback_editor_argv(_path: &std::path::Path) -> std::io::Result
 }
 
 /// Unsupported platform stub.
-pub fn detach_server_daemon_command(_command: &mut Command) {}
-
-/// Unsupported platform stub.
-pub fn current_process_is_detached_server_daemon() -> bool {
-    false
-}
+pub fn detach_command(_command: &mut Command) {}
 
 pub(crate) fn available_pane_shell(_child_pid: u32) -> Option<String> {
     None

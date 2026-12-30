@@ -412,7 +412,6 @@ impl App {
                 format!("workspace {} not found", params.workspace_id),
             )
         })?;
-        self.require_restored_worktree_ready(ws_idx)?;
         let Some(space) = self
             .state
             .workspaces

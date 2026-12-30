@@ -55,12 +55,12 @@ fn api_call_prints_the_answer_or_the_error_of_a_method() {
     assert_eq!((code, error_of(&said)), (1, json!("pane_not_found")));
     let (code, said) = world.fails(&["api", "call", "workspace.get"]);
     assert_eq!((code, error_of(&said)), (1, json!("invalid_request")));
-    for gone in ["ping", "server.live_handoff", "client_shell.surface.set"] {
-        let (code, said) = world.fails(&["api", "call", gone]);
+    for inner in ["ping", "client_shell.surface.set"] {
+        let (code, said) = world.fails(&["api", "call", inner]);
         assert_eq!(
             (code, error_of(&said)),
             (1, json!("unknown_method")),
-            "{gone}"
+            "{inner}"
         );
     }
     for wrong in [

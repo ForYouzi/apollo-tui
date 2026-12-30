@@ -824,10 +824,6 @@ impl HeadlessServer {
         &mut self,
         msg: api::ApiRequestMessage,
     ) -> bool {
-        if let Some(refusal) = api::handoff_refusal(&msg.request) {
-            let _ = msg.respond_to.send(refusal);
-            return false;
-        }
         if crate::engine::role() == Some(crate::engine::Role::Command) {
             return self.answer_command(msg);
         }
@@ -937,10 +933,6 @@ impl HeadlessServer {
         client_id: u64,
         msg: api::ApiRequestMessage,
     ) -> bool {
-        if let Some(refusal) = api::handoff_refusal(&msg.request) {
-            let _ = msg.respond_to.send(refusal);
-            return false;
-        }
         let focus_before = self.shell_focus_target(client_id);
         let focused_tabs_before = self.focused_shell_tabs();
         let method_claims_geometry = Self::shell_endpoint_claims_geometry(&msg.request.method);

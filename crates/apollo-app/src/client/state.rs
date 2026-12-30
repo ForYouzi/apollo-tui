@@ -228,7 +228,7 @@ impl ClientState {
                 return;
             };
             // No folder goes out unless the server apollo shows can be asked.
-            let Some(api_socket) = super::host_cwd::paired_api_socket() else {
+            let Some(api_socket) = crate::api::socket_path() else {
                 return;
             };
             self.host_cwd_asker = super::host_cwd::spawn(

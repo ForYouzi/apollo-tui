@@ -29,7 +29,6 @@ mod engine;
 mod events;
 mod git_process;
 use ghostty_vt as ghostty;
-mod handoff_runtime;
 mod helper;
 mod import;
 mod input;
@@ -52,7 +51,6 @@ mod plugin_runs;
 mod popup_size;
 mod product_announcements;
 mod protocol;
-mod pty;
 mod raw_input;
 mod release_notes;
 mod remote;
@@ -254,9 +252,6 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # Size of the virtual terminal used when no client is attached.
 # Attached clients always use their own terminal size.
 [server]
-# Windows only: allow ordinary same-account clients to control an elevated server.
-# Requires a server restart.
-# allow_unelevated_clients = false
 # headless_cols = 120
 # headless_rows = 40
 
@@ -461,7 +456,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # Matches Ghostty's default scrollback-limit behavior.
 # scrollback_limit_bytes = 10000000
 
-# Apollo client-only settings; apollo-server does not read this section.
+# More about how the window looks.
 # [apollo.ui]
 # command_palette_key = "prefix+p"
 # rename_agent_key = "prefix+a"
@@ -560,15 +555,6 @@ fn finish_cli(outcome: io::Result<cli::CommandOutcome>) -> io::Result<()> {
     match outcome {
         Ok(cli::CommandOutcome::Handled(code)) => std::process::exit(code),
         Ok(cli::CommandOutcome::NotCli) => Ok(()),
-        Err(err) if cli::protocol_mismatch_was_reported(&err) => std::process::exit(1),
-        Err(err) if cli::server_not_running_was_reported(&err) => {
-            if let Some(response) = cli::server_not_running_reported_response(&err) {
-                if let Ok(json) = serde_json::to_string(response) {
-                    eprintln!("{json}");
-                }
-            }
-            std::process::exit(1);
-        }
         // As a returned error, it would be printed as Rust writes it, with its quotes escaped.
         Err(err) if core::CoreError::inside(&err).is_some() => {
             eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
@@ -612,55 +598,25 @@ fn main() -> io::Result<()> {
         }
     };
     logging::start(&raw_args);
-    if !brand::IS_COMPANION {
-        #[cfg(windows)]
-        if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
-            return result;
-        }
-        if let Some(outcome) = cli::maybe_run_machine(&raw_args) {
-            return finish_cli(outcome);
-        }
+    #[cfg(windows)]
+    if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
+        return result;
     }
-    const SERVER_USAGE: &str = "usage: apollo-server [--session NAME] server";
+    if let Some(outcome) = cli::maybe_run_machine(&raw_args) {
+        return finish_cli(outcome);
+    }
     let args = match session::configure_from_args(&raw_args) {
         Ok(args) => args,
         Err(err) => {
-            if brand::IS_COMPANION {
-                eprintln!("apollo-server: {err}\n{SERVER_USAGE}");
-            } else {
-                eprintln!("error: {err}");
-                if let Some(hint) = import::rename_hint(&raw_args) {
-                    eprintln!("{hint}");
-                    std::process::exit(2);
-                }
-                eprintln!("run 'apollo --help' for usage");
+            eprintln!("error: {err}");
+            if let Some(hint) = import::rename_hint(&raw_args) {
+                eprintln!("{hint}");
+                std::process::exit(2);
             }
+            eprintln!("run 'apollo --help' for usage");
             std::process::exit(2);
         }
     };
-    if brand::IS_COMPANION {
-        match &args[1..] {
-            [cmd] if cmd == "server" => return server::headless::run_server(),
-            #[cfg(windows)]
-            [cmd, flag] if cmd == "server" && flag == "--allow-unelevated-clients" => {
-                crate::platform::allow_unelevated_clients();
-                return server::headless::run_server();
-            }
-            [flag] if flag == "--version" || flag == "-V" => {
-                platform::begin_cli_output();
-                println!("{}", brand::version_line());
-            }
-            [flag] if flag == "--help" || flag == "-h" => {
-                platform::begin_cli_output();
-                println!("{SERVER_USAGE}");
-            }
-            _ => {
-                eprintln!("{SERVER_USAGE}");
-                std::process::exit(2);
-            }
-        }
-        return Ok(());
-    }
     let (args, remote_launch) = match remote::extract_remote_args(&args) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -686,10 +642,6 @@ fn main() -> io::Result<()> {
 
     if brand::IS_APOLLO {
         let command = args.get(1..).unwrap_or_default();
-        if let Some(refusal) = brand::server_refusal(command) {
-            eprintln!("{refusal}");
-            std::process::exit(1);
-        }
         if let Some(notice) = brand::update_notice(command) {
             // Even help for these legacy commands must never enter the updater.
             if !cli::print_requested_help(&args)? {
@@ -717,10 +669,6 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    if args.get(1).map(|s| s.as_str()) == Some("server") {
-        return server::headless::run_server();
-    }
-
     // Started by a window or a command, in a terminal of core.
     if args.get(1).map(|s| s.as_str()) == Some(helper::COMMAND) {
         return helper::run();
@@ -732,32 +680,6 @@ fn main() -> io::Result<()> {
         exit_if_nested_disabled(&loaded_config.config);
         logging::started();
         return client::run_client(None);
-    }
-
-    if args.get(1).map(|s| s.as_str()) == Some("update") {
-        let options = match update::parse_self_update_args(&args[2..]) {
-            Ok(options) => options,
-            Err(err) if err.starts_with("usage:") => {
-                eprintln!("{err}");
-                std::process::exit(0);
-            }
-            Err(err) => {
-                eprintln!("{err}");
-                eprintln!("usage: apollo update [--handoff]");
-                std::process::exit(2);
-            }
-        };
-        match update::self_update(options) {
-            Ok(_) => return Ok(()),
-            Err(e) => {
-                if e.starts_with("self-update is disabled") {
-                    eprintln!("{e}");
-                } else {
-                    eprintln!("update failed: {e}");
-                }
-                std::process::exit(1);
-            }
-        }
     }
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -789,7 +711,6 @@ fn main() -> io::Result<()> {
         println!("       apollo integration <subcommand> ...");
         println!("       apollo import [--from <old-session>] [--check]");
         println!();
-        let on_core = core::in_use();
         println!("Common commands:");
         for (command, description) in [
             ("apollo", "Launch or attach to the persistent session"),
@@ -808,11 +729,7 @@ fn main() -> io::Result<()> {
             ),
             (
                 "apollo server stop",
-                if on_core {
-                    "End what Apollo runs in apollo-core"
-                } else {
-                    "Stop the running server via the API socket"
-                },
+                "End what Apollo runs in apollo-core",
             ),
             (
                 "apollo channel set <stable|preview>",
@@ -820,11 +737,7 @@ fn main() -> io::Result<()> {
             ),
             (
                 "apollo server reload-config",
-                if on_core {
-                    "Read config.toml again in every window"
-                } else {
-                    "Reload config.toml in the running server"
-                },
+                "Read config.toml again in every window",
             ),
             (
                 "apollo config reset-keys",
@@ -877,11 +790,7 @@ fn main() -> io::Result<()> {
         }
         println!();
         println!("Advanced commands:");
-        if on_core {
-            println!("  {:<32} Start apollo-core without a window", "apollo server");
-        } else {
-            println!("  {:<32} Start the headless server", "apollo-server server");
-        }
+        println!("  {:<32} Start apollo-core without a window", "apollo server");
         println!();
         println!("Options:");
         println!("  --session <name>    Use or create a named persistent session");
@@ -889,7 +798,6 @@ fn main() -> io::Result<()> {
         println!("  --remote <target>   Attach through SSH to a remote Apollo server");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
-        println!("  --handoff           Legacy remote option; Apollo does not replace a listener");
         println!("  --default-config    Print default configuration and exit");
         println!("  --skill             Print the agent skill file and exit");
         println!("  --version, -V       Print version and exit");
@@ -1011,12 +919,26 @@ fn main() -> io::Result<()> {
     exit_if_nested_disabled(&loaded_config.config);
 
     logging::started();
-    if let Err(err) = server::autodetect::auto_detect_launch(false, launch_workspace) {
+    if let Err(err) = open_window(launch_workspace) {
         tracing::error!("ended: {}", logging::known(&err));
         eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// Runs the state on core inside this process, and shows it in this terminal.
+fn open_window(workspace: Option<String>) -> io::Result<()> {
+    // Before core starts: without a size there is nothing to show.
+    platform::terminal_grid_size().map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("cannot attach without a usable terminal: {err}; run inside a terminal"),
+        )
+    })?;
+    import::tell_about_old_server(&core::connect()?);
+    engine::start(engine::Role::Window)?;
+    client::run_client(workspace)
 }
 
 #[cfg(test)]

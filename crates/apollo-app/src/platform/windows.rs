@@ -163,21 +163,6 @@ pub(crate) fn allow_unelevated_clients() {
     let _ = ALLOW_UNELEVATED_CLIENTS.set(true);
 }
 
-pub(crate) fn probe_local_server(path: &std::path::Path) -> std::io::Result<()> {
-    use interprocess::os::windows::named_pipe::{pipe_mode::Bytes, DuplexPipeStream};
-    use interprocess::ConnectWaitMode;
-
-    // The local-socket wrapper ignores wait_mode on Windows in interprocess
-    // 2.4.2. Its named-pipe API honors it without importing/reopening a handle.
-    let name = format!(r"\\.\pipe\{}", path.to_string_lossy());
-    DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
-        name.as_str(),
-        ConnectWaitMode::Timeout(Duration::from_millis(500)),
-    )
-    .map(|_| ())
-    .map_err(local_server_connection_error)
-}
-
 pub(crate) fn connect_local_stream_with_timeout(
     path: &std::path::Path,
     timeout: Duration,
@@ -307,23 +292,6 @@ pub(crate) fn windows_virtual_terminal_input_active() -> bool {
     }
     let mut mode = 0;
     (unsafe { GetConsoleMode(handle, &mut mode) } != 0) && mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0
-}
-
-pub(crate) fn classify_child_exit(status: &portable_pty::ExitStatus) -> super::ChildExitReason {
-    // STATUS_CONTROL_C_EXIT is reported without a Unix signal by portable-pty.
-    if status.exit_code() == 0xC000013A {
-        super::ChildExitReason::Interrupted
-    } else {
-        super::ChildExitReason::Exited
-    }
-}
-
-pub(crate) fn host_shutdown_in_progress() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-
-    // This describes the current Windows session, including logoff. Child exit
-    // codes alone cannot distinguish host shutdown from ordinary process failure.
-    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 pub(crate) struct RemoteBridgeWake;
@@ -1246,8 +1214,6 @@ impl ProcessSnapshot {
     }
 }
 
-pub fn raise_server_nofile_limit() {}
-
 pub(crate) fn apply_pane_runtime_marker_platform(command: &mut portable_pty::CommandBuilder) {
     if command_uses_git_bash(command) {
         command.env(PANE_RUNTIME_MARKER_ENV_VAR, next_pane_runtime_marker());
@@ -1544,14 +1510,6 @@ pub(crate) fn configure_background_command_platform(command: &mut std::process::
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
-pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
-    if current_job_kills_processes_on_close()? {
-        launch_server_daemon_with_wmi(command)
-    } else {
-        command.spawn().map(|child| child.id())
-    }
-}
-
 fn launch_server_daemon_with_wmi(command: &std::process::Command) -> std::io::Result<u32> {
     // WMI resolves the class from this Rust type name, including CIM casing.
     #[allow(non_camel_case_types)]
@@ -1716,19 +1674,10 @@ fn current_job_kills_processes_on_close() -> std::io::Result<bool> {
     Ok(limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0)
 }
 
-pub fn detach_server_daemon_command(command: &mut std::process::Command) {
+pub fn detach_command(command: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
 
     command.creation_flags(DETACHED_PROCESS);
-}
-
-pub fn current_process_is_detached_server_daemon() -> bool {
-    if !unsafe { GetConsoleWindow() }.is_null() {
-        return false;
-    }
-
-    // Job membership alone does not tie the daemon lifetime to its launcher.
-    matches!(current_job_kills_processes_on_close(), Ok(false))
 }
 
 pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
@@ -2848,30 +2797,6 @@ pub fn signal_processes(pids: &[u32], signal: Signal) {
         unsafe {
             TerminateProcess(process.0, 1);
         }
-    }
-}
-
-/// A handle to a process this client just started, opened right after the
-/// spawn so a later stop can never reach another process that reused the pid.
-pub(crate) struct OwnedProcess(ProcessHandle);
-
-// SAFETY: a process handle may be used and closed from any thread.
-unsafe impl Send for OwnedProcess {}
-unsafe impl Sync for OwnedProcess {}
-
-impl OwnedProcess {
-    pub(crate) fn open(pid: u32) -> Option<Self> {
-        ProcessHandle::open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE).map(Self)
-    }
-
-    /// Ends the process and waits up to 2 s for it to exit; logs a failure.
-    pub(crate) fn force_stop(&self) {
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
-        if unsafe { TerminateProcess((self.0).0, 1) } == 0 {
-            tracing::error!("cannot stop a process: {}", std::io::Error::last_os_error());
-            return;
-        }
-        unsafe { WaitForSingleObject((self.0).0, 2000) };
     }
 }
 
@@ -4145,7 +4070,7 @@ mod tests {
                 "--nocapture",
             ])
             .env(CHILD_ENV, "1");
-        super::detach_server_daemon_command(&mut child);
+        super::detach_command(&mut child);
         let output = child.output().expect("run daemon readiness child");
         assert!(
             output.status.success(),
@@ -4268,7 +4193,7 @@ mod tests {
         type ConfigureCommand = fn(&mut Command);
         let configurations: [(&str, ConfigureCommand); 2] = [
             ("background", super::configure_background_command_platform),
-            ("server daemon", super::detach_server_daemon_command),
+            ("server daemon", super::detach_command),
         ];
         for (mode, configure) in configurations {
             let mut child = Command::new(&test_exe);

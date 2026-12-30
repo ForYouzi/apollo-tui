@@ -17,7 +17,6 @@ impl HeadlessServer {
             CoreNews::Ended(terminal) => self.app.note_ended(&terminal).is_some_and(|pane_id| {
                 self.handle_internal_event_with_forwarding(AppEvent::PaneDied {
                     pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Exited,
                 })
             }),
             CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) | CoreNews::Silent(_) => {

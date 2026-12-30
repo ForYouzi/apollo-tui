@@ -1,5 +1,5 @@
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,17 +11,15 @@ use tracing::debug;
 use std::fs;
 
 use crate::api::schema::{
-    ErrorBody, ErrorResponse, Method, Request, ResponseResult, ServerCapabilities, SuccessResponse,
+    ErrorBody, ErrorResponse, Method, Request, ResponseResult, SuccessResponse,
 };
 use crate::api::subscriptions::ActiveSubscription;
 use crate::api::wait::{prompt_agent, wait_for_agent, wait_for_event, wait_for_output};
-use crate::api::{socket_path, ApiRequestMessage, ApiRequestSender, EventHub};
+use crate::api::{ApiRequestMessage, ApiRequestSender, EventHub};
 use crate::ipc::{
     bind_local_listener, is_connection_closed_error, local_stream_peer_closed,
-    poll_local_stream_read, remove_socket_file_if_owned, set_local_stream_polling,
-    socket_file_identity, LocalStream, LocalStreamRead, SocketFileIdentity,
+    poll_local_stream_read, set_local_stream_polling, LocalStream, LocalStreamRead,
 };
-use crate::server::shutdown::{ServerStop, ShutdownReason};
 
 #[cfg(test)]
 mod subscription_socket_tests;
@@ -34,69 +32,29 @@ const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_INITIAL_REQUEST_BYTES: usize = 1024 * 1024;
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
-pub struct ServerHandle {
-    _thread: std::thread::JoinHandle<()>,
-    path: PathBuf,
-    identity: SocketFileIdentity,
-    running: Arc<AtomicBool>,
-}
+/// Ends the connections of commands when it goes.
+pub(crate) struct ServerHandle(Arc<AtomicBool>);
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
-        self.running.store(false, Ordering::Relaxed);
-
-        if let Err(err) = self.remove_socket_file_if_owned() {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                tracing::debug!(
-                    "cannot remove the socket of the commands: {}",
-                    crate::logging::known(&err)
-                );
-            }
-        }
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
-impl ServerHandle {
-    pub(crate) fn remove_socket_file_if_owned(&self) -> std::io::Result<()> {
-        remove_socket_file_if_owned(&self.path, &self.identity)
-    }
-}
-
-pub(crate) fn start_server_with_stop_control(
+/// Answers the commands of this process.
+pub(crate) fn start_server(
+    path: &Path,
     api_tx: ApiRequestSender,
     event_hub: EventHub,
-    server_stop: ServerStop,
 ) -> std::io::Result<ServerHandle> {
-    start_server_inner(api_tx, event_hub, default_capabilities(), Some(server_stop))
-}
+    prepare_socket_path(path)?;
 
-fn default_capabilities() -> Option<ServerCapabilities> {
-    Some(ServerCapabilities {
-        live_handoff: !crate::brand::IS_APOLLO_SERVER
-            && crate::platform::capabilities().live_handoff,
-        detached_server_daemon: crate::platform::current_process_is_detached_server_daemon(),
-        endpoint_protocol_generation: Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
-        surface_interest: true,
-        health_check: true,
-    })
-}
-
-fn start_server_inner(
-    api_tx: ApiRequestSender,
-    event_hub: EventHub,
-    capabilities: Option<ServerCapabilities>,
-    server_stop: Option<ServerStop>,
-) -> std::io::Result<ServerHandle> {
-    let path = socket_path();
-    prepare_socket_path(&path)?;
-
-    let listener = bind_local_listener(&path)?;
-    restrict_socket_permissions(&path)?;
-    let identity = socket_file_identity(&path)?;
+    let listener = bind_local_listener(path)?;
+    restrict_socket_permissions(path)?;
 
     let running = Arc::new(AtomicBool::new(true));
     let listener_running = Arc::clone(&running);
-    let spawned = crate::thread_spawn::spawn_named("apollo-api-accept", move || {
+    crate::thread_spawn::spawn_named("apollo-api-accept", move || {
         run_accept_loop(
             listener.incoming(),
             &listener_running,
@@ -104,18 +62,11 @@ fn start_server_inner(
             |stream| {
                 let api_tx = api_tx.clone();
                 let event_hub = event_hub.clone();
-                let capabilities = capabilities.clone();
-                let server_stop = server_stop.clone();
                 let connection_running = Arc::clone(&listener_running);
                 spawn_connection_handler(move || {
-                    if let Err(err) = handle_connection_with_stop(
-                        stream,
-                        &api_tx,
-                        &event_hub,
-                        &connection_running,
-                        capabilities,
-                        server_stop.as_ref(),
-                    ) {
+                    if let Err(err) =
+                        handle_connection(stream, &api_tx, &event_hub, &connection_running)
+                    {
                         tracing::debug!(
                             "the connection of a command failed: {}",
                             crate::logging::known(&err)
@@ -124,22 +75,8 @@ fn start_server_inner(
                 });
             },
         );
-    });
-    let thread = match spawned {
-        Ok(thread) => thread,
-        Err(err) => {
-            // No ServerHandle owns the socket yet, so its Drop cleanup won't run.
-            let _ = remove_socket_file_if_owned(&path, &identity);
-            return Err(err);
-        }
-    };
-
-    Ok(ServerHandle {
-        _thread: thread,
-        path,
-        identity,
-        running,
-    })
+    })?;
+    Ok(ServerHandle(running))
 }
 
 /// Starts one connection's worker. When the OS refuses a thread, only this
@@ -280,31 +217,11 @@ fn restrict_socket_permissions(path: &Path) -> std::io::Result<()> {
     crate::ipc::restrict_socket_permissions(path, SOCKET_PERMISSION_MODE)
 }
 
-#[cfg(test)]
 fn handle_connection(
-    stream: LocalStream,
-    api_tx: &ApiRequestSender,
-    event_hub: &EventHub,
-    running: &Arc<AtomicBool>,
-    capabilities: Option<ServerCapabilities>,
-) -> std::io::Result<()> {
-    handle_connection_with_stop(
-        stream,
-        api_tx,
-        event_hub,
-        running,
-        capabilities,
-        None,
-    )
-}
-
-fn handle_connection_with_stop(
     mut stream: LocalStream,
     api_tx: &ApiRequestSender,
     event_hub: &EventHub,
     running: &Arc<AtomicBool>,
-    capabilities: Option<ServerCapabilities>,
-    server_stop: Option<&ServerStop>,
 ) -> std::io::Result<()> {
     if let Err(err) = stream.set_send_timeout(Some(STREAM_WRITE_TIMEOUT)) {
         debug!(err = %err, "api connection write timeout unavailable");
@@ -404,23 +321,14 @@ fn handle_connection_with_stop(
             finish_wait_response(&mut stream, response, method)
         }
         method_body => {
-            let (response_write_tx, response_write_rx) = std::sync::mpsc::channel();
-            let stop_caller = matches!(method_body, Method::ServerStop(_))
-                .then(|| crate::platform::local_stream_peer_description(&stream))
-                .flatten();
             let response = handle_request(
                 Request {
                     id: request_id.clone(),
                     method: method_body,
                 },
                 api_tx,
-                capabilities,
-                server_stop,
-                stop_caller,
-                Some(response_write_rx),
             );
             let result = write_text_line_allow_disconnect(&mut stream, &response);
-            let _ = response_write_tx.send(());
             tell_answered(method, api_response_outcome(&response), &result);
             result
         }
@@ -451,59 +359,17 @@ fn tell_answered(method: &'static str, outcome: &'static str, sent: &std::io::Re
     }
 }
 
-/// The companion never transfers a session to a replacement executable. Check
-/// both ingress and direct dispatch before any lifecycle or UI state changes.
-pub(crate) fn handoff_refusal(request: &Request) -> Option<String> {
-    (crate::brand::IS_APOLLO_SERVER && matches!(request.method, Method::ServerLiveHandoff(_))).then(
-        || {
-            error_response_json(
-                request.id.clone(),
-                "handoff_disabled",
-                "apollo-server does not support live handoff".into(),
-            )
-        },
-    )
-}
-
-fn handle_request(
-    request: Request,
-    api_tx: &ApiRequestSender,
-    capabilities: Option<ServerCapabilities>,
-    server_stop: Option<&ServerStop>,
-    stop_caller: Option<String>,
-    response_write_complete: Option<std::sync::mpsc::Receiver<()>>,
-) -> String {
-    if let Some(response) = handoff_refusal(&request) {
-        return response;
-    }
-    if matches!(&request.method, Method::Ping(_)) {
-        return serde_json::to_string(&SuccessResponse {
-            id: request.id,
-            result: ResponseResult::Pong {
-                version: crate::build_info::version(),
-                protocol: crate::protocol::PROTOCOL_VERSION,
-                capabilities,
-            },
-        })
-        .unwrap_or_else(|_| {
-            r#"{"id":"","error":{"code":"internal_error","message":"failed to encode response"}}"#
-                .to_string()
-        });
-    }
-
-    if matches!(&request.method, Method::ClientShellSurfaceSet(_)) {
-        return error_response_json(
+fn handle_request(request: Request, api_tx: &ApiRequestSender) -> String {
+    match &request.method {
+        Method::ClientShellSurfaceSet(_) => error_response_json(
             request.id,
             "connection_local_only",
             "client_shell.surface.set is only available through a client shell endpoint".into(),
-        );
-    }
-
-    if matches!(&request.method, Method::ServerStop(_)) {
-        // A command on another machine asks for this. It ends the session, not only this process.
-        if crate::core::active().is_some() {
+        ),
+        // It ends the session, not only this process.
+        Method::ServerStop(_) => {
             let stopped = crate::core::sessions::Running::open(None).and_then(|own| own.stop(false));
-            return match stopped {
+            match stopped {
                 Ok(_) => serde_json::to_string(&SuccessResponse {
                     id: request.id,
                     result: ResponseResult::Ok {},
@@ -512,27 +378,10 @@ fn handle_request(
                 Err(error) => {
                     error_response_json(request.id, "server_stop_failed", error.to_string())
                 }
-            };
+            }
         }
-        if let Some(server_stop) = server_stop {
-            server_stop.request(ShutdownReason::ApiStop {
-                caller: stop_caller,
-            });
-            return serde_json::to_string(&SuccessResponse {
-                id: request.id,
-                result: ResponseResult::Ok {},
-            })
-            .unwrap_or_else(|_| "{}".to_string());
-        }
-    } else if server_stop.is_some_and(ServerStop::is_requested) {
-        return error_response_json(
-            request.id,
-            "server_unavailable",
-            "server is shutting down".into(),
-        );
+        _ => dispatch_to_app(request, api_tx, None, None),
     }
-
-    dispatch_to_app(request, api_tx, None, response_write_complete, None)
 }
 
 pub(crate) fn api_method_name(method: &Method) -> &'static str {
@@ -678,7 +527,7 @@ mod windows_tests {
             .unwrap();
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(response["id"], "delayed");
-        assert_eq!(response["result"]["type"], "pong");
+        assert_eq!(response["error"]["code"], "connection_local_only");
 
         done_rx
             .recv_timeout(Duration::from_secs(2))
@@ -871,7 +720,7 @@ pub(super) fn dispatch_to_app_with_timeout(
     api_tx: &ApiRequestSender,
     timeout: Option<Duration>,
 ) -> String {
-    dispatch_to_app(request, api_tx, timeout, None, None)
+    dispatch_to_app(request, api_tx, timeout, None)
 }
 
 pub(super) fn dispatch_to_app_with_caller_timeout(
@@ -883,7 +732,6 @@ pub(super) fn dispatch_to_app_with_caller_timeout(
         request,
         api_tx,
         timeout,
-        None,
         Some(("timeout", "timed out waiting for agent status")),
     )
 }
@@ -892,7 +740,6 @@ fn dispatch_to_app(
     request: Request,
     api_tx: &ApiRequestSender,
     timeout: Option<Duration>,
-    response_write_complete: Option<std::sync::mpsc::Receiver<()>>,
     timeout_response: Option<(&str, &str)>,
 ) -> String {
     let request_id = request.id.clone();
@@ -900,7 +747,6 @@ fn dispatch_to_app(
     if let Err(err) = api_tx.send(ApiRequestMessage {
         request,
         respond_to,
-        response_write_complete,
     }) {
         return error_response_json(
             request_id,
@@ -1232,7 +1078,6 @@ mod tests {
             &api_tx,
             &EventHub::default(),
             &Arc::new(AtomicBool::new(true)),
-            None,
         )
         .unwrap();
 
@@ -1248,7 +1093,7 @@ mod tests {
         let (mut client, server, _path) = local_stream_pair("ordinary-api-request");
         let (api_tx, _api_rx) = mpsc::unbounded_channel::<ApiRequestMessage>();
         client
-            .write_all(b"{\"id\":\"ordinary\",\"method\":\"ping\",\"params\":{}}\n")
+            .write_all(b"{\"id\":\"ordinary\",\"method\":\"client_shell.surface.set\",\"params\":{\"active\":true}}\n")
             .unwrap();
         client.flush().unwrap();
 
@@ -1257,115 +1102,13 @@ mod tests {
             &api_tx,
             &EventHub::default(),
             &Arc::new(AtomicBool::new(true)),
-            None,
         )
         .unwrap();
 
         let response = read_line(&mut client);
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(response["id"], "ordinary");
-        assert_eq!(response["result"]["type"], "pong");
-    }
-
-    #[test]
-    fn ping_request_returns_pong() {
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let response = handle_request(
-            Request {
-                id: "req_1".into(),
-                method: Method::Ping(crate::api::schema::PingParams::default()),
-            },
-            &tx,
-            Some(ServerCapabilities {
-                live_handoff: true,
-                detached_server_daemon: true,
-                endpoint_protocol_generation: Some(
-                    crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
-                ),
-                surface_interest: true,
-                health_check: true,
-            }),
-            None,
-            None,
-            None,
-        );
-
-        let parsed: SuccessResponse = serde_json::from_str(&response).unwrap();
-        assert_eq!(parsed.id, "req_1");
-        assert!(matches!(parsed.result, ResponseResult::Pong { .. }));
-    }
-
-    #[test]
-    fn companion_handoff_cannot_reach_the_app_queue_or_stop_control() {
-        let caps = default_capabilities().unwrap();
-        assert_eq!(
-            caps.live_handoff,
-            !crate::brand::IS_APOLLO_SERVER && crate::platform::capabilities().live_handoff
-        );
-        if !crate::brand::IS_APOLLO_SERVER {
-            return;
-        }
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let stop = ServerStop::default();
-        for params in [
-            serde_json::json!({}),
-            serde_json::json!({"import_exe":"not-a-program"}),
-        ] {
-            let request = serde_json::from_value(
-                serde_json::json!({"id":"caller", "method":"server.live_handoff", "params":params}),
-            )
-            .unwrap();
-            let response =
-                handle_request(request, &tx, Some(caps.clone()), Some(&stop), None, None);
-            let refused: ErrorResponse = serde_json::from_str(&response).unwrap();
-            assert_eq!(refused.id, "caller");
-            assert_eq!(refused.error.code, "handoff_disabled");
-            assert!(!stop.is_requested());
-            assert!(rx.try_recv().is_err());
-        }
-    }
-
-    #[test]
-    fn server_stop_control_bypasses_app_channel() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let stop = ServerStop::default();
-        let response = handle_request(
-            Request {
-                id: "priority_stop".into(),
-                method: Method::ServerStop(crate::api::schema::EmptyParams::default()),
-            },
-            &tx,
-            None,
-            Some(&stop),
-            Some("pid 42 (apollo)".into()),
-            None,
-        );
-
-        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
-        assert_eq!(response["id"], "priority_stop");
-        assert_eq!(response["result"]["type"], "ok");
-        assert!(stop.is_requested());
-        assert_eq!(
-            stop.take_reason(),
-            Some(ShutdownReason::ApiStop {
-                caller: Some("pid 42 (apollo)".into())
-            })
-        );
-
-        let rejected = handle_request(
-            Request {
-                id: "after_stop".into(),
-                method: Method::WorkspaceList(crate::api::schema::EmptyParams::default()),
-            },
-            &tx,
-            None,
-            Some(&stop),
-            None,
-            None,
-        );
-        let rejected: serde_json::Value = serde_json::from_str(&rejected).unwrap();
-        assert_eq!(rejected["error"]["code"], "server_unavailable");
-        assert!(rx.try_recv().is_err());
+        assert_eq!(response["error"]["code"], "connection_local_only");
     }
 
     #[test]
@@ -1378,7 +1121,7 @@ mod tests {
 
         let request_for_thread = request.clone();
         let thread = std::thread::spawn(move || {
-            handle_request(request_for_thread, &tx, None, None, None, None)
+            handle_request(request_for_thread, &tx)
         });
 
         let msg = rx.blocking_recv().unwrap();
@@ -1399,45 +1142,6 @@ mod tests {
     }
 
     #[test]
-    fn dispatched_request_reports_response_write_completion() {
-        let (api_tx, mut api_rx) = mpsc::unbounded_channel();
-        let (mut client, server, _path) = local_stream_pair("write-ack");
-        client
-            .write_all(br#"{"id":"req_write","method":"workspace.list","params":{}}"#)
-            .unwrap();
-        client.write_all(b"\n").unwrap();
-        client.flush().unwrap();
-
-        let running = Arc::new(AtomicBool::new(true));
-        let server_running = Arc::clone(&running);
-        let event_hub = EventHub::default();
-        let server_thread = std::thread::spawn(move || {
-            handle_connection(server, &api_tx, &event_hub, &server_running, None)
-        });
-
-        let msg = api_rx.blocking_recv().unwrap();
-        let response_write_complete = msg
-            .response_write_complete
-            .expect("socket-dispatched requests include write completion");
-        msg.respond_to
-            .send(
-                serde_json::to_string(&SuccessResponse {
-                    id: msg.request.id,
-                    result: ResponseResult::Ok {},
-                })
-                .unwrap(),
-            )
-            .unwrap();
-
-        response_write_complete
-            .recv_timeout(Duration::from_secs(1))
-            .expect("response write completion");
-        let response: SuccessResponse = serde_json::from_str(&read_line(&mut client)).unwrap();
-        assert_eq!(response.id, "req_write");
-        server_thread.join().unwrap().unwrap();
-    }
-
-    #[test]
     fn events_wait_agent_status_returns_initial_match() {
         let (api_tx, responder) =
             spawn_pane_get_responder(crate::api::schema::AgentStatus::Blocked);
@@ -1451,7 +1155,7 @@ mod tests {
 
         let running = Arc::new(AtomicBool::new(true));
         let event_hub = EventHub::default();
-        handle_connection(server, &api_tx, &event_hub, &running, None).unwrap();
+        handle_connection(server, &api_tx, &event_hub, &running).unwrap();
 
         let response: serde_json::Value = serde_json::from_str(&read_line(&mut client)).unwrap();
         assert_eq!(response["id"], "wait_1");
@@ -1478,7 +1182,7 @@ mod tests {
 
         let running = Arc::new(AtomicBool::new(true));
         let event_hub = EventHub::default();
-        handle_connection(server, &api_tx, &event_hub, &running, None).unwrap();
+        handle_connection(server, &api_tx, &event_hub, &running).unwrap();
 
         let response: serde_json::Value = serde_json::from_str(&read_line(&mut client)).unwrap();
         assert_eq!(response["id"], "wait_2");
@@ -1539,7 +1243,7 @@ mod tests {
         client.flush().unwrap();
 
         let running = Arc::new(AtomicBool::new(true));
-        handle_connection(server, &api_tx, &event_hub, &running, None).unwrap();
+        handle_connection(server, &api_tx, &event_hub, &running).unwrap();
 
         let response: serde_json::Value = serde_json::from_str(&read_line(&mut client)).unwrap();
         assert_eq!(response["id"], "wait_close");
@@ -1596,7 +1300,7 @@ mod tests {
         let event_hub = EventHub::default();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let server_thread = std::thread::spawn(move || {
-            let result = handle_connection(server, &api_tx, &event_hub, &server_running, None);
+            let result = handle_connection(server, &api_tx, &event_hub, &server_running);
             done_tx.send(result).unwrap();
         });
 
@@ -1633,7 +1337,7 @@ mod tests {
             let (mut client, server, path) = local_stream_pair("invalid-request-id");
             writeln!(client, "{request}").unwrap();
             let running = Arc::new(AtomicBool::new(true));
-            handle_connection(server, &api_tx, &EventHub::default(), &running, None).unwrap();
+            handle_connection(server, &api_tx, &EventHub::default(), &running).unwrap();
 
             let mut response = String::new();
             BufReader::new(client)
@@ -1657,7 +1361,7 @@ mod tests {
             let (api_tx, mut api_rx) = mpsc::unbounded_channel();
             let (mut client, server, path) = local_stream_pair("private-parse");
             writeln!(client, "{{\"id\":\"private-test\",\"method\":\"{method}\",\"params\":{{\"credential\":\"PRIVATE-CREDENTIAL\",\"body\":\"PRIVATE-BODY\",\"expected_identity\":\"PRIVATE-IDENTITY\"}}}}").unwrap();
-            handle_connection(server, &api_tx, &EventHub::default(), &Arc::new(AtomicBool::new(true)), None).unwrap();
+            handle_connection(server, &api_tx, &EventHub::default(), &Arc::new(AtomicBool::new(true))).unwrap();
             let mut response = String::new();
             BufReader::new(client).read_to_string(&mut response).unwrap();
             assert!(!response.contains("PRIVATE-"));
@@ -1701,7 +1405,7 @@ mod tests {
         let request = r#"{"id":"panefold:events","method":"events.subscribe","params":{"subscriptions":[{"type":"workspace.created"},{"type":"pane.closed"},{"type":"pane.agent_status_changed","pane_id":"w999:p9"}]}}"#;
         writeln!(client, "{request}").unwrap();
         let running = Arc::new(AtomicBool::new(true));
-        handle_connection(server, &api_tx, &event_hub, &running, None).unwrap();
+        handle_connection(server, &api_tx, &event_hub, &running).unwrap();
         drop(api_tx);
         responder.join().unwrap();
 
@@ -1733,7 +1437,7 @@ mod tests {
         let event_hub = EventHub::default();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let server_thread = std::thread::spawn(move || {
-            let result = handle_connection(server, &api_tx, &event_hub, &server_running, None);
+            let result = handle_connection(server, &api_tx, &event_hub, &server_running);
             done_tx.send(result).unwrap();
         });
 
@@ -1766,7 +1470,7 @@ mod tests {
         let event_hub = EventHub::default();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let server_thread = std::thread::spawn(move || {
-            let result = handle_connection(server, &api_tx, &event_hub, &server_running, None);
+            let result = handle_connection(server, &api_tx, &event_hub, &server_running);
             done_tx.send(result).unwrap();
         });
 

@@ -287,26 +287,27 @@ jobs:
           case "$target" in
             *-linux-gnu) build=zigbuild; target="$target.$LINUX_GLIBC" ;;
           esac
-          cargo "$build" --release --locked --features apollo --bin apollo --bin apollo-server --target "$target"
+          cargo "$build" --release --locked --features apollo --bin apollo --target "$target"
 
       - name: Package
         id: package
         run: |
           zip="$PWD/apollo-$VERSION-$PLATFORM.zip"
+          cp LICENSE NOTICE "target/$TARGET/release"
           cd "target/$TARGET/release"
           if [ "$EXT" = .exe ]; then  # The Windows runner has 7z, not zip.
-            7z a -tzip "$zip" apollo.exe apollo-server.exe
+            7z a -tzip "$zip" apollo.exe LICENSE NOTICE
           else
-            zip "$zip" apollo apollo-server
+            zip "$zip" apollo LICENSE NOTICE
           fi
 
       # This exact verifier also runs after artifact transport. Never extract
       # or execute downloaded members, or import Python from the artifact dir.
-      - name: Verify packaged pair
+      - name: Verify the package
         id: contents
         env:
           BUNDLE_DIR: .
-        run: &verify-pair |
+        run: &verify-package |
           python=python3
           [ "${RUNNER_OS:-}" != Windows ] || python=python  # Windows runners name it python.
           "$python" -I - <<'PY'
@@ -325,19 +326,23 @@ jobs:
               windows = platform.startswith("windows-")
               ext = ".exe" if windows else ""
               with zipfile.ZipFile(path) as archive:
-                  if sorted(m.orig_filename for m in archive.infolist()) != sorted(f"{r}{ext}" for r in ("apollo", "apollo-server")):
-                      sys.exit(f"error: {path.name} must contain exactly apollo{ext} and apollo-server{ext}")
+                  program = f"apollo{ext}"
+                  if sorted(m.orig_filename for m in archive.infolist()) != ["LICENSE", "NOTICE", program]:
+                      sys.exit(f"error: {path.name} must contain exactly {program}, LICENSE and NOTICE")
                   for member in archive.infolist():
-                      role, mode = member.filename.removesuffix(ext), member.external_attr >> 16
+                      mode = member.external_attr >> 16
                       where = f"{path.name}/{member.filename}"
+                      runs = member.filename == program
                       # A Windows zip has DOS attributes: no Unix mode, directory or reparse point.
                       regular = (member.create_system == 0 and not mode and not member.external_attr & 0x410) if windows else (
-                          member.create_system == 3 and stat.S_ISREG(mode) and mode & stat.S_IXUSR)
+                          member.create_system == 3 and stat.S_ISREG(mode) and bool(mode & stat.S_IXUSR) == runs)
                       if not regular:
-                          sys.exit(f"error: {where} is not a regular executable")
+                          sys.exit(f"error: {where} is not a regular {'executable' if runs else 'file'}")
                       if member.file_size > 512 * 1024 * 1024:
                           sys.exit(f"error: {where} exceeds the binary scan limit")
                       data = archive.read(member)  # includes the CRC check
+                      if not runs:
+                          continue
                       arm = platform.endswith("aarch64")
                       if platform.startswith("macos-"):
                           # Single little-endian 64-bit MH_EXECUTE for Apple silicon, not a fat binary.
@@ -373,20 +378,18 @@ jobs:
                       if not arch_ok:
                           sys.exit(f"error: {where} is not a {platform} executable")
                       marker = b"\0APOLLO_IDENTITY="
-                      expected = f"{role} {match[1]} ({sha[:12]})".encode()
+                      expected = f"apollo {match[1]} ({sha[:12]})".encode()
                       if data.count(marker) != 1 or marker + expected + b"\0" not in data:
                           sys.exit(f"error: {where} has the wrong build identity")
           PY
 
-      - name: Smoke check both native version lines
+      - name: Smoke check the native version line
         id: smoke
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           brand="${VERSION%-dryrun}"
-          for role in apollo apollo-server; do
-            "target/$TARGET/release/$role$EXT" --version | cmp - <(printf '%s\n' "$role $brand (${GITHUB_SHA:0:12})")
-          done
+          "target/$TARGET/release/apollo$EXT" --version | cmp - <(printf '%s\n' "apollo $brand (${GITHUB_SHA:0:12})")
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -443,9 +446,9 @@ jobs:
             exit 1
           fi
 
-      - name: Verify both members in every downloaded zip
+      - name: Verify the members of every downloaded zip
         id: contents
-        run: *verify-pair
+        run: *verify-package
 
       - name: Write and verify checksums
         id: checksums
@@ -524,9 +527,9 @@ jobs:
             exit 1
           fi
 
-      - name: Verify both members in every downloaded zip
+      - name: Verify the members of every downloaded zip
         id: contents
-        run: *verify-pair
+        run: *verify-package
 
       - name: Write and verify checksums
         id: checksums

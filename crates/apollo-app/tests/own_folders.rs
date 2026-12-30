@@ -11,7 +11,6 @@ const WAYS: [&str; 4] = [
     "#[path = \"support/own_folders.rs\"]\nmod own_folders;",
     "#[path = \"support/world.rs\"]\nmod world;",
     "#[path = \"support/desk.rs\"]\nmod desk;",
-    "\npub mod support;",
 ];
 
 #[test]
@@ -21,7 +20,6 @@ fn every_test_file_gives_its_programs_folders_of_their_own() {
         let text = std::fs::read_to_string(path).unwrap();
         text.replace("\r\n", "\n")
     };
-    assert!(read(&tests.join("support/mod.rs")).contains("\npub mod own_folders;"));
     assert!(read(&tests.join("support/world.rs"))
         .contains("\n#[path = \"own_folders.rs\"]\npub mod own_folders;"));
     assert!(

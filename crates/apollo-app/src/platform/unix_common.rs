@@ -51,14 +51,6 @@ impl std::io::Write for ChildPipe {
     }
 }
 
-pub(crate) fn classify_child_exit(status: &portable_pty::ExitStatus) -> super::ChildExitReason {
-    if status.signal().is_some() {
-        super::ChildExitReason::Interrupted
-    } else {
-        super::ChildExitReason::Exited
-    }
-}
-
 pub(crate) fn read_fd(fd: std::os::fd::RawFd, data: &mut [u8]) -> std::io::Result<usize> {
     let result = unsafe { libc::read(fd, data.as_mut_ptr().cast(), data.len()) };
     if result < 0 {
@@ -319,8 +311,6 @@ fn set_sigpipe_disposition(handler: libc::sighandler_t) {
     }
 }
 
-static LAST_SERVER_HANGUP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 fn monotonic_millis() -> u64 {
     let mut now: libc::timespec = unsafe { std::mem::zeroed() };
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
@@ -330,73 +320,6 @@ fn monotonic_millis() -> u64 {
         .saturating_mul(1000)
         .saturating_add(now.tv_nsec as u64 / 1_000_000)
         .saturating_add(1)
-}
-
-fn record_server_hangup() {
-    LAST_SERVER_HANGUP_MS.store(monotonic_millis(), std::sync::atomic::Ordering::Relaxed);
-}
-
-fn within_server_hangup_window(hangup_ms: u64, now_ms: u64) -> bool {
-    hangup_ms != 0
-        && now_ms
-            .checked_sub(hangup_ms)
-            .is_some_and(|elapsed| elapsed <= 5_000)
-}
-
-pub(crate) fn server_hangup_is_recent() -> bool {
-    within_server_hangup_window(
-        LAST_SERVER_HANGUP_MS.load(std::sync::atomic::Ordering::Relaxed),
-        monotonic_millis(),
-    )
-}
-
-/// The server must outlive the terminal or shell that launched it, like tmux.
-/// Installed at process start so SIGHUP cannot stop the server before its event
-/// loop runs. A handler, unlike SIG_IGN, resets to the default on exec, so
-/// child processes keep normal hangup behavior.
-pub(crate) fn ignore_server_hangup() {
-    // Record before async pane-exit handling, even if Tokio has not polled SIGHUP yet.
-    if let Err(err) =
-        unsafe { signal_hook::low_level::register(libc::SIGHUP, record_server_hangup) }
-    {
-        tracing::error!("no handler for SIGHUP: {}", crate::logging::known(&err));
-    }
-}
-
-/// Routes SIGINT and SIGTERM to `on_quit`, and logs SIGHUP without stopping.
-pub(crate) fn spawn_server_signal_monitor(
-    on_quit: impl Fn(super::ServerQuitSignal) + Send + Sync + 'static,
-) {
-    use tokio::signal::unix::{signal, SignalKind};
-    use crate::logging::known;
-
-    let on_quit = std::sync::Arc::new(on_quit);
-    for (kind, quit_signal) in [
-        (SignalKind::interrupt(), super::ServerQuitSignal::Interrupt),
-        (SignalKind::terminate(), super::ServerQuitSignal::Terminate),
-    ] {
-        match signal(kind) {
-            Ok(mut stream) => {
-                let on_quit = on_quit.clone();
-                tokio::spawn(async move {
-                    while stream.recv().await.is_some() {
-                        on_quit(quit_signal);
-                    }
-                });
-            }
-            Err(err) => tracing::error!("no handler for {quit_signal}: {}", known(&err)),
-        }
-    }
-    match signal(SignalKind::hangup()) {
-        Ok(mut stream) => {
-            tokio::spawn(async move {
-                while stream.recv().await.is_some() {
-                    tracing::debug!("the terminal hung up: going on without it");
-                }
-            });
-        }
-        Err(err) => tracing::error!("no handler for SIGHUP: {}", known(&err)),
-    }
 }
 
 /// Do not accept credentials cached on a closed descriptor after PID reuse.
@@ -448,31 +371,8 @@ pub(crate) fn is_descendant(mut pid: u32, ancestor: u32) -> bool {
     false
 }
 
-/// Describes the process on the other end of a local socket, for logs.
-pub(crate) fn local_stream_peer_description(stream: &crate::ipc::LocalStream) -> Option<String> {
-    use std::os::fd::{AsFd as _, AsRawFd as _};
-
-    let crate::ipc::LocalStream::UdSocket(socket) = stream;
-    let pid = super::socket_peer_pid(socket.as_fd().as_raw_fd())?;
-    let Some((name, parent)) = super::process_name_and_parent(pid) else {
-        return Some(format!("pid {pid}"));
-    };
-    let mut description = format!("pid {pid} ({name})");
-    if parent > 1 {
-        description.push_str(&format!(", parent pid {parent}"));
-        if let Some((parent_name, _)) = super::process_name_and_parent(parent) {
-            description.push_str(&format!(" ({parent_name})"));
-        }
-    }
-    Some(description)
-}
-
 pub(crate) fn begin_cli_output() {
     set_sigpipe_disposition(libc::SIG_DFL);
-}
-
-pub(crate) fn end_cli_output() {
-    set_sigpipe_disposition(libc::SIG_IGN);
 }
 
 /// Ends this process when nobody reads its output any more, also while it has nothing to print.
@@ -653,50 +553,6 @@ pub(crate) fn set_default_plugin_pane_pwd(env: &mut Vec<(String, String)>, cwd: 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn server_hangup_evidence_expires() {
-        assert!(!within_server_hangup_window(0, 100));
-        assert!(within_server_hangup_window(100, 100));
-        assert!(within_server_hangup_window(100, 5_100));
-        assert!(!within_server_hangup_window(100, 5_101));
-        assert!(!within_server_hangup_window(100, 99));
-    }
-
-    #[test]
-    fn server_hangup_is_recorded_before_async_handling() {
-        ignore_server_hangup();
-        assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
-        assert!(server_hangup_is_recent());
-    }
-
-    #[test]
-    fn server_signal_monitor_survives_hangup_and_reports_terminate() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            ignore_server_hangup();
-            spawn_server_signal_monitor(move |signal| {
-                let _ = tx.send(signal);
-            });
-
-            // An unhandled SIGHUP would end the test process here.
-            // raise() runs the handler on this thread before returning, unlike kill().
-            assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
-            assert!(server_hangup_is_recent());
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            assert!(rx.try_recv().is_err());
-
-            assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
-            let signal = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-                .await
-                .unwrap();
-            assert_eq!(signal, Some(super::super::ServerQuitSignal::Terminate));
-        });
-    }
 
     #[test]
     fn plugin_pane_pwd_defaults_to_cwd_without_overriding_explicit_env() {

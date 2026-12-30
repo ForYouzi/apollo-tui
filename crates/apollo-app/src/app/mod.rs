@@ -54,7 +54,6 @@ mod worktrees;
 
 use std::collections::HashMap;
 #[cfg(unix)]
-use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -62,7 +61,6 @@ pub(crate) const MIN_RENDER_INTERVAL: Duration = Duration::from_millis(16);
 const GIT_REPO_DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const PENDING_AGENT_RESUME_THEME_WAIT: Duration = Duration::from_millis(750);
-const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_secs(5);
 
 use ratatui::layout::Rect;
 use tokio::sync::{mpsc, Notify};
@@ -72,17 +70,6 @@ use crate::events::AppEvent;
 
 pub(crate) use held_terminal::NotHeld;
 pub use state::{AppState, Mode, ToastKind, ViewState};
-
-pub(crate) fn with_recovery_diagnostic(
-    diagnostic: Option<String>,
-    recovery: Option<&str>,
-) -> Option<String> {
-    match (diagnostic, recovery) {
-        (Some(diagnostic), Some(recovery)) => Some(format!("{diagnostic}\n{recovery}")),
-        (None, Some(recovery)) => Some(recovery.to_owned()),
-        (diagnostic, None) => diagnostic,
-    }
-}
 
 pub(crate) fn load_plugin_manifest(
     path: &str,
@@ -101,39 +88,20 @@ pub(crate) struct OverlayPaneState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AppPolicy {
-    pub(crate) restore_session: bool,
-    pub(crate) persist_session: bool,
     pub(crate) persist_plugin_registry: bool,
     pub(crate) background_updates: bool,
 }
 
 impl AppPolicy {
-    pub(crate) const PRODUCTION: Self = Self {
-        restore_session: true,
-        persist_session: true,
+    pub(crate) const ENGINE: Self = Self {
         persist_plugin_registry: true,
         background_updates: !cfg!(debug_assertions),
     };
 
-    /// Core keeps the session.
-    pub(crate) const ENGINE: Self = Self {
-        restore_session: false,
-        persist_session: false,
-        ..Self::PRODUCTION
-    };
-
     #[cfg(test)]
     pub(crate) const TEST: Self = Self {
-        restore_session: false,
-        persist_session: false,
         persist_plugin_registry: false,
         background_updates: false,
-    };
-
-    #[cfg(unix)]
-    pub(crate) const HANDOFF_REPLACEMENT: Self = Self {
-        restore_session: false,
-        ..Self::PRODUCTION
     };
 }
 
@@ -153,8 +121,6 @@ pub struct App {
     pub(crate) policy: AppPolicy,
     pub(crate) agent_server_id: String,
     pub(crate) config_diagnostic_deadline: Option<Instant>,
-    /// Startup recovery provenance survives later configuration reloads.
-    pub(crate) session_recovery_diagnostic: Option<String>,
     pub(crate) toast_deadline: Option<Instant>,
     pub(crate) last_api_notification_at: Option<Instant>,
     pub(crate) last_git_remote_status_refresh: Instant,
@@ -164,9 +130,6 @@ pub struct App {
     pub(crate) git_identity_refresh_requested: bool,
     /// A refresh worker failed to start; retry it even without a client.
     pub(crate) git_refresh_spawn_retry_pending: bool,
-    pub(crate) pending_restored_worktree_spaces:
-        Vec<(String, crate::workspace::WorktreeSpaceMembership)>,
-    pub(crate) restored_worktree_validation_retry_at: Option<Instant>,
     pub(crate) git_status_cache: HashMap<std::path::PathBuf, crate::workspace::GitStatusCacheEntry>,
     pub(crate) pending_api_worktree_creates: HashMap<std::path::PathBuf, u64>,
     pub(crate) worktree_read_slots: std::sync::Arc<tokio::sync::Semaphore>,
@@ -186,11 +149,6 @@ pub struct App {
     pane_host_appearance: Option<crate::terminal_theme::HostAppearance>,
     startup_per_agent_delay: Duration,
     next_agent_resume_at: Option<Instant>,
-    pub(crate) session_save_deadline: Option<Instant>,
-    pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
-    session_writer: Arc<std::sync::Mutex<crate::persist::SessionWriter>>,
-    pane_exit_checkpoint_pending: bool,
-    server_hangup_probe: fn() -> bool,
     pub(crate) detached_process_children: Vec<std::process::Child>,
     tab_bar_status_generation: u64,
     tab_bar_datetimes: Vec<tab_bar_status::TabBarDatetimeRuntime>,
@@ -199,7 +157,6 @@ pub struct App {
     next_tab_bar_datetime_refresh: Option<Instant>,
     /// Parsed `ui.window_title` plus the hostname resolved when it was applied.
     window_title_template: Option<(crate::config::WindowTitleTemplate, String)>,
-    pub(crate) persist_pane_history: bool,
     /// Last render-loop attempt, including a throttled hidden-only PTY skip.
     pub(crate) last_render_at: Option<Instant>,
     /// Last attempt that could update a connected presentation surface.
@@ -452,77 +409,7 @@ impl App {
         let render_notify = Arc::new(Notify::new());
         let render_dirty = Arc::new(crate::render_signal::RenderSignal::new());
 
-        // Try to restore previous session
-        let mut restored_terminals = std::collections::HashMap::new();
-        let mut restored_terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();
-        let loaded = policy.restore_session.then(crate::persist::load_with_provenance);
-        let session_writer = Arc::new(std::sync::Mutex::new(loaded.as_ref().map_or_else(
-            || crate::persist::SessionWriter::new(false),
-            crate::persist::SessionWriter::from_load,
-        )));
-        let session_recovery_diagnostic = loaded.as_ref().and_then(|loaded| loaded.diagnostic.clone());
-        let config_diagnostic = with_recovery_diagnostic(
-            config_diagnostic,
-            session_recovery_diagnostic.as_deref(),
-        );
-        let snapshot = loaded.and_then(|loaded| loaded.snapshot);
         let mut plugin_installation_leases = crate::plugin_installations::Leases::new();
-        let mut plugin_installation_cleanup_allowed = true;
-        if policy.persist_plugin_registry {
-            let mut restored_cwds = snapshot
-                .as_ref()
-                .into_iter()
-                .flat_map(|snapshot| &snapshot.workspaces)
-                .flat_map(|workspace| &workspace.tabs)
-                .flat_map(|tab| tab.panes.values())
-                .map(|pane| pane.cwd.clone())
-                .collect::<Vec<_>>();
-            if let Some(snapshot) = snapshot.as_ref() {
-                restored_cwds.extend(
-                    snapshot
-                        .detached_agents
-                        .iter()
-                        .map(|detached| detached.pane.cwd.clone()),
-                );
-            }
-            plugin_installation_cleanup_allowed = crate::plugin_installations::retain_startup(
-                &mut plugin_installation_leases,
-                &restored_cwds,
-                false,
-            );
-        }
-        let (workspaces, restored_detached, active, selected) = if let Some(snap) = snapshot {
-            let history = config
-                .experimental
-                .pane_history
-                .then(crate::persist::load_history)
-                .flatten();
-            let (ws, detached, terminals, terminal_runtimes) =
-                crate::persist::restore_with_detached(
-                    &snap,
-                    history.as_ref(),
-                    24,
-                    80,
-                    config.advanced.scrollback_limit_bytes,
-                    &config.terminal.default_shell,
-                    config.terminal.shell_mode,
-                    config.session.resume_agents_on_restore,
-                    event_tx.clone(),
-                    render_notify.clone(),
-                    render_dirty.clone(),
-                );
-            restored_terminals = terminals;
-            restored_terminal_runtimes = terminal_runtimes.into();
-            if ws.is_empty() && detached.is_empty() {
-                (Vec::new(), Vec::new(), None, 0)
-            } else {
-                let active = snap.active.filter(|&i| i < ws.len());
-                let selected = snap.selected.min(ws.len().saturating_sub(1));
-                (ws, detached, active, selected)
-            }
-        } else {
-            (Vec::new(), Vec::new(), None, 0)
-        };
 
         let agent_panel_sort = agent_panel_sort_from_config(config.ui.agent_panel_sort);
 
@@ -538,12 +425,6 @@ impl App {
         let update_install_command = crate::update::update_install_command().to_string();
         let startup_product_announcement =
             crate::product_announcements::load_for_current_version();
-
-        let mode = if active.is_some() {
-            state::Mode::Terminal
-        } else {
-            state::Mode::Navigate
-        };
 
         // A command seldom reads a screen. It loads them when it does, as this takes most of the
         // time that a command needs.
@@ -561,17 +442,16 @@ impl App {
         let theme_runtime = theme_runtime_config(config, true);
         let (theme_palette, theme_name) = resolve_effective_theme(&theme_runtime, None, None);
 
-        let mut state = AppState {
+        let state = AppState {
             terminals: std::collections::HashMap::new(),
             direct_attach_resize_locks: std::collections::HashSet::new(),
             pane_id_aliases: std::collections::HashMap::new(),
             public_pane_id_aliases: std::collections::HashMap::new(),
-            workspaces,
-            active,
+            workspaces: Vec::new(),
+            active: None,
             previous_pane_focus: None,
-            selected,
-            mode,
-            should_quit: false,
+            selected: 0,
+            mode: state::Mode::Navigate,
             request_client_config_reload: false,
             worktree_directory,
             latest_release_notes,
@@ -639,14 +519,12 @@ impl App {
             ),
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
-            detached_terminals: restored_detached,
+            detached_terminals: Vec::new(),
             host_terminal_theme: crate::terminal_theme::TerminalTheme::default(),
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
             terminal_runtime_shutdowns: Vec::new(),
         };
-
-        state.terminals = restored_terminals;
 
         // The build policy keeps background checks off in debug builds.
         let version_check_enabled =
@@ -677,12 +555,6 @@ impl App {
             }
         }
 
-        let last_focus = state.active.and_then(|idx| {
-            state
-                .workspaces
-                .get(idx)
-                .and_then(|ws| ws.focused_pane_id().map(|pane_id| (idx, pane_id)))
-        });
         let client_shell_keybindings_profile = config.local_keybindings_profile_toml().ok();
         let endpoint_commands =
             custom_commands::EndpointCommandRegistry::new(&state.keybinds.custom_commands);
@@ -694,14 +566,13 @@ impl App {
                 crate::plugin_runs::Runs::private()
             },
             plugin_installation_leases,
-            plugin_installation_cleanup_allowed,
+            plugin_installation_cleanup_allowed: true,
             config_diagnostic_deadline: None,
-            session_recovery_diagnostic,
             toast_deadline: None,
             last_api_notification_at: None,
             state,
             pixel_mouse_available: false,
-            terminal_runtimes: restored_terminal_runtimes,
+            terminal_runtimes: crate::terminal::TerminalRuntimeRegistry::new(),
             held: None,
             followed: followed_panes::Followed::default(),
             event_tx,
@@ -712,8 +583,6 @@ impl App {
             git_refresh_due_after_in_flight: false,
             git_identity_refresh_requested: false,
             git_refresh_spawn_retry_pending: false,
-            pending_restored_worktree_spaces: Vec::new(),
-            restored_worktree_validation_retry_at: None,
             git_status_cache: HashMap::new(),
             pending_api_worktree_creates: HashMap::new(),
             worktree_read_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
@@ -737,15 +606,6 @@ impl App {
                 config.session.startup_per_agent_delay_ms.into(),
             ),
             next_agent_resume_at: None,
-            session_save_deadline: None,
-            session_save_thread: None,
-            session_writer,
-            pane_exit_checkpoint_pending: false,
-            #[cfg(not(test))]
-            server_hangup_probe: crate::platform::server_hangup_is_recent,
-            // Real SIGHUP evidence is process-global; tests opt in per App.
-            #[cfg(test)]
-            server_hangup_probe: || false,
             detached_process_children: Vec::new(),
             tab_bar_status_generation: 0,
             tab_bar_datetimes: Vec::new(),
@@ -753,13 +613,12 @@ impl App {
             tab_bar_core: None,
             next_tab_bar_datetime_refresh: None,
             window_title_template: None,
-            persist_pane_history: config.experimental.pane_history,
             last_render_at: None,
             last_presentation_at: None,
             api_rx,
             event_hub,
             on_core: None,
-            last_focus,
+            last_focus: None,
             policy,
             render_notify,
             render_dirty,
@@ -772,87 +631,7 @@ impl App {
         };
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_window_title(&config.ui.window_title);
-        app.refresh_restored_workspace_git_metadata();
         Ok(app)
-    }
-
-    #[cfg(unix)]
-    pub fn new_from_handoff(
-        config: &Config,
-        config_diagnostic: Option<String>,
-        api_rx: tokio::sync::mpsc::UnboundedReceiver<crate::api::ApiRequestMessage>,
-        event_hub: crate::api::EventHub,
-        snapshot: &crate::persist::SessionSnapshot,
-        imports: &mut std::collections::HashMap<
-            u32,
-            crate::handoff_runtime::ImportedHandoffRuntime,
-        >,
-    ) -> io::Result<Self> {
-        let mut app = Self::try_new(
-            config,
-            AppPolicy::HANDOFF_REPLACEMENT,
-            config_diagnostic,
-            api_rx,
-            event_hub,
-        )?;
-        if !crate::plugin_installations::retain_startup(
-            &mut app.plugin_installation_leases,
-            &[],
-            true,
-        ) {
-            app.plugin_installation_cleanup_allowed = false;
-        }
-        let (workspaces, detached_terminals, terminals, runtimes) =
-            crate::persist::restore_handoff_with_detached(
-                snapshot,
-                config.advanced.scrollback_limit_bytes,
-                &config.terminal.default_shell,
-                config.terminal.shell_mode,
-                imports,
-                app.event_tx.clone(),
-                app.render_notify.clone(),
-                app.render_dirty.clone(),
-            )?;
-        let pane_id_aliases = crate::persist::handoff_pane_aliases_with_detached(
-            snapshot,
-            &workspaces,
-            &detached_terminals,
-        );
-
-        app.state.pane_id_aliases = pane_id_aliases;
-        app.state.workspaces = workspaces;
-        app.state.detached_terminals = detached_terminals;
-        app.state.terminals = terminals;
-        app.terminal_runtimes = runtimes.into();
-        app.state.active = snapshot
-            .active
-            .filter(|&idx| idx < app.state.workspaces.len());
-        app.state.selected = snapshot
-            .selected
-            .min(app.state.workspaces.len().saturating_sub(1));
-        app.state.mode = if app.state.active.is_some() {
-            state::Mode::Terminal
-        } else {
-            state::Mode::Navigate
-        };
-        app.last_focus = app.state.active.and_then(|idx| {
-            app.state
-                .workspaces
-                .get(idx)
-                .and_then(|ws| ws.focused_pane_id().map(|pane_id| (idx, pane_id)))
-        });
-        app.refresh_restored_workspace_git_metadata();
-        Ok(app)
-    }
-
-    #[cfg(unix)]
-    pub fn unpause_handoff_readers(&self) {
-        self.terminal_runtimes.set_handoff_readers_paused(false);
-    }
-
-    #[cfg(unix)]
-    pub fn assume_handoff_ownership(&mut self) {
-        self.terminal_runtimes.assume_handoff_ownership();
     }
 
     pub(crate) fn ensure_default_workspace(&mut self) -> bool {
@@ -869,17 +648,9 @@ impl App {
         }
 
         let cwd = self.resolve_new_terminal_cwd(None);
-        let preserve_checkpoint = self.pane_exit_checkpoint_pending && !self.state.session_dirty;
 
         match self.create_workspace_with_options(cwd, true) {
-            Ok(_) => {
-                if preserve_checkpoint {
-                    // Automatic replacement is part of pane removal, not a new user mutation.
-                    self.pane_exit_checkpoint_pending = true;
-                    self.finish_checkpointed_pane_exit();
-                }
-                true
-            }
+            Ok(_) => true,
             Err(err) => {
                 tracing::error!("cannot make a workspace: {}", crate::logging::known(&err));
                 self.state.mode = Mode::Navigate;
@@ -940,10 +711,8 @@ impl App {
             }
             Err(diagnostics) => {
                 self.state.toast = None;
-                self.state.config_diagnostic = with_recovery_diagnostic(
-                    crate::config::config_diagnostic_summary(&diagnostics),
-                    self.session_recovery_diagnostic.as_deref(),
-                );
+                self.state.config_diagnostic =
+                    crate::config::config_diagnostic_summary(&diagnostics);
                 self.config_diagnostic_deadline = None;
                 crate::config::ConfigReloadReport {
                     status: crate::config::ConfigReloadStatus::Failed,
@@ -1061,10 +830,6 @@ impl App {
             self.state.cjk_ime_agents = parse_cjk_ime_agents(&config.experimental.cjk_ime_agents);
             self.state.cjk_ime_cursor_shape =
                 config.experimental.cjk_ime_cursor_shape.to_decscusr();
-            self.persist_pane_history = config.experimental.pane_history;
-            if self.policy.persist_session && !self.persist_pane_history {
-                crate::persist::clear_history();
-            }
             diagnostics.extend(config.pane_history_diagnostic());
         }
 
@@ -1134,10 +899,7 @@ impl App {
             crate::config::ConfigReloadStatus::Partial
         };
 
-        self.state.config_diagnostic = with_recovery_diagnostic(
-            crate::config::config_diagnostic_summary(&diagnostics),
-            self.session_recovery_diagnostic.as_deref(),
-        );
+        self.state.config_diagnostic = crate::config::config_diagnostic_summary(&diagnostics);
         self.config_diagnostic_deadline = None;
         if diagnostics.is_empty() {
             if notify_success {
@@ -3669,11 +3431,9 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: first_pane,
-            exit_reason: crate::platform::ChildExitReason::Interrupted,
         });
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: second_pane,
-            exit_reason: crate::platform::ChildExitReason::Interrupted,
         });
         assert!(app.state.workspaces.is_empty());
         assert!(app.ensure_default_workspace());
@@ -3705,7 +3465,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id,
-            exit_reason: crate::platform::ChildExitReason::Interrupted,
         });
         assert!(crate::persist::load().is_some());
 
@@ -3739,7 +3498,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
         app.start_background_session_save();
         if let Some(thread) = app.session_save_thread.take() {
@@ -3774,7 +3532,6 @@ mod tests {
         for pane_id in [first_pane, second_pane] {
             app.handle_internal_event(AppEvent::PaneDied {
                 pane_id,
-                exit_reason: crate::platform::ChildExitReason::Exited,
             });
         }
         assert!(app.state.workspaces.is_empty());
@@ -3810,7 +3567,6 @@ mod tests {
 
             app.handle_internal_event(AppEvent::PaneDied {
                 pane_id,
-                exit_reason: crate::platform::ChildExitReason::Interrupted,
             });
             app.state.workspaces = vec![Workspace::test_new("newer")];
             app.state.active = Some(0);
@@ -3819,7 +3575,6 @@ mod tests {
             if another_interrupted_exit {
                 app.handle_internal_event(AppEvent::PaneDied {
                     pane_id: app.state.workspaces[0].tabs[0].root_pane,
-                    exit_reason: crate::platform::ChildExitReason::Interrupted,
                 });
             }
             app.save_session_on_shutdown();

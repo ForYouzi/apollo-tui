@@ -299,32 +299,6 @@ impl PaneTerminal {
         }
     }
 
-    pub(super) fn take_program_status_reports(&self) -> VecDeque<ProgramStatusReport> {
-        let mut inbox = self
-            .program_status
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        std::mem::take(&mut inbox.reports)
-    }
-
-    #[cfg(unix)]
-    pub(super) fn latest_program_status_report(&self) -> Option<ProgramStatusReport> {
-        self.program_status.lock().ok()?.latest
-    }
-
-    pub(super) fn accept_reported_shell_return(&self, observed_at: Instant) -> bool {
-        let mut inbox = self
-            .program_status
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        if inbox.latest.is_some_and(|(at, _)| at > observed_at) {
-            return false;
-        }
-        // Let the next program report the same state as the one that just exited.
-        inbox.latest = None;
-        true
-    }
-
     pub fn process_pty_bytes(
         &self,
         pane_id: PaneId,
@@ -2145,70 +2119,6 @@ impl GhosttyPaneTerminal {
         core.terminal.write(ansi.as_bytes());
         #[cfg(windows)]
         windows_recent_fallback::update(&mut core);
-        if let Ok(mut key_encoder) = self.key_encoder.lock() {
-            configure_key_encoder(&mut key_encoder, &core.terminal);
-        }
-    }
-
-    #[cfg(unix)]
-    pub fn seed_handoff_input_state(&self, input_state: InputState) {
-        let Ok(mut core) = self.core.lock() else {
-            return;
-        };
-
-        if input_state.alternate_screen {
-            core.terminal.write(b"\x1b[?1049h");
-        }
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_APPLICATION_CURSOR_KEYS,
-            input_state.application_cursor,
-        );
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_BRACKETED_PASTE,
-            input_state.bracketed_paste,
-        );
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_FOCUS_EVENT,
-            input_state.focus_reporting,
-        );
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_MOUSE_ALTERNATE_SCROLL,
-            input_state.mouse_alternate_scroll,
-        );
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_COLOR_SCHEME_REPORT,
-            input_state.color_scheme_reporting,
-        );
-
-        core.terminal
-            .write(b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l");
-        let mouse_mode_ansi: Option<&[u8]> = match input_state.mouse_protocol_mode {
-            crate::input::MouseProtocolMode::None => None,
-            crate::input::MouseProtocolMode::Press => Some(b"\x1b[?9h"),
-            crate::input::MouseProtocolMode::PressRelease => Some(b"\x1b[?1000h"),
-            crate::input::MouseProtocolMode::ButtonMotion => Some(b"\x1b[?1002h"),
-            crate::input::MouseProtocolMode::AnyMotion => Some(b"\x1b[?1003h"),
-        };
-        if let Some(ansi) = mouse_mode_ansi {
-            core.terminal.write(ansi);
-        }
-
-        core.terminal.write(b"\x1b[?1005l\x1b[?1006l\x1b[?1016l");
-        let mouse_encoding_ansi: Option<&[u8]> = match input_state.mouse_protocol_encoding {
-            crate::input::MouseProtocolEncoding::Default => None,
-            crate::input::MouseProtocolEncoding::Utf8 => Some(b"\x1b[?1005h"),
-            crate::input::MouseProtocolEncoding::Sgr => Some(b"\x1b[?1006h"),
-            crate::input::MouseProtocolEncoding::SgrPixels => Some(b"\x1b[?1016h"),
-        };
-        if let Some(ansi) = mouse_encoding_ansi {
-            core.terminal.write(ansi);
-        }
-
-        if input_state.modify_other_keys {
-            core.kitty_keyboard.observe(b"\x1b[>4;2m");
-            core.terminal.write(b"\x1b[>4;2m");
-        }
-
         if let Ok(mut key_encoder) = self.key_encoder.lock() {
             configure_key_encoder(&mut key_encoder, &core.terminal);
         }
@@ -6106,59 +6016,6 @@ mod tests {
         ));
 
         assert_eq!(encoded, b"\x1bOA");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ghostty_seed_handoff_input_state_restores_input_modes() {
-        let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
-
-        pane.seed_handoff_input_state(InputState {
-            alternate_screen: true,
-            application_cursor: true,
-            bracketed_paste: true,
-            focus_reporting: true,
-            mouse_protocol_mode: crate::input::MouseProtocolMode::ButtonMotion,
-            mouse_protocol_encoding: crate::input::MouseProtocolEncoding::Sgr,
-            mouse_alternate_scroll: true,
-            modify_other_keys: true,
-            color_scheme_reporting: true,
-        });
-
-        assert_eq!(
-            pane.input_state(),
-            Some(InputState {
-                alternate_screen: true,
-                application_cursor: true,
-                bracketed_paste: true,
-                focus_reporting: true,
-                mouse_protocol_mode: crate::input::MouseProtocolMode::ButtonMotion,
-                mouse_protocol_encoding: crate::input::MouseProtocolEncoding::Sgr,
-                mouse_alternate_scroll: true,
-                modify_other_keys: true,
-                color_scheme_reporting: true,
-            })
-        );
-        assert_eq!(pane.modify_other_keys_level(), 2);
-
-        let encoded = pane.encode_terminal_key(crate::input::TerminalKey::new(
-            crossterm::event::KeyCode::Up,
-            crossterm::event::KeyModifiers::empty(),
-        ));
-        assert_eq!(encoded, b"\x1bOA");
-
-        let key = crate::input::parse_terminal_key_sequence("\x1b[13;2u").unwrap();
-        let encoded = pane.encode_terminal_key(key.clone());
-        assert_eq!(encoded, b"\x1b[27;2;13~");
-
-        let encoded = pane.encode_mouse_wheel(
-            crossterm::event::MouseEventKind::ScrollUp,
-            crate::input::mouse::Position::Cell { column: 11, row: 9 },
-            crossterm::event::KeyModifiers::empty(),
-        );
-        assert_eq!(encoded.as_deref(), Some(&b"\x1b[<64;12;10M"[..]));
     }
 
     #[test]

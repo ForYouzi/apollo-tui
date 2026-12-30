@@ -1,7 +1,5 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::Instant;
 
 use super::{App, GIT_REPO_DISCOVERY_REFRESH_INTERVAL};
@@ -35,78 +33,6 @@ struct WorkspaceGitRefreshOutput {
 }
 
 impl App {
-    pub(crate) fn refresh_restored_workspace_git_metadata(&mut self) {
-        if self.state.workspaces.is_empty() {
-            return;
-        }
-        self.pending_restored_worktree_spaces = self
-            .state
-            .workspaces
-            .iter()
-            .filter_map(|workspace| {
-                workspace
-                    .worktree_space
-                    .clone()
-                    .map(|space| (workspace.id.clone(), space))
-            })
-            .collect();
-        let now = Instant::now();
-        self.start_restored_worktree_validation(now);
-        self.request_git_identity_refresh(now);
-        // Start once even without an attached TUI or sidebar Git tokens. Reuse
-        // the single detached worker so stalled I/O cannot block server shutdown.
-        self.start_git_status_refresh_if_due(now);
-    }
-
-    pub(crate) fn start_restored_worktree_validation(&mut self, now: Instant) {
-        self.restored_worktree_validation_retry_at = None;
-        let jobs = Arc::new(self.pending_restored_worktree_spaces.clone());
-        let next = Arc::new(AtomicUsize::new(0));
-        let worker_count = jobs.len().min(4);
-        let mut started = 0;
-        // These one-shot checks are independent of the optional Git cache. A
-        // stalled checkout keeps its slot; never retry it on each refresh tick.
-        for _ in 0..worker_count {
-            let jobs = Arc::clone(&jobs);
-            let next = Arc::clone(&next);
-            let event_tx = self.event_tx.clone();
-            let spawned = crate::thread_spawn::spawn_named("apollo-worktree-check", move || {
-                while let Some((workspace_id, expected)) =
-                    jobs.get(next.fetch_add(1, Ordering::Relaxed))
-                {
-                    let valid =
-                        crate::persist::restored_worktree_space_membership(Some(expected.clone()))
-                            .is_some();
-                    if event_tx
-                        .blocking_send(AppEvent::RestoredWorktreeSpaceChecked {
-                            workspace_id: workspace_id.clone(),
-                            expected: expected.clone(),
-                            valid,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-            match spawned {
-                Ok(_) => started += 1,
-                Err(err) => {
-                    tracing::error!(
-                        "cannot check the worktrees: {}",
-                        crate::logging::known(&err)
-                    );
-                }
-            }
-        }
-        // Any started worker drains the shared queue. With none, memberships
-        // stay unvalidated (worktree actions keep waiting) and we retry later.
-        if worker_count > 0 && started == 0 {
-            self.restored_worktree_validation_retry_at =
-                Some(now + crate::workspace::git_refresh_every());
-        }
-    }
-
     pub(crate) fn start_git_status_refresh_if_due(&mut self, now: Instant) {
         let Some(deadline) = self.git_refresh_deadline() else {
             return;
