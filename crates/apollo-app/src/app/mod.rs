@@ -14,7 +14,7 @@ pub(crate) use agents::{current_unix_ms, validate_agent_name};
 pub(crate) use windows::save_view;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
-pub(crate) use api::RepositoryLease;
+pub(crate) use api::{RepositoryLease, WorktreeSubject};
 #[cfg(test)]
 pub(crate) use api::test_support::exiting_test_command;
 pub(crate) use api::responses::encode_error;

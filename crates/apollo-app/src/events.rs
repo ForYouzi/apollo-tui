@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use crate::app::RepositoryLease;
+use crate::app::{RepositoryLease, WorktreeSubject};
 use crate::detect::{Agent, AgentState, ProgramStatus};
 use crate::layout::PaneId;
 use crate::workspace::{GitStatusCacheEntry, WorkspaceGitStatus};
@@ -52,6 +52,7 @@ pub struct ApiWorktreeRemoveRequest {
 pub struct WorktreeTurn {
     pub request: crate::api::schema::Request,
     pub respond_to: std::sync::mpsc::Sender<String>,
+    pub(crate) about: WorktreeSubject,
     pub(crate) lease: RepositoryLease,
 }
 

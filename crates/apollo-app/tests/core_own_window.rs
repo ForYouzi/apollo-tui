@@ -872,7 +872,7 @@ fn asks_about_images(world: &World, window: &Window) -> String {
 }
 
 #[test]
-fn a_program_hears_about_images_only_when_they_are_shown() {
+fn a_program_hears_about_images_only_when_the_setting_is_on() {
     let Some(world) = new_world("ask") else {
         return;
     };
@@ -888,12 +888,12 @@ mv $HOME/new $HOME/said
     .unwrap();
     let off = CONFIG.replace("[terminal]\n", "[terminal]\nkitty_graphics = false\n");
     // The setting, whether the terminal around Apollo shows images, and whether a program may
-    // send them. The pane is the same each time.
+    // send them. Only the setting counts, as before core. The pane is the same each time.
     for (config, terminal, images) in [
         (CONFIG, true, true),
         (off.as_str(), true, false),
         (CONFIG, true, true),
-        (CONFIG, false, false),
+        (CONFIG, false, true),
         (CONFIG, true, true),
     ] {
         world.configure(config);

@@ -80,5 +80,6 @@ If something is missing, Apollo stops and shows the command to run there:
 - Without a matching Apollo: `no matching Apollo <version> on <host> (looked for ...); install it there with: ...`
 - With an older Apollo that has a server of its own: `Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
 - Without core: `apollo-core is not installed on <host>; install it there with: ...`
+- On an Intel Mac without a matching Apollo: `<host> is an Intel Mac. Apollo 0.5.8 is the last version for Intel Macs; there is no newer build for them.` There is no command for it, and the command palette offers none.
 
 For a Windows host it shows PowerShell commands instead. `apollo --remote` never installs anything on the remote machine. Only the command palette can, and only after you confirm the commands it shows. Apollo never uploads itself.

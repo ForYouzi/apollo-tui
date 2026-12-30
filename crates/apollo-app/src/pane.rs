@@ -3108,13 +3108,6 @@ impl PaneRuntime {
         self.terminal.apply_host_terminal_theme(theme);
     }
 
-    /// Tells core whether this pane's images are shown.
-    pub(crate) fn apply_host_graphics(&self) {
-        if let PaneRuntimeIo::Core(terminal) = &self.io {
-            terminal.graphics(crate::kitty_graphics::are_shown());
-        }
-    }
-
     pub fn apply_host_terminal_appearance(
         &self,
         appearance: Option<crate::terminal_theme::HostAppearance>,

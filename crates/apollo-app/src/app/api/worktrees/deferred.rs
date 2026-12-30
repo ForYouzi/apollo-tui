@@ -54,20 +54,28 @@ impl App {
         let (Some(store), Some(me)) = (self.store(), self.my_name()) else {
             return self.start_api_worktree_change(request, respond_to, None);
         };
-        let place = match &request.method {
-            Method::WorktreeCreate(params) => self
-                .worktree_create_target(params)
-                .map(|target| (target.source.repo_key, target.checkout_key)),
+        // A place in the list, or what is in front, can mean another workspace after the wait.
+        let about = match &mut request.method {
+            Method::WorktreeCreate(params) => self.worktree_create_target(params).map(|target| {
+                if let Some(ws_idx) = target.source.workspace_idx.filter(|_| params.cwd.is_none()) {
+                    params.workspace_id = Some(self.public_workspace_id(ws_idx));
+                }
+                WorktreeSubject {
+                    repo_key: target.source.repo_key,
+                    repo_root: target.source.source_repo_root,
+                    checkout: target.checkout_path,
+                }
+            }),
             Method::WorktreeRemove(params) => {
-                self.worktree_remove_target(params).map(|(_, space)| {
-                    let checkout = crate::worktree::canonical_or_original(&space.checkout_path);
-                    (space.key, checkout)
+                self.worktree_remove_target(params, None).map(|(ws_idx, space)| {
+                    params.workspace_id = self.public_workspace_id(ws_idx);
+                    WorktreeSubject::of(&space)
                 })
             }
             _ => return,
         };
-        let (repo_key, checkout) = match place {
-            Ok(place) => place,
+        let about = match about {
+            Ok(about) => about,
             Err(err) => return Self::send_api_response(respond_to, err.answer(request.id)),
         };
         let me = format!("{me}-{}", self.next_api_worktree_operation_id());
@@ -77,12 +85,15 @@ impl App {
             (request, respond_to),
             move |(request, respond_to)| {
                 let clock = Arc::new(SystemClock);
-                let failure = match RepositoryLease::take(store, clock, &repo_key, &me, &checkout) {
+                let checkout = crate::worktree::canonical_or_original(&about.checkout);
+                let lease = RepositoryLease::take(store, clock, &about.repo_key, &me, &checkout);
+                let failure = match lease {
                     Ok(lease) => {
                         let _ = event_tx.blocking_send(AppEvent::WorktreeTurn(Box::new(
                             WorktreeTurn {
                                 request,
                                 respond_to,
+                                about,
                                 lease,
                             },
                         )));
@@ -101,25 +112,27 @@ impl App {
     }
 
     pub(crate) fn handle_worktree_turn(&mut self, turn: WorktreeTurn) {
+        let (request, respond_to) = (turn.request, turn.respond_to);
         // The one before may have changed what this one is about.
         if let Err(error) = self.follow_layout() {
             tracing::warn!(%error, "could not follow the shared layout");
         }
-        self.start_api_worktree_change(turn.request, turn.respond_to, Some(turn.lease));
+        let turn = Some((turn.about, turn.lease));
+        self.start_api_worktree_change(request, respond_to, turn);
     }
 
     fn start_api_worktree_change(
         &mut self,
         request: Request,
         respond_to: std::sync::mpsc::Sender<String>,
-        lease: Option<RepositoryLease>,
+        turn: Option<(WorktreeSubject, RepositoryLease)>,
     ) {
         match request.method {
             Method::WorktreeCreate(params) => {
-                self.start_api_worktree_create(request.id, params, respond_to, lease);
+                self.start_api_worktree_create(request.id, params, respond_to, turn);
             }
             Method::WorktreeRemove(params) => {
-                self.start_api_worktree_remove(request.id, params, respond_to, lease);
+                self.start_api_worktree_remove(request.id, params, respond_to, turn);
             }
             _ => {}
         }
@@ -227,9 +240,17 @@ impl App {
         id: String,
         params: WorktreeCreateParams,
         respond_to: std::sync::mpsc::Sender<String>,
-        lease: Option<RepositoryLease>,
+        turn: Option<(WorktreeSubject, RepositoryLease)>,
     ) {
-        let target = match self.worktree_create_target(&params) {
+        let (about, lease) = turn.unzip();
+        let target = self.worktree_create_target(&params).and_then(|target| {
+            let same = about.is_none_or(|about| {
+                about.repo_key == target.source.repo_key
+                    && about.checkout == target.checkout_path
+            });
+            same.then_some(target).ok_or_else(changed_meanwhile)
+        });
+        let target = match target {
             Ok(target) => target,
             Err(err) => return Self::send_api_response(respond_to, err.answer(id)),
         };
@@ -323,10 +344,11 @@ impl App {
     }
 
     /// The workspace and the checkout that a request to remove a worktree is about, or why it
-    /// can't be done.
+    /// can't be done. After a wait it must still be `about` the same checkout.
     fn worktree_remove_target(
         &self,
         params: &WorktreeRemoveParams,
+        about: Option<&WorktreeSubject>,
     ) -> Result<(usize, crate::workspace::WorktreeSpaceMembership), ApiFailure> {
         let ws_idx = self.parse_workspace_id(&params.workspace_id).ok_or_else(|| {
             ApiFailure::new(
@@ -351,6 +373,9 @@ impl App {
                 "not_linked_worktree",
                 "workspace is not a linked worktree checkout",
             ));
+        }
+        if about.is_some_and(|about| *about != WorktreeSubject::of(&space)) {
+            return Err(changed_meanwhile());
         }
         let checkout_key = crate::worktree::canonical_or_original(&space.checkout_path);
         if self
@@ -381,11 +406,13 @@ impl App {
         id: String,
         params: WorktreeRemoveParams,
         respond_to: std::sync::mpsc::Sender<String>,
-        lease: Option<RepositoryLease>,
+        turn: Option<(WorktreeSubject, RepositoryLease)>,
     ) {
+        let (about, lease) = turn.unzip();
+        let about = about.as_ref();
         // After the in-flight check: a running removal makes the checkout look dirty.
         #[cfg(windows)]
-        if let (false, Ok((_, space))) = (params.force, self.worktree_remove_target(&params)) {
+        if let (false, Ok((_, space))) = (params.force, self.worktree_remove_target(&params, about)) {
             if crate::worktree::checkout_has_dirty_files(
                 &space.checkout_path,
                 params.trust_repository,
@@ -413,8 +440,9 @@ impl App {
         let claimed = self
             .change_layout_then(
                 |app| {
-                    let (ws_idx, space) = app.worktree_remove_target(&params)?;
-                    let programs = app.claim_panes_for_worktree_remove(ws_idx, ends);
+                    let (ws_idx, space) = app.worktree_remove_target(&params, about)?;
+                    let owner = lease.as_ref().filter(|_| ends).map(RepositoryLease::owner);
+                    let programs = app.claim_panes_for_worktree_remove(ws_idx, owner);
                     Ok((ws_idx, space, programs))
                 },
                 |app, claimed| {
@@ -815,6 +843,31 @@ impl App {
             }
         }
     }
+}
+
+/// What a request is about while it waits for its turn.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WorktreeSubject {
+    repo_key: String,
+    repo_root: PathBuf,
+    checkout: PathBuf,
+}
+
+impl WorktreeSubject {
+    fn of(space: &crate::workspace::WorktreeSpaceMembership) -> Self {
+        Self {
+            repo_key: space.key.clone(),
+            repo_root: space.repo_root.clone(),
+            checkout: space.checkout_path.clone(),
+        }
+    }
+}
+
+fn changed_meanwhile() -> ApiFailure {
+    ApiFailure::new(
+        "stale_worktree_operation",
+        "the workspace changed while this waited for its turn; nothing was done",
+    )
 }
 
 struct CreateTarget {

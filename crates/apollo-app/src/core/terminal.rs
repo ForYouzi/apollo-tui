@@ -39,7 +39,7 @@ impl Attach {
         if let Some(appearance) = self.appearance {
             display["appearance"] = json!(appearance_fact(appearance));
         }
-        display["graphics"] = json!(crate::kitty_graphics::are_shown());
+        display["graphics"] = json!(crate::kitty_graphics::is_enabled());
         if self.cell.0 > 0 && self.cell.1 > 0 {
             display["cell"] = json!([self.cell.0, self.cell.1]);
         }
@@ -598,10 +598,6 @@ impl CoreTerminal {
             .core
             .call("terminal.clear", json!({"terminal": self.id}))?;
         Ok(answer["cleared"] == true)
-    }
-
-    pub(crate) fn graphics(&self, shown: bool) {
-        self.tell(&json!({"graphics": shown}));
     }
 
     /// Types text, a pause and Enter as one input, with nothing in between. The answer comes when

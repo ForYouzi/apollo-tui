@@ -533,6 +533,39 @@ echo "ln -s 'THERE/$name' '$HOME/.local/bin/$name'"
 }
 
 #[test]
+fn an_intel_mac_gets_no_offer_to_install_what_does_not_run_there() {
+    let Some(world) = World::new("intel") else {
+        return;
+    };
+    for name in ["apollo", "apollo-core"] {
+        std::fs::remove_file(world.path("there/bin").join(name)).unwrap();
+    }
+    world.program(
+        "there/bin/uname",
+        "#!/bin/sh\ncase \"$1\" in -s) echo Darwin ;; -m) echo x86_64 ;; -v) echo RELEASE_X86_64 ;; esac\n",
+    );
+    world.program(
+        "there/bin/curl",
+        &format!(
+            "#!/bin/sh\necho >>'{}'\n",
+            world.path("there/ran").display()
+        ),
+    );
+    let reason = "box is an Intel Mac. Apollo 0.5.8 is the last version for Intel Macs; there is no newer build for them.";
+
+    for args in [&["machine", "add", "box"][..], &["--remote", "box"][..]] {
+        let said = world.fails(args);
+        assert!(said.contains(reason), "{said}");
+        assert!(!said.contains("curl "), "{said}");
+    }
+    let mut setup = Guided::start(&world, &["machine", "add", "box"]);
+    assert_eq!(setup.step("failed")["message"], reason);
+    setup.child.wait().unwrap();
+    assert!(!world.path("there/ran").exists());
+    assert_eq!(world.json(&["machine", "list", "--json"]), json!([]));
+}
+
+#[test]
 fn a_window_can_use_the_keys_of_the_other_machine() {
     let Some(world) = World::new("keys") else {
         return;

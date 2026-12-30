@@ -50,7 +50,7 @@ pub(crate) struct Repaired {
     pub kill: Vec<TerminalId>,
 }
 
-fn is_old(since_ms: u64, now_ms: u64) -> bool {
+pub(super) fn is_old(since_ms: u64, now_ms: u64) -> bool {
     // A time far ahead comes from a wrong clock: don't wait for it.
     now_ms.abs_diff(since_ms) >= LIMIT_MS
 }

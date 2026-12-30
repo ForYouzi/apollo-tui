@@ -15,7 +15,7 @@ mod tabs;
 mod workspaces;
 mod worktrees;
 
-pub(crate) use worktrees::RepositoryLease;
+pub(crate) use worktrees::{RepositoryLease, WorktreeSubject};
 
 use super::{api_helpers::pane_agent_status, App, Mode, OverlayPaneState, ToastKind};
 use crate::events::AppEvent;

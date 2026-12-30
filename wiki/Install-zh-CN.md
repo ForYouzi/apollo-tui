@@ -10,13 +10,15 @@ Apollo 把配置、套接字和会话放在 `~/.config/apollo`，把状态放在
 
 ## 一行安装
 
-在 macOS 或 Linux 上运行：
+在 Apple 芯片的 Mac 或 Linux 上运行：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-需要 Python 3.7 或更高版本和 curl。Linux 还需要 glibc 2.28 或更高版本，例如 Ubuntu 20.04、Debian 10 和 RHEL 8；0.5.7 之前的版本需要 glibc 2.39。安装脚本会在下载前检查。脚本会选择最新的已发布版本，解压前校验本机系统和架构对应的校验和，把两个程序安装到 `~/.local/opt/apollo-<version>-<build>`，并把 `apollo` 和 `apollo-server` 链接到 `~/.local/bin`。只有已指向 Apollo 安装目录的链接才会被替换；其他文件保持不动并会提示。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要加入 shell 配置文件的那一行。
+需要 Python 3.7 或更高版本和 curl。Mac 需要 macOS 11 或更高版本。Linux 还需要 glibc 2.28 或更高版本，例如 Ubuntu 20.04、Debian 10 和 RHEL 8；0.5.7 之前的版本需要 glibc 2.39。安装脚本会在下载前检查 glibc。脚本会选择最新的已发布版本，解压前校验本机系统和架构对应的校验和，把两个程序安装到 `~/.local/opt/apollo-<version>-<build>`，并把 `apollo` 和 `apollo-server` 链接到 `~/.local/bin`。只有已指向 Apollo 安装目录的链接才会被替换；其他文件保持不动并会提示。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要加入 shell 配置文件的那一行。
+
+0.5.8 是支持 Intel Mac 的最后一个版本。在 Intel Mac 上，安装脚本会说明这一点，并且不做任何改动。用 `--version 0.5.8` 仍可在那里安装 0.5.8。
 
 在 `-s --` 之后传入选项，例如 `curl -fsSL … | sh -s -- --version 0.2.0`：
 
@@ -52,13 +54,6 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 
 在可信的 Git 仓库中，用 PowerShell 不带选项运行 `.\install.ps1`，即可编译并安装两个程序。请先安装 x64 MSVC Rust 工具链（仓库固定为 Rust 1.96.1）、带 Windows SDK 的 Visual Studio C++ 生成工具和 Zig 0.16.0。脚本使用 Cargo，安装位置与下载安装相同。
 
-如果编译时出现 `STL1000: Unexpected compiler version, expected Clang 22 or newer`，说明 MSVC 头文件要求的 Clang 版本比 Zig 0.16.0 自带的版本新。请在新的 PowerShell 会话中关闭 libghostty-vt 的 SIMD 支持后再编译。该设置只对当前会话及其子进程生效：
-
-```powershell
-$env:LIBGHOSTTY_VT_SIMD = 'false'
-.\install.ps1
-```
-
 智能体钩子通过运行 `apollo` 命令向 Apollo 报告。每次升级后，`apollo integration status` 会列出已过期的钩子。请对其中每一个重新运行 `apollo integration install <agent>`。
 
 ## 下载
@@ -66,7 +61,7 @@ $env:LIBGHOSTTY_VT_SIMD = 'false'
 从同一个 [GitHub 发行版本](https://github.com/ForYouzi/apollo-tui/releases)下载 `SHA256SUMS` 和一个对应平台的 zip：
 
 - `apollo-<version>-macos-aarch64.zip`：Apple 芯片的 Mac
-- `apollo-<version>-macos-x86_64.zip`：Intel 芯片的 Mac
+- `apollo-<version>-macos-x86_64.zip`：Intel 芯片的 Mac，到 0.5.8 为止
 - `apollo-<version>-linux-x86_64.zip`：x86_64 Linux
 - `apollo-<version>-linux-aarch64.zip`：arm64 Linux
 - `apollo-<version>-windows-x86_64.zip`：x64 Windows，从 0.5.0 开始提供
@@ -100,7 +95,7 @@ Expand-Archive .\apollo-0.5.0-windows-x86_64.zip -DestinationPath apollo-0.5.0
 .\apollo-0.5.0\apollo-server.exe --version
 ```
 
-zip 顶层恰好包含两个可执行文件。应看到 `apollo 0.2.0 (<commit>)` 和 `apollo-server 0.2.0 (<commit>)`，且提交号相同。把校验过的目录加入 `PATH`；两个文件放在一起，不要混用不同构建。两个程序都不会自我更新。`apollo update` 只打印一行安装命令，不会执行。旧命令 `apollo channel set stable` 和 `apollo channel set preview` 也只打印这行命令，不修改配置，也不重启服务。保留旧目录以便回滚。
+zip 顶层恰好包含两个可执行文件。应看到 `apollo 0.2.0 (<commit>)` 和 `apollo-server 0.2.0 (<commit>)`，且提交号相同。把校验过的目录加入 `PATH`；两个文件放在一起，不要混用不同构建。两个程序都不会自我更新。`apollo update` 只打印一行安装命令，不会执行。在 Intel Mac 上，0.5.8 也会打印这行命令，安装脚本随后会说明没有更新的版本。旧命令 `apollo channel set stable` 和 `apollo channel set preview` 也只打印这行命令，不修改配置，也不重启服务。保留旧目录以便回滚。
 
 ## 启动独立会话
 
