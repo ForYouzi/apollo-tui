@@ -405,7 +405,7 @@ fn run_status_command(
     params: Value,
     timeout: Duration,
 ) -> Result<Option<String>, String> {
-    let _place = super::command_places::Place::take(core)?;
+    let _place = super::command_places::Place::take(core, timeout + COMMAND_ANSWER)?;
     let ended = core
         .call_for("machine.exec", params, timeout + COMMAND_ANSWER)
         .map_err(|error| error.to_string())?;

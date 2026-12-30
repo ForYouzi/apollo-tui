@@ -823,7 +823,7 @@ fn send_json(id: &str, request: &impl Serialize) -> std::io::Result<serde_json::
 fn open_stream(id: &str, request: &impl Serialize) -> std::io::Result<impl std::io::BufRead> {
     let client = target::api_client()?;
     // On core, the state and the API are in this process.
-    if target::is_remote() || !crate::core::in_use() {
+    if !crate::core::in_use() {
         ensure_server_protocol_compatible(&client, id)?;
     }
     client
@@ -839,7 +839,8 @@ pub(super) fn send_request_unchecked(request: &Request) -> std::io::Result<serde
 }
 
 fn ensure_server_protocol_compatible(client: &ApiClient, request_id: &str) -> std::io::Result<()> {
-    let status = target::server_status(client)
+    let status = client
+        .status()
         .map_err(|err| map_server_not_running_or_io(err, request_id, client))?;
     let server_protocol = status
         .protocol
