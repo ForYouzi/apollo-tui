@@ -74,8 +74,6 @@ fn needs_window(method: &Method) -> bool {
     matches!(
         name,
         "notification.show"
-            | "product_announcement.dismiss"
-            | "release_notes.dismiss"
             | "command.invoke"
             | "client.window_title.set"
             | "client.window_title.clear"

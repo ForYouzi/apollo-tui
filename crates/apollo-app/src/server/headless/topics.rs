@@ -3,6 +3,7 @@
 use super::*;
 use crate::api::schema::{EmptyParams, Method, Request};
 use crate::app::on_core::{CONFIG_TOPIC, MANIFESTS_TOPIC};
+use crate::app::window_title::TITLE;
 use crate::core::sessions::STOP_TOPIC;
 
 /// The id of a request that came as a topic, so that it isn't told again.
@@ -31,12 +32,23 @@ fn request(topic: &str) -> Option<Request> {
 }
 
 impl HeadlessServer {
-    /// Reads the settings or rules again, or leaves a session that ends.
+    /// Takes over the title that a script gave the windows before this one opened.
+    pub(super) fn take_told_title(&mut self) {
+        self.api_window_title = self.app.told_title();
+    }
+
+    /// Reads the settings or rules again, takes a new title, or leaves a session that ends.
     pub(super) fn do_as_told(&mut self, topic: &str, data: &serde_json::Value) -> bool {
         if topic == STOP_TOPIC {
             self.app.leave_core();
             self.server_stop
                 .request(ShutdownReason::ApiStop { caller: None });
+            return false;
+        }
+        if topic == TITLE {
+            if !self.app.is_from_me(data) {
+                self.set_api_window_title(data["title"].as_str().map(str::to_owned));
+            }
             return false;
         }
         let Some(request) = request(topic).filter(|_| !self.app.is_from_me(data)) else {

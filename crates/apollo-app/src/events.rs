@@ -78,6 +78,8 @@ pub(crate) struct WorktreeReadData {
 pub enum CoreNews {
     /// The shared layout has another version.
     Layout,
+    /// A person dismissed something, maybe in another window.
+    Seen,
     /// Some news were lost, or the connection was.
     Missed,
     /// An event for the subscribers of all processes.

@@ -16,12 +16,6 @@ pub struct ReleaseNotes {
 struct StoredReleaseNotes {
     version: String,
     body: String,
-    #[serde(default = "default_show_on_startup")]
-    show_on_startup: bool,
-}
-
-fn default_show_on_startup() -> bool {
-    true
 }
 
 pub fn pending_path() -> PathBuf {
@@ -45,7 +39,6 @@ fn save_pending_to_path(path: &Path, version: &str, body: &str) -> std::io::Resu
         &StoredReleaseNotes {
             version: version.to_string(),
             body,
-            show_on_startup: true,
         },
     )
 }
@@ -101,21 +94,6 @@ fn release_notes_from_stored(
         version: stored.version,
         body,
     })
-}
-
-pub fn mark_current_version_seen() -> std::io::Result<()> {
-    mark_current_version_seen_at(&pending_path(), &crate::build_info::version())
-}
-
-fn mark_current_version_seen_at(path: &Path, current_version: &str) -> std::io::Result<()> {
-    let Some(mut stored) = load_stored_from_path(path) else {
-        return Ok(());
-    };
-    if stored.version != current_version || !stored.show_on_startup {
-        return Ok(());
-    }
-    stored.show_on_startup = false;
-    write_stored_to_path(path, &stored)
 }
 
 fn clear_pending_at(path: &Path) -> std::io::Result<()> {
@@ -223,46 +201,6 @@ mod tests {
         assert_eq!(notes.version, "0.3.0");
         assert_eq!(notes.body, "### Changed\n- One");
         assert!(!notes.preview);
-
-        clear_pending_at(&path).unwrap();
-    }
-
-    #[test]
-    fn marking_current_version_seen_preserves_latest_notes() {
-        let path = std::env::temp_dir().join(format!(
-            "apollo-release-notes-{}-{}.json",
-            std::process::id(),
-            "seen"
-        ));
-        let _ = clear_pending_at(&path);
-        save_pending_to_path(&path, "0.3.1", "### Changed\n- One").unwrap();
-
-        mark_current_version_seen_at(&path, "0.3.1").unwrap();
-
-        let stored = load_stored_from_path(&path).expect("stored notes");
-        assert!(!stored.show_on_startup);
-        let latest = load_latest_from_path(&path, "0.3.1").expect("latest notes");
-        assert_eq!(latest.version, "0.3.1");
-        assert!(!latest.preview);
-
-        clear_pending_at(&path).unwrap();
-    }
-
-    #[test]
-    fn legacy_notes_without_show_on_startup_remain_available_as_latest() {
-        let path = std::env::temp_dir().join(format!(
-            "apollo-release-notes-{}-{}.json",
-            std::process::id(),
-            "legacy"
-        ));
-        let _ = clear_pending_at(&path);
-        fs::write(
-            &path,
-            "{\n  \"version\": \"0.3.1\",\n  \"body\": \"### Changed\\n- One\"\n}",
-        )
-        .unwrap();
-
-        assert!(load_latest_from_path(&path, "0.3.1").is_some());
 
         clear_pending_at(&path).unwrap();
     }

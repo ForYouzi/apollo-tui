@@ -17,7 +17,7 @@ impl HeadlessServer {
                 self.app.handle_core_news(news);
                 false
             }
-            CoreNews::Layout | CoreNews::Missed | CoreNews::Lost(_) => {
+            CoreNews::Layout | CoreNews::Missed | CoreNews::Seen | CoreNews::Lost(_) => {
                 let focus_before = self.shell_focus_targets();
                 let focused_tabs_before = self.focused_shell_tabs();
                 self.app.handle_core_news(news);

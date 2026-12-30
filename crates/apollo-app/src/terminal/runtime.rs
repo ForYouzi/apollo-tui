@@ -228,6 +228,10 @@ impl TerminalRuntime {
         self.0.apply_host_terminal_theme(theme);
     }
 
+    pub(crate) fn apply_host_graphics(&self) {
+        self.0.apply_host_graphics();
+    }
+
     pub fn apply_host_terminal_appearance(
         &self,
         appearance: Option<crate::terminal_theme::HostAppearance>,

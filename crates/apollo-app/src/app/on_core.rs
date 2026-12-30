@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use super::seen::SEEN;
+use super::window_title::TITLE;
 use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC};
 use super::App;
 use crate::api::schema::{EventEnvelope, Method};
@@ -98,6 +100,7 @@ impl Viewer for News {
             let event = message["params"].take();
             match event["type"].as_str() {
                 Some("doc") if event["data"]["name"] == DOCUMENT => self.tell(CoreNews::Layout),
+                Some("doc") if event["data"]["name"] == SEEN => self.tell(CoreNews::Seen),
                 Some("topic") if event["data"]["topic"] == EVENT_TOPIC => {
                     self.tell(CoreNews::Event(Box::new(event["data"]["data"].clone())));
                 }
@@ -198,13 +201,15 @@ impl App {
         let news = News(self.event_tx.clone());
         core.open(
             "events.subscribe",
-            json!({"docs": [DOCUMENT], "topics": [
+            json!({"docs": [DOCUMENT, SEEN], "topics": [
                 EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
+                TITLE,
             ]}),
             |_, _| Box::new(news),
         )?;
         self.follow_layout().map_err(other)?;
         self.repair_layout().map_err(other)?;
+        self.follow_seen();
         self.find_place();
         self.request_git_identity_refresh(std::time::Instant::now());
         Ok(())
@@ -366,10 +371,16 @@ impl App {
     pub(crate) fn handle_core_news(&mut self, news: CoreNews) {
         let result = match news {
             CoreNews::Layout => self.follow_layout().map(drop),
-            CoreNews::Missed => self
-                .follow_layout()
-                .map(|events| self.emit_layout_events(&events))
-                .and_then(|()| self.repair_layout()),
+            CoreNews::Missed => {
+                self.follow_seen();
+                self.follow_layout()
+                    .map(|events| self.emit_layout_events(&events))
+                    .and_then(|()| self.repair_layout())
+            }
+            CoreNews::Seen => {
+                self.follow_seen();
+                Ok(())
+            }
             CoreNews::Event(message) => {
                 self.hear_event(*message);
                 Ok(())

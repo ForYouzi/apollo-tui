@@ -290,6 +290,7 @@ fn run_client_with_mode(
     {
         tracing::info!("host terminal turned down the Kitty graphics query; images stay off");
         loop_config.kitty_graphics_enabled = false;
+        crate::kitty_graphics::host_draws_nothing();
     } else if loop_config.kitty_graphics_enabled {
         tracing::info!(
             host_answer = ?terminal_guard.host_kitty_graphics(),
