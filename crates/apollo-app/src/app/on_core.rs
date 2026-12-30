@@ -140,11 +140,11 @@ struct News {
 }
 
 /// Core's news come as lines of JSON. Several can come at once, and one in several pieces.
-#[derive(Default)]
-struct Lines(Vec<u8>);
+#[derive(Default, Clone)]
+pub(super) struct Lines(Vec<u8>);
 
 impl Lines {
-    fn feed(&mut self, bytes: &[u8]) -> Vec<Value> {
+    pub(super) fn feed(&mut self, bytes: &[u8]) -> Vec<Value> {
         self.0.extend_from_slice(bytes);
         let Some(end) = self.0.iter().rposition(|byte| *byte == b'\n') else {
             return Vec::new();
@@ -336,7 +336,8 @@ impl App {
         self.follow_layout().map_err(other)?;
         self.all_heard();
         self.repair_layout().map_err(other)?;
-        self.follow_terminals(core)?;
+        self.follow_folders();
+        self.follow_conversations(core)?;
         self.find_place();
         self.start_plugins();
         self.request_git_identity_refresh(std::time::Instant::now());
@@ -385,10 +386,6 @@ impl App {
             on.only_here = before;
         }
         result
-    }
-
-    pub(super) fn documents(&self) -> Option<Documents> {
-        self.core().map(Documents::new)
     }
 
     pub(super) fn tells_only_here(&self) -> bool {
@@ -682,14 +679,6 @@ impl App {
             CoreNews::Recovered(terminal, outcome) => {
                 self.terminal_recovered(&terminal, outcome);
                 Ok(())
-            }
-            CoreNews::Restarted(terminal) => {
-                self.terminal_restarted(&terminal);
-                Ok(())
-            }
-            CoreNews::Folder(terminal, cwd) => {
-                self.terminal_moved(&terminal, cwd);
-                return;
             }
         };
         if let Err(error) = result {

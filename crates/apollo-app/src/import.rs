@@ -110,6 +110,21 @@ pub(crate) fn run(args: &[String]) -> io::Result<i32> {
     Ok(0)
 }
 
+/// What to do about `--session NAME import` with a name that core refuses.
+pub(crate) fn rename_hint(args: &[String]) -> Option<String> {
+    if !args.iter().any(|arg| arg == "import") {
+        return None;
+    }
+    let mut names = args.iter().skip_while(|arg| !arg.starts_with("--session"));
+    let first = names.next()?;
+    let name = first
+        .strip_prefix("--session=")
+        .or_else(|| names.next().map(String::as_str))?;
+    Some(format!(
+        "give the old session a new name: apollo --session <new-name> import --from {name}"
+    ))
+}
+
 fn usage() -> io::Result<i32> {
     eprintln!("{USAGE}");
     Ok(2)

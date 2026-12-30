@@ -127,7 +127,7 @@ jobs:
             kind: windows
     runs-on: ${{ matrix.os }}
     # macOS builds and Windows checks + smoke + cache uploads need more than 20 minutes.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 20 || 45 }}
+    timeout-minutes: 45
     env:
       APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
     steps:

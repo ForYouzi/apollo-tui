@@ -634,6 +634,10 @@ fn main() -> io::Result<()> {
                 eprintln!("apollo-server: {err}\n{SERVER_USAGE}");
             } else {
                 eprintln!("error: {err}");
+                if let Some(hint) = import::rename_hint(&raw_args) {
+                    eprintln!("{hint}");
+                    std::process::exit(2);
+                }
                 eprintln!("run 'apollo --help' for usage");
             }
             std::process::exit(2);
