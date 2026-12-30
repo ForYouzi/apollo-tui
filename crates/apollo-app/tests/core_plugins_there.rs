@@ -332,6 +332,27 @@ fn a_plugin_from_github_is_installed_updated_and_removed_there() {
     let said = world.fails(&office(&["install", "example/nothing", "--yes"]));
     assert!(said.contains("git failed"), "{said}");
 
+    // A plugin is in its repository, also when a link there leads to it.
+    let outside = world.write(
+        "there/h/more/apollo-plugin.toml",
+        &manifest("example.more", ""),
+    );
+    let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, source.join(name)).unwrap();
+    link(".", "same");
+    link(outside.parent().unwrap().to_str().unwrap(), "more");
+    link("../more", "near");
+    publish("0.0.9", r#"["true"]"#);
+    for name in ["more", "near"] {
+        let plugin = format!("example/far/{name}");
+        let said = world.fails(&office(&["install", &plugin, "--yes"]));
+        assert!(said.contains("is not in the repository"), "{said}");
+    }
+    let said = world.fails(&office(&["install", "example/far", "--ref", "-x", "--yes"]));
+    assert!(said.contains("no name of a branch"), "{said}");
+    assert_eq!((installed().len(), left().len()), (0, 0));
+    world.says(&office(&["install", "example/far/same", "--yes"]));
+    world.says(&office(&["uninstall", "example.far"]));
+
     publish("0.1.0", r#"["/bin/sh", "-c", "pwd >built"]"#);
     let said = world.says(&office(&["install", "example/far", "--yes"]));
     assert!(said.contains("Installed example.far"), "{said}");

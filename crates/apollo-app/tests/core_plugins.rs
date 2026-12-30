@@ -643,6 +643,20 @@ command = ["/bin/sh", "-c", "echo built > built.txt; env > env.txt"]
         assert!(!world.root.join("c/apollo-dev/plugins").exists());
     }
 
+    let more = write(
+        &world,
+        "more/apollo-plugin.toml",
+        &manifest("example.more", ""),
+    );
+    std::os::unix::fs::symlink(more.parent().unwrap(), source.join("more")).unwrap();
+    commit(&world, &source);
+    let plugin = ["plugin", "install", "example/tools/more", "--yes"];
+    let (_, said) = fails(&world, &plugin);
+    assert!(said.contains("is not in the repository"), "{said}");
+    let (_, said) = fails(&world, &[&plugin[..], &["--ref", "-x"]].concat());
+    assert!(said.contains("no name of a branch"), "{said}");
+    assert_eq!(plugins(&world, "two"), Vec::<Value>::new());
+
     // Without a running core.
     works(
         &world,
