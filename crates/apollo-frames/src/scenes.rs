@@ -37,6 +37,9 @@ pub const SCENES: &[(&str, Play)] = &[
     ("many", many),
 ];
 
+/// The scenes that v0.5.8 does not have. Their frames are in `v1.0.0`.
+pub const NEW: &[(&str, Play)] = &[("children", children), ("start-agent", start_agent)];
+
 const LOOK: HostLook = HostLook {
     cols: 120,
     rows: 36,
@@ -186,6 +189,103 @@ fn sidebar(apollo: &Path) -> Result<Stage, String> {
     stage.frame("agent-finished", "Pushed")?;
     stage.cli(&["tab", "close", &desk.shop.tab, "--keep-agents"])?;
     stage.frame("background-agent", "BACKGROUND")?;
+    Ok(stage)
+}
+
+/// An agent that started two others, one of them in the box over the tab.
+fn children(apollo: &Path) -> Result<Stage, String> {
+    let mut stage = open(apollo, LOOK, CONFIG)?;
+    stage.command("b")?;
+    let desk = desk(&mut stage)?;
+    let starter = stage.cli(&["pane", "get", &desk.shop.pane])?;
+    let starter = field(&starter, "result.pane.terminal_id")?;
+    for (name, agent, does) in [
+        ("tests", "codex", "Run the login tests"),
+        ("docs", "claude", "Describe the login"),
+    ] {
+        let program = stage.world.path(&format!("home/bin/{agent}"));
+        let program = program.to_string_lossy();
+        let run = [
+            "run", "--bg", "--parent", &starter, "--name", name, &program,
+        ];
+        stage.world.apc(&run)?;
+        stage.see(name)?;
+        stage
+            .world
+            .apc(&["send", name, &format!("working {does}")])?;
+        stage.see(does)?;
+    }
+    stage
+        .world
+        .apc(&["send", "docs", "idle Describe the login"])?;
+    stage.frame("listed", "○ idle")?;
+    stage.command("f6")?;
+    stage.frame("by-priority", "priority")?;
+    stage.command("f6")?;
+    stage.gone("priority")?;
+    stage.right_click_on("↳")?;
+    stage.frame("menu", "Keep as a tab")?;
+    stage.keys("esc")?;
+    stage.keys("ctrl+q w")?;
+    stage.frame("tree", "docs")?;
+    stage.keys("esc")?;
+    stage.click_on("↳")?;
+    stage.frame("peek", "Message to tests")?;
+    stage.typed("also run the logout tests")?;
+    stage.keys("shift+enter")?;
+    stage.typed("and tell me which of them fail")?;
+    stage.frame("peek-text", "which of them fail")?;
+    stage.keys("ctrl+u backspace ctrl+u")?;
+    stage.typed("blocked Allow the download?")?;
+    stage.keys("enter")?;
+    stage.frame("peek-asks", "Tab to answer with keys")?;
+    stage.keys("tab")?;
+    stage.frame("peek-keys", "back to the text")?;
+    stage.typed("idle Ready")?;
+    stage.keys("enter tab")?;
+    stage.host.resize(50, 24)?;
+    stage.frame("peek-narrow", "its screen")?;
+    stage.keys("esc")?;
+    stage.gone("its screen")?;
+    stage.host.resize(LOOK.cols, LOOK.rows)?;
+    stage.see("Describe the login")?;
+    stage.right_click_on("↳")?;
+    stage.click_on("Keep as a tab")?;
+    stage.frame("kept", "#3")?;
+    stage.keys("ctrl+q f9")?;
+    stage.frame("kept-menu", "Send back to claude")?;
+    stage.keys("esc esc")?;
+    stage.cli(&["pane", "close", &desk.shop.pane])?;
+    stage.gone("Describe the login")?;
+    stage.frame("starter-closed", "tests")?;
+    Ok(stage)
+}
+
+/// The list of the agents that can be started, and what the menu of one that works has.
+fn start_agent(apollo: &Path) -> Result<Stage, String> {
+    let mut stage = open(apollo, LOOK, CONFIG)?;
+    let desk = desk(&mut stage)?;
+    stage.command("b")?;
+    stage.cli(&["tab", "focus", &desk.shell.tab])?;
+    stage.see("echo ready")?;
+    stage.keys("ctrl+q f8")?;
+    stage.frame("tab-menu", "Start an agent...")?;
+    stage.click_on("Start an agent...")?;
+    stage.frame("list", "3 installed")?;
+    stage.typed("open")?;
+    stage.frame("not-installed", "opencode")?;
+    stage.keys("ctrl+u backspace backspace backspace backspace")?;
+    stage.host.resize(50, 24)?;
+    stage.frame("list-narrow", "new workspace")?;
+    stage.host.resize(LOOK.cols, LOOK.rows)?;
+    stage.see("in a new workspace")?;
+    stage.typed("codex")?;
+    stage.keys("enter")?;
+    stage.keys("esc")?;
+    stage.frame("started", "codex is ready")?;
+    stage.right_click_on("claude")?;
+    stage.frame("working-menu", "Interrupt")?;
+    stage.keys("esc")?;
     Ok(stage)
 }
 

@@ -716,6 +716,9 @@ impl ClientShellState {
                 .agent_presentation
                 .acknowledge_surface(&mut snapshot, surface, self.outer_focused);
         }
+        if let Some(ages) = self.tree.times.get_mut(endpoint_id) {
+            ages.follow_kept(facts.as_ref());
+        }
         self.observe_tree_agents_at(
             endpoint_id,
             generation,
@@ -723,10 +726,13 @@ impl ClientShellState {
             std::time::Instant::now(),
         );
         if endpoint_id.is_local() {
-            self.check_rename_snapshot(&snapshot, generation);
+            self.check_rename_snapshot(&snapshot, facts.as_ref(), generation);
         }
         let previous = self.endpoints[index].snapshot.as_deref();
         let facts_changed = self.endpoints[index].facts.as_deref() != facts.as_ref();
+        let last = self.endpoints[index].facts.as_ref().and_then(|facts| facts.notice.as_ref());
+        let notice = facts.as_ref().and_then(|facts| facts.notice.clone());
+        let notice = notice.filter(|notice| last != Some(notice));
         self.tree.dirty |= self.config.apollo_ui
             && (boot_changed
                 || facts_changed
@@ -812,6 +818,11 @@ impl ClientShellState {
             }
         }
         self.sync_sidebar_memory_for_endpoint(index);
+        if let Some(notice) = notice {
+            let code = format!("own-{}", notice.number);
+            let kind = ClientEndpointNoticeKind::Rejected;
+            self.push_endpoint_notice(kind, code, notice.title, notice.why);
+        }
     }
 
     fn sync_sidebar_memory_for_endpoint(&mut self, index: usize) {

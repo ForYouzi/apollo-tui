@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::app::children::pane_showing;
 use crate::app::{App, Mode};
 use crate::layout::PaneId;
 use crate::pane::PaneLaunchEnv;
@@ -22,8 +23,14 @@ impl App {
         self.state
             .direct_attach_resize_locks
             .remove(&popup.terminal_id);
-        self.state.terminals.remove(&popup.terminal_id);
-        self.shutdown_terminal_runtime(popup.terminal_id);
+        if popup.peek.is_none() {
+            self.state.terminals.remove(&popup.terminal_id);
+            self.shutdown_terminal_runtime(popup.terminal_id);
+        } else if pane_showing(&self.state, &popup.terminal_id).is_none() {
+            // Its program ended, and only the box still showed it.
+            self.state.terminals.remove(&popup.terminal_id);
+            self.terminal_runtimes.remove(&popup.terminal_id);
+        }
         self.state.mode = if self.state.active.is_some() {
             Mode::Terminal
         } else {
@@ -116,6 +123,7 @@ impl App {
         ) -> std::io::Result<(TerminalRuntime, Option<Vec<String>>)>,
     {
         super::custom_commands::needs_open_window()?;
+        self.close_peek();
         if self.state.popup_pane.is_some() {
             return Err(std::io::Error::other("popup already open"));
         }
@@ -167,6 +175,7 @@ impl App {
             terminal_id,
             width: geometry.width,
             height: geometry.height,
+            peek: None,
         });
         self.state.mode = Mode::Terminal;
         Ok(())
@@ -191,6 +200,7 @@ impl App {
             terminal_id: terminal_id.clone(),
             width: None,
             height: None,
+            peek: None,
         });
         (pane_id, terminal_id)
     }
@@ -222,6 +232,7 @@ mod tests {
             terminal_id,
             width: None,
             height: None,
+            peek: None,
         });
         app
     }

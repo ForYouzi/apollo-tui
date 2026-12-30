@@ -24,6 +24,7 @@ use crate::core::{Attach, Core};
 use crate::pane::{PaneLaunchEnv, PaneShellConfig};
 use crate::shared::layout::Layout;
 use crate::shared::sync::{Clock, Emit, SetError, Store, SystemClock};
+pub(crate) use make::RUN_LABEL;
 use make::{change, imported, layout, Host, Maker};
 use plan::{plan, CommandLine, NewTerminal, Plan};
 

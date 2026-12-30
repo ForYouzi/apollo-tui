@@ -46,11 +46,19 @@ pub(super) fn same_metadata_except_running_elapsed(
                 detached_agents,
                 agent_details,
                 terminal_commands,
+                children,
+                kept,
+                installed_agents,
+                notice,
             } = previous;
             hostname == &candidate.hostname
                 && tab_focus == &candidate.tab_focus
                 && detached_agents == &candidate.detached_agents
                 && agent_details == &candidate.agent_details
+                && children == &candidate.children
+                && kept == &candidate.kept
+                && installed_agents == &candidate.installed_agents
+                && notice == &candidate.notice
                 && terminal_commands.len() == candidate.terminal_commands.len()
                 && terminal_commands
                     .iter()
@@ -93,6 +101,7 @@ pub(super) fn snapshot_with_completions(
 ) {
     let snapshot = app.session_metadata_snapshot();
     let command_sample_at = std::time::Instant::now();
+    let children = app.child_agents();
     let session_facts = crate::brand::IS_APOLLO_SERVER.then(|| protocol::endpoint::SessionFacts {
         hostname: protocol::endpoint::panes_hostname().map(str::to_owned),
         tab_focus: snapshot
@@ -104,6 +113,7 @@ pub(super) fn snapshot_with_completions(
         agent_details: snapshot
             .agents
             .iter()
+            .chain(children.iter().map(|child| &child.info))
             .map(|agent| {
                 (
                     agent.pane_id.clone(),
@@ -126,6 +136,23 @@ pub(super) fn snapshot_with_completions(
                 })
             })
             .collect(),
+        children: children
+            .iter()
+            .map(|child| (child.info.pane_id.clone(), child.starter.clone()))
+            .collect(),
+        kept: snapshot
+            .agents
+            .iter()
+            .filter_map(|agent| {
+                let kept = protocol::endpoint::KeptAgent {
+                    starter: app.starter_of_kept(&agent.terminal_id)?,
+                    terminal: agent.terminal_id.clone(),
+                };
+                Some((agent.pane_id.clone(), kept))
+            })
+            .collect(),
+        installed_agents: app.installed_agents.clone(),
+        notice: app.own_notice.clone(),
     });
     let completions = protocol::endpoint::EndpointAgentCompletions {
         boot_id: boot_id.to_owned(),
@@ -253,6 +280,7 @@ pub(super) fn snapshot_with_completions(
     let agents = snapshot
         .agents
         .into_iter()
+        .chain(children.into_iter().map(|child| child.info))
         .map(|agent| {
             let pane_id = agent.pane_id;
             let focused = focused_pane_id.as_deref() == Some(pane_id.as_str());
@@ -612,7 +640,7 @@ fn render_popup_surface(
     let geometry = if resize_runtime {
         resize_popup_runtime(app, area, cell_size)?
     } else {
-        crate::popup_size::resolve_popup_geometry(popup.width, popup.height, area)?
+        popup.geometry(area)?
     };
     let runtime = app.terminal_runtimes.get(&popup.terminal_id)?;
     let content_area = Rect::new(0, 0, geometry.inner.width, geometry.inner.height);
@@ -643,6 +671,7 @@ fn render_popup_surface(
         sgr_pixel_mouse: runtime.sgr_pixel_mouse_enabled(),
         pixel_width,
         pixel_height,
+        peek: app.shown_peek(),
     }))
 }
 
@@ -652,12 +681,13 @@ pub(super) fn resize_popup_runtime(
     cell_size: crate::kitty_graphics::HostCellSize,
 ) -> Option<crate::popup_size::PopupResolvedGeometry> {
     let popup = app.state.popup_pane.as_ref()?;
-    let geometry = crate::popup_size::resolve_popup_geometry(popup.width, popup.height, area)?;
+    let geometry = popup.geometry(area)?;
     let runtime = app.terminal_runtimes.get(&popup.terminal_id)?;
-    if !app
-        .state
-        .direct_attach_resize_locks
-        .contains(&popup.terminal_id)
+    if !popup.is_over(&app.state)
+        && !app
+            .state
+            .direct_attach_resize_locks
+            .contains(&popup.terminal_id)
     {
         runtime.resize(
             geometry.inner.height,

@@ -233,6 +233,9 @@ mod unix {
             if fault == "timeout" {
                 j.deadline = Instant::now() + Duration::from_millis(100);
             }
+            // Without its own name an agent shows the one of its starter, so any answer is right.
+            let wanted = (fault == "name").then(|| "wanted".to_owned());
+            j.target.name.clone_from(&wanted);
             let listener = api.0.try_clone().unwrap();
             let responder = std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -240,7 +243,7 @@ mod unix {
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 let r: Request = serde_json::from_str(&line).unwrap();
                 assert!(
-                    matches!(r.method,Method::AgentRename(AgentRenameParams{ref target,name:None}) if target=="w1:p1")
+                    matches!(r.method,Method::AgentRename(AgentRenameParams{ref target,ref name}) if target=="w1:p1" && *name==wanted)
                 );
                 if fault == "timeout" {
                     let mut tail = Vec::new();

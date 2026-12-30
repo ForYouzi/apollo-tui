@@ -63,9 +63,9 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 - **操作**立即在后台运行。窗口关闭后，操作会继续运行。
 - **事件钩子**对每个事件运行一次，没有打开窗口时也会运行：`apollo workspace create` 会运行 `workspace.created` 钩子。
-- **启动钩子**在 core 每次启动后运行一次，由第一个使用它的窗口或命令触发。
+- **启动钩子**在会话开始时运行一次，由第一个使用它的窗口或命令触发。core 启动且没有终端带有之前就在运行的程序时，会话才算开始：电脑启动之后，或 `server stop` 之后。如果 core 重启或崩溃而程序继续运行，启动钩子不会再次运行。其他机器上的规则相同。
 
-core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进程结束或崩溃，另一个进程会运行它：窗口或辅助进程会在约 10 秒内运行，否则由下一个命令运行。如果无法确定某个钩子是否运行过，它会再运行一次。因此崩溃后一个钩子可能运行两次；编写钩子时请确保重复运行不会造成损害。如果进程在更改中途崩溃，钩子也可能为一个并未发生的更改运行。辅助进程运行有关智能体的钩子。如果它有一段时间不在，`pane.agent_detected` 和 `pane.agent_status_changed` 钩子之后只会收到每个智能体当时的状态。只有 core 本身结束时，等待中的钩子才会丢失。
+core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进程结束或崩溃，另一个进程会运行它：窗口或辅助进程会在约 10 秒内运行，否则由下一个命令运行。钩子的每个命令在开始的那一刻都会得到一个标记，带有同一标记的命令不会开始两次。因此即使有进程在启动钩子时结束，钩子也只运行一次。如果命令本身在开始的那一刻被结束，它不会再次运行，`plugin log list` 会将其显示为已中断。如果进程在更改中途崩溃，钩子可能为一个并未发生的更改运行。辅助进程运行有关智能体的钩子。如果它有一段时间不在，`pane.agent_detected` 和 `pane.agent_status_changed` 钩子之后只会收到每个智能体当时的状态。只有 core 本身结束时，等待中的钩子才会丢失。
 
 `apollo plugin log list` 显示最近的运行及其输出和退出码。每次运行是一个文件，即状态文件夹中的 `plugin-logs/<plugin>/<number>.json`；具名会话则位于其中的 `sessions/<name>/plugin-logs/`。Apollo 为每个插件保留最近 200 次运行，输出和错误各保留 64 KiB。最多同时运行 32 个插件命令。命令结束时，运行也随之结束。命令留在后台的程序会继续运行，但它之后输出的内容不会进入日志。
 
@@ -86,6 +86,27 @@ core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进�
 | `APC_SESSION`, `APC_TERMINAL_ID` | core 的会话，以及窗格的终端 |
 
 `APOLLO_SOCKET_PATH` 已移除。自行写入该套接字的脚本请改用 `apollo api call`。
+
+### 其他机器上的插件
+
+插件在安装它的机器上工作。在命令前加上 `--machine <name>`：`apollo --machine office plugin install OWNER/REPO`、`plugin link /full/path`、`plugin list`、`plugin log list`。文件、列表和运行记录都在那台机器上，插件的命令和窗格也在那里运行。从 GitHub 安装时，那里需要有 Git。
+
+连接结束后，操作和钩子会继续运行。你电脑上的辅助进程会像在本机一样运行那里的钩子。没有辅助进程连接到那台机器时，Apollo 的一个小型脚本会运行 `pane.agent_detected`、`pane.agent_status_changed` 和 `pane.exited` 的钩子；会话在那里开始时，它也会运行启动钩子。它位于 core 的一个名为 `apollo-hooks` 的终端中；那里没有插件使用钩子时，它就会消失。它需要的所有内容都在那里状态文件夹的 `apollo.plugins` 文件夹中。较新的 Apollo 会把较新的脚本放到那里，较旧的 Apollo 不会改动它。其他事件的钩子由做出更改的窗口或命令运行。如果该窗口或命令在运行钩子之前就结束了，脚本会在约一分钟后运行它们。如果辅助进程不在了或失去连接，有关智能体的钩子最多等待约 20 秒。
+
+那台机器上没有 `apollo`，因此那里的插件使用 `apc`。其他程序也可能叫这个名字，因此使用 `apollo-core` 更可靠：它是同一个程序。`APC_TERMINAL_ID` 是该窗格的终端。`APOLLO_BIN_PATH` 指向一个只会说明这一点并以代码 127 结束的程序。
+
+| 这里 | 那里 |
+| --- | --- |
+| `pane list`, `agent list` | `apc ls` |
+| `pane read <pane>` | `apc read "$APC_TERMINAL_ID"` |
+| `pane run <pane> <text>` | `apc send "$APC_TERMINAL_ID" <text>` |
+| `pane send-keys <pane> <keys>` | `apc keys "$APC_TERMINAL_ID" <keys>` |
+| `pane process-info` | `apc ps "$APC_TERMINAL_ID"` |
+| `pane report-agent <pane> --state working` | `apc report working --terminal "$APC_TERMINAL_ID"` |
+| `pane report-metadata` | `apc label "$APC_TERMINAL_ID" key=value` |
+| `agent wait <agent>` | `apc wait "$APC_TERMINAL_ID"` |
+
+工作区、标签页、拆分、焦点和通知没有对应的命令。
 
 ## 工作区树
 
@@ -147,15 +168,17 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 
 默认模板为 `" {icon} {name}{zoom} "`，带 Powerline 端帽，不显示 `+` 新建标签页按钮。焦点在普通 shell 上时，不会借用其他分屏中的智能体名称。标签页没有可用目录时，使用工作区的起始目录，再回退为 `Tab`。所有标签页相关的键见[配置](Configuration-zh-CN)。
 
+## 启动智能体
+
+可以在 shell 中输入智能体的名称，也可以从列表中选择。打开列表的方式有三种：标签页菜单中的 `Start an agent...`、命令面板中的同名命令，或 `prefix+shift+c`。列表先显示这台机器的 shell 能找到的智能体，再以灰色显示其余的，灰色的不能选择。输入文字可搜索，用 `Up` / `Down` 选择。`Enter` 在新标签页中启动，`Ctrl+w` 在新工作区中启动，并使用当前工作区的目录。`Esc` 关闭列表。
+
+每次打开列表时，Apollo 都会询问设置中的 shell，因此它知道你的 shell 所知道的程序。在另一台机器上，它询问那里的 shell。新 shell 一等待命令，Apollo 就启动智能体。如果那里有别的程序运行了 15 秒，它不会输入任何内容，并会告诉你。
+
 ## 中断智能体
 
-在[命令面板](Keybindings-zh-CN#命令面板)中选择 `Interrupt agent`，或运行：
+右键点击正在工作的智能体并选择 `Interrupt`，或按 `prefix+shift+i` 中断当前智能体。智能体会停下手中的工作并等待你，如同你按了它自己的中断键。Apollo 不会先询问。只有智能体在工作时才有这一项。
 
-```sh
-apollo agent interrupt <target>
-```
-
-会报告状态的智能体收到 `Esc`，其他的收到 `Ctrl+c`。智能体不会关闭，会等待你的下一个提示词。该命令不等待智能体停下来。
+在脚本中运行 `apollo agent interrupt <target>`。会报告状态的智能体收到 `Esc`，其他的收到 `Ctrl+c`。
 
 ## 后台智能体
 
@@ -180,9 +203,30 @@ apollo agent reattach <target> [--workspace <id>] [--tab <id> --split right|down
 apollo agent stop <target>
 ```
 
-在界面中，右键点击包含智能体的标签页并选择 `Close tab (keep agents)`，或在命令面板中运行 `Close tab (keep agents)`。[命令面板](Keybindings-zh-CN#命令面板)里还有 `Send agent to background`、`Bring back agent` 和 `Stop background agent`。后台智能体会显示在侧栏底部的 `BACKGROUND` 区域；点击或按 `Enter` 可将其重新附着到标签页，右键可选择 `Reattach` 或 `Stop`。
+在界面中，右键点击包含智能体的标签页并选择 `Close tab (keep agents)`，或在命令面板中运行 `Close tab (keep agents)`。[命令面板](Keybindings-zh-CN#命令面板)里还有 `Send agent to background`、`Bring back agent` 和 `Stop background agent`。后台智能体会显示在侧栏底部的 `BACKGROUND` 区域；点击或按 `Enter` 可将其重新附着到标签页，右键可选择 `Reattach`、`Rename agent`、`Interrupt` 或 `Stop`。
 
 保存会话时会一并保留后台智能体，即使所有标签页都已关闭也是如此。分离期间，钩子和状态报告会继续送达后台智能体，直到重新附着或停止为止。
+
+### 由智能体启动的智能体
+
+智能体可以用 `apc run` 启动另一个智能体。后者没有窗格。侧栏把它直接显示在启动它的智能体下方，向右缩进一级，图标前有 `↳`。`workspaces` 视图、命令面板和其他智能体列表也是如此。无论哪种排序，它都在那里，并随上方的智能体一起移动。它需要你时，两者在优先级排序中一起上移。它从不显示 `done`，也从不响铃。
+
+点击它、在它上面按 `Enter`，或用切换智能体的按键转到它，即可在标签页上方的框中查看它。框中有一个文本栏：
+
+- `Enter` 把文本发送给智能体。`Shift+Enter`、`Alt+Enter` 或 `Ctrl+j` 换行，粘贴的多行文本保持多行。在智能体收到之前，例如有人正在它的终端中输入时，文本留在文本栏中并显示 `sending…`。无法送达时，文本回到文本栏，并且只有这个窗口说明原因。
+- `Tab` 把按键和鼠标交给框中的程序，再按 `Tab` 收回。智能体提问时，文本栏会说明这一点并保留你的文本：请先用按键回答。
+- 按键属于文本栏时，`Esc` 关闭框。智能体继续运行，文本栏中的文本下次仍在。`prefix+x` 随时可关闭框。智能体结束时，框会说明这一点，并连同你的文本保留到你关闭它为止。
+
+右键点击该条目或框的标题可进行更多操作：
+
+- `Keep as a tab` 让智能体在启动它的智能体所在的工作区中拥有自己的标签页。此后它与其他智能体无异，启动它的智能体结束后它仍继续运行。框打开时的按键是 `prefix+t`。右键点击它并选择 `Send back to ...` 可撤销。
+- `Interrupt` 停止它当前的工作。
+- `End` 在询问后结束该智能体。框打开时的按键是 `prefix+shift+e`。
+- `Rename agent` 更改它的名称。
+
+`apollo agent list` 在 `STARTED BY AGENTS` 表格中列出这些智能体，包括终端 ID 和启动者（JSON 输出中位于 `children` 字段）。`apollo agent focus`、`rename`、`reattach` 和 `stop` 接受其 ID 或列表中的名称。
+
+关闭启动它们的智能体时，其下方的智能体也会结束，除非你已保留它们。启动者已不在而自身仍在运行的智能体位于 `BACKGROUND` 区域，你留在后台的智能体所启动的智能体也在那里。
 
 ### 没有窗口时的智能体
 

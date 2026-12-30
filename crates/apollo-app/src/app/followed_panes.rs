@@ -202,7 +202,7 @@ impl App {
     fn show_again(&mut self, id: &TerminalId, followed: &mut Followed) {
         let (Some(core), Some(pane_id)) = (
             self.core(),
-            crate::shared::apply::pane_of_terminal(&self.state, id),
+            super::children::pane_showing(&self.state, id),
         ) else {
             return;
         };

@@ -232,7 +232,19 @@ fn validate_machine_command(args: &[String]) -> Result<(), String> {
         "status" => subcommand == "server",
         "plugin" => matches!(
             subcommand,
-            "link" | "unlink" | "enable" | "disable" | "list" | "action" | "log" | "logs" | "pane"
+            "link"
+                | "unlink"
+                | "enable"
+                | "disable"
+                | "list"
+                | "action"
+                | "log"
+                | "logs"
+                | "pane"
+                | "install"
+                | "update"
+                | "uninstall"
+                | "config-dir"
         ),
         "server" => matches!(
             subcommand,
@@ -376,7 +388,6 @@ mod tests {
             &["agent", "attach", "w4:p1"],
             &["terminal", "attach", "w4:p1"],
             &["terminal", "session", "control", "w4:p1"],
-            &["plugin", "install", "./plugin"],
             &["integration", "install", "pi"],
             &["api", "schema", "--output", "schema.json"],
             &["status", "client"],
@@ -387,6 +398,8 @@ mod tests {
         }
         for command in [
             &["agent", "list"][..],
+            // Nobody can do it there: only core is.
+            &["plugin", "install", "owner/repo"],
             &["agent", "wait", "w4:p1"],
             &["pane", "split", "w4:p1", "--direction", "right"],
             &["workspace", "list"],

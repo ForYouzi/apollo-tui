@@ -540,6 +540,68 @@ fn a_moved_pane_has_a_new_id_and_the_old_one_finds_it() {
     b.check();
 }
 
+/// The app writes there how large it draws a pane.
+#[test]
+fn a_pane_that_moves_or_trades_places_takes_what_the_app_wrote_on_its_leaf() {
+    let (fake, mut a, _) = two();
+    let (one, two) = (a.new_workspace("one"), a.new_workspace("two"));
+    a.split(&one, Direction::Horizontal, "right");
+    a.new_tab(&one, "second");
+    let mut doc = fake.doc(DOCUMENT).0;
+    let tab = &mut doc["workspaces"][0]["tabs"][0]["layout"];
+    let (left, right) = (json!({"size": 200}), json!({"size": 90, "of_tomorrow": 1}));
+    tab["first"]["app"] = left.clone();
+    tab["second"]["app"] = right.clone();
+    fake.put(DOCUMENT, doc);
+    a.refresh();
+    let leaves = || -> Vec<(String, Value)> {
+        let doc = fake.doc(DOCUMENT).0;
+        let mut found = Vec::new();
+        for space in doc["workspaces"].as_array().unwrap() {
+            for tab in space["tabs"].as_array().unwrap() {
+                add_leaves(&tab["layout"], &mut found);
+            }
+        }
+        found
+    };
+    let leaf = |id: &str, app: &Value| (id.to_owned(), app.clone());
+
+    a.call(
+        "pane.swap",
+        json!({"source_pane_id": "w1:p1", "target_pane_id": "w1:p2"}),
+    );
+    assert_eq!(leaves(), [leaf("w1:p2", &right), leaf("w1:p1", &left)]);
+    let to = |tab: &str| json!({"type": "tab", "tab_id": tab, "split": "down"});
+    a.call(
+        "pane.move",
+        json!({"pane_id": "w1:p1", "destination": to("w1:t2"), "focus": false}),
+    );
+    assert_eq!(leaves(), [leaf("w1:p2", &right), leaf("w1:p1", &left)]);
+    a.call(
+        "pane.move",
+        json!({"pane_id": "w1:p1", "destination": to(&format!("{two}:t1")), "focus": false}),
+    );
+    assert_eq!(leaves(), [leaf("w1:p2", &right), leaf("w2:p2", &left)]);
+    a.call(
+        "pane.move",
+        json!({"pane_id": "w2:p2", "destination": {"type": "new_workspace"}, "focus": false}),
+    );
+    assert_eq!(leaves(), [leaf("w1:p2", &right), leaf("w3:p1", &left)]);
+    a.check();
+}
+
+/// The panes on whose leaf the app wrote something, and what.
+fn add_leaves(tree: &Value, found: &mut Vec<(String, Value)>) {
+    if let Some(pane) = tree["pane"].as_str() {
+        if !tree["app"].is_null() {
+            found.push((pane.to_owned(), tree["app"].clone()));
+        }
+        return;
+    }
+    add_leaves(&tree["first"], found);
+    add_leaves(&tree["second"], found);
+}
+
 #[test]
 fn swap_resize_reorder_and_rename_reach_the_other_process() {
     let (_, mut a, mut b) = two();

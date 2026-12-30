@@ -199,12 +199,14 @@ pub(crate) fn run(
         .filter(|_| launch.temporary && !elsewhere)
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
         .collect();
+    let plugin = launch.command.get_env("APOLLO_PLUGIN_ID").is_some();
     let env: BTreeMap<_, _> = own
         .iter()
         .map(|(name, value)| (*name, value.as_str()))
         .chain(launch.command.iter_extra_env_as_str())
-        // No program of Apollo is on another machine, so nothing there may look for one.
-        .filter(|(name, _)| !elsewhere || !name.starts_with("APOLLO_"))
+        // No program of Apollo is on another machine, so nothing there may look for one. Plugins
+        // get what is about them.
+        .filter(|(name, _)| !elsewhere || plugin || !name.starts_with("APOLLO_"))
         .collect();
     let unset: Vec<_> = launch
         .unset

@@ -1,4 +1,4 @@
-use super::super::repair::repair;
+use super::super::repair::{is_starting, repair};
 use super::*;
 
 const NOW: u64 = 1_000_000;
@@ -36,6 +36,21 @@ fn all() -> Vec<LiveTerminal> {
         .iter()
         .map(|id| live(id, 100_000, &[("apollo.pane", "w1:p1")]))
         .collect()
+}
+
+#[test]
+fn a_start_goes_on_until_it_is_old_and_a_held_pane_is_none() {
+    let with = |entry: Value| {
+        let mut layout = serde_json::to_value(layout()).unwrap();
+        layout["pending"] = json!({ "op": entry });
+        Layout::read(layout).unwrap()
+    };
+    let start = with(json!({"pane": "w1:p5", "since_ms": NOW, "content": {}}));
+    assert!(is_starting(&start, NOW + 200));
+    assert!(!is_starting(&start, NOW + 60_000));
+    let held = with(json!({"pane": "w1:p2", "since_ms": NOW}));
+    assert!(!is_starting(&held, NOW + 200));
+    assert!(!is_starting(&layout(), NOW));
 }
 
 #[test]

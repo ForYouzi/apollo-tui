@@ -195,6 +195,8 @@ impl HeadlessServer {
             return;
         }
         let message = match effect["kind"].as_str() {
+            // Who started it looks after it.
+            Some("bell") if self.app.child(&id).is_some() => return,
             Some("bell") => ServerMessage::TerminalBell { count: 1 },
             Some("clipboard") => match effect["data"].as_str() {
                 Some(data) => ServerMessage::Clipboard {

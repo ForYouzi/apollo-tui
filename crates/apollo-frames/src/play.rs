@@ -12,6 +12,9 @@ use crate::scenes::{self, Play};
 /// Scenes wait for programs most of the time, so several run side by side.
 const AT_ONCE: usize = 12;
 
+/// Beside the folder of v0.5.8: what that version does not have.
+const NEW: &str = "v1.0.0";
+
 pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [mode @ ("record" | "check"), apollo, folder, only @ ..] =
@@ -27,9 +30,13 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The new ones are stored beside those of v0.5.8.
+    let (folder, new) = (Path::new(folder), Path::new(folder).with_file_name(NEW));
     let scenes: Vec<_> = scenes::SCENES
         .iter()
-        .filter(|(name, _)| only.is_empty() || only.contains(name))
+        .map(|scene| (scene, folder))
+        .chain(scenes::NEW.iter().map(|scene| (scene, new.as_path())))
+        .filter(|((name, _), _)| only.is_empty() || only.contains(name))
         .collect();
     if scenes.is_empty() || scenes.len() < only.len() {
         eprintln!("no such scene");
@@ -39,8 +46,10 @@ pub fn main() -> ExitCode {
     std::thread::scope(|scope| {
         for _ in 0..AT_ONCE {
             scope.spawn(|| {
-                while let Some((name, scene)) = scenes.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let (report, bad) = play(name, *scene, &apollo, Path::new(folder), mode);
+                while let Some(((name, scene), folder)) =
+                    scenes.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let (report, bad) = play(name, *scene, &apollo, folder, mode);
                     wrong.fetch_add(bad, Ordering::Relaxed);
                     print!("{report}");
                 }
@@ -123,7 +132,11 @@ fn check(folder: &Path, scene: &str, frames: &[(String, String)]) -> (Vec<String
     }
     for (index, (name, got)) in frames.iter().enumerate() {
         let frame = format!("{scene}/{}", file(index, name));
-        let path = folder.join(&frame);
+        let mut path = folder.join(&frame);
+        if let Some(why) = allowed::grown(&frame) {
+            path = folder.with_file_name(NEW).join(&frame);
+            notes.push(format!("{frame}: as in {NEW}: {why}"));
+        }
         let want = fs::read_to_string(&path).unwrap_or_default();
         let (want, mut allowed) = allowed::apply(&frame, &want, got);
         notes.append(&mut allowed);

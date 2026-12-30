@@ -202,7 +202,9 @@ impl ClientShellState {
         let supports = |name| endpoint.methods.as_ref().is_none_or(|m| m.contains(name));
         match target {
             Some(ClientEndpointFocusTarget::Pane(id)) => {
-                supports("pane.focus") && snapshot.panes.iter().any(|p| &p.pane_id == id)
+                supports("pane.focus")
+                    && (snapshot.panes.iter().any(|p| &p.pane_id == id)
+                        || snapshot.agents.iter().any(|a| &a.pane_id == id))
             }
             Some(ClientEndpointFocusTarget::Tab(id)) => {
                 supports("tab.focus") && snapshot.tabs.iter().any(|t| &t.tab_id == id)

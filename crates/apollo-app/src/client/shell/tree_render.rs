@@ -264,7 +264,7 @@ fn shape_ends(
 }
 
 #[path = "notebook.rs"]
-mod notebook;
+pub(super) mod notebook;
 use notebook::Note;
 #[path = "machine_titles.rs"]
 mod machine_titles;
@@ -778,6 +778,7 @@ impl TreeView<'_> {
                     }
                 }
                 RowKind::Agent {
+                    below,
                     detail,
                     age,
                     cli,
@@ -786,6 +787,7 @@ impl TreeView<'_> {
                     let mut colors = highlight;
                     colors.row = style;
                     colors.name = name_ink;
+                    let x = notebook::draw_below(buffer, (x, rect.y, right), *below, colors);
                     Note {
                         cli: *cli,
                         name: &row.label,

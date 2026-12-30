@@ -326,21 +326,28 @@ impl App {
 
     /// Another window told something, or closed. Nothing on this screen waits for what it says.
     pub(super) fn ask_about_window(&self, name: String) {
+        if self.window_document().as_ref() != Some(&name) {
+            self.read_later(name.clone(), |doc| CoreNews::Window(name, doc));
+        }
+    }
+
+    /// Reads a document while the main loop goes on, and tells what core has.
+    pub(super) fn read_later(
+        &self,
+        name: String,
+        news: impl FnOnce(Box<Value>) -> CoreNews + Send + 'static,
+    ) {
         let Some(core) = self.core() else {
             return;
         };
-        if self.window_document().as_ref() == Some(&name) {
-            return;
-        }
         let events = self.event_tx.clone();
-        let asked = crate::thread_spawn::spawn_named("apollo-window", move || {
+        let asked = crate::thread_spawn::spawn_named("apollo-read-later", move || {
             if let Ok(doc) = core.call("doc.get", json!({"name": name})) {
-                let news = CoreNews::Window(name, Box::new(doc));
-                let _ = events.blocking_send(AppEvent::Core(news));
+                let _ = events.blocking_send(AppEvent::Core(news(Box::new(doc))));
             }
         });
         if let Err(error) = asked {
-            tracing::debug!("cannot ask about a window: {error}");
+            tracing::debug!("cannot read a document: {error}");
         }
     }
 
@@ -538,6 +545,7 @@ impl App {
             .into_iter()
             .flat_map(|tab| tab.panes.values())
             .map(|pane| pane.attached_terminal_id.clone())
+            .chain(self.peeked().cloned())
             .collect()
     }
 
@@ -647,6 +655,9 @@ impl App {
     /// Whether this window does what a program asks of the terminal around it. A popup is only in
     /// its own window.
     pub(crate) fn shows_effects_of(&self, id: &TerminalId) -> bool {
+        if self.child(id).is_some() {
+            return self.peeked() == Some(id);
+        }
         let shared = crate::engine::shared().is_some_and(|shared| {
             let (layout, _) = shared.layout();
             let in_layout = layout
@@ -849,7 +860,7 @@ fn place_in_front(view: &View) -> (&Option<String>, &[String]) {
 fn patience(method: &Method) -> Duration {
     match method.operation().name {
         "agent.wait" | "agent.prompt" | "agent.start" | "agent.stop" | "agent.read"
-        | "agent.reattach" => Duration::from_secs(24 * 60 * 60),
+        | "agent.reattach" | "agent.message" | "agent.interrupt" => Duration::from_secs(24 * 60 * 60),
         _ => PATIENCE,
     }
 }

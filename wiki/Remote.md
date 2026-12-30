@@ -112,6 +112,9 @@ The window and the commands for a machine use the same session: the one you name
 - An agent that reports nothing itself has a new status only while a window or the helper of some computer is connected to that machine. The helper is a program without a window. It starts with the first window or command on a machine, runs in core on your computer, and ends when you turn the machine off or remove it.
 - A pane whose program ended while neither a window nor a helper was connected closes when the next one comes. Hooks of plugins run also with no window.
 - An agent that started while neither a window nor a helper was connected comes back as a shell. One that changed its conversation meanwhile comes back with the conversation before. If its hook told core the new conversation, it comes back with that one.
+- Plugins there use `apc`: `APOLLO_BIN_PATH` leads to a program that only says that Apollo is not there. See [Plugins on another machine](Usage#plugins-on-another-machine).
+- `apollo --machine <name> plugin install`, `update` and `uninstall` work, as nobody can run Apollo there for it.
+- While nobody is connected, `pane.exited` hooks run when a program ends, and those for the closed pane, tab and workspace when the next window or helper comes.
 - `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
 - `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.
 

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::way_back::WaysBack;
 use super::App;
@@ -154,10 +154,17 @@ impl App {
         self.on_core.as_ref().is_some_and(|on| on.watch.holds())
     }
 
-    /// Another process took or left the lease.
-    pub(super) fn hear_lease(&mut self) {
+    /// The lease changed, mostly because its holder goes on. What waits for a key must not wait for
+    /// this.
+    pub(super) fn ask_about_lease(&self) {
+        self.read_later(lease::document(LEASE), CoreNews::Lease);
+    }
+
+    /// Another process took or left the lease, or goes on with it.
+    pub(super) fn hear_lease(&mut self, mut doc: Value) {
         if let Some(watch) = self.watch() {
-            watch.lease.look_again();
+            let version = doc["version"].as_u64().unwrap_or(0);
+            watch.lease.hear(doc["value"].take(), version, &SystemClock);
         }
     }
 
@@ -431,7 +438,12 @@ impl App {
                     appeared: look.appeared,
                 })
             });
-        if crate::engine::role() == Some(Role::Helper) {
+        if crate::engine::role() != Some(Role::Helper) {
+            // A window has the screens of the panes, but not of what they started.
+            if watched.is_some() && self.child(id).is_some() {
+                self.show_terminal_to_read(id);
+            }
+        } else {
             match watched {
                 Some(_) => self.show_terminal_to_read(id),
                 None => drop(self.terminal_runtimes.remove(id)),
@@ -448,7 +460,7 @@ impl App {
             .state
             .terminals
             .keys()
-            .find(|id| crate::shared::apply::pane_of_terminal(&self.state, id) == Some(pane_id))
+            .find(|id| super::children::pane_showing(&self.state, id) == Some(pane_id))
             .cloned();
         if let Some(id) = id {
             self.report_screen(&id, agent, state);
@@ -495,7 +507,7 @@ impl App {
             .state
             .terminals
             .keys()
-            .find(|id| crate::shared::apply::pane_of_terminal(&self.state, id) == Some(pane_id))
+            .find(|id| super::children::pane_showing(&self.state, id) == Some(pane_id))
             .cloned();
         if let Some(id) = id.filter(|_| self.leads()) {
             self.change_agent(&id, |terminal| terminal.prompt_ready(ready));

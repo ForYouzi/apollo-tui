@@ -18,7 +18,7 @@ pub(crate) fn part(id: &str) -> String {
 pub(crate) fn is_ephemeral(name: &str) -> bool {
     name == "tui.title"
         || name == super::hooks::DOCUMENT
-        || ["tui.lease.", "apollo.window.", "tui.team."]
+        || ["tui.lease.", "apollo.lease.", "apollo.window.", "tui.team."]
             .iter()
             .any(|prefix| name.starts_with(prefix))
 }
@@ -43,7 +43,8 @@ mod tests {
         assert!(is_ephemeral("apollo.window.a"));
         assert!(is_ephemeral("tui.team.x.y"));
         assert!(is_ephemeral("tui.title"));
-        assert!(is_ephemeral("tui.hooks"));
+        assert!(is_ephemeral("apollo.hooks"));
+        assert!(is_ephemeral("apollo.lease.hooks"));
         assert!(!is_ephemeral("apollo.layout"));
         assert!(!is_ephemeral("apollo.names"));
     }

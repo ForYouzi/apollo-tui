@@ -399,7 +399,7 @@ impl ClientShellState {
                     ClientShellMode::Terminal | ClientShellMode::Prefix
                 ) && self.overlay.is_none()
                     && !self.popup_pending
-                    && self.popup_terminal_id.is_none(),
+                    && (self.popup_terminal_id.is_none() || self.peeked().is_some()),
                 now: self
                     .last_composed_at
                     .unwrap_or_else(std::time::Instant::now),
@@ -719,12 +719,17 @@ impl ClientShellState {
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.hits.popup = None;
+        let mut peek_size = None;
         if let Some(popup) = surface.popup.as_deref() {
             let width = popup.width.map(client_popup_size);
             let height = popup.height.map(client_popup_size);
             if let Some(geometry) =
                 crate::popup_size::resolve_popup_geometry(width, height, layout.pane_surface)
             {
+                let geometry = match self.peeked() {
+                    Some(_) => geometry.with_field(),
+                    None => geometry,
+                };
                 occlusion.start_popup(geometry.outer);
                 if self.hits.notification_toast.intersects(geometry.outer) {
                     self.hits.notification_toast = Rect::default();
@@ -745,11 +750,23 @@ impl ClientShellState {
                     &mut composed,
                 );
                 ratatui::widgets::Widget::render(block, geometry.outer, &mut composed);
+                let mut hits = std::mem::take(&mut self.hits);
+                let mut screen = geometry.inner;
+                let mut field = None;
+                if let Some(peek) = self.peek_view() {
+                    screen = peek.screen(geometry.outer, geometry.inner);
+                    field = peek.draw(&mut composed, geometry.outer, &self.config, &mut hits);
+                    peek_size = Some(geometry.outer);
+                }
+                self.hits = hits;
                 frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
-                blit_pane_surface(&mut frame, &popup.frame, geometry.inner);
+                blit_pane_surface(&mut frame, &popup.frame, screen);
+                if field.is_some() {
+                    frame.cursor = field;
+                }
                 self.hits.popup = Some(PaneHit {
                     rect: geometry.outer,
-                    inner_rect: geometry.inner,
+                    inner_rect: screen,
                     scrollbar_rect: None,
                     scroll: None,
                     pane_id: popup.terminal_id.clone(),
@@ -760,6 +777,9 @@ impl ClientShellState {
                     pixel_height: popup.pixel_height,
                 });
             }
+        }
+        if let Some(outer) = peek_size {
+            self.peek.note_size(outer);
         }
         if (temporary_tree || !layout.mobile_header.is_empty())
             && self.mode == ClientShellMode::Navigate
@@ -873,6 +893,17 @@ impl ClientShellState {
                     &mut composed,
                     view,
                     &shown,
+                    &self.config.palette,
+                )?;
+                occlusion.cover(rendered.area);
+                self.hits.machine_box = rendered.machine_box;
+                rendered.cursor
+            } else if let ClientShellOverlay::StartAgent(view) = overlay {
+                let programs = self.programs_in(view);
+                let rendered = render::render_start_agent_overlay(
+                    &mut composed,
+                    view,
+                    programs,
                     &self.config.palette,
                 )?;
                 occlusion.cover(rendered.area);

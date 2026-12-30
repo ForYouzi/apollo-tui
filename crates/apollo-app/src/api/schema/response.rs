@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::agents::{AgentInfo, DetachedAgentInfo};
+use super::agents::{AgentInfo, DetachedAgentInfo, StartedAgentInfo};
 use super::common::{ClientWindowTitleReason, NotificationShowReason};
 use super::events::EventEnvelope;
 use super::integrations::{
@@ -107,6 +107,9 @@ pub enum ResponseResult {
         agents: Vec<AgentInfo>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         detached_agents: Vec<DetachedAgentInfo>,
+        /// The agents without a pane that others started.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        children: Vec<StartedAgentInfo>,
     },
     AgentView {
         active: bool,

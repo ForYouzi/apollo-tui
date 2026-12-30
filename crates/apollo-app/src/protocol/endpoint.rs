@@ -130,6 +130,51 @@ pub(crate) struct SessionFacts {
     pub(crate) agent_details: std::collections::BTreeMap<String, crate::api::schema::AgentDetails>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
     pub(crate) terminal_commands: std::collections::BTreeMap<String, crate::api::schema::TerminalCommandInfo>,
+    /// The agents without a pane that others started, by their terminals. Each is among the agents
+    /// too, with its terminal in place of a pane.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
+    pub(crate) children: std::collections::BTreeMap<String, Starter>,
+    /// The agents with a pane that can go back under the one that started them, by their panes.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
+    pub(crate) kept: std::collections::BTreeMap<String, KeptAgent>,
+    /// The agents that can be started there, once a window asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) installed_agents: Option<InstalledAgents>,
+    /// The last of its own notices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) notice: Option<OwnNotice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InstalledAgents {
+    /// By their names for programs, such as `claude`.
+    Found(Vec<String>),
+    /// The shell did not say it.
+    Unknown,
+}
+
+/// An agent that a person gave a tab, though another one started it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeptAgent {
+    pub(crate) terminal: String,
+    pub(crate) starter: Starter,
+}
+
+/// Something that this window asked for and that did not work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OwnNotice {
+    pub(crate) number: u64,
+    pub(crate) title: String,
+    pub(crate) why: String,
+}
+
+/// Who started an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Starter {
+    /// Its pane, or its terminal when it has none.
+    pub(crate) id: String,
+    pub(crate) name: String,
 }
 
 fn decode_optional_map<'de, D, T>(deserializer: D) -> Result<std::collections::BTreeMap<String, T>, D::Error>
