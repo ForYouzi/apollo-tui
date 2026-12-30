@@ -702,6 +702,13 @@ fn parent(path: &str, windows: bool) -> Option<String> {
     Some(if is_root { folder } else { short }.to_owned())
 }
 
+/// The last part of a path on a machine that this process knows nothing about, such as the one that
+/// a window shows. The path itself says which system it is of.
+pub(crate) fn name_on_another_machine(path: &str) -> String {
+    let windows = !path.starts_with('/');
+    name(path, windows).unwrap_or_else(|| path.to_owned())
+}
+
 fn name(path: &str, windows: bool) -> Option<String> {
     let path = path.trim_end_matches(|c| is_separator(c, windows));
     let last = path.rsplit(|c| is_separator(c, windows)).next()?;

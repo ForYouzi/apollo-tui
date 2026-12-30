@@ -383,8 +383,14 @@ pub(crate) fn move_to(
     let session = old.session.as_deref();
     let new = match add(&format!("{name:.28}-new"), session) {
         Ok(new) => {
-            remove(core, &old.name)?;
-            rename(core, &new.name, name)?;
+            // Another machine can have the name, so the old one stays until the new one has it.
+            if name != old.name {
+                rename(core, &new.name, name).inspect_err(|_| forget(core, &new))?;
+            }
+            remove(core, &old.name).inspect_err(|_| forget(core, &new))?;
+            if name == old.name {
+                rename(core, &new.name, name)?;
+            }
             new
         }
         // The new address leads to the same core, which can be in the list only once.
@@ -404,6 +410,16 @@ pub(crate) fn move_to(
         Err(error) => return Err(error),
     };
     Ok(find(core, &new.id)?)
+}
+
+/// Takes a machine away that nobody wanted in the end.
+pub(crate) fn forget(core: &Core, machine: &Machine) {
+    if let Err(error) = remove(core, &machine.id) {
+        tracing::error!(
+            "a machine stays in the list that nobody saved: {}",
+            crate::logging::known(&error)
+        );
+    }
 }
 
 fn read_all(machines: &Value) -> Vec<Machine> {
@@ -472,24 +488,32 @@ impl<L: FnMut(&Core) + Send> Viewer for Watch<L> {
     }
 }
 
-static THERE: OnceLock<Machine> = OnceLock::new();
+/// The machine and the connection to it. There is never one without the other, so nothing that is
+/// meant for another machine can happen here because the line to it is gone.
+static THERE: OnceLock<(Machine, Arc<Core>)> = OnceLock::new();
 /// This process works for a window that shows nothing but its machine.
 static IS_ALONE: AtomicBool = AtomicBool::new(false);
 type Tell = Box<dyn Fn() + Send + Sync>;
 static AWAY: OnceLock<Tell> = OnceLock::new();
 
-/// Lets this process work on another machine, which the core of this computer knows. Call it
-/// before the first [`super::connect`].
+/// Connects this process to another machine, which the core of this computer knows, and lets it
+/// work there. Call it before the first [`super::connect`].
 pub(crate) fn work_on(home: &Core, machine: Machine) -> Result<(), CoreError> {
+    let busy = || CoreError::new("busy", "this process works on a machine already");
     crate::engine::is_on(home.id());
+    let core = Core::connect_far(machine.connect()?)?;
+    machine.works_here(&core)?;
     THERE
-        .set(machine)
-        .map_err(|_| CoreError::new("busy", "this process works on a machine already"))
+        .set((machine, core.clone()))
+        .map_err(|_| busy())?;
+    super::CORE.set(core).map_err(|_| busy())?;
+    crate::logging::rare(format_args!("connected to apollo-core"));
+    Ok(())
 }
 
 /// The machine that this process works on, if it is another one.
 pub(crate) fn elsewhere() -> Option<&'static Machine> {
-    THERE.get()
+    THERE.get().map(|(machine, _)| machine)
 }
 
 /// The window of this process has no other machine to show, so both stay while this one is away.
@@ -597,16 +621,16 @@ fn settings_there(core: &Core) -> Result<String, CoreError> {
 /// The settings that [`with_settings`] brings together, as they are written: here and there.
 pub(crate) fn settings_text() -> std::io::Result<(Option<String>, String)> {
     let here = crate::config::text()?;
-    let there = match (elsewhere(), super::active()) {
-        (Some(_), Some(core)) => settings_there(core)?,
-        _ => String::new(),
+    let there = match THERE.get() {
+        Some((_, core)) => settings_there(core)?,
+        None => String::new(),
     };
     Ok((here, there))
 }
 
 /// The settings for this process, which on another machine has some of those there.
 pub(crate) fn with_settings(here: LoadedConfig) -> LoadedConfig {
-    let (Some(machine), Some(core)) = (elsewhere(), super::active()) else {
+    let Some((machine, core)) = THERE.get() else {
         return here;
     };
     let there = settings_there(core).map_err(|error| {

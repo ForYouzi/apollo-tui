@@ -248,6 +248,13 @@ command = ["sh", "-c", "echo $APOLLO_WORKSPACE_ID $APOLLO_PLUGIN_ID"]
             "{line}: {variables}"
         );
     }
+    let of_this_computer = world.path("here").display().to_string();
+    assert!(!variables.contains(&of_this_computer), "{variables}");
+    let program = variables
+        .lines()
+        .find_map(|line| line.strip_prefix("APOLLO_BIN_PATH="));
+    let program = Path::new(program.unwrap());
+    assert!(program.starts_with(world.path("there").canonicalize().unwrap()) && program.exists());
 
     let gone = world.there(&["plugin", "unlink", "example.far"]);
     assert_eq!(gone["result"]["removed"], true);

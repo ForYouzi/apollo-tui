@@ -20,6 +20,11 @@ pub(crate) struct Machine {
 impl Machine {
     /// Makes it the place of this process. `None` without a core to test with.
     pub(crate) fn work_there(name: &str) -> Option<Self> {
+        Self::work_on_system(name, std::env::consts::OS)
+    }
+
+    /// The same, where the other machine says that it has this system.
+    fn work_on_system(name: &str, os: &str) -> Option<Self> {
         let folder = std::env::var_os("APOLLO_TEST_CORE")?;
         // The path of a socket has to be short.
         let root = PathBuf::from(format!("/var/tmp/ap-{name}-{}", std::process::id()));
@@ -35,7 +40,7 @@ impl Machine {
         machine.write_git();
         let core = Core::connect(machine.command(&["connect"])).unwrap();
         let facts = Facts {
-            os: std::env::consts::OS.into(),
+            os: os.into(),
             home: machine.root.join("h"),
             shell: "/opt/there/fish".into(),
             ..Facts::default()
@@ -291,4 +296,49 @@ fn a_shell_of_another_machine_is_not_looked_for_here() {
     assert_eq!(crate::workspace::fallback_label_from_cwd(&home), "~");
     assert_eq!(place().home().as_ref(), Some(&home));
     assert_eq!(place().start_folder(), home);
+}
+
+#[tokio::test]
+async fn what_goes_to_a_program_on_windows_is_for_windows() {
+    let Some(_machine) = Machine::work_on_system("win", "windows") else {
+        return;
+    };
+    let (runtime, mut typed) = crate::pane::PaneRuntime::test_with_channel(80, 24);
+    runtime.try_send_paste("one\ntwo".into()).unwrap();
+    assert_eq!(typed.try_recv().unwrap(), "one\r\ntwo");
+}
+
+#[test]
+fn core_runs_a_line_as_it_is_written() {
+    let Some(machine) = Machine::work_there("line") else {
+        return;
+    };
+    let Place::There { core, .. } = place() else {
+        panic!("it works here");
+    };
+    let mut command = portable_pty::CommandBuilder::new_default_prog();
+    command.cwd(machine.root.join("h"));
+    let launch = crate::core::Launch {
+        command: &command,
+        line: Some(r#"echo "a  b" 'c'; echo "a  b" 'c' >line.new; mv line.new line"#),
+        unset: &[],
+        scrollback_bytes: 1_000_000,
+        labels: BTreeMap::new(),
+        temporary: true,
+    };
+    let view = crate::core::Attach {
+        cols: 80,
+        rows: 24,
+        cell: (0, 0),
+        theme: Default::default(),
+        appearance: None,
+    };
+    crate::core::run(core, &launch, &view).unwrap();
+    let file = machine.root.join("h/line");
+    let end = Instant::now() + Duration::from_secs(20);
+    while !file.exists() {
+        assert!(Instant::now() < end, "the line did not run");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "a  b c\n");
 }

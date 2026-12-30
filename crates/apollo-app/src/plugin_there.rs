@@ -38,9 +38,6 @@ static FOLDERS: OnceLock<Folders> = OnceLock::new();
 
 /// The machine whose plugins this process works with, unless it is this computer.
 pub(crate) fn there() -> Option<There> {
-    crate::core::machines::elsewhere()?;
-    // It is known once there is a connection.
-    crate::core::connect().ok()?;
     match crate::place::place() {
         Place::There { core, facts } => Some(There {
             core: core.clone(),

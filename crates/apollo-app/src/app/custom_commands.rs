@@ -374,7 +374,7 @@ impl App {
         // There the editor's own command removes it.
         let mine = place().is_here().then(|| path.clone());
         let forget = || mine.iter().for_each(|path| drop(fs::remove_file(path)));
-        let argv = match crate::platform::scrollback_editor_argv(&path) {
+        let argv = match crate::platform::scrollback_editor_argv(&path, place().facts().is_windows()) {
             Ok(argv) => argv,
             Err(err) => {
                 forget();

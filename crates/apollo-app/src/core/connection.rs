@@ -439,7 +439,19 @@ fn check(hello: &Value) -> Result<(), CoreError> {
 }
 
 impl Core {
-    pub(crate) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
+    pub(crate) fn connect(command: Command) -> Result<Arc<Self>, CoreError> {
+        Self::connect_with(command, None)
+    }
+
+    /// Keeps documents: each call takes a trip to another machine.
+    pub(super) fn connect_far(command: Command) -> Result<Arc<Self>, CoreError> {
+        Self::connect_with(command, Some(Mutex::default()))
+    }
+
+    fn connect_with(
+        mut command: Command,
+        kept: Option<Mutex<Kept>>,
+    ) -> Result<Arc<Self>, CoreError> {
         let (child, line, reader, hello) = dial(&mut command)?;
         let core = Arc::new(Self {
             command: Mutex::new(command),
@@ -449,7 +461,7 @@ impl Core {
             next_id: AtomicU64::new(1),
             hello,
             ahead: Mutex::default(),
-            kept: super::machines::elsewhere().map(|_| Mutex::default()),
+            kept,
         });
         core.read_from(reader)?;
         Ok(core)
