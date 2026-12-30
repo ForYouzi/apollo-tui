@@ -208,6 +208,43 @@ fn many_processes_change_the_plugins_at_once() {
     assert_eq!(document(&world)["value"], file);
 }
 
+/// A window that was killed left no place, or one that is gone. A command still knows where it is.
+#[test]
+fn an_action_without_a_window_has_a_workspace() {
+    let Some(world) = World::new("where") else {
+        return;
+    };
+    link(
+        &world,
+        "example.where",
+        "[[actions]]\nid = \"say\"\ntitle = \"Say\"\n\
+         command = [\"sh\", \"-c\", \"echo $APOLLO_WORKSPACE_ID $APC_TERMINAL_ID\"]\n",
+    );
+    let first = world.create_workspace();
+    let own = world.create_workspace();
+    let mut window = Window::open_known(&world);
+    window.child.kill().unwrap();
+    window.child.wait().unwrap();
+    let place = world.root.join("c/apollo-dev/sessions/acc-where/view.json");
+    let action = ["plugin", "action", "invoke", "say"];
+    for (count, saved) in [None, Some("w99")].into_iter().enumerate() {
+        for (caller, expected) in [(None, ("w1", &first)), (Some(&own), ("w2", &own))] {
+            match saved {
+                None => drop(std::fs::remove_file(&place)),
+                Some(gone) => {
+                    std::fs::write(&place, json!({"workspace": gone}).to_string()).unwrap();
+                }
+            }
+            let mut command = world.apollo(&action);
+            command.envs(caller.map(|terminal| ("APC_TERMINAL_ID", terminal)));
+            assert!(command.output().unwrap().status.success());
+            let number = 2 * count + usize::from(caller.is_some());
+            let log = finished(&world, number + 1).remove(number);
+            assert_eq!(log["stdout"], format!("{} {}\n", expected.0, expected.1));
+        }
+    }
+}
+
 #[test]
 fn an_action_is_logged_and_goes_on_without_the_window_that_ran_it() {
     let Some(world) = World::new("act") else {
