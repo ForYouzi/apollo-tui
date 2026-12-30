@@ -50,9 +50,10 @@
 
 | 行 | 作用 |
 | --- | --- |
-| `Interrupt agent` | 让当前窗格的智能体停止正在做的工作 |
 | `Send agent to background` | 关闭当前窗格，智能体继续运行 |
 | `Bring back agent · <name>` / `Stop background agent · <name>` | 把[后台智能体](Usage-zh-CN#后台智能体)重新放回标签页，或结束它 |
+| `Send back to <agent>` | 关闭当前窗格，其中的智能体回到启动它的智能体下面 |
+| `Rename agent · <name>` | 为没有窗格的智能体命名 |
 | `Close tab (keep agents)` | 关闭标签页，其中的智能体转入后台 |
 | `Go to newest alert` | 转到最近一个等你处理或完成后还没看过的智能体 |
 | `Move pane to tab · <tab>` / `Move pane to new tab` | 在工作区内移动当前窗格 |
@@ -97,6 +98,9 @@
 | Agents | `previous_agent` | `prefix+up` |
 | Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
 | Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
+| Apollo (agent in the box over the tab) | `end_agent` | `prefix+shift+e` |
+| Apollo (agent in the box over the tab) | `keep_agent` | `prefix+t` |
+| Apollo (agents of this machine) | `start_agent` | `prefix+shift+c` |
 | Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
 | Apollo (control mode) | `command_palette` | `prefix+p` |
 | Apollo (copy mode, visible link) | `copy_link` | `o` |
@@ -115,6 +119,7 @@
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |
 | Apollo (focused agent) | `rename_agent` | `prefix+a` |
+| Apollo (working agent) | `interrupt_agent` | `prefix+shift+i` |
 | Global | `detach` | `prefix+d` |
 | Global | `help` | `prefix+?` |
 | Global | `open_notification_target` | `prefix+shift+o` |

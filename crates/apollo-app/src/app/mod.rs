@@ -23,6 +23,7 @@ pub(crate) use api_helpers::{limit_snapshot_lines, MAX_METADATA_TOKEN_KEYS_PER_R
 mod closes;
 mod creation;
 mod command_places;
+pub(crate) mod children;
 mod conversations;
 mod custom_commands;
 mod dismissed;
@@ -34,12 +35,14 @@ mod followed_seen;
 pub(crate) use followed_seen::LABEL as SEEN_LABEL;
 pub(crate) use on_core::ask_ahead;
 mod held_terminal;
+mod installed_agents;
 mod git_refresh;
 mod ids;
 mod layout_events;
 pub(crate) mod mailbox;
 pub(crate) mod on_core;
 mod plugins_on_core;
+pub(crate) mod asked_agents;
 mod popup;
 pub(crate) mod recovery;
 mod runtime;
@@ -78,6 +81,17 @@ pub(crate) fn load_plugin_manifest(
     enabled: bool,
 ) -> Result<crate::api::schema::InstalledPluginInfo, (&'static str, String)> {
     api::plugins::load_plugin_manifest(path, enabled)
+}
+
+/// The system that commands of plugins run on.
+pub(crate) fn plugin_platform() -> crate::api::schema::PluginPlatform {
+    api::plugins::current_platform()
+}
+
+pub(crate) fn reload_plugin_manifests(
+    entries: Vec<crate::api::schema::InstalledPluginInfo>,
+) -> Vec<crate::api::schema::InstalledPluginInfo> {
+    api::plugins::reload_plugin_manifests(entries)
 }
 
 /// Full application: AppState + runtime concerns (event channels, async I/O).
@@ -130,6 +144,12 @@ pub struct App {
     pub(crate) last_git_remote_status_refresh: Instant,
     pub(crate) last_git_repo_discovery_refresh: Instant,
     pub(crate) git_refresh_in_flight: bool,
+    /// What the shell said last about the agents it finds, and whether it is asked now.
+    pub(crate) installed_agents: Option<crate::protocol::endpoint::InstalledAgents>,
+    finds_agents: bool,
+    messages: asked_agents::Messages,
+    /// What only the person at this window hears.
+    pub(crate) own_notice: Option<crate::protocol::endpoint::OwnNotice>,
     pub(crate) git_refresh_due_after_in_flight: bool,
     pub(crate) git_identity_refresh_requested: bool,
     /// A refresh worker failed to start; retry it even without a client.
@@ -205,10 +225,7 @@ fn load_plugin_registry(
         tracing::error!("cannot read the plugins: {}", crate::logging::known(&err));
         Vec::new()
     });
-    let entries = crate::persist::plugin_registry::reload_manifests(entries, |path, enabled| {
-        crate::app::api::plugins::load_plugin_manifest(path, enabled).map_err(|(_, msg)| msg)
-    });
-    entries
+    api::plugins::reload_plugin_manifests(entries)
         .into_iter()
         .map(|plugin| (plugin.plugin_id.clone(), plugin))
         .collect()
@@ -525,6 +542,8 @@ impl App {
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
             detached_terminals: Vec::new(),
+            children: Vec::new(),
+            released: std::collections::HashSet::new(),
             host_terminal_theme: crate::terminal_theme::TerminalTheme::default(),
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
@@ -585,6 +604,10 @@ impl App {
             last_git_remote_status_refresh: Instant::now() - crate::workspace::git_refresh_every(),
             last_git_repo_discovery_refresh: Instant::now(),
             git_refresh_in_flight: false,
+            installed_agents: None,
+            finds_agents: false,
+            messages: Default::default(),
+            own_notice: None,
             git_refresh_due_after_in_flight: false,
             git_identity_refresh_requested: false,
             git_refresh_spawn_retry_pending: false,

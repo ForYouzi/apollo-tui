@@ -49,7 +49,13 @@ fn menus() -> Vec<(&'static str, Way)> {
         RemoveWorktree => Line("remove_worktree"),
         ToggleGroup => Line("worktree_group"),
         NewTab => Line("new_tab"),
+        StartAgent => Line("start_agent"),
         RenameAgent => Line("rename_agent"),
+        Peek => Line("focus_agent"),
+        KeepAsTab => Line("keep_agent"),
+        SendBack => Line("agent_to_background"),
+        Interrupt => Line("interrupt_agent"),
+        EndAgent => Line("end_agent"),
         RenameMachine => Line("rename_machine"),
         RenamePane => Line("rename_pane"),
         ClearPaneName => Line("clear_pane_name"),
@@ -86,6 +92,8 @@ fn clicks() -> Vec<(&'static str, Way)> {
         link_covered => DRAWN,
         link_popup => DRAWN,
         popup => TYPING,
+        peek_field => TYPING,
+        peek_keys => Line("keep_agent"),
         pane_splits => Line("resize_mode"),
         agents => Line("focus_agent"),
         endpoint_agents => Line("focus_agent"),
@@ -168,7 +176,9 @@ fn clicks() -> Vec<(&'static str, Way)> {
 fn request(name: &str) -> Option<Way> {
     Some(match name {
         "agent.detach" => Line("agent_to_background"),
+        "agent.find_installed" | "agent.launch" => Line("start_agent"),
         "agent.interrupt" => Line("interrupt_agent"),
+        "agent.message" => TYPING,
         "agent.reattach" => Line("agent_from_background"),
         "agent.rename" => Line("rename_agent"),
         "agent.stop" => Line("stop_background_agent"),
@@ -192,6 +202,7 @@ fn request(name: &str) -> Option<Way> {
         "pane.split" => Line("split_vertical"),
         "pane.swap" => Line("swap_pane_left"),
         "pane.zoom" => Line("zoom"),
+        "popup.close" => CLOSING,
         "product_announcement.dismiss" | "release_notes.dismiss" => CLOSING,
         "server.reload_config" => Line("reload_config"),
         "tab.close" => Line("close_tab"),
@@ -377,7 +388,7 @@ fn every_line_says_why_it_cannot_run() {
     let mut shell = shell("", core);
     shell.endpoints[0].facts = None;
     for (line, why) in [
-        ("interrupt agent", "no agent in focused pane"),
+        ("interrupt agent", "no working agent"),
         ("send agent to background", "no agent in focused pane"),
         ("bring back agent", "no agent in background"),
         ("stop background agent", "no agent in background"),
@@ -478,6 +489,35 @@ fn a_line_for_an_agent_asks_for_what_it_says() {
     ] {
         assert_eq!(target(choose(&mut shell, search)), asked);
     }
+
+    // One that claude started, with a tab that a person gave it.
+    let starter = crate::protocol::endpoint::Starter {
+        id: "pane_2".into(),
+        name: "boss".into(),
+    };
+    let kept = crate::protocol::endpoint::KeptAgent {
+        terminal: "t3".into(),
+        starter,
+    };
+    let facts = shell.endpoints[0].facts.as_mut().unwrap();
+    std::sync::Arc::make_mut(facts)
+        .kept
+        .insert("pane_1".into(), kept);
+    assert_eq!(rows(&shell, "send back")[0].0, "Send back to boss");
+}
+
+#[test]
+fn every_agent_without_a_pane_has_a_line_for_its_name() {
+    let mut core = busy();
+    let mut started = agent("t3", "tests", AgentStatus::Working, 1);
+    started.tab_id.clear();
+    core.agents.push(started);
+    let rows = rows(&shell("", core), "rename agent ·");
+    let names: Vec<_> = rows.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Rename agent · tests", "Rename agent · night shift"]
+    );
 }
 
 #[test]

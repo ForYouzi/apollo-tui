@@ -1,6 +1,7 @@
 //! Endpoint-qualified rows shared by aggregate navigation surfaces.
 
 use super::*;
+use crate::protocol::endpoint::Starter;
 use crate::protocol::ClientShellAgent;
 
 #[derive(Clone, Copy)]
@@ -10,6 +11,7 @@ pub(super) struct CachedEndpointSnapshot<'a> {
     pub(super) label: &'a str,
     pub(super) status: ClientEndpointStatus,
     pub(super) snapshot: &'a ClientShellSnapshot,
+    pub(super) facts: Option<&'a crate::protocol::endpoint::SessionFacts>,
     pub(super) agent_recency: &'a HashMap<String, u64>,
     pub(super) agent_presentation: &'a super::endpoint_agent_state::EndpointAgentPresentation,
 }
@@ -36,6 +38,7 @@ pub(super) fn cached_endpoint_snapshots(
                     label: &endpoint.label,
                     status: endpoint.status,
                     snapshot,
+                    facts: endpoint.facts.as_deref(),
                     agent_recency: &endpoint.agent_recency,
                     agent_presentation: &endpoint.agent_presentation,
                 })
@@ -46,6 +49,29 @@ pub(super) struct AggregateAgentRow<'a> {
     pub(super) endpoint: CachedEndpointSnapshot<'a>,
     pub(super) agent: &'a ClientShellAgent,
     pub(super) recency: u64,
+    /// How far it is below an agent with a pane.
+    pub(super) depth: u8,
+    pub(super) rank: families::Rank,
+}
+
+impl<'a> AggregateAgentRow<'a> {
+    fn new(endpoint: CachedEndpointSnapshot<'a>, agent: &'a ClientShellAgent) -> Self {
+        Self {
+            recency: endpoint.agent_recency.get(&agent.pane_id).copied().unwrap_or_default(),
+            endpoint,
+            agent,
+            depth: 0,
+            rank: families::Rank::default(),
+        }
+    }
+
+    /// The agent, and the one that started it.
+    fn family(&self) -> ((usize, &'a str), Option<(usize, &'a str)>) {
+        let machine = self.endpoint.endpoint_index;
+        let starter = families::starter_of(self.endpoint.facts, self.agent);
+        let starter = starter.map(|starter| (machine, starter.id.as_str()));
+        ((machine, self.agent.pane_id.as_str()), starter)
+    }
 }
 
 pub(super) struct AggregateAgentTarget {
@@ -91,15 +117,7 @@ pub(super) fn aggregate_agent_rows<'a>(
                     .snapshot
                     .agents
                     .iter()
-                    .map(move |agent| AggregateAgentRow {
-                        recency: endpoint
-                            .agent_recency
-                            .get(&agent.pane_id)
-                            .copied()
-                            .unwrap_or_default(),
-                        endpoint,
-                        agent,
-                    })
+                    .map(move |agent| AggregateAgentRow::new(endpoint, agent))
             })
             .collect::<Vec<_>>();
         if let Some(view) = view {
@@ -127,37 +145,39 @@ pub(super) fn aggregate_agent_rows<'a>(
                         &view.sort,
                     )
                 });
-                return rows;
+                return in_families(rows, |_| {});
             }
         }
-        sort_aggregate_rows(&mut rows, sort);
-        return rows;
+        return in_families(rows, |rows| sort_aggregate_rows(rows, sort));
     }
 
-    let mut rows = cached_endpoint_snapshots(endpoints)
+    let rows = cached_endpoint_snapshots(endpoints)
         .flat_map(|endpoint| {
-            super::agent_sidebar::ordered_agent_pane_ids(endpoint.snapshot, sort)
+            families::ordered(endpoint.snapshot, endpoint.facts, sort)
                 .into_iter()
-                .filter_map(move |pane_id| {
-                    let agent = endpoint
-                        .snapshot
-                        .agents
-                        .iter()
-                        .find(|agent| agent.pane_id == pane_id)?;
-                    Some(AggregateAgentRow {
-                        recency: endpoint
-                            .agent_recency
-                            .get(&pane_id)
-                            .copied()
-                            .unwrap_or_default(),
-                        endpoint,
-                        agent,
-                    })
-                })
+                .map(move |agent| AggregateAgentRow::new(endpoint, agent))
         })
         .collect::<Vec<_>>();
-    sort_aggregate_rows(&mut rows, sort);
-    rows
+    in_families(rows, |rows| sort_aggregate_rows(rows, sort))
+}
+
+/// Sorts the rows and puts agents that others started below those.
+fn in_families<'a>(
+    mut rows: Vec<AggregateAgentRow<'a>>,
+    sort: impl FnOnce(&mut [AggregateAgentRow<'a>]),
+) -> Vec<AggregateAgentRow<'a>> {
+    let members: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let (id, starter) = row.family();
+            families::Member { id, starter, status: row.agent.agent_status, recency: row.recency }
+        })
+        .collect();
+    for (row, (depth, rank)) in rows.iter_mut().zip(families::places(&members)) {
+        (row.depth, row.rank) = (depth, rank);
+    }
+    sort(&mut rows);
+    families::gather(rows, AggregateAgentRow::family)
 }
 
 fn sort_aggregate_rows(
@@ -166,11 +186,7 @@ fn sort_aggregate_rows(
 ) {
     if sort == crate::config::AgentPanelSortConfig::Priority {
         rows.sort_by_key(|row| {
-            (
-                row.endpoint.stale(),
-                std::cmp::Reverse(status_priority(row.agent.agent_status)),
-                std::cmp::Reverse(row.recency),
-            )
+            (row.endpoint.stale(), std::cmp::Reverse(row.rank))
         });
     }
 }
@@ -316,7 +332,35 @@ pub(super) fn navigator_rows(
         let stale = endpoint.status != ClientEndpointStatus::Online;
         let endpoint_query_matches = !query.is_empty() && text(&endpoint.label);
         let mut endpoint_rows = Vec::new();
+        // An agent that another one started, with the place where that one is.
+        let started_row = |(below, agent, starter): (u8, &ClientShellAgent, &Starter),
+                           place: &str,
+                           fits: bool| {
+            let label = tree::agent_label(agent);
+            let meta = format!("from {}", starter.name);
+            let named = fits
+                || text(label)
+                || text(&meta)
+                || agent.agent.as_deref().is_some_and(text)
+                || text(&agent.pane_id);
+            (named && filter(agent.agent_status)).then(|| ClientNavigatorRow {
+                depth: 1 + depth_offset,
+                below,
+                label: label.to_owned(),
+                detail: format!("{place} / {meta} / {}", agent.pane_id),
+                meta,
+                agent: agent.agent.clone().or(agent.display_agent.clone()),
+                status: Some(agent.agent_status),
+                stale,
+                current: false,
+                target: ClientNavigatorTarget::Pane {
+                    endpoint_id: endpoint.endpoint_id.clone(),
+                    pane_id: agent.pane_id.clone(),
+                },
+            })
+        };
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
+            let facts = endpoint.facts.as_deref();
             let agents = snapshot
                 .agents
                 .iter()
@@ -419,6 +463,7 @@ pub(super) fn navigator_rows(
                         {
                             children.push(ClientNavigatorRow {
                                 depth: 1 + depth_offset,
+                                below: 0,
                                 label,
                                 meta: meta.to_owned(),
                                 detail: format!(
@@ -436,6 +481,10 @@ pub(super) fn navigator_rows(
                                 },
                             });
                         }
+                        let started = families::started_by(snapshot, facts, &pane.pane_id);
+                        children.extend(started.into_iter().filter_map(|found| {
+                            started_row(found, &workspace.label, tab_matches)
+                        }));
                     }
                 }
                 if !filtering
@@ -444,6 +493,7 @@ pub(super) fn navigator_rows(
                 {
                     endpoint_rows.push(ClientNavigatorRow {
                         depth: depth_offset,
+                        below: 0,
                         label: workspace.label.clone(),
                         meta: workspace.branch.clone().unwrap_or_default(),
                         detail: workspace.new_workspace_cwd.clone(),
@@ -460,10 +510,21 @@ pub(super) fn navigator_rows(
                 }
             }
         }
+        if let (Some(snapshot), Some(facts)) = (&endpoint.snapshot, &endpoint.facts) {
+            let agents = facts.detached_agents.iter();
+            // The list of one workspace has none of the background.
+            for agent in agents.filter(|_| navigator.scope.is_none()) {
+                let started = families::started_by(snapshot, Some(facts), &agent.terminal_id);
+                endpoint_rows.extend(started.into_iter().filter_map(|found| {
+                    started_row(found, "background", endpoint_query_matches)
+                }));
+            }
+        }
         if !filtering || endpoint_query_matches || !endpoint_rows.is_empty() {
             if federated {
                 rows.push(ClientNavigatorRow {
                     depth: 0,
+                    below: 0,
                     label: endpoint.label.to_owned(),
                     meta: String::new(),
                     detail: String::new(),

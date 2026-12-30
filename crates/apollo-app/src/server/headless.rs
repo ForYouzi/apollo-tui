@@ -2765,7 +2765,13 @@ impl HeadlessServer {
                 .handle_pane_path_at(msg.request.id, &params, msg.respond_to);
             return changed;
         }
-        if matches!(&msg.request.method, api::schema::Method::AgentPrompt(_)) {
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::AgentPrompt(_)
+                | api::schema::Method::AgentMessage(_)
+                | api::schema::Method::AgentInterrupt(_)
+                | api::schema::Method::AgentLaunch(_)
+        ) {
             let deferred_changed = self
                 .app
                 .handle_deferred_agent_api_request(msg.request, msg.respond_to);

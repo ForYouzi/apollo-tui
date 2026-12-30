@@ -17,6 +17,10 @@ app=$(basename "$0")
 say() { printf '\033]7501;state=%s:app=%s\007' "$1" "$app"; }
 case "$1" in
   bytes) stty raw -echo; say idle; cat >> "$HOME/bytes" ;;
+  stops)
+    stty raw -echo; say working
+    dd bs=1 count=1 2>/dev/null >"$HOME/stops"
+    say idle; stty sane ;;
   '') say idle ;;
   *) say "$1" ;;
 esac
@@ -599,34 +603,70 @@ fn an_agent_in_the_background_goes_on_and_comes_back() {
 #[test]
 fn an_agent_is_interrupted_with_the_key_it_knows() {
     let Some(world) = world("stop") else { return };
-    let (reports, _) = pane(&world);
+    let typed = |file: &str| std::fs::read(world.root.join("h").join(file)).unwrap_or_default();
+    let is_there = |file: &str| world.root.join("h").join(file).exists();
+    let interrupt = |target: &str| world.result(&["agent", "interrupt", target])["outcome"].take();
+
+    let (works_now, _) = pane(&world);
+    run(&world, &works_now, "claude stops");
+    wait_for_status(&world, &works_now, "working");
+    // Its file is there when nothing but its key ends the wait.
+    wait_until("it listens", || is_there("stops"));
+    assert_eq!(interrupt(&works_now), "stopped");
+    assert_eq!(typed("stops"), b"\x1b");
+
+    // Also one that has nothing to do gets its key, and one that never says how it is.
+    let (idle, _) = pane(&world);
+    run(&world, &idle, "claude bytes");
+    wait_until("it listens", || is_there("bytes"));
+    assert_eq!(interrupt(&idle), "unknown");
+    wait_until("the key of an idle agent", || typed("bytes") == b"\x1b");
     let (silent, _) = pane(&world);
-    run(&world, &reports, "claude bytes");
     program(
         &world,
         "pi",
-        "#!/bin/sh\ntrap 'echo ctrl+c >> \"$HOME/pi\"' INT\n: >\"$HOME/listens\"\n\
-         while :; do sleep 0.1; done\n",
+        "#!/bin/sh\nstty raw -echo\ncat >\"$HOME/pi\"\n",
     );
     run(&world, &silent, "pi");
-    // It is known by its name before it listens.
-    wait_until("it listens", || world.root.join("h/listens").exists());
-    world.json(&["agent", "rename", &reports, "worker"]);
+    wait_until("it listens", || is_there("pi"));
+    assert_eq!(interrupt(&silent), "unknown");
+    wait_until("the key of a silent agent", || typed("pi") == b"\x1b");
+}
 
-    works(&world, &["agent", "interrupt", "worker"]);
-    works(&world, &["agent", "interrupt", &silent]);
-    let has = |file: &str, text: &str| {
-        let file = world.root.join("h").join(file);
-        std::fs::read_to_string(file).is_ok_and(|typed| typed.starts_with(text))
+#[test]
+fn a_job_after_an_agent_is_stopped_as_a_job() {
+    let Some(world) = world("stop-job") else {
+        return;
     };
-    wait_until("an agent that reports gets Esc", || has("bytes", "\u{1b}"));
-    wait_until("another one gets Ctrl+C", || has("pi", "ctrl+c"));
+    let (pane, terminal) = pane(&world);
+    run(&world, &pane, "claude");
+    types(&world, &pane, "quit");
+    wait_until("the agent is gone", || {
+        !world.run(&["agent", "get", &pane]).status.success()
+    });
+    program(
+        &world,
+        "job",
+        "#!/bin/sh\ntrap 'echo ctrl+c >>\"$HOME/job\"' INT\n: >\"$HOME/job\"\n\
+         while :; do sleep 0.1; done\n",
+    );
+    types(&world, &pane, "job");
+    let job = world.root.join("h/job");
+    wait_until("it listens", || job.exists());
 
-    let nobody = pane(&world).0;
     assert_eq!(
-        refused(&world, &["agent", "interrupt", &nobody]),
+        refused(&world, &["agent", "interrupt", &pane]),
         "agent_not_found"
     );
+    assert_eq!(std::fs::read_to_string(&job).unwrap(), "");
+    let done = world.call(
+        "terminal.interrupt",
+        json!({"terminal": terminal, "timeout": 1}),
+    );
+    assert_eq!(done["key"], "ctrl+c", "{done}");
+    wait_until("the key of a job", || {
+        std::fs::read_to_string(&job).unwrap() == "ctrl+c\n"
+    });
 }
 
 #[test]

@@ -178,8 +178,17 @@ fn a_saved_session_is_made_again_once() {
     assert_eq!(world.records().len(), 4);
 
     // The next window goes on with the conversations, in their folders.
+    let of_import = |record: &Value| record["labels"]["tui.import.run"].is_string();
+    assert!(world.records().iter().all(of_import));
     let window = world.window();
     world.until("both agents run", || world.starts().len() == 2);
+    // The app starts what an import parked, but not what a person parks later.
+    world.until("what runs is of no import any more", || {
+        let records = world.records();
+        records
+            .iter()
+            .all(|record| record["pid"].is_null() == of_import(record))
+    });
     let mut starts = world.starts();
     starts.sort();
     let started =

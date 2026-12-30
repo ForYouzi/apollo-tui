@@ -10,6 +10,7 @@ use apollo_agents::hooks::{self, Machine};
 use apollo_agents::{Agent, Os};
 
 use crate::place::{Place, Run, POWERSHELL};
+use crate::start_program::StartProgram as _;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -133,7 +134,9 @@ pub(super) fn ask(place: &Place, argv: &[&str]) -> Option<String> {
     if let Place::Here(_) = place {
         let asked = crate::noninteractive_process::command(argv[0])
             .args(&argv[1..])
-            .output();
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .start_and_read();
         let output = asked.ok().filter(|output| output.status.success())?;
         return Some(String::from_utf8_lossy(&output.stdout).into_owned());
     }

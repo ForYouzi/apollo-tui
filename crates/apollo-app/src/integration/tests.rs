@@ -78,7 +78,7 @@ fn a_hook_is_written_updated_and_removed() {
 
     let settings = home.write(".claude/settings.json", "{\"theme\": \"dark\"}\n");
     let told = install_target(IntegrationTarget::Claude).unwrap();
-    let hook = home.folder.join(".claude/hooks");
+    let hook = home.folder.join(".claude").join("hooks");
     let hook = hook.join(format!(
         "apollo-agent-state.{}",
         if cfg!(windows) { "ps1" } else { "sh" }

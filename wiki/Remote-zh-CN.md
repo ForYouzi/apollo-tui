@@ -121,6 +121,9 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 - 自身不报告状态的智能体，只有在某台电脑的窗口或辅助进程连接到那台机器时才会更新状态。辅助进程没有窗口。它随那台机器的第一个窗口或命令启动，在你电脑上的 core 中运行，并在你停用或移除那台机器时结束。
 - 如果某个窗格的程序在没有窗口也没有辅助进程连接时结束，该窗格会在下一次有窗口或辅助进程连接时关闭。没有窗口时，插件的钩子也会运行。
 - 在没有窗口也没有辅助进程连接时启动的智能体，恢复后是 shell。在此期间更换了对话的智能体，会带着之前的对话回来。如果它的钩子已把新对话告诉 core，则带着新对话回来。
+- 那里的插件使用 `apc`：`APOLLO_BIN_PATH` 指向一个只会说明 Apollo 不在那里的程序。参见[其他机器上的插件](Usage-zh-CN#其他机器上的插件)。
+- `apollo --machine <name> plugin install`、`update` 和 `uninstall` 可以使用，因为无法在那里运行 Apollo 来完成这些操作。
+- 无人连接时，`pane.exited` 钩子会在程序结束时运行；关闭窗格、标签页和工作区的钩子会在下一次有窗口或辅助进程连接时运行。
 - `apollo --machine <name> server stop` 会结束那里属于 Apollo 的终端。那里的 core 继续运行。
 - `[remote]` 下的 `manage_ssh_config` 不再起作用。由 core 运行 `ssh`，所有连接共用一次登录。
 

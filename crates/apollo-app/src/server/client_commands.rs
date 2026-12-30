@@ -259,10 +259,6 @@ mod tests {
         );
         for (method, shape) in [
             (
-                "agent.interrupt",
-                "0127eb27fbaa3dc8cb29b0412116f455f3b8234ebdc869b85f1cdfb2f33ca097",
-            ),
-            (
                 "agent.rename",
                 "64ab3bd3539bf45342439e0ab4f20a1dcffbd3c5dc20cf8448131d998551a168",
             ),
@@ -289,6 +285,17 @@ mod tests {
             actual.remove("agent.stop").as_deref(),
             Some("b46205e5a328312cda613790751460ee7f4473e28ec92295ea9cff5b6c4b7010")
         );
+
+        for (method, digest) in [
+            ("agent.find_installed", "0975d82a21532acb331b39dec3a90d3c361e3271d017f079e2f89294488fa863"),
+            ("agent.interrupt", "0127eb27fbaa3dc8cb29b0412116f455f3b8234ebdc869b85f1cdfb2f33ca097"),
+            ("agent.launch", "90dd5585b72f8ba5b020fb2e1b28c4ec4613baf194d3ae12647b2b8a64fe8661"),
+            ("agent.message", "9134ebf6344acfc529b85a10e93a2c10a73c4ff682b4817d58b2db08b1f63027"),
+            ("pane.move", "eaed63cf205db2dc043ecce9e1a79cdca7f6e2521b364226bbf3121affadce7c"),
+            ("popup.close", "776d774a3cfd2da2ce9d937ac58549e6022f0c265832c67c7dd9bf300955d304"),
+        ] {
+            assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");
+        }
 
         assert_eq!(
             actual, expected,

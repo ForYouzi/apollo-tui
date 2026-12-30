@@ -1,3 +1,4 @@
+use crate::start_program::StartProgram as _;
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
@@ -424,7 +425,7 @@ fn fetch_text(url: &str) -> Result<String, String> {
             url,
         ])
         .stdout(Stdio::piped())
-        .spawn()
+        .start()
         .map_err(|err| format!("curl failed: {err}"))?;
 
     let mut bytes = Vec::new();

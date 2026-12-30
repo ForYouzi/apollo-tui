@@ -509,7 +509,10 @@ impl ClientShellState {
     }
 
     pub(super) fn insert_overlay_text(&mut self, text: &str) -> bool {
-        if self.insert_machine_text(text) || self.insert_worktree_overlay_text(text) {
+        if self.insert_machine_text(text)
+            || self.insert_start_agent_text(text)
+            || self.insert_worktree_overlay_text(text)
+        {
             return true;
         }
         match self.overlay.as_mut() {
@@ -577,6 +580,10 @@ impl ClientShellState {
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Machine(_))) {
             self.machine_box_key(key, outcome);
+            return;
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) {
+            self.start_agent_key(key, outcome);
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
@@ -1256,6 +1263,7 @@ impl ClientShellState {
     pub(super) fn confirm_stray_close(&mut self, binding: &crate::input::KeybindMatch) -> bool {
         use crate::input::{KeybindAction, KeybindMatch};
         let closes_pane = match binding {
+            KeybindMatch::Action(KeybindAction::ClosePane) if self.peeked().is_some() => return false,
             KeybindMatch::Action(KeybindAction::ClosePane) => true,
             KeybindMatch::Action(KeybindAction::CloseTab) => false,
             _ => return false,
@@ -1315,6 +1323,7 @@ impl ClientShellState {
                     workspace,
                 }),
                 detach_close_params: None,
+                end_agent: None,
             },
         ));
         true
@@ -1329,7 +1338,9 @@ impl ClientShellState {
             self.receive_endpoint_unavailable("Close target changed".into());
             return;
         }
-        let method = if let Some(mut params) = confirm.detach_close_params {
+        let method = if let Some(target) = confirm.end_agent {
+            crate::api::schema::Method::AgentStop(crate::api::schema::AgentTarget { target })
+        } else if let Some(mut params) = confirm.detach_close_params {
             if !self.snapshot.as_deref().is_some_and(|snapshot| {
                 snapshot.tabs.iter().any(|tab| {
                     tab.tab_id == params.tab_id && tab.workspace_id == confirm.workspace_id
@@ -1410,6 +1421,7 @@ impl ClientShellState {
                 close_group: true,
                 tab_target: None,
                 detach_close_params: Some(params),
+                end_agent: None,
                 title: "Close worktree group (keep agents)?".to_owned(),
                 detail,
             },
@@ -1510,6 +1522,7 @@ impl ClientShellState {
                 close_group: closes_group,
                 tab_target,
                 detach_close_params: None,
+                end_agent: None,
                 title: if closes_group {
                     "Close worktree group?".to_owned()
                 } else {

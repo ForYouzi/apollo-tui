@@ -1,6 +1,7 @@
 //! The other machines. The core of this computer knows them, dials them and keeps the list, which
 //! the Apollo app shows too. A process that works on one talks to the core there.
 
+use crate::start_program::StartProgram as _;
 use std::io::IsTerminal as _;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -347,7 +348,8 @@ pub(crate) fn update_here() -> Result<(), CoreError> {
     let output = program(None)?
         .args(["--json", "update"])
         .stdin(std::process::Stdio::null())
-        .output()
+        .stderr(std::process::Stdio::piped())
+        .start_and_read()
         .map_err(|error| CoreError::new("unavailable", error.to_string()))?;
     if output.status.success() {
         return Ok(());

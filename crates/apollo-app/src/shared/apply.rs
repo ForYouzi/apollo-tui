@@ -124,6 +124,18 @@ pub(crate) fn apply(
         known.add_views(views);
     }
     let mut applied = Applied::default();
+    // What was only listed under its starter is a pane from now on.
+    let children = std::mem::take(&mut state.children);
+    for child in children {
+        if named.contains(child.terminal_id.as_str()) {
+            if !known.views.contains_key(&child.pane_id) {
+                state.terminals.remove(&child.terminal_id);
+            }
+            known.by_terminal.insert(child.terminal_id, child.pane_id);
+        } else {
+            state.children.push(child);
+        }
+    }
 
     // The same terminal is the same pane, also under a new id. A pane whose
     // terminal was replaced is found by its id.

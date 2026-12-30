@@ -35,7 +35,7 @@ use crate::shared::sync::{Clock, SetError, Store};
 /// Which workspace or agent of which old session a terminal was made for.
 const LABEL: &str = "tui.import";
 /// The import that made it.
-const RUN_LABEL: &str = "tui.import.run";
+pub(crate) const RUN_LABEL: &str = "tui.import.run";
 /// In the layout: `{<old session>: {<old id>: <new id>}}`, also of what was closed since.
 const IMPORTED: &str = "imported";
 const NAMES: &str = "apollo.names";

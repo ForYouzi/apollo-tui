@@ -50,9 +50,10 @@ Every action has a line here, with its keys beside it. A line that can't run now
 
 | Line | What it does |
 | --- | --- |
-| `Interrupt agent` | Tells the agent in the focused pane to stop its work |
 | `Send agent to background` | Closes the focused pane and keeps its agent running |
 | `Bring back agent · <name>` / `Stop background agent · <name>` | Shows an [agent from the background](Usage#background-agents) in a tab again, or ends it |
+| `Send back to <agent>` | Closes the focused pane; its agent goes back below the one that started it |
+| `Rename agent · <name>` | Names an agent that has no pane |
 | `Close tab (keep agents)` | Closes the tab; its agents go to the background |
 | `Go to newest alert` | Goes to the agent that last asked for you or finished unseen |
 | `Move pane to tab · <tab>` / `Move pane to new tab` | Moves the focused pane within its workspace |
@@ -97,6 +98,9 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Agents | `previous_agent` | `prefix+up` |
 | Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
 | Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
+| Apollo (agent in the box over the tab) | `end_agent` | `prefix+shift+e` |
+| Apollo (agent in the box over the tab) | `keep_agent` | `prefix+t` |
+| Apollo (agents of this machine) | `start_agent` | `prefix+shift+c` |
 | Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
 | Apollo (control mode) | `command_palette` | `prefix+p` |
 | Apollo (copy mode, visible link) | `copy_link` | `o` |
@@ -115,6 +119,7 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |
 | Apollo (focused agent) | `rename_agent` | `prefix+a` |
+| Apollo (working agent) | `interrupt_agent` | `prefix+shift+i` |
 | Global | `detach` | `prefix+d` |
 | Global | `help` | `prefix+?` |
 | Global | `open_notification_target` | `prefix+shift+o` |

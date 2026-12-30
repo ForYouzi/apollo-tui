@@ -1262,6 +1262,22 @@
           ],
           "type": "object"
         },
+        "AgentLaunchParams": {
+          "description": "Starts an agent in a new pane as soon as the shell there waits for a command.",
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "kind"
+          ],
+          "type": "object"
+        },
         "AgentListScopedParams": {
           "description": "Atomic workspace discovery, separate from the frozen unfiltered method.",
           "properties": {
@@ -1278,6 +1294,22 @@
               ]
             }
           },
+          "type": "object"
+        },
+        "AgentMessageParams": {
+          "description": "Text for an agent, which gets it with Enter. It goes when nobody types there, and never to an\nagent that asks something.",
+          "properties": {
+            "target": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "target",
+            "text"
+          ],
           "type": "object"
         },
         "AgentPromptParams": {
@@ -6833,6 +6865,54 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.message",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentMessageParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.find_installed",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.launch",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentLaunchParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -7336,6 +7416,22 @@
             "path"
           ],
           "type": "string"
+        },
+        "AgentStarter": {
+          "properties": {
+            "id": {
+              "description": "Its pane, or its terminal when it has none.",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
         },
         "AgentStatus": {
           "enum": [
@@ -10240,6 +10336,13 @@
                   },
                   "type": "array"
                 },
+                "children": {
+                  "description": "The agents without a pane that others started.",
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/StartedAgentInfo"
+                  },
+                  "type": "array"
+                },
                 "detached_agents": {
                   "items": {
                     "$ref": "#/schemas/success_response/$defs/DetachedAgentInfo"
@@ -11190,6 +11293,23 @@
             },
             {
               "properties": {
+                "outcome": {
+                  "description": "`stopped`, `exited`, `still_working`, or `unknown` when it did not work before.",
+                  "type": "string"
+                },
+                "type": {
+                  "const": "agent_interrupted",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "outcome"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "identity": {
                   "$ref": "#/schemas/success_response/$defs/AgentIdentity"
                 },
@@ -11368,6 +11488,22 @@
             "down"
           ],
           "type": "string"
+        },
+        "StartedAgentInfo": {
+          "description": "An agent without a pane, and the one that started it.",
+          "properties": {
+            "agent": {
+              "$ref": "#/schemas/success_response/$defs/AgentInfo"
+            },
+            "starter": {
+              "$ref": "#/schemas/success_response/$defs/AgentStarter"
+            }
+          },
+          "required": [
+            "agent",
+            "starter"
+          ],
+          "type": "object"
         },
         "TabInfo": {
           "properties": {

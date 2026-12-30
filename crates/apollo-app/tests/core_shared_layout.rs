@@ -227,8 +227,12 @@ fn now_ms() -> u64 {
 }
 
 fn shows_after(window: &Window, begun: Instant, text: &str) -> Duration {
-    while !window.shows(text) {
-        assert!(begun.elapsed() < PATIENCE, "{text}: {}", window.screen());
+    after(window, begun, text, || window.shows(text))
+}
+
+fn after(window: &Window, begun: Instant, what: &str, is_there: impl Fn() -> bool) -> Duration {
+    while !is_there() {
+        assert!(begun.elapsed() < PATIENCE, "{what}: {}", window.screen());
         std::thread::sleep(Duration::from_millis(2));
     }
     begun.elapsed()
@@ -448,6 +452,8 @@ fn measure(world: &World, line: Duration) {
         "a new name in the window",
         shows_after(&window, begun, "renamed-by-app"),
     );
+    let borders = || window.screen().matches('│').count();
+    let before = borders();
     let begun = Instant::now();
     app.starts(
         "op-1",
@@ -455,10 +461,11 @@ fn measure(world: &World, line: Duration) {
         &folder,
         beside(&first, Split::Right, 0.5),
     );
-    note(
-        "a new pane in the window",
-        shows_after(&window, begun, "split-by-app"),
-    );
+    // As in the joint test. What its program says crosses the line once more.
+    let place = after(&window, begun, "a border", || borders() > before + 20);
+    note("a new pane in the window", place);
+    let text = shows_after(&window, begun, "split-by-app");
+    eprintln!("its text in the window: {} ms", text.as_millis());
 
     // A key in the window, and the app hears of the layout.
     let count = |layout: &Layout| layout.panes().count();

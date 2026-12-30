@@ -1,3 +1,4 @@
+use crate::start_program::StartProgram as _;
 use std::fs;
 use std::io::{self, Write};
 use std::process::Stdio;
@@ -318,7 +319,7 @@ impl App {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        let child = command.spawn()?;
+        let child = command.start()?;
         self.detached_process_children.push(child);
         Ok(())
     }

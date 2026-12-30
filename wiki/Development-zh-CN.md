@@ -81,7 +81,7 @@ PR 应包含范围、议题、实际命令、结果和剩余限制，并设置�
 Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统一声明共享元数据和依赖，与 SonicTerm 的目录与 crate 约定保持一致：
 
 - `crates/apollo-app/` — `apollo` 包（包含程序 `apollo`，以及 `src/`、`tests/`、`build.rs`）。操作系统专属代码放在 `crates/apollo-app/src/platform/`，单元测试和集成测试放在所属 crate 内。
-- `crates/apollo-frames/` — 记录某个 `apollo` 构建的日常屏幕，以及窗格收到的按键、鼠标和粘贴字节。`just frames` 把调试构建与 `crates/apollo-frames/v0.5.8/` 中的参考比较，参考来自已发布的 v0.5.8。少数允许的差异列在 `src/allowed.rs` 中，每个都有原因；检查时会打印它们。它需要 Linux 或 macOS。
+- `crates/apollo-frames/` — 记录某个 `apollo` 构建的日常屏幕，以及窗格收到的按键、鼠标和粘贴字节。`just frames` 把调试构建与 `crates/apollo-frames/v0.5.8/` 中的参考比较，参考来自已发布的 v0.5.8。v0.5.8 没有的屏幕在 `v1.0.0/` 中。少数允许的差异列在 `src/allowed.rs` 中，每个都有原因；检查时会打印它们。它需要 Linux 或 macOS。
 - `apollo-layout` 和 `apollo-agents` 来自 apollo-core 仓库，提交写在 `Cargo.toml` 中。它们是 Apollo TUI 和 Apollo 应用共用的布局和智能体知识，见[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)和[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)。先在那里修改，再更新这里的提交。
 - `crates/ghostty-vt/` — 绑定内置 `libghostty-vt` 运行时的 `ghostty-vt` crate。
 - `assets/`、`packaging/`、`schema/`、`skills/`、`scripts/`、`vendor/`、`wiki/` — 仓库级资源、打包清单、公共 API 模式、内置技能、维护与验收脚本、第三方源码及补丁、文档。`schema/apollo-methods.tsv` 列出 API 每个方法对应的命令和一个测试；新方法需要在其中加一行。

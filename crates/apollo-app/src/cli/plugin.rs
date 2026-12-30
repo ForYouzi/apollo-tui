@@ -1,7 +1,8 @@
+use crate::start_program::StartProgram as _;
 use std::fmt;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::projection::{self, ParseError};
@@ -256,11 +257,13 @@ fn install_github_plugin(
     updating_plugin: Option<&InstalledPluginInfo>,
 ) -> std::io::Result<i32> {
     let updating = updating_plugin.is_some();
-    let temp_root = create_plugin_temp_dir(if updating { "update" } else { "install" })?;
-    let checkout = temp_root.join("checkout");
+    let files = Files::new();
+    let (temp_root, checkout, resolved_commit) = files.get(
+        &source,
+        requested_ref.as_deref(),
+        if updating { "update" } else { "install" },
+    )?;
     let install_result = (|| {
-        git_checkout(&source, requested_ref.as_deref(), &checkout)?;
-        let resolved_commit = git_output(&checkout, ["rev-parse", "HEAD"])?;
         let manifest_root = source.manifest_root(&checkout);
         let preview_plugin = load_cli_plugin_manifest(&manifest_root, enabled)?;
         if let Some(plugin) = updating_plugin {
@@ -271,7 +274,7 @@ fn install_github_plugin(
                 )));
             }
         }
-        let _checkout_lock = lock_managed_checkout(&preview_plugin.plugin_id)?;
+        let _checkout_lock = files.lock(&preview_plugin.plugin_id)?;
         let existing = installed_plugin_info(&preview_plugin.plugin_id)?;
         if let Some(expected) = updating_plugin {
             ensure_update_target_unchanged(expected, existing.as_ref())?;
@@ -302,19 +305,18 @@ fn install_github_plugin(
             );
             return Ok(false);
         }
-        let installation =
-            crate::plugin_paths::create_managed_installation(&preview_plugin.plugin_id)?;
-        let installation_lease = crate::plugin_installations::create_lease(&installation)?;
+        let (installation, installation_lease) =
+            files.place(&preview_plugin.plugin_id, &checkout)?;
         let final_checkout = installation.join("checkout");
         let mut activation_attempted = false;
         let install_attempt = (|| {
-            std::fs::rename(&checkout, &final_checkout)?;
+            files.fill(&checkout, &final_checkout)?;
             let final_manifest_root = source.manifest_root(&final_checkout);
             let mut preview_plugin = preview_plugin.clone();
             let relocated_plugin = load_cli_plugin_manifest(&final_manifest_root, enabled)?;
             preview_plugin.manifest_path = relocated_plugin.manifest_path;
             preview_plugin.plugin_root = relocated_plugin.plugin_root;
-            run_plugin_build_commands(&preview_plugin, &final_manifest_root).map_err(|err| {
+            run_plugin_build_commands(&files, &preview_plugin, &final_manifest_root).map_err(|err| {
                 io::Error::other(format!(
                     "{err}\n\nPlugin was not {}.",
                     if updating { "updated" } else { "installed" }
@@ -346,7 +348,7 @@ fn install_github_plugin(
                 }
                 if let Err(cleanup_err) =
                     crate::persist::plugin_registry::with_registry_lock(|| {
-                        std::fs::remove_dir_all(&installation)
+                        files.remove(&installation)
                     })
                 {
                     return Err(io::Error::other(format!(
@@ -357,6 +359,7 @@ fn install_github_plugin(
                 return Err(err);
             }
         };
+        files.built(&installation)?;
         println!(
             "{} {} from {}.",
             if updating { "Updated" } else { "Installed" },
@@ -369,7 +372,7 @@ fn install_github_plugin(
         );
         Ok(true)
     })();
-    let _ = std::fs::remove_dir_all(&temp_root);
+    let _ = files.remove(&temp_root);
     install_result.map(|cleanup| {
         if cleanup {
             if let Err(err) = crate::plugin_installations::cleanup() {
@@ -378,6 +381,87 @@ fn install_github_plugin(
         }
         0
     })
+}
+
+/// The files of plugins, on this computer or on the machine of this command.
+struct Files(Option<crate::plugin_there::There>);
+
+impl Files {
+    fn new() -> Self {
+        Self(crate::plugin_there::there())
+    }
+
+    /// Gets a repository. Gives a folder to remove afterwards, the repository in it, and the
+    /// commit.
+    fn get(
+        &self,
+        source: &GithubPluginSource,
+        reference: Option<&str>,
+        label: &str,
+    ) -> io::Result<(PathBuf, PathBuf, String)> {
+        if let Some(there) = &self.0 {
+            let (folder, commit) = there.get(&source.remote_url(), reference.unwrap_or("HEAD"))?;
+            return Ok((folder.clone(), folder, commit));
+        }
+        let folder = create_plugin_temp_dir(label)?;
+        let checkout = folder.join("checkout");
+        let commit = git_checkout(source, reference, &checkout)
+            .and_then(|()| git_output(&checkout, ["rev-parse", "HEAD"]));
+        match commit {
+            Ok(commit) => Ok((folder, checkout, commit)),
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&folder);
+                Err(error)
+            }
+        }
+    }
+
+    /// Keeps others from changing this plugin. On another machine only the end of a change is
+    /// checked, in `persist_updated_plugin`.
+    fn lock(&self, plugin_id: &str) -> io::Result<Option<std::fs::File>> {
+        match &self.0 {
+            Some(_) => Ok(None),
+            None => lock_managed_checkout(plugin_id).map(Some),
+        }
+    }
+
+    /// Makes the folder of an installation, which nobody cleans up while it is worked at.
+    fn place(
+        &self,
+        plugin_id: &str,
+        checkout: &Path,
+    ) -> io::Result<(PathBuf, Option<std::fs::File>)> {
+        if let Some(there) = &self.0 {
+            return Ok((there.place_checkout(plugin_id, checkout)?, None));
+        }
+        let installation = crate::plugin_paths::create_managed_installation(plugin_id)?;
+        let lease = crate::plugin_installations::create_lease(&installation)?;
+        Ok((installation, Some(lease)))
+    }
+
+    /// Moves the repository there, if [`Self::place`] didn't.
+    fn fill(&self, checkout: &Path, to: &Path) -> io::Result<()> {
+        match &self.0 {
+            Some(_) => Ok(()),
+            None => std::fs::rename(checkout, to),
+        }
+    }
+
+    /// The plugin is installed.
+    fn built(&self, installation: &Path) -> io::Result<()> {
+        let Some(there) = &self.0 else {
+            return Ok(());
+        };
+        there.built(installation)?;
+        there.follow_all()
+    }
+
+    fn remove(&self, folder: &Path) -> io::Result<()> {
+        match &self.0 {
+            Some(there) => there.remove(folder),
+            None => std::fs::remove_dir_all(folder),
+        }
+    }
 }
 
 fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
@@ -411,7 +495,7 @@ fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
     let _checkout_lock = existing
         .as_ref()
         .filter(|plugin| plugin.source.kind == PluginSourceKind::Github)
-        .map(|_| lock_managed_checkout(&plugin_id))
+        .map(|_| Files::new().lock(&plugin_id))
         .transpose()?;
 
     match send_plugin_request(Method::PluginUnlink(PluginUnlinkParams {
@@ -652,7 +736,7 @@ fn run_git<const N: usize>(cwd: Option<&Path>, args: [&str; N]) -> std::io::Resu
         command.current_dir(cwd);
     }
     command.stdin(Stdio::null());
-    let output = command.output()?;
+    let output = command.stderr(Stdio::piped()).start_and_read()?;
     if output.status.success() {
         return Ok(());
     }
@@ -666,7 +750,8 @@ fn git_output<const N: usize>(cwd: &Path, args: [&str; N]) -> std::io::Result<St
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .output()?;
+        .stderr(Stdio::piped())
+        .start_and_read()?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
     }
@@ -845,10 +930,7 @@ fn offline_plugin_link_response(params: &PluginLinkParams) -> std::io::Result<se
 
 fn offline_plugin_list_response(params: &PluginListParams) -> std::io::Result<serde_json::Value> {
     let entries = crate::persist::plugin_registry::load();
-    let mut plugins =
-        crate::persist::plugin_registry::reload_manifests(entries, |path, enabled| {
-            crate::app::load_plugin_manifest(path, enabled).map_err(|(_, msg)| msg)
-        })
+    let mut plugins = crate::app::reload_plugin_manifests(entries)
         .into_iter()
         .filter(|plugin| {
             params
@@ -1005,6 +1087,7 @@ fn print_install_preview(
 }
 
 fn run_plugin_build_commands(
+    files: &Files,
     plugin: &InstalledPluginInfo,
     manifest_root: &Path,
 ) -> Result<(), Box<PluginBuildFailure>> {
@@ -1013,15 +1096,36 @@ fn run_plugin_build_commands(
         if !build_platform_supported(&build.platforms, &plugin.platforms) {
             continue;
         }
-        run_plugin_build_command(
-            &plugin.plugin_id,
-            index + 1,
-            total,
-            manifest_root,
-            &build.command,
-        )?;
+        let (id, command) = (&plugin.plugin_id, &build.command);
+        match &files.0 {
+            Some(there) => {
+                let context = plugin_build_context(id, index + 1, total, manifest_root, command);
+                build_there(there, context, manifest_root)?;
+            }
+            None => run_plugin_build_command(id, index + 1, total, manifest_root, command)?,
+        }
     }
     Ok(())
+}
+
+fn build_there(
+    there: &crate::plugin_there::There,
+    context: PluginBuildContext,
+    folder: &Path,
+) -> Result<(), Box<PluginBuildFailure>> {
+    let kind = match there.build(folder, &context.command) {
+        Ok(built) if built.code == Some(0) => return Ok(()),
+        Ok(built) => PluginBuildFailureKind::Exit {
+            status: built.code.map_or_else(
+                || "ended by a signal or after an hour".to_owned(),
+                |code| format!("exit status: {code}"),
+            ),
+            stdout: read_tail_capped_output(&built.stdout[..], PLUGIN_BUILD_OUTPUT_MAX_BYTES),
+            stderr: read_tail_capped_output(&built.stderr[..], PLUGIN_BUILD_OUTPUT_MAX_BYTES),
+        },
+        Err(error) => PluginBuildFailureKind::Start { error },
+    };
+    Err(Box::new(PluginBuildFailure { context, kind }))
 }
 
 fn ensure_manifest_unchanged_after_build(
@@ -1063,7 +1167,7 @@ fn run_plugin_build_command(
         .stderr(Stdio::piped());
     scrub_apollo_runtime_env(&mut child);
 
-    let mut child = match child.spawn() {
+    let mut child = match child.start() {
         Ok(child) => child,
         Err(err) => {
             return Err(Box::new(PluginBuildFailure {
@@ -1098,7 +1202,7 @@ fn run_plugin_build_command(
     Err(Box::new(PluginBuildFailure {
         context,
         kind: PluginBuildFailureKind::Exit {
-            status,
+            status: status.to_string(),
             stdout,
             stderr,
         },
@@ -1151,7 +1255,7 @@ enum PluginBuildFailureKind {
         error: io::Error,
     },
     Exit {
-        status: ExitStatus,
+        status: String,
         stdout: CappedOutput,
         stderr: CappedOutput,
     },
@@ -1273,13 +1377,7 @@ fn build_platform_supported(
 }
 
 fn current_plugin_platform() -> PluginPlatform {
-    if cfg!(target_os = "linux") {
-        PluginPlatform::Linux
-    } else if cfg!(target_os = "macos") {
-        PluginPlatform::Macos
-    } else {
-        PluginPlatform::Windows
-    }
+    crate::app::plugin_platform()
 }
 
 fn plugin_platform_name(platform: PluginPlatform) -> &'static str {

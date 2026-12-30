@@ -38,6 +38,8 @@ enum PaletteAction {
     /// The box with the form of a new machine.
     AddMachine,
     Machine(Ask),
+    /// Of an agent without a pane.
+    RenameAgent(String),
     /// Sends the row's `projected` request as it is.
     Send,
     FoldWorktrees {
@@ -113,7 +115,7 @@ impl PaletteRow {
 
     fn recent_target(&self) -> Option<&str> {
         match &self.action {
-            PaletteAction::Custom { id, .. } => Some(id),
+            PaletteAction::Custom { id, .. } | PaletteAction::RenameAgent(id) => Some(id),
             PaletteAction::Send => self.projected.as_deref().and_then(lines::target_of),
             PaletteAction::Focus(
                 ClientEndpointFocusTarget::Pane(id)
@@ -124,7 +126,14 @@ impl PaletteRow {
                 self.workspace.as_ref().map(|t| t.workspace_id.as_str())
             }
             _ if self.group == "Tabs" => self.tab.as_deref(),
-            PaletteAction::Apollo(ApolloCommand::RenameAgent) => self.pane.as_deref(),
+            PaletteAction::Apollo(
+                ApolloCommand::RenameAgent
+                | ApolloCommand::InterruptAgent
+                | ApolloCommand::KeepAgent
+                | ApolloCommand::EndAgent,
+            ) => {
+                self.pane.as_deref()
+            }
             _ if self.group == "Panes" => self.pane.as_deref(),
             _ => None,
         }
@@ -394,6 +403,9 @@ impl ClientShellState {
                 return;
             }
             PaletteAction::About => self.open_about(),
+            PaletteAction::RenameAgent(id) => {
+                self.open_agent_rename_for(&shown.endpoint, id, outcome);
+            }
             PaletteAction::Send => {
                 if let Some(method) = shown.projected.as_deref() {
                     self.push_endpoint_method(method.clone(), outcome);
@@ -463,6 +475,20 @@ impl ClientShellState {
                 self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette::default()));
             }
             RenameAgent => self.open_focused_agent_rename(out),
+            KeepAgent | EndAgent => {
+                let child = self.peeked_id();
+                match child {
+                    Some(child) if a == KeepAgent => self.keep_child(child, out),
+                    Some(child) => self.ask_to_end_agent(child, out),
+                    None => {}
+                }
+            }
+            StartAgent => self.open_start_agent(None, out),
+            InterruptAgent => {
+                if let Some(target) = self.working_agent() {
+                    self.interrupt_agent(target, out);
+                }
+            }
             InspectSidebar => self.inspect_sidebar_entry(out),
             WorkspaceMenu => self.open_focused_context_menu(7),
             TabMenu => self.open_focused_context_menu(8),

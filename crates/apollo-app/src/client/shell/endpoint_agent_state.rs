@@ -98,6 +98,10 @@ impl EndpointAgentPresentation {
             })
             .map(|(_, projection)| projection.completions);
         for agent in &mut snapshot.agents {
+            // Who started it looks after it, so its work is never `done` here.
+            if !agent.has_pane() {
+                continue;
+            }
             match agent.agent_status {
                 AgentStatus::Working => {
                     self.working.insert(agent.pane_id.clone());

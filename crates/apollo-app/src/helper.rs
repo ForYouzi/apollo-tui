@@ -1,6 +1,7 @@
 //! The helper: this program without a window, in a terminal of core. It does what has to go on
 //! while no window is open. A machine that core knows has one of its own, also on this computer.
 
+use crate::start_program::StartProgram as _;
 use std::io::Read as _;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -242,7 +243,7 @@ fn help_there(id: &str, tell: Sender<News>) -> std::io::Result<Option<ChildStdin
     let mut helper = Command::new(std::env::current_exe()?)
         .args([COMMAND, ON, id, NOW])
         .stdin(Stdio::piped())
-        .spawn()?;
+        .start()?;
     let input = helper.stdin.take();
     crate::thread_spawn::spawn_named("apollo-helper-there", move || {
         let left = helper.wait().is_ok_and(|status| status.success());

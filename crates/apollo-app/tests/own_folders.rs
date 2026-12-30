@@ -7,10 +7,11 @@ use std::process::Command;
 mod own_folders;
 
 /// `support/own_folders.rs`, or a file that has it.
-const WAYS: [&str; 3] = [
+const WAYS: [&str; 4] = [
     "#[path = \"support/own_folders.rs\"]\nmod own_folders;",
     "#[path = \"support/world.rs\"]\nmod world;",
     "#[path = \"support/desk.rs\"]\nmod desk;",
+    "#[path = \"support/computers.rs\"]\nmod computers;",
 ];
 
 #[test]
@@ -25,6 +26,8 @@ fn every_test_file_gives_its_programs_folders_of_their_own() {
     assert!(
         read(&tests.join("support/desk.rs")).contains("\n#[path = \"world.rs\"]\npub mod world;")
     );
+    assert!(read(&tests.join("support/computers.rs"))
+        .contains("\n#[path = \"own_folders.rs\"]\npub mod own_folders;"));
     let mut without = Vec::new();
     for entry in std::fs::read_dir(&tests).unwrap() {
         let path = entry.unwrap().path();
@@ -61,7 +64,7 @@ fn no_test_file_takes_the_stand_ins_of_the_desktop_away() {
             // Who starts with nothing has to add them, or to copy an environment that has them.
             let ways = [
                 "own_folders::desktop()",
-                "world.environment()",
+                "world.environment(",
                 "iter_full_env_as_str()",
             ];
             let keeps = ways.iter().any(|way| text.contains(way));

@@ -1,6 +1,7 @@
 //! Machines a person may want to add: the hosts their SSH files already name,
 //! and what they type or paste. Reads only; Apollo never writes SSH files.
 
+use crate::start_program::StartProgram as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -274,7 +275,7 @@ pub(crate) fn ssh_defaults(host: &str) -> Option<SshDefaults> {
         .stderr(std::process::Stdio::piped());
     crate::platform::configure_background_command(&mut command);
     let output = super::process::wait_with_output(
-        command.spawn().ok()?,
+        command.start().ok()?,
         std::time::Duration::from_secs(5),
         Default::default(),
         MAX_FILE_BYTES as usize,

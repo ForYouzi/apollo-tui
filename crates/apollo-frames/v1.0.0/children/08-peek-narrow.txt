@@ -1,0 +1,77 @@
+size 50x24
+cursor 4,19 Block
+00| ● storefront               tab 1 · 1/2 │        ●|
+01| ◉ 1 blocked · 1 working · 2 idle       │ switch  |
+02|$ echo hello                                      |
+03|he┌ ↳  tests · idle · from claude ───────────┐   |
+04|$ │codex is ready                             │   |
+05|cl│working Run the login tests                │   |
+06|wo│working: Run the login tests               │   |
+07|wo│blocked Allow the download?                │   |
+08|<a│blocked: Allow the download?               │re |
+09|ad│idle Ready                                 │   |
+10|<a│idle: Ready                                │ r |
+11|ea│                                           │   |
+12|  │                                           │   |
+13|  │                                           │   |
+14|  │                                           │   |
+15|  │                                           │   |
+16|  │                                           │   |
+17|  │                                           │   |
+18|  ├───────────────────────────────────────────┤   |
+19|  │▌Message to tests                          │   |
+20|  │ ↵ send   tab its screen         esc close │   |
+21|  └───────────────────────────────────────────┘   |
+22|                                                  |
+23|                                                  |
+00:0-2 fg=#fabd2f bg=#141617
+00:3-12 fg=#cfbc97 bg=#141617 bold
+00:13-27 bg=#141617
+00:28-38 fg=#d5c4a1 bg=#141617
+00:39-39 bg=#141617
+00:40-40 fg=#1d2021 bg=#3c3836
+00:41-48 bg=#3c3836
+00:49-49 fg=#fb4934 bg=#3c3836
+01:0-0 bg=#141617
+01:1-11 fg=#fb4934 bg=#141617 bold
+01:12-14 fg=#928374 bg=#141617
+01:15-23 fg=#d5c4a1 bg=#141617
+01:24-26 fg=#928374 bg=#141617
+01:27-32 fg=#d5c4a1 bg=#141617
+01:33-39 bg=#141617
+01:40-40 fg=#1d2021 bg=#3c3836
+01:41-41 bg=#3c3836
+01:42-47 fg=#cfbc97 bg=#3c3836 bold
+01:48-49 bg=#3c3836
+03:2-2 fg=#928374 bg=#141617
+03:3-3 fg=#cfbc97 bg=#141617
+03:4-4 fg=#cfbc97 bg=#141617 faint
+03:5-5 fg=#cfbc97 bg=#141617
+03:6-6 fg=#7a9dff bg=#141617
+03:7-46 fg=#928374 bg=#141617
+04-17:2-2 fg=#928374 bg=#141617
+04-17:45-45 bg=#141617
+04-17:46-46 fg=#928374 bg=#141617
+18:2-46 fg=#fabd2f bg=#141617
+19:2-2 fg=#fabd2f bg=#141617
+19:3-3 fg=#fabd2f bg=#141617 bold
+19:4-19 fg=#d5c4a1 bg=#3c3836 italic
+19:20-44 fg=#cfbc97 bg=#3c3836
+19:45-45 fg=#cfbc97 bg=#141617
+19:46-46 fg=#fabd2f bg=#141617
+20:2-2 fg=#fabd2f bg=#141617
+20:3-3 fg=#cfbc97 bg=#141617
+20:4-4 fg=#fabd2f bg=#141617 bold
+20:5-5 fg=#cfbc97 bg=#141617
+20:6-9 fg=#d5c4a1 bg=#141617
+20:10-12 fg=#cfbc97 bg=#141617
+20:13-15 fg=#fabd2f bg=#141617 bold
+20:16-16 fg=#cfbc97 bg=#141617
+20:17-26 fg=#d5c4a1 bg=#141617
+20:27-35 fg=#cfbc97 bg=#141617
+20:36-38 fg=#fabd2f bg=#141617 bold
+20:39-39 fg=#cfbc97 bg=#141617
+20:40-44 fg=#d5c4a1 bg=#141617
+20:45-45 fg=#cfbc97 bg=#141617
+20:46-46 fg=#fabd2f bg=#141617
+21:2-46 fg=#fabd2f bg=#141617
