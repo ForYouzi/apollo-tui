@@ -264,3 +264,264 @@ fn a_window_whose_terminal_goes_leaves_nothing_behind() {
         1
     );
 }
+
+/// The bytes that a window sent to its terminal since `start`.
+fn sent_since(window: &Window, start: usize) -> String {
+    String::from_utf8_lossy(&window.shown.lock().unwrap()[start..]).into_owned()
+}
+
+fn sent(window: &Window) -> usize {
+    window.shown.lock().unwrap().len()
+}
+
+#[test]
+fn a_window_that_ends_gives_its_terminal_back() {
+    let Some(world) = World::new("back") else {
+        return;
+    };
+    for signal in [None, Some(libc::SIGHUP), Some(libc::SIGTERM)] {
+        let mut window = Window::open(&world, &[]);
+        window.wait_for("$");
+        assert!(window.shows("\x1b[?1000h"), "it takes the mouse");
+        let start = sent(&window);
+        match signal {
+            None => window.types(&format!("{CONTROL}d")),
+            // SAFETY: the window that this test started.
+            Some(signal) => unsafe {
+                libc::kill(window.child.process_id().unwrap() as i32, signal);
+            },
+        }
+        assert!(window.end().success(), "{signal:?}");
+        for off in ["\x1b[?1000l", "\x1b[?1003l", "\x1b[?2004l", "\x1b[?1049l"] {
+            wait_until(&format!("{off:?} after {signal:?}"), || {
+                sent_since(&window, start).contains(off)
+            });
+        }
+    }
+}
+
+#[test]
+fn a_terminal_shown_alone_takes_the_mouse_only_when_the_setting_says_so() {
+    let Some(world) = World::new("alone") else {
+        return;
+    };
+    let terminal = world.create_workspace();
+    for capture in [false, true] {
+        world.configure(&format!(
+            "onboarding = false\n[ui]\nmouse_capture = {capture}\n"
+        ));
+        let mut window = Window::open(&world, &["terminal", "attach", &terminal]);
+        window.wait_for("$");
+        assert_eq!(window.shows("\x1b[?1000h"), capture);
+        assert!(window.shows("\x1b[?2004h"), "a paste comes in one piece");
+        assert!(!window.shows("\x1b[?u"), "only a whole window asks this");
+        let start = sent(&window);
+        window.types("\x02q");
+        assert!(window.end().success());
+        wait_until("a paste is as before", || {
+            sent_since(&window, start).contains("\x1b[?2004l")
+        });
+    }
+}
+
+#[test]
+fn a_window_asks_for_the_colors_again_when_its_terminal_says_that_it_changed() {
+    let Some(world) = World::new("colors") else {
+        return;
+    };
+    world.configure("onboarding = false\n[theme]\nname = \"terminal\"\n");
+    let window = Window::open(&world, &[]);
+    let questions = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
+    wait_until("it asks at the start", || window.shows(questions));
+    let mut light =
+        String::from("\x1b]10;rgb:0000/0000/0000\x1b\\\x1b]11;rgb:ffff/ffff/ffff\x1b\\");
+    for index in 0..=u8::MAX {
+        light.push_str(&format!("\x1b]4;{index};rgb:ffff/ffff/ffff\x1b\\"));
+    }
+    window.types(&light);
+    window.wait_for("$");
+    for _ in 0..2 {
+        let start = sent(&window);
+        // SAFETY: the window that this test started.
+        unsafe { libc::kill(window.child.process_id().unwrap() as i32, libc::SIGWINCH) };
+        wait_until("it asks again, though the size is the same", || {
+            let sent = sent_since(&window, start);
+            sent.contains(questions) && sent.contains("\x1b]4;15;?\x1b\\")
+        });
+        window.types("\x1b]10;rgb:eeee/eeee/eeee\x1b\\\x1b]11;rgb:1111/2222/3333\x1b\\");
+    }
+}
+
+/// The titles that a window gave its terminal.
+fn titles(window: &Window) -> Vec<String> {
+    sent_since(window, 0)
+        .split("\x1b]0;")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('\x07'))
+        .map(|(title, _)| title.to_owned())
+        .collect()
+}
+
+#[test]
+fn the_title_of_a_window_follows_what_it_shows() {
+    let Some(world) = World::new("title") else {
+        return;
+    };
+    world.configure(
+        "onboarding = false\n[ui]\nwindow_title = \"H={hostname}|W={workspace}|T={tab}|P={pane}|O={terminal_title}\"\n",
+    );
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let root = world.root.to_str().unwrap();
+    let made = world.result(&["workspace", "create", "--cwd", root, "--focus"]);
+    let id = |part: &str, field: &str| made[part][field].as_str().unwrap().to_owned();
+    let (workspace, tab, pane) = (
+        id("workspace", "workspace_id"),
+        id("tab", "tab_id"),
+        id("root_pane", "pane_id"),
+    );
+    world.json(&["workspace", "rename", &workspace, "space-a"]);
+    world.json(&["tab", "rename", &tab, "tab-a"]);
+    world.json(&["pane", "rename", &pane, "pane-a"]);
+    let wait = |end: &str| {
+        let deadline = std::time::Instant::now() + world::PATIENCE;
+        while !titles(&window).last().is_some_and(|t| t.ends_with(end)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no {end:?} in {:?}",
+                titles(&window)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    let says = |pane: &str, title: &str| {
+        let command = format!("printf '\\033]0;{title}\\007'");
+        assert!(world.run(&["pane", "run", pane, &command]).status.success());
+    };
+    wait("|W=space-a|T=tab-a|P=pane-a|O=");
+    let title = titles(&window).pop().unwrap();
+    assert!(
+        title.starts_with("H=") && !title.starts_with("H=|"),
+        "{title}"
+    );
+    says(&pane, "building");
+    wait("|W=space-a|T=tab-a|P=pane-a|O=building");
+
+    let second = world.result(&["tab", "create", "--workspace", &workspace, "--focus"]);
+    wait("|W=space-a|T=2|P=|O=");
+    let before = titles(&window).len();
+    says(&pane, "hidden update");
+    wait_until("the hidden pane has its title", || {
+        world.result(&["pane", "get", &pane])["pane"]["terminal_title"] == "hidden update"
+    });
+    says(second["root_pane"]["pane_id"].as_str().unwrap(), "in front");
+    wait("|W=space-a|T=2|P=|O=in front");
+    assert!(titles(&window)[before..]
+        .iter()
+        .all(|title| !title.ends_with("|O=hidden update")));
+    world.json(&["tab", "focus", &tab]);
+    wait("|W=space-a|T=tab-a|P=pane-a|O=hidden update");
+}
+
+#[test]
+fn a_window_says_at_its_start_what_is_wrong_in_the_settings() {
+    let Some(world) = World::new("wrong") else {
+        return;
+    };
+    world.configure("[keys\nprefix = \"ctrl+a\"\n");
+    let window = Window::open(&world, &[]);
+    window.wait_for("config.toml");
+    window.wait_for("apollo config check");
+}
+
+#[test]
+fn what_happens_without_a_window_is_there_for_the_next_one() {
+    let Some(world) = World::new("between") else {
+        return;
+    };
+    world.configure("onboarding = false\n[server]\nheadless_cols = 132\nheadless_rows = 41\n");
+    let size = |terminal: &str| {
+        let terminal = world.terminal(terminal);
+        (terminal["cols"].clone(), terminal["rows"].clone())
+    };
+    let without = (132.into(), 41.into());
+    let first = world.create_workspace();
+    assert_eq!(size(&first), without);
+
+    let mut window = Window::open(&world, &[]);
+    window.wait_for("$");
+    wait_until("the pane has the size of the window", || {
+        size(&first) != without
+    });
+    let shown = size(&first);
+    window.types(&format!("{CONTROL}d"));
+    assert!(window.end().success());
+
+    let pane = world.result(&["pane", "list"])["panes"][0]["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = |command: &str| {
+        assert!(world.run(&["pane", "run", &pane, command]).status.success());
+    };
+    run("echo mean''while; sleep 1; echo and la''ter");
+    let second = world.create_workspace();
+    assert_eq!(size(&second), without, "nobody sees the new one");
+    assert_eq!(size(&first), shown, "the old one stays as it was");
+
+    let window = Window::open(&world, &[]);
+    window.wait_for("meanwhile");
+    window.wait_for("and later");
+
+    // Windows that come and go change nothing.
+    for _ in 0..5 {
+        let mut short = Window::open(&world, &[]);
+        short.wait_for("$");
+        short.types(&format!("{CONTROL}d"));
+        assert!(short.end().success());
+    }
+    assert_eq!(names(&world, "workspace", "workspace_id").len(), 2);
+    window.types("echo still he''re\r");
+    window.wait_for("still here");
+}
+
+#[test]
+fn a_machine_that_is_down_does_not_hold_up_the_local_one() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (name, selected) in [("down", false), ("downsel", true)] {
+        let Some(mut world) = World::new(name) else {
+            return;
+        };
+        let bin = world.root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink(world.core.join("apollo-core"), bin.join("apollo-core"))
+            .unwrap();
+        std::fs::write(bin.join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
+        std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        world.core = bin;
+        let profile = "0123456789abcdef0123456789abcdef";
+        for app in ["apollo", "apollo-dev"] {
+            let folder = world.root.join("s").join(app).join("client");
+            std::fs::create_dir_all(&folder).unwrap();
+            let machines = serde_json::json!({
+                "version": 1, "selected_profile": selected.then_some(profile),
+                "ssh": [{"id": profile, "label": "Far away", "target": "test-only",
+                    "session": "default", "enabled": true}],
+            });
+            std::fs::write(folder.join("endpoints.json"), machines.to_string()).unwrap();
+        }
+        // The first one starts core, the second finds it.
+        for _ in 0..2 {
+            let window = Window::open(&world, &[]);
+            window.wait_for("Local");
+            wait_until("a person can type", || {
+                window.types("printf LOCAL_%s\\\\n READY\r");
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                window.screen().contains("LOCAL_READY")
+            });
+            assert!(!window.shows("Local: connecting"), "{}", window.screen());
+            assert!(!window.shows("Local: reconnecting"), "{}", window.screen());
+        }
+    }
+}

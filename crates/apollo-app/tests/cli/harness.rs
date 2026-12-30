@@ -1,23 +1,37 @@
 pub(super) use std::fs;
-pub(super) use std::io::{BufRead, BufReader, Write};
-pub(super) use std::os::unix::net::{UnixListener, UnixStream};
 pub(super) use std::path::{Path, PathBuf};
 pub(super) use std::process::{Command, Stdio};
 pub(super) use std::thread;
-pub(super) use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub(super) use std::time::{Duration, Instant};
 
-pub(super) use crate::support::{
-    cleanup_test_base, isolate_apollo_test_process, register_runtime_dir,
-    register_spawned_apollo_pid, unregister_spawned_apollo_pid, CURRENT_PROTOCOL,
-};
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::Mutex;
 
+use crate::own_folders;
+
+/// A folder for one test, not made yet. It is gone after the last test in any case.
 pub(super) fn unique_test_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    PathBuf::from(format!("/tmp/hcli-{}-{nanos}", std::process::id()))
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    own_folders::root().join(number.to_string())
+}
+
+/// Makes the folder of the sockets for a test, whose cores end with the tests at the latest.
+pub(super) fn register_runtime_dir(runtime_dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::create_dir_all(runtime_dir).unwrap();
+    fs::set_permissions(runtime_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    own_folders::stop_at_the_end(runtime_dir);
+}
+
+pub(super) fn cleanup_test_base(base: &Path) {
+    own_folders::stop_cores(base);
+    own_folders::stop_cores(&base.join("runtime"));
+    let _ = fs::remove_dir_all(base);
 }
 
 pub(super) fn managed_github_plugin_dir(config_home: &Path) -> PathBuf {
@@ -60,43 +74,102 @@ pub(super) fn create_committed_repo(path: &Path) {
     run_git(path, &["commit", "--quiet", "-m", "initial"]);
 }
 
-pub(super) struct SpawnedApollo {
-    _master: Box<dyn MasterPty + Send>,
-    pub(super) child: Box<dyn Child + Send + Sync>,
+/// The folders and the session of core behind a socket path, as the tests name them.
+#[derive(Clone)]
+struct Place {
+    config_home: PathBuf,
+    runtime_dir: PathBuf,
+    /// `None` is the one that every program of the test uses.
+    session: Option<String>,
 }
 
-pub(super) struct SpawnedServerProcess {
-    child: std::process::Child,
+/// What `spawn_apollo` and `spawn_named_server` started, by the path of the socket.
+static PLACES: Mutex<BTreeMap<PathBuf, Place>> = Mutex::new(BTreeMap::new());
+
+impl Place {
+    /// A socket that nobody started has its folders around it.
+    fn of(socket_path: &Path) -> Self {
+        let known = PLACES.lock().unwrap().get(socket_path).cloned();
+        known.unwrap_or_else(|| {
+            let runtime_dir = socket_path.parent().unwrap().to_path_buf();
+            let base = if runtime_dir.ends_with("runtime") {
+                runtime_dir.parent().unwrap()
+            } else {
+                &runtime_dir
+            };
+            Self {
+                config_home: base.join("config"),
+                runtime_dir,
+                session: None,
+            }
+        })
+    }
+
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command.envs(folders(&self.config_home, &self.runtime_dir));
+        if let Some(session) = &self.session {
+            command.env("APC_SESSION", session);
+        }
+        command
+    }
+
+    fn core(&self, args: &[&str]) -> Command {
+        let core = own_folders::core_folder()
+            .expect("set APOLLO_TEST_CORE to the folder of apollo-core, which these tests run on");
+        let mut command = self.command(core.join("apollo-core"));
+        command.args(["--json", "server"]).args(args);
+        command
+    }
+
+    /// What core says about the session, if it is known.
+    fn session(&self) -> Option<serde_json::Value> {
+        let answer = self.core(&["ls"]).output().unwrap();
+        let mut answer: serde_json::Value = serde_json::from_slice(&answer.stdout).unwrap();
+        let name = self.session.clone().unwrap_or_else(own_folders::session);
+        let sessions = answer["sessions"].as_array_mut().unwrap();
+        let index = sessions.iter().position(|one| one["session"] == *name)?;
+        Some(sessions.swap_remove(index))
+    }
+
+    fn core_runs(&self) -> bool {
+        self.session().is_some_and(|one| one["state"] == "running")
+    }
 }
 
-impl Drop for SpawnedServerProcess {
-    fn drop(&mut self) {
-        let pid = self.child.id();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        unregister_spawned_apollo_pid(Some(pid));
+/// The variables that give a program these folders. Its shell reads no file of a person.
+fn folders(config_home: &Path, runtime_dir: &Path) -> Vec<(&'static str, PathBuf)> {
+    let base = config_home.parent().unwrap();
+    vec![
+        ("HOME", base.join("home")),
+        ("XDG_CONFIG_HOME", config_home.to_path_buf()),
+        ("XDG_STATE_HOME", base.join("state")),
+        ("XDG_DATA_HOME", base.join("data")),
+        ("XDG_CACHE_HOME", base.join("cache")),
+        ("XDG_RUNTIME_DIR", runtime_dir.to_path_buf()),
+        ("SHELL", PathBuf::from("/bin/sh")),
+    ]
+}
+
+/// Core in the folders of a test, which ends with this value.
+pub(super) struct SpawnedApollo(Place);
+
+impl SpawnedApollo {
+    pub(super) fn runs(&self) -> bool {
+        self.0.core_runs()
+    }
+
+    /// The version of core and where it listens.
+    pub(super) fn core(&self) -> (String, String) {
+        let session = self.0.session().unwrap();
+        let text = |name: &str| session[name].as_str().unwrap().to_owned();
+        (text("version"), text("socket"))
     }
 }
 
 impl Drop for SpawnedApollo {
     fn drop(&mut self) {
-        let pid = self.child.process_id();
-        crate::support::stop_spawned_apollo(&mut *self.child);
-
-        if let Some(pid) = pid {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline {
-                let mut status = 0;
-                let result =
-                    unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
-                if result == pid as libc::pid_t || result == -1 {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-
-            unregister_spawned_apollo_pid(Some(pid));
-        }
+        let _ = self.0.core(&["stop"]).output();
     }
 }
 
@@ -106,14 +179,12 @@ pub(super) fn cleanup_spawned_apollo(spawned: SpawnedApollo, base: PathBuf) {
 }
 
 pub(super) fn wait_for_socket(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.exists() && std::os::unix::net::UnixStream::connect(path).is_ok() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    panic!("socket did not appear at {}", path.display());
+    let place = Place::of(path);
+    assert!(
+        wait_until(timeout, Duration::from_millis(25), || place.core_runs()),
+        "no core runs behind {}",
+        path.display()
+    );
 }
 
 pub(super) fn spawn_apollo(
@@ -152,6 +223,7 @@ pub(super) fn app_dir_name() -> &'static str {
     }
 }
 
+/// What the tests call the core of a named session.
 pub(super) fn named_session_socket(config_home: &Path, session: &str) -> PathBuf {
     config_home
         .join(app_dir_name())
@@ -164,33 +236,41 @@ pub(super) fn spawn_named_server(
     config_home: &Path,
     runtime_dir: &Path,
     session: &str,
-) -> SpawnedServerProcess {
-    fs::create_dir_all(config_home.join(app_dir_name())).unwrap();
-    fs::create_dir_all(runtime_dir).unwrap();
-    register_runtime_dir(runtime_dir);
+) -> SpawnedApollo {
+    let place = Place {
+        config_home: config_home.to_path_buf(),
+        runtime_dir: runtime_dir.to_path_buf(),
+        session: Some(session.to_owned()),
+    };
+    let socket = named_session_socket(config_home, session);
+    start_core(place, &socket, None, "onboarding = false\n")
+}
+
+fn start_core(
+    place: Place,
+    socket_path: &Path,
+    path_override: Option<&Path>,
+    config_toml: &str,
+) -> SpawnedApollo {
+    fs::create_dir_all(place.config_home.join(app_dir_name())).unwrap();
+    fs::create_dir_all(place.config_home.parent().unwrap().join("home")).unwrap();
+    register_runtime_dir(&place.runtime_dir);
     fs::write(
-        config_home.join(app_dir_name()).join("config.toml"),
-        "onboarding = false\n",
+        place.config_home.join(app_dir_name()).join("config.toml"),
+        config_toml,
     )
     .unwrap();
-
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo-server"));
-    command
-        .args(["--session", session, "server"])
-        .env("XDG_CONFIG_HOME", config_home)
-        .env("XDG_RUNTIME_DIR", runtime_dir)
-        .env_remove("APOLLO_SOCKET_PATH")
-        .env_remove("APOLLO_CLIENT_SOCKET_PATH")
-        .env_remove("APOLLO_ENV")
-        .env_remove("APOLLO_STARTUP_CWD")
-        .env_remove("APOLLO_SESSION")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-
-    let child = command.spawn().unwrap();
-    register_spawned_apollo_pid(Some(child.id()));
-    SpawnedServerProcess { child }
+    let mut start = place.core(&["start"]);
+    if let Some(path) = path_override {
+        start.env("PATH", path);
+    }
+    let started = start.output().unwrap();
+    assert!(started.status.success(), "{started:?}");
+    PLACES
+        .lock()
+        .unwrap()
+        .insert(socket_path.to_path_buf(), place.clone());
+    SpawnedApollo(place)
 }
 
 pub(super) fn run_named_cli(
@@ -198,16 +278,7 @@ pub(super) fn run_named_cli(
     runtime_dir: &Path,
     args: &[&str],
 ) -> std::process::Output {
-    run_named_cli_with_socket_override(config_home, runtime_dir, args, None)
-}
-
-pub(super) fn run_named_cli_with_socket_override(
-    config_home: &Path,
-    runtime_dir: &Path,
-    args: &[&str],
-    socket_override: Option<&Path>,
-) -> std::process::Output {
-    run_named_cli_with_env_and_socket_override(config_home, runtime_dir, args, &[], socket_override)
+    run_named_cli_with_env(config_home, runtime_dir, args, &[])
 }
 
 pub(super) fn run_named_cli_with_env(
@@ -216,32 +287,18 @@ pub(super) fn run_named_cli_with_env(
     args: &[&str],
     envs: &[(&str, &Path)],
 ) -> std::process::Output {
-    run_named_cli_with_env_and_socket_override(config_home, runtime_dir, args, envs, None)
+    apollo_in(config_home, runtime_dir)
+        .args(args)
+        .envs(envs.iter().copied())
+        .output()
+        .unwrap()
 }
 
-pub(super) fn run_named_cli_with_env_and_socket_override(
-    config_home: &Path,
-    runtime_dir: &Path,
-    args: &[&str],
-    envs: &[(&str, &Path)],
-    socket_override: Option<&Path>,
-) -> std::process::Output {
+/// `apollo` in these folders.
+pub(super) fn apollo_in(config_home: &Path, runtime_dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
+    command.envs(folders(config_home, runtime_dir));
     command
-        .args(args)
-        .env("XDG_CONFIG_HOME", config_home)
-        .env("XDG_RUNTIME_DIR", runtime_dir)
-        .env_remove("APOLLO_CLIENT_SOCKET_PATH")
-        .env_remove("APOLLO_ENV");
-    for (key, value) in envs {
-        command.env(key, value);
-    }
-    if let Some(socket_override) = socket_override {
-        command.env("APOLLO_SOCKET_PATH", socket_override);
-    } else {
-        command.env_remove("APOLLO_SOCKET_PATH");
-    }
-    command.output().unwrap()
 }
 
 pub(super) fn run_named_cli_json(
@@ -249,16 +306,7 @@ pub(super) fn run_named_cli_json(
     runtime_dir: &Path,
     args: &[&str],
 ) -> serde_json::Value {
-    let output = run_named_cli(config_home, runtime_dir, args);
-    assert!(
-        output.status.success(),
-        "command failed: apollo {}\nstatus: {:?}\nstderr: {}\nstdout: {}",
-        args.join(" "),
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
+    parse_cli_json_output(args, run_named_cli(config_home, runtime_dir, args))
 }
 
 pub(super) fn spawn_apollo_with_path(
@@ -283,50 +331,20 @@ pub(super) fn spawn_apollo_with_config(
     path_override: Option<&Path>,
     config_toml: &str,
 ) -> SpawnedApollo {
-    fs::create_dir_all(config_home.join(app_dir_name())).unwrap();
-    fs::create_dir_all(runtime_dir).unwrap();
-    register_runtime_dir(runtime_dir);
-    fs::write(
-        config_home.join(app_dir_name()).join("config.toml"),
-        config_toml,
-    )
-    .unwrap();
+    let place = Place {
+        config_home: config_home.to_path_buf(),
+        runtime_dir: runtime_dir.to_path_buf(),
+        session: None,
+    };
+    start_core(place, socket_path, path_override, config_toml)
+}
 
-    let pair = native_pty_system()
-        .openpty(PtySize {
-            rows: 24,
-            cols: 80,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .unwrap();
-
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo-server"));
-    isolate_apollo_test_process(&mut cmd);
-    cmd.arg("server");
-    cmd.env("XDG_CONFIG_HOME", config_home);
-    cmd.env("XDG_RUNTIME_DIR", runtime_dir);
-    cmd.env("APOLLO_SOCKET_PATH", socket_path);
-    cmd.env_remove("APOLLO_CLIENT_SOCKET_PATH");
-    cmd.env("SHELL", "/bin/sh");
-    cmd.env_remove("APOLLO_ENV");
-    if let Some(path) = path_override {
-        cmd.env("PATH", path);
-    }
-
-    let child = pair.slave.spawn_command(cmd).unwrap();
-    register_spawned_apollo_pid(child.process_id());
-    SpawnedApollo {
-        _master: pair.master,
-        child,
-    }
+fn apollo_at(socket_path: &Path) -> Command {
+    Place::of(socket_path).command(env!("CARGO_BIN_EXE_apollo"))
 }
 
 pub(super) fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
-    command.args(args);
-    command.env("APOLLO_SOCKET_PATH", socket_path);
-    command.output().unwrap()
+    apollo_at(socket_path).args(args).output().unwrap()
 }
 
 pub(super) fn run_cli_in_dir(
@@ -334,11 +352,11 @@ pub(super) fn run_cli_in_dir(
     args: &[&str],
     current_dir: &Path,
 ) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apollo"));
-    command.args(args);
-    command.current_dir(current_dir);
-    command.env("APOLLO_SOCKET_PATH", socket_path);
-    command.output().unwrap()
+    apollo_at(socket_path)
+        .args(args)
+        .current_dir(current_dir)
+        .output()
+        .unwrap()
 }
 
 pub(super) fn pane_topology_snapshot(list_response: &serde_json::Value) -> Vec<serde_json::Value> {
@@ -552,60 +570,78 @@ fn wait_for_pid_file_rejects_unparseable_partial_write_until_stable_contents() {
     cleanup_test_base(&base);
 }
 
-pub(super) fn send_request(socket_path: &Path, json: &str) -> serde_json::Value {
-    let mut stream = UnixStream::connect(socket_path).unwrap();
-    stream.write_all(json.as_bytes()).unwrap();
-    stream.write_all(b"\n").unwrap();
-    stream.flush().unwrap();
-
-    let mut line = String::new();
-    let mut reader = BufReader::new(stream);
-    reader.read_line(&mut line).unwrap();
-    serde_json::from_str(&line).unwrap()
+/// What `apollo api subscribe` prints, line by line.
+pub(super) struct JsonLineReader {
+    child: std::process::Child,
+    lines: Receiver<serde_json::Value>,
 }
 
-pub(super) fn write_fake_pong(
-    stream: &mut UnixStream,
-    request: &serde_json::Value,
-    version: &str,
-    protocol: u32,
-) {
-    writeln!(
-        stream,
-        "{}",
-        serde_json::json!({
-            "id": request["id"],
-            "result": {
-                "type": "pong",
-                "version": version,
-                "protocol": protocol,
-                "capabilities": {
-                    "live_handoff": true,
-                    "detached_server_daemon": true
-                }
-            }
-        })
-    )
-    .unwrap();
-    stream.flush().unwrap();
-}
-
-pub(super) fn accept_fake_cli_operation(listener: &UnixListener) -> (UnixStream, String) {
-    loop {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut line = String::new();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        reader.read_line(&mut line).unwrap();
-        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-        if request["method"] != "ping" {
-            return (stream, line);
-        }
-
-        write_fake_pong(
-            &mut stream,
-            &request,
-            "different-build-same-protocol",
-            CURRENT_PROTOCOL,
-        );
+impl JsonLineReader {
+    pub(super) fn read_json_line(&mut self, timeout: Duration) -> serde_json::Value {
+        self.try_read_json_line(timeout)
+            .unwrap_or_else(|| panic!("timed out waiting for json line"))
     }
+
+    pub(super) fn try_read_json_line(&mut self, timeout: Duration) -> Option<serde_json::Value> {
+        match self.lines.recv_timeout(timeout) {
+            Ok(line) => Some(line),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => panic!("the events ended"),
+        }
+    }
+}
+
+impl Drop for JsonLineReader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Runs a request for events in the way of a script. Its first line has the id of the request.
+pub(super) fn open_subscription(socket_path: &Path, json: &str) -> JsonLineReader {
+    let request: serde_json::Value = serde_json::from_str(json).unwrap();
+    let mut child = apollo_at(socket_path)
+        .args(["api", "subscribe", &request["params"].to_string()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = BufReader::new(child.stdout.take().unwrap());
+    let (heard, lines) = channel();
+    thread::spawn(move || {
+        for line in output.lines().map_while(Result::ok) {
+            let mut line: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if line["id"] == "cli:api:subscribe" {
+                line["id"] = request["id"].clone();
+            }
+            if heard.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    JsonLineReader { child, lines }
+}
+
+/// Runs a request in the way of a script: `apollo api call`.
+pub(super) fn send_request(socket_path: &Path, json: &str) -> serde_json::Value {
+    let request: serde_json::Value = serde_json::from_str(json).unwrap();
+    let output = run_cli(
+        socket_path,
+        &[
+            "api",
+            "call",
+            request["method"].as_str().unwrap(),
+            &request["params"].to_string(),
+        ],
+    );
+    let said = if output.status.success() {
+        &output.stdout
+    } else {
+        &output.stderr
+    };
+    let mut answer: serde_json::Value =
+        serde_json::from_slice(said).unwrap_or_else(|_| panic!("{json}: {output:?}"));
+    assert_eq!(answer["id"], "cli:api:call");
+    answer["id"] = request["id"].clone();
+    answer
 }

@@ -125,6 +125,16 @@ fn pane_run_read_and_wait_commands_work() {
     );
     assert!(create.status.success());
 
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            pane_read_recent_contains(&socket_path, "1-1", "\nready")
+        }),
+        "the command did not run"
+    );
+    let started = Instant::now();
+    assert!(pane_read_recent_contains(&socket_path, "1-1", "ready"));
+    let to_read = started.elapsed();
+
     let started = Instant::now();
     let waited = run_cli(
         &socket_path,
@@ -149,8 +159,8 @@ fn pane_run_read_and_wait_commands_work() {
         String::from_utf8_lossy(&waited.stderr)
     );
     assert!(
-        elapsed < Duration::from_millis(500),
-        "already-matching wait took {elapsed:?}"
+        elapsed < to_read * 2 + Duration::from_millis(500),
+        "already-matching wait took {elapsed:?}, and a read {to_read:?}"
     );
     let waited_json: serde_json::Value = serde_json::from_slice(&waited.stdout).unwrap();
     assert_eq!(waited_json["result"]["type"], "output_matched");
@@ -510,7 +520,7 @@ fn workspace_ids_and_public_pane_ids_are_stable() {
 }
 
 #[test]
-fn pane_shell_gets_apollo_socket_and_pane_env() {
+fn pane_shell_knows_its_pane_and_its_commands_reach_the_same_session() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -526,12 +536,9 @@ fn pane_shell_gets_apollo_socket_and_pane_env() {
             base.display()
         ),
     );
-    let pane_id = created["result"]["root_pane"]["pane_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let pane_id = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
 
-    let env_capture = base.join("pane-env.txt");
+    let (seen, done) = (base.join("seen.json"), base.join("done"));
     let ran = run_cli(
         &socket_path,
         &[
@@ -539,30 +546,25 @@ fn pane_shell_gets_apollo_socket_and_pane_env() {
             "run",
             "1-1",
             &format!(
-                "printf '%s\\n%s\\n' \"$APOLLO_SOCKET_PATH\" \"$APOLLO_PANE_ID\" > {}",
-                env_capture.display()
+                "{} pane get \"$APOLLO_PANE_ID\" > {}; touch {}",
+                env!("CARGO_BIN_EXE_apollo"),
+                seen.display(),
+                done.display()
             ),
         ],
     );
     assert!(ran.status.success());
-
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut text = String::new();
-    while Instant::now() < deadline {
-        if env_capture.exists() {
-            text = fs::read_to_string(&env_capture).unwrap();
-            if text.contains(&socket_path.display().to_string()) && text.contains(&pane_id) {
-                break;
-            }
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    assert!(env_capture.exists(), "env capture file was not created");
     assert!(
-        text.contains(&socket_path.display().to_string()),
-        "env file was: {text:?}"
+        wait_until(Duration::from_secs(10), Duration::from_millis(25), || done
+            .exists()),
+        "the command in the pane did not end"
     );
-    assert!(text.contains(&pane_id), "env file was: {text:?}");
+    let seen: serde_json::Value = serde_json::from_slice(&fs::read(&seen).unwrap()).unwrap();
+    assert_eq!(seen["result"]["pane"]["pane_id"], pane_id);
+    assert_eq!(
+        seen["result"]["pane"]["terminal_id"],
+        created["result"]["root_pane"]["terminal_id"]
+    );
 
     cleanup_spawned_apollo(apollo, base);
 }

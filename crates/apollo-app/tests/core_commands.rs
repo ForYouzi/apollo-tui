@@ -510,3 +510,89 @@ fn a_window_reads_the_settings_again_and_leaves_a_session_that_stops() {
         "the window must not start core again"
     );
 }
+
+#[test]
+fn a_window_without_a_terminal_or_inside_a_pane_starts_nothing() {
+    use std::os::unix::process::CommandExt;
+
+    let Some(world) = World::new("notty") else {
+        return;
+    };
+    let mut attach = world.apollo(&["session", "attach", "no-tty"]);
+    // Pipes alone leave the terminal of the person who runs the tests in reach.
+    // SAFETY: the function is safe to call between fork and exec.
+    unsafe {
+        attach.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    let output = attach.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("run inside a terminal"), "{said}");
+
+    let inside = world.apollo(&[]).env("APOLLO_ENV", "1").output().unwrap();
+    assert!(!inside.status.success(), "{inside:?}");
+    let said = String::from_utf8(inside.stderr).unwrap();
+    assert!(
+        said.contains("nested apollo is disabled by default"),
+        "{said}"
+    );
+    assert_eq!(world.core(&["server", "ls"])["sessions"], json!([]));
+}
+
+#[test]
+fn a_repository_that_does_not_answer_holds_up_nobody_else() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let Some(world) = World::new("stuck") else {
+        return;
+    };
+    let git = |folder: &Path| {
+        let folder = folder.to_str().unwrap();
+        let made = world
+            .command("git", &["init", "--quiet", "--initial-branch=main", folder])
+            .status();
+        assert!(made.unwrap().success());
+    };
+    let create = |folder: &Path| {
+        let made = world.result(&["workspace", "create", "--cwd", folder.to_str().unwrap()]);
+        made["workspace"]["workspace_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (stuck, healthy) = (world.root.join("stuck"), world.root.join("healthy"));
+    git(&stuck);
+    git(&healthy);
+    let first = create(&stuck);
+    let second = create(&healthy);
+
+    // Whoever reads this waits, as for a disk of the network that is gone.
+    let config = stuck.join(".git/config");
+    std::fs::remove_file(&config).unwrap();
+    let made = world
+        .command("mkfifo", &[config.to_str().unwrap()])
+        .status();
+    assert!(made.unwrap().success());
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&config)
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let listed = world.result(&["workspace", "list"]);
+    assert_eq!(listed["workspaces"][0]["workspace_id"], *first);
+    assert_eq!(listed["workspaces"][1]["workspace_id"], *second);
+    world.json(&["api", "snapshot"]);
+    let trees = world.result(&["worktree", "list", "--workspace", &second, "--json"]);
+    assert_eq!(trees["worktrees"].as_array().unwrap().len(), 1, "{trees}");
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    assert!(world.run(&["server", "stop"]).status.success());
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
