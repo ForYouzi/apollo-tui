@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::list_output::sanitize_cell;
 use super::projection::{self, ParseError};
 use crate::api::schema::{
     InstalledPluginInfo, Method, PluginLinkParams, PluginListParams, PluginPlatform,
@@ -979,7 +980,7 @@ fn print_plugin_list_human(response: &serde_json::Value) -> std::io::Result<i32>
         println!(
             "- {} ({}) {} [{}{}]",
             plugin.plugin_id,
-            plugin.name,
+            sanitize_cell(&plugin.name),
             enabled,
             source_display(&plugin),
             warning
@@ -989,7 +990,7 @@ fn print_plugin_list_human(response: &serde_json::Value) -> std::io::Result<i32>
             crate::plugin_paths::plugin_config_dir(&plugin.plugin_id).display()
         );
         for warning in plugin.warnings {
-            println!("  warning: {warning}");
+            println!("  warning: {}", sanitize_cell(&warning));
         }
     }
     Ok(0)
@@ -1018,6 +1019,11 @@ fn source_display(plugin: &InstalledPluginInfo) -> String {
     }
 }
 
+/// A command of a plugin on one line, with nothing in it that a terminal acts on.
+fn shown_command(command: &[String]) -> String {
+    sanitize_cell(&command.join(" "))
+}
+
 fn print_install_preview(
     plugin: &InstalledPluginInfo,
     source: &PluginSourceInfo,
@@ -1029,8 +1035,8 @@ fn print_install_preview(
         if updating { "update" } else { "install" }
     );
     eprintln!("  id: {}", plugin.plugin_id);
-    eprintln!("  name: {}", plugin.name);
-    eprintln!("  version: {}", plugin.version);
+    eprintln!("  name: {}", sanitize_cell(&plugin.name));
+    eprintln!("  version: {}", sanitize_cell(&plugin.version));
     if let (Some(owner), Some(repo)) = (&source.owner, &source.repo) {
         let subdir = source
             .subdir
@@ -1040,7 +1046,7 @@ fn print_install_preview(
         eprintln!("  source: {owner}/{repo}{subdir}");
     }
     if let Some(reference) = &source.requested_ref {
-        eprintln!("  ref: {reference}");
+        eprintln!("  ref: {}", sanitize_cell(reference));
     }
     if let Some(commit) = &source.resolved_commit {
         eprintln!("  commit: {commit}");
@@ -1060,22 +1066,34 @@ fn print_install_preview(
                 plugin_platform_name(current_plugin_platform())
             )
         };
-        eprintln!("    build{}: {}", support, build.command.join(" "));
+        eprintln!("    build{}: {}", support, shown_command(&build.command));
     }
     for startup in &plugin.startup {
-        eprintln!("    startup: {}", startup.command.join(" "));
+        eprintln!("    startup: {}", shown_command(&startup.command));
     }
     for action in &plugin.actions {
-        eprintln!("    action {}: {}", action.id, action.command.join(" "));
+        eprintln!(
+            "    action {}: {}",
+            sanitize_cell(&action.id),
+            shown_command(&action.command)
+        );
     }
     for event in &plugin.events {
-        eprintln!("    event {}: {}", event.on, event.command.join(" "));
+        eprintln!(
+            "    event {}: {}",
+            sanitize_cell(&event.on),
+            shown_command(&event.command)
+        );
     }
     for pane in &plugin.panes {
-        eprintln!("    pane {}: {}", pane.id, pane.command.join(" "));
+        eprintln!(
+            "    pane {}: {}",
+            sanitize_cell(&pane.id),
+            shown_command(&pane.command)
+        );
     }
     for warning in &plugin.warnings {
-        eprintln!("  warning: {warning}");
+        eprintln!("  warning: {}", sanitize_cell(warning));
     }
     if let Some(existing) = existing {
         eprintln!(
@@ -1577,6 +1595,12 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_command_of_a_plugin_is_shown_on_one_line() {
+        let command = ["sh", "-c", "one\ntwo\r\u{1b}[2K\u{9b}2Kthree"].map(String::from);
+        assert_eq!(shown_command(&command), "sh -c one two  [2K 2Kthree");
     }
 
     #[test]

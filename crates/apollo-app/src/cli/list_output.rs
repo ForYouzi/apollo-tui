@@ -204,7 +204,7 @@ impl Table {
     }
 }
 
-fn sanitize_cell(raw: &str) -> String {
+pub(super) fn sanitize_cell(raw: &str) -> String {
     raw.chars()
         .map(|ch| {
             if ch.is_control()
