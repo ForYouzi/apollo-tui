@@ -217,15 +217,18 @@ impl ClientShellState {
                     .filter(|a| !a.endpoint.stale())
                     .enumerate()
                     {
+                        let name = a
+                            .agent
+                            .name
+                            .as_deref()
+                            .or(a.agent.display_agent.as_deref())
+                            .unwrap_or(&a.agent.pane_id);
+                        let below = (a.depth > 0).then(|| format!("{} {name}", families::SIGN));
                         add(
                             index,
                             a.endpoint.endpoint_id,
                             ClientEndpointFocusTarget::Pane(a.agent.pane_id.clone()),
-                            a.agent
-                                .name
-                                .as_deref()
-                                .or(a.agent.display_agent.as_deref())
-                                .unwrap_or(&a.agent.pane_id),
+                            below.as_deref().unwrap_or(name),
                         );
                     }
                 }
@@ -306,8 +309,13 @@ impl ClientShellState {
                         Some("no visible active machine header")
                     }
                 }
+                StartAgent => None,
+                InterruptAgent if self.working_agent().is_none() => Some("no working agent"),
+                InterruptAgent => None,
+                KeepAgent | EndAgent if self.peeked().is_none() => Some(spec.context),
+                KeepAgent | EndAgent => None,
                 RenameAgent => match self
-                    .agent_rename_target(&row.endpoint, row.pane.as_deref().unwrap_or_default())
+                    .agent_rename_target(&row.endpoint, &self.looked_at_id().unwrap_or_default())
                 {
                     Ok(target) => {
                         row.rename_target = Some(Box::new(target));
@@ -373,25 +381,27 @@ impl ClientShellState {
             };
             rows.push(row);
         }
-        if self.config.apollo_ui {
-            rows.push(self.catalog_row(
-                "about", "Help", "About Apollo".into(), String::new(), PaletteAction::About,
-            ));
-            for (only, id, label) in [
-                (true, "agents_this_workspace", "Focus workspace"),
-                (false, "agents_all_workspaces", "All workspaces"),
-            ] {
-                let mut row = self.catalog_row(
-                    id,
-                    "Agents",
-                    label.into(),
-                    String::new(),
-                    PaletteAction::WorkspaceScope(only),
-                );
-                row.disabled = ((self.tree.pin.is_some() || self.tree.workspace_only) == only)
-                    .then_some("already selected");
-                rows.push(row);
-            }
+        rows.push(self.catalog_row(
+            "about",
+            "Help",
+            "About Apollo".into(),
+            String::new(),
+            PaletteAction::About,
+        ));
+        for (only, id, label) in [
+            (true, "agents_this_workspace", "Focus workspace"),
+            (false, "agents_all_workspaces", "All workspaces"),
+        ] {
+            let mut row = self.catalog_row(
+                id,
+                "Agents",
+                label.into(),
+                String::new(),
+                PaletteAction::WorkspaceScope(only),
+            );
+            row.disabled = ((self.tree.pin.is_some() || self.tree.workspace_only) == only)
+                .then_some("already selected");
+            rows.push(row);
         }
         {
             let mut row = self.catalog_row(
@@ -428,20 +438,14 @@ impl ClientShellState {
         // It works on machines, not on what is focused in the active one.
         (remote.workspace, remote.tab, remote.pane, remote.stamp) = (None, None, None, None);
         remote.disabled = self.remote_unavailable();
-        let mut rename = remote.clone();
-        (rename.id, rename.label) = ("rename_machine", "Rename machine".into());
-        rename.action = PaletteAction::RenameMachine;
-        rename.disabled = rename.disabled.or_else(|| {
-            let none = self.saved_machines().next().is_none();
-            none.then_some("no saved machine")
-        });
-        rows.extend([remote.clone(), rename]);
+        rows.push(remote.clone());
+        rows.extend(self.machine_lines(&remote));
+        rows.extend(self.unbound_lines(s));
         if palette.query.is_empty() {
             for row in &mut rows {
-                if let Some(stamp) = &row.stamp {
+                if row.stamp.is_some() {
                     row.recent = self.palette_recents.position(
                         &row.endpoint.storage_key(),
-                        &stamp.boot_id,
                         row.id,
                         row.recent_target(),
                     );
@@ -451,12 +455,7 @@ impl ClientShellState {
         }
         let query = palette.query.to_lowercase();
         rows.retain(|r| {
-            // Other words for the same thing.
-            let also = match r.id {
-                "connect_to_remote" => "add machine ssh host server go to sign in reconnect edit turn on off disable enable remove",
-                "rename_machine" => "remote server host edit name",
-                _ => "",
-            };
+            let also = super::lines::other_words(r.id);
             let fields = format!("{} {} {} {also}", r.group, r.label, r.keys).to_lowercase();
             // Every row names a mode, so the shown keys count only when asked for.
             let named = |mode: &str| query.contains(&mode.to_lowercase());

@@ -93,9 +93,6 @@ fn rename_key_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Str
 
 /// Built-in tab icons: Apollo ships a few, stock has none.
 fn default_tab_icons() -> BTreeMap<String, String> {
-    if !crate::brand::IS_APOLLO {
-        return BTreeMap::new();
-    }
     [("claude", ""), ("copilot", ""), ("default", "")]
         .into_iter()
         .map(|(agent, icon)| (agent.into(), icon.into()))
@@ -113,59 +110,40 @@ fn overlay_tab_icons<'de, D: serde::Deserializer<'de>>(
 
 impl Default for ApolloUiConfig {
     fn default() -> Self {
-        let apollo = crate::brand::IS_APOLLO;
         Self {
             command_palette_key: "prefix+p".to_string(),
             sidebar_side: SidebarSideConfig::default(),
             rename_agent_key: Some("prefix+a".into()),
-            host_hyperlinks: if apollo {
-                HostHyperlinksConfig::Always
-            } else {
-                HostHyperlinksConfig::default()
-            },
-            link_detect: if apollo {
-                LinkDetectConfig::UrlsAndPaths
-            } else {
-                LinkDetectConfig::default()
-            },
-            host_cwd: if apollo {
-                HostCwdConfig::Osc7
-            } else {
-                HostCwdConfig::default()
-            },
-            tab_label: apollo.then(|| " {icon} {name}{zoom} ".into()),
+            host_hyperlinks: HostHyperlinksConfig::Always,
+            link_detect: LinkDetectConfig::UrlsAndPaths,
+            host_cwd: HostCwdConfig::Osc7,
+            tab_label: Some(" {icon} {name}{zoom} ".into()),
             tab_zoom_text: " ZOOM".to_string(),
-            tab_caps: apollo.then(|| ["".into(), "".into()]),
+            tab_caps: Some(["".into(), "".into()]),
             // The slanted caps already keep tabs apart.
-            tab_separator: if apollo { "" } else { " " }.to_string(),
-            tab_bar_new_tab_button: !apollo,
+            tab_separator: String::new(),
+            tab_bar_new_tab_button: false,
             tab_icons: default_tab_icons(),
             tab_style: ApolloTabStyles::default(),
             sidebar_icons: SidebarIconsConfig::default(),
-            tab_bar_left: if apollo {
-                vec![ApolloPillConfig {
-                    kind: ApolloPillKind::Session,
-                    text: None,
-                    format: None,
-                    fg: Some("#141617".into()),
-                    bg: Some("#fabd2f".into()),
-                    bold: Some(true),
-                    pad: 1,
-                }]
-            } else {
-                Vec::new()
-            },
-            tab_bar_right: apollo.then(|| {
-                vec![ApolloPillConfig {
-                    kind: ApolloPillKind::Datetime,
-                    text: None,
-                    format: Some("%H:%M".into()),
-                    fg: Some("#d5c4a1".into()),
-                    bg: Some("#141617".into()),
-                    bold: None,
-                    pad: 1,
-                }]
-            }),
+            tab_bar_left: vec![ApolloPillConfig {
+                kind: ApolloPillKind::Session,
+                text: None,
+                format: None,
+                fg: Some("#141617".into()),
+                bg: Some("#fabd2f".into()),
+                bold: Some(true),
+                pad: 1,
+            }],
+            tab_bar_right: Some(vec![ApolloPillConfig {
+                kind: ApolloPillKind::Datetime,
+                text: None,
+                format: Some("%H:%M".into()),
+                fg: Some("#d5c4a1".into()),
+                bg: Some("#141617".into()),
+                bold: None,
+                pad: 1,
+            }]),
         }
     }
 }
@@ -339,37 +317,28 @@ impl<'de> Deserialize<'de> for ApolloTabStyles {
 
 impl Default for ApolloTabStyles {
     fn default() -> Self {
-        if crate::brand::IS_APOLLO {
-            Self {
-                active: ApolloTabStyle {
-                    fg: Some("#141617".into()),
-                    bg: Some("#83a598".into()),
-                    bold: Some(true),
-                },
-                inactive: ApolloTabStyle {
-                    fg: Some("#d5c4a1".into()),
-                    bg: Some("#504945".into()),
-                    bold: None,
-                },
-                activity: ApolloTabStyle {
-                    // Lighter than the theme's red, to stay readable on this fill.
-                    fg: Some("#ffa598".into()),
-                    bg: Some("#504945".into()),
-                    bold: Some(true),
-                },
-                bell: ApolloTabStyle {
-                    fg: Some("#141617".into()),
-                    bg: Some("#fb4934".into()),
-                    bold: Some(true),
-                },
-            }
-        } else {
-            Self {
-                active: ApolloTabStyle::default(),
-                inactive: ApolloTabStyle::default(),
-                activity: ApolloTabStyle::default(),
-                bell: ApolloTabStyle::default(),
-            }
+        Self {
+            active: ApolloTabStyle {
+                fg: Some("#141617".into()),
+                bg: Some("#83a598".into()),
+                bold: Some(true),
+            },
+            inactive: ApolloTabStyle {
+                fg: Some("#d5c4a1".into()),
+                bg: Some("#504945".into()),
+                bold: None,
+            },
+            activity: ApolloTabStyle {
+                // Lighter than the theme's red, to stay readable on this fill.
+                fg: Some("#ffa598".into()),
+                bg: Some("#504945".into()),
+                bold: Some(true),
+            },
+            bell: ApolloTabStyle {
+                fg: Some("#141617".into()),
+                bg: Some("#fb4934".into()),
+                bold: Some(true),
+            },
         }
     }
 }
@@ -459,30 +428,13 @@ mod tests {
     }
 
     #[test]
-    fn apollo_ui_defaults_use_managed_look_only_in_the_client() {
+    fn apollo_ui_defaults_are_the_managed_look() {
         let ui = ApolloUiConfig::default();
-        if crate::brand::IS_APOLLO {
-            let expected = crate::config::config_with_apollo_for_test(include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/dot_configs_apollo.toml"
-            )));
-            assert_eq!(ui, expected.apollo.ui);
-            return;
-        }
-        assert_eq!(
-            ui.host_hyperlinks,
-            HostHyperlinksConfig::WithoutMouseCapture
-        );
-        assert_eq!(ui.link_detect, LinkDetectConfig::Off);
-        assert_eq!(ui.tab_label, None);
-        assert_eq!(ui.tab_zoom_text, " ZOOM");
-        assert_eq!(ui.tab_caps, None);
-        assert_eq!(ui.tab_separator, " ");
-        assert!(ui.tab_bar_new_tab_button);
-        assert!(ui.tab_icons.is_empty());
-        assert_eq!(ui.tab_style, ApolloTabStyles::default());
-        assert!(ui.tab_bar_left.is_empty());
-        assert_eq!(ui.tab_bar_right, None);
+        let expected = crate::config::config_with_apollo_for_test(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/dot_configs_apollo.toml"
+        )));
+        assert_eq!(ui, expected.apollo.ui);
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub(crate) fn connect_local_stream(path: &Path) -> io::Result<LocalStream> {
 
         let name = path.to_string_lossy().to_string();
         let name = name.to_ns_name::<GenericNamespaced>()?;
-        LocalStream::connect(name).map_err(crate::platform::local_server_connection_error)
+        LocalStream::connect(name)
     }
 }
 
@@ -176,6 +176,22 @@ pub(crate) fn set_local_stream_polling(stream: &mut LocalStream, enabled: bool) 
         let _ = (stream, enabled);
         Ok(())
     }
+}
+
+/// Whether the other end is a process of this user. A named pipe takes nobody else.
+#[cfg(unix)]
+pub(crate) fn peer_is_this_user(stream: &LocalStream) -> bool {
+    use interprocess::local_socket::traits::StreamCommon as _;
+
+    // SAFETY: only reads the user of this process.
+    let me = unsafe { libc::geteuid() };
+    let peer = stream.peer_creds().ok().and_then(|peer| peer.euid());
+    peer == Some(me)
+}
+
+#[cfg(windows)]
+pub(crate) fn peer_is_this_user(_stream: &LocalStream) -> bool {
+    true
 }
 
 /// Binds a listener for private terminal traffic. Unix callers restrict the

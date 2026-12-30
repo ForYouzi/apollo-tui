@@ -23,7 +23,7 @@ pub(super) fn command() -> Command {
         )
         .subcommand(
             Command::new("add")
-                .about("Prepare the remote Apollo server and save an SSH machine")
+                .about("Check apollo-core on an SSH machine and save the machine")
                 .arg(
                     Arg::new("ssh-target")
                         .value_name("SSH_TARGET")
@@ -60,6 +60,7 @@ pub(super) fn command() -> Command {
         .subcommand(profile_command("remove", "Remove a saved SSH machine"))
         .subcommand(profile_command("enable", "Enable a saved SSH machine"))
         .subcommand(profile_command("disable", "Disable a saved SSH machine"))
+        .subcommand(profile_command("update", "Update apollo-core on a machine, or here with local"))
 }
 
 fn profile_command(name: &'static str, about: &'static str) -> Command {

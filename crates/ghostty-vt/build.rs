@@ -31,15 +31,25 @@ fn env_bool(name: &str) -> Option<bool> {
     }
 }
 
+/// The full Ghostty commit in the vendor metadata.
+fn source_commit(metadata: &str) -> &str {
+    metadata
+        .split_once("\"source_commit\"")
+        .and_then(|(_, rest)| rest.split('"').nth(1))
+        .filter(|commit| commit.len() == 40)
+        .expect("vendor metadata has no full source_commit")
+}
+
 fn main() {
     // The vendored source stays at the repository root, shared with its maintenance scripts.
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let vendor_dir = manifest_dir.join("../../vendor");
     let vendored_dir = vendor_dir.join("libghostty-vt");
+    let metadata = vendor_dir.join("libghostty-vt.vendor.json");
 
     println!("cargo:rerun-if-changed=build.rs");
     for path in [
-        vendor_dir.join("libghostty-vt.vendor.json"),
+        metadata.clone(),
         vendored_dir.join("build.zig"),
         vendored_dir.join("build.zig.zon"),
         vendored_dir.join("include"),
@@ -49,6 +59,10 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed={}", path.display());
     }
+    println!(
+        "cargo:rustc-env=LIBGHOSTTY_VT_COMMIT={}",
+        source_commit(&fs::read_to_string(metadata).expect("failed to read vendor metadata"))
+    );
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_OPTIMIZE");
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_SIMD");
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_ZIG_SYSTEM_DIR");

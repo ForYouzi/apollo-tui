@@ -161,13 +161,10 @@ fn focused_workspace_change_reveals_new_workspace_in_full_sidebar() {
         })
         .collect();
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(initial));
     state.set_pane_surface(surface());
-    state.compose(106, 20).expect("full sidebar");
+    compose_list(&mut state, 106, 20);
     assert!(state.hits.workspace_max_scroll > 0);
     assert!(state
         .hits
@@ -185,9 +182,9 @@ fn focused_workspace_change_reveals_new_workspace_in_full_sidebar() {
     updated_surface.projection_revision = 2;
     state.set_snapshot(Box::new(update));
     state.set_pane_surface(updated_surface);
-    state.compose(106, 2).expect("zero-height workspace body");
+    compose_list(&mut state, 106, 2);
     assert!(state.reveal_focused_workspace);
-    state.compose(106, 20).expect("updated full sidebar");
+    compose_list(&mut state, 106, 20);
 
     assert!(state
         .hits
@@ -201,11 +198,15 @@ fn client_owned_sidebar_dividers_resize_live() {
     let left = crate::config::config_with_apollo_for_test(
         "[ui]\nsidebar_start_collapsed=false\n[apollo.ui]\nsidebar_side='left'",
     );
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&left, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&left));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("expanded sidebar");
-    assert!(state.hits.machines.is_empty());
+    assert!(state
+        .hits
+        .machines
+        .iter()
+        .all(|hit| hit.endpoint_id.is_local()));
     let workspace_body = state.hits.workspace_body;
     let needless_scroll =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
@@ -242,8 +243,8 @@ fn client_owned_sidebar_dividers_resize_live() {
         .map(|cell| cell.symbol.as_str())
         .collect();
     assert!(
-        waiting_text.contains(" spaces"),
-        "local sidebar must keep spaces while resizing: {waiting_text}"
+        waiting_text.contains("client-shell"),
+        "local sidebar must keep its spaces while resizing: {waiting_text}"
     );
     assert!(!waiting_text.contains(" machines"));
     assert!(!waiting_text.contains("Select a connected machine"));
@@ -252,7 +253,11 @@ fn client_owned_sidebar_dividers_resize_live() {
     assert!(state.pane_surface.is_none());
     assert!(state.hits.panes.is_empty());
     assert!(state.hits.pane_splits.is_empty());
-    assert!(state.hits.machines.is_empty());
+    assert!(state
+        .hits
+        .machines
+        .iter()
+        .all(|hit| hit.endpoint_id.is_local()));
     assert_eq!(state.hits.sidebar_divider.x, 31);
     assert_eq!(state.hits.workspaces[0].workspace_id, "ws_1");
 
@@ -281,9 +286,10 @@ fn client_owned_sidebar_dividers_resize_live() {
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect();
-    assert!(recovered_text.contains(" spaces"));
+    assert!(recovered_text.contains("client-shell"));
     assert!(recovered_text.contains("LIVE"));
     assert!(!state.hits.panes.is_empty());
+    compose_list(&mut state, 106, 30);
     let section_divider = state.hits.sidebar_section_divider;
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -390,7 +396,7 @@ fn global_menu_keyboard_opens_without_a_launcher_and_reaches_release_notes() {
     let mut cfg = legacy_shell_config();
     cfg.ui.sidebar_start_collapsed = true;
     cfg.ui.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, true));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&cfg));
     let mut snap = snapshot();
     snap.latest_release_notes_available = true;
     snap.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
@@ -426,11 +432,9 @@ fn global_menu_keyboard_opens_without_a_launcher_and_reaches_release_notes() {
 
 #[test]
 fn global_menu_keyboard_is_an_apollo_only_unmodified_fallback() {
-    for (apollo, keys, chord, expect_detach) in [
-        (false, "", &b"\x02\x1b[21~"[..], false),
-        (true, "", &b"\x02\x1b[21;2~"[..], false),
+    for (keys, chord, expect_detach) in [
+        ("", &b"\x02\x1b[21;2~"[..], false),
         (
-            true,
             "[keys]\nprefix = 'ctrl+q'\ndetach = 'prefix+f10'",
             &b"\x11\x1b[21~"[..],
             true,
@@ -441,7 +445,7 @@ fn global_menu_keyboard_is_an_apollo_only_unmodified_fallback() {
         } else {
             toml::from_str(keys).expect("fixture config")
         };
-        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, apollo));
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&cfg));
         state.set_snapshot(Box::new(snapshot()));
         state.set_pane_surface(surface());
         let outcome = state.handle_input_bytes(chord);
@@ -449,10 +453,7 @@ fn global_menu_keyboard_is_an_apollo_only_unmodified_fallback() {
         assert!(outcome.requests.is_empty());
         assert!(state.overlay.is_none());
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        true,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     for bare in [&b"\x1b[21~"[..], &b"\x1b[21;2~"[..]] {
@@ -467,10 +468,7 @@ fn global_menu_keyboard_is_an_apollo_only_unmodified_fallback() {
 
 #[test]
 fn global_menu_keyboard_requires_a_snapshot_and_preserves_copy_mode() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        true,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.mode = ClientShellMode::Prefix;
     let before_attach = state.handle_input_bytes(b"\x1b[21~");
     assert!(state.overlay.is_none() && before_attach.requests.is_empty());
@@ -650,20 +648,14 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
 
 #[test]
 fn apollo_sidebar_side_moves_both_rendered_chrome_and_input_geometry() {
-    for (apollo, setting, right) in [
-        (false, "", false),
-        (true, "left", false),
-        (false, "right", false),
-        (true, "", true),
-        (true, "right", true),
-    ] {
+    for (setting, right) in [("left", false), ("", true), ("right", true)] {
         let source = if setting.is_empty() {
             "[ui]\nsidebar_start_collapsed=false".to_owned()
         } else {
             format!("[ui]\nsidebar_start_collapsed=false\n[apollo.ui]\nsidebar_side={setting:?}")
         };
         let config = crate::config::config_with_apollo_for_test(&source);
-        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, apollo));
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
         state.set_snapshot(Box::new(snapshot()));
         state.set_pane_surface(surface());
         let frame = state.compose(106, 30).unwrap();
@@ -674,7 +666,7 @@ fn apollo_sidebar_side_moves_both_rendered_chrome_and_input_geometry() {
         assert_eq!(
             layout.sidebar,
             Rect::new(sidebar_x, 0, width, 30),
-            "sidebar apollo={apollo}, setting={setting:?}"
+            "sidebar_side={setting:?}"
         );
         assert_eq!(layout.pane_surface.x, pane_x);
         assert_eq!(layout.tab_bar.x, pane_x);
@@ -728,7 +720,7 @@ fn sidebar_side_reload_moves_the_disconnected_catalog_without_switching_endpoint
     );
     let width = left.ui.sidebar_width;
     let right_x = 106 - width;
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&left, true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&left));
     let before = shell.compose(106, 30).unwrap();
     assert!(shell.snapshot.is_none() && before.cursor.is_none());
     assert_eq!(shell.hits.sidebar_divider.x, width - 1);
@@ -766,27 +758,25 @@ fn sidebar_side_reload_moves_the_disconnected_catalog_without_switching_endpoint
 #[test]
 fn sidebar_side_does_not_mirror_the_full_width_recovery_catalog() {
     for (width, hidden) in [(31, false), (106, true)] {
-        let build = |apollo| {
-            let mut s = ClientShellState::new(ClientShellConfig::from_config_for(
-                &legacy_shell_config(),
-                apollo,
-            ));
+        let build = |side: &str| {
+            let config = legacy_shell_config_with(&format!("[apollo.ui]\nsidebar_side={side:?}"));
+            let mut s = ClientShellState::new(ClientShellConfig::from_config(&config));
             s.sidebar_collapsed = hidden;
             s.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
             assert!(s.layout(width, 20).sidebar.is_empty());
             let f = s.compose(width, 20).unwrap();
             (f, s.hits)
         };
-        let (stock, stock_hits) = build(false);
-        let (apollo, hits) = build(true);
+        let (left, left_hits) = build("left");
+        let (right, hits) = build("right");
         assert_eq!(
-            hits.sidebar_divider, stock_hits.sidebar_divider,
+            hits.sidebar_divider, left_hits.sidebar_divider,
             "mirrored full-width selector at {width} columns"
         );
         assert_eq!(hits.sidebar_divider.x, width - 1);
         assert_eq!(
-            apollo.cells, stock.cells,
-            "full-width recovery must retain stock geometry at {width} columns"
+            right.cells, left.cells,
+            "full-width recovery looks the same on both sides at {width} columns"
         );
     }
 }
@@ -800,8 +790,7 @@ fn sidebar_side_keeps_hidden_and_mobile_panes_at_column_zero() {
                 if bottom { "bottom" } else { "top" }
             );
             let config = crate::config::config_with_apollo_for_test(&source);
-            let mut shell =
-                ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
+            let mut shell = ClientShellState::new(ClientShellConfig::from_config(&config));
             shell.set_snapshot(Box::new(snapshot()));
             shell.set_pane_surface(surface());
             let layout = shell.layout(106, 30);

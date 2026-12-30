@@ -33,6 +33,14 @@ impl Runtime {
             ..Self::default()
         }
     }
+
+    /// Core has versions of its own. It is another one than expected when the program on disk was
+    /// `replaced` and the core that runs is still the old one.
+    pub fn on_core(version: Option<&str>, compatible: bool, replaced: bool) -> Self {
+        let mut runtime = Self::connected(version, Some(compatible));
+        runtime.version_mismatch = Some(replaced);
+        runtime
+    }
 }
 
 #[derive(Serialize)]
@@ -86,7 +94,8 @@ fn terminal(term: &str) -> Option<&'static str> {
         "apple_terminal" => Some("Apple Terminal"),
         "wezterm" => Some("WezTerm"),
         "vscode" => Some("VS Code"),
-        "kitty" => Some("kitty"),
+        // Apollo's own panes say `kitty` too.
+        "kitty" if env::var_os(crate::APOLLO_ENV_VAR).is_none() => Some("kitty"),
         "alacritty" => Some("Alacritty"),
         "tmux" => Some("tmux"),
         _ if env::var_os("WT_SESSION").is_some() => Some("Windows Terminal"),
@@ -219,5 +228,8 @@ mod tests {
         let r = Runtime::connected(Some(crate::brand::APOLLO_VERSION), Some(false));
         assert_eq!(r.version_mismatch, Some(false));
         assert_eq!(r.protocol_compatible, Some(false));
+        let r = Runtime::on_core(Some("0.0.1"), true, false);
+        assert_eq!(r.server_version.as_deref(), Some("0.0.1"));
+        assert_eq!(r.version_mismatch, Some(false));
     }
 }

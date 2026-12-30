@@ -266,10 +266,12 @@ impl HeadlessServer {
                 | Method::PaneInputSet(_)
                 | Method::PaneLinkActivate(_)
                 | Method::PaneLinkResolve(_)
+                | Method::PanePathAt(_)
                 | Method::PaneRename(_)
                 | Method::PaneResize(_)
                 | Method::PaneScroll(_)
                 | Method::PaneClear(_)
+                | Method::PaneMove(_)
                 | Method::PaneSplit(_)
                 | Method::PaneSwap(_)
                 | Method::PaneZoom(_)
@@ -542,7 +544,7 @@ impl HeadlessServer {
         self.app.sync_pending_agent_resume_deadline(now);
         if self
             .app
-            .start_pending_agent_resumes(now, self.app.pending_agent_resume_due(now))
+            .start_pending_agent_resumes(self.app.pending_agent_resume_due(now))
         {
             for client in self.clients.values_mut() {
                 client.request_recompute();
@@ -714,6 +716,7 @@ impl HeadlessServer {
         {
             return false;
         }
+        self.app.lead_shown_panes();
         let Some(tab_id) = self.shell_tab_id_for_client(client_id) else {
             return false;
         };
@@ -821,12 +824,15 @@ impl HeadlessServer {
     /// Applies a public socket request, including its session-wide focus projection.
     pub(super) fn handle_api_request_with_shutdown_check(
         &mut self,
-        mut msg: api::ApiRequestMessage,
+        msg: api::ApiRequestMessage,
     ) -> bool {
-        if let Some(refusal) = api::handoff_refusal(&msg.request) {
-            let _ = msg.respond_to.send(refusal);
-            return false;
+        if crate::engine::role() == Some(crate::engine::Role::Command) {
+            return self.answer_command(msg);
         }
+        self.answer_public_request(msg)
+    }
+
+    pub(super) fn answer_public_request(&mut self, mut msg: api::ApiRequestMessage) -> bool {
         let target_before = self.default_shell_target();
         let popup_before = self.app.state.popup_pane.is_some();
         let method_claims_geometry = Self::public_request_may_change_geometry(&msg.request.method);
@@ -881,6 +887,7 @@ impl HeadlessServer {
             (original, proxy_rx)
         });
         let reconcile = Self::shell_locations_may_need_reconcile(&msg.request.method);
+        self.app.leave_peek_for(&msg.request.method);
         let changed = self.handle_api_request_with_shutdown_check_inner(msg, false, false);
         let proxied_result = forward_proxied_api_response(response_proxy);
         let proxied_request_succeeded = proxied_result.is_some();
@@ -929,10 +936,6 @@ impl HeadlessServer {
         client_id: u64,
         msg: api::ApiRequestMessage,
     ) -> bool {
-        if let Some(refusal) = api::handoff_refusal(&msg.request) {
-            let _ = msg.respond_to.send(refusal);
-            return false;
-        }
         let focus_before = self.shell_focus_target(client_id);
         let focused_tabs_before = self.focused_shell_tabs();
         let method_claims_geometry = Self::shell_endpoint_claims_geometry(&msg.request.method);
@@ -943,6 +946,7 @@ impl HeadlessServer {
         self.set_default_shell_target_from_client(client_id);
         let popup_before = self.app.state.popup_pane.is_some();
         let popup_owner = self.shell_tab_id_for_client(client_id);
+        self.app.leave_peek_for(&msg.request.method);
         let changed = self.handle_api_request_with_shutdown_check_inner(msg, false, true);
         self.focus_shell_client_on_default_target(client_id);
         if !popup_before && self.app.state.popup_pane.is_some() {

@@ -20,34 +20,47 @@ use manifest::{
 
 #[cfg(test)]
 use crate::api::schema::{PluginCommandStatus, PluginInvocationContext};
-pub(crate) use manifest::load_plugin_manifest;
-#[cfg(test)]
-use runtime::{read_capped_plugin_output, MAX_PLUGIN_COMMANDS_IN_FLIGHT};
+pub(crate) use manifest::{
+    current_platform, is_for_this_system, load_plugin_manifest, reload_plugin_manifests,
+};
 
 impl App {
     fn replace_installed_plugins(&mut self, entries: Vec<InstalledPluginInfo>) {
-        let entries =
-            crate::persist::plugin_registry::reload_manifests(entries, |path, enabled| {
-                load_plugin_manifest(path, enabled).map_err(|(_, message)| message)
-            });
-        self.state.installed_plugins = entries
+        self.state.installed_plugins = reload_plugin_manifests(entries)
             .into_iter()
             .map(|plugin| (plugin.plugin_id.clone(), plugin))
             .collect();
     }
 
-    fn refresh_installed_plugins(&mut self) -> std::io::Result<()> {
+    pub(crate) fn refresh_installed_plugins(&mut self) -> std::io::Result<()> {
         if !self.policy.persist_plugin_registry {
             return Ok(());
         }
-        let entries = crate::plugin_installations::load(&mut self.plugin_installation_leases)?;
+        let entries = crate::plugin_installations::load(&mut self.plugin_installation_leases)
+            .inspect_err(|error| {
+                crate::logging::failing!(
+                    "installed plugins",
+                    "cannot read the installed plugins: {}",
+                    crate::logging::known(error)
+                );
+            })?;
+        crate::logging::works("installed plugins");
         self.replace_installed_plugins(entries);
+        self.knows_plugins(true);
         Ok(())
+    }
+
+    /// The same, for what happens often: on another machine it only looks when the plugins changed.
+    pub(crate) fn know_installed_plugins(&mut self) -> std::io::Result<()> {
+        if self.plugins_are_known() {
+            return Ok(());
+        }
+        self.refresh_installed_plugins()
     }
 
     fn update_installed_plugins<T>(
         &mut self,
-        mutation: impl FnOnce(&mut crate::app::state::InstalledPluginRegistry) -> T,
+        mut mutation: impl FnMut(&mut crate::app::state::InstalledPluginRegistry) -> T,
     ) -> std::io::Result<T> {
         if !self.policy.persist_plugin_registry {
             return Ok(mutation(&mut self.state.installed_plugins));
@@ -62,6 +75,7 @@ impl App {
             result
         })?;
         self.refresh_installed_plugins()?;
+        self.set_plugin_hooks();
         Ok(result)
     }
 
@@ -130,6 +144,9 @@ impl App {
             self.state
                 .plugin_panes
                 .retain(|_, record| record.plugin_id != plugin_id);
+            for detached in &mut self.state.detached_terminals {
+                detached.was.plugin.take_if(|record| record.plugin_id == plugin_id);
+            }
             self.clear_agent_view_for_source(&format!("plugin:{plugin_id}"));
         }
         encode_success(id, ResponseResult::PluginUnlinked { plugin_id, removed })
@@ -255,7 +272,7 @@ impl App {
         .map_err(|(_, message)| message)
     }
 
-    fn read_checked_pane_link<T>(
+    pub(super) fn read_checked_pane_link<T>(
         &self,
         id: &str,
         params: &PaneLinkActivateParams,
@@ -344,7 +361,7 @@ impl App {
             Some(url) => match self.invoke_plugin_link_handler_for_url(url, pane_id) {
                 Ok(handled) => handled,
                 Err(err) => {
-                    tracing::warn!(err = %err, url = %url, "failed to invoke plugin link handler");
+                    tracing::debug!("a plugin could not open a link");
                     return encode_error(id, "plugin_link_failed", err);
                 }
             },
@@ -358,7 +375,7 @@ impl App {
         url: &str,
         pane_id: crate::layout::PaneId,
     ) -> Result<bool, String> {
-        self.refresh_installed_plugins()
+        self.know_installed_plugins()
             .map_err(|err| format!("failed to load plugin registry: {err}"))?;
         let Some((plugin, handler)) = self.find_plugin_link_handler(url) else {
             return Ok(false);
@@ -416,20 +433,7 @@ impl App {
             Err(response) => return response,
         };
         let limit = params.limit.unwrap_or(50).clamp(1, 200);
-        let mut logs = self
-            .state
-            .plugin_command_logs
-            .iter()
-            .filter(|log| {
-                plugin_id
-                    .as_deref()
-                    .is_none_or(|plugin_id| log.plugin_id == plugin_id)
-            })
-            .rev()
-            .take(limit)
-            .cloned()
-            .collect::<Vec<_>>();
-        logs.reverse();
+        let logs = self.plugin_runs.list(plugin_id.as_deref(), limit);
         encode_success(id, ResponseResult::PluginLogList { logs })
     }
 
@@ -482,10 +486,8 @@ impl App {
         ) {
             return encode_error(id, code, message);
         }
-        pane.command[0] = crate::plugin_command::program_for_cwd(
-            &pane.command[0],
-            std::path::Path::new(&plugin.plugin_root),
-        )
+        pane.command[0] = crate::place::place()
+            .program(&pane.command[0], std::path::Path::new(&plugin.plugin_root))
         .display()
         .to_string();
         let placement = params.placement.unwrap_or(pane.placement);
@@ -539,10 +541,13 @@ impl App {
                 self.open_plugin_overlay_pane(id, params, &plugin, pane)
             }
             PluginPanePlacement::Popup => self.open_plugin_popup_pane(id, params, &plugin, pane),
-            PluginPanePlacement::Split | PluginPanePlacement::Zoomed => {
-                self.open_plugin_split_pane(id, params, &plugin, pane, placement)
-            }
-            PluginPanePlacement::Tab => self.open_plugin_tab(id, params, &plugin, pane),
+            PluginPanePlacement::Split | PluginPanePlacement::Zoomed => self
+                .answer_as_change(id, |app, id| {
+                    app.open_plugin_split_pane(id, params.clone(), &plugin, pane.clone(), placement)
+                }),
+            PluginPanePlacement::Tab => self.answer_as_change(id, |app, id| {
+                app.open_plugin_tab(id, params.clone(), &plugin, pane.clone())
+            }),
         }
     }
 
@@ -767,7 +772,7 @@ fn normalize_optional_plugin_id(
     }
 }
 
-fn plugin_manifest_available(plugin: &InstalledPluginInfo) -> bool {
+pub(crate) fn plugin_manifest_available(plugin: &InstalledPluginInfo) -> bool {
     !plugin.warnings.iter().any(|warning| {
         warning.starts_with(crate::persist::plugin_registry::MANIFEST_UNAVAILABLE_WARNING_PREFIX)
     })
@@ -915,7 +920,7 @@ action = "open"
 "#,
         );
         link_manifest(&mut app, &root);
-        app.state.plugin_commands_in_flight = runtime::MAX_PLUGIN_COMMANDS_IN_FLIGHT;
+        app.plugin_runs.fill_for_test();
         let response = app.handle_pane_link_activate(
             "click".into(),
             PaneLinkActivateParams {
@@ -973,6 +978,14 @@ action = "open"
             .unwrap_or_else(|_| path.to_path_buf())
             .display()
             .to_string()
+    }
+
+    /// Runs what core would have started in the new panes, and gives what it printed.
+    fn run_programs_of_panes(app: &App) -> Vec<std::process::Output> {
+        app.terminal_runtimes
+            .values()
+            .filter_map(|runtime| runtime.test_run_program())
+            .collect()
     }
 
     /// Wait for non-empty contents at `path`. Shell `>` creates the file empty
@@ -1526,13 +1539,6 @@ platforms = ["linux", "macos"]
     }
 
     #[test]
-    fn plugin_command_output_reader_caps_and_marks_truncation() {
-        let output = read_capped_plugin_output("abcdef".as_bytes(), 3);
-
-        assert_eq!(output, "abc\n[apollo truncated plugin output after 3 bytes]");
-    }
-
-    #[test]
     fn plugin_enable_disable_updates_registry_state() {
         let mut app = test_app();
         let root = unique_temp_path("plugin-enable-disable");
@@ -1746,33 +1752,19 @@ command = ["cmd.exe", "/d", "/c", '.\slot.cmd', "default"]
                     env: std::collections::HashMap::new(),
                 }),
             });
-            let ResponseResult::PluginPaneOpened { plugin_pane } = response_result(&open) else {
+            let ResponseResult::PluginPaneOpened { .. } = response_result(&open) else {
                 panic!("failed to open {entrypoint} plugin pane: {open}");
             };
+            let printed = run_programs_of_panes(&app);
             if entrypoint == "long" {
-                let Some((ws_idx, pane_id)) = app.parse_pane_id(&plugin_pane.pane.pane_id) else {
-                    panic!("opened pane id should parse");
-                };
-                let runtime = app
-                    .state
-                    .runtime_for_pane_in_workspace(&app.terminal_runtimes, ws_idx, pane_id)
-                    .expect("long executable pane runtime");
                 let expected = child_cwd.join(where_probe).canonicalize().unwrap();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                loop {
-                    // The pane is a narrow split, so the long path wraps across many rows.
-                    let text = runtime.recent_unwrapped_text(400);
-                    if text.lines().any(|line| {
-                        std::fs::canonicalize(line.trim()).is_ok_and(|path| path == expected)
-                    }) {
-                        break;
-                    }
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "long where.exe output missing from pane: {text:?}"
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                let text = String::from_utf8_lossy(&printed[0].stdout);
+                assert!(
+                    text.lines().any(|line| std::fs::canonicalize(line.trim())
+                        .is_ok_and(|path| path == expected)),
+                    "long where.exe output missing: {:?}",
+                    printed[0]
+                );
                 continue;
             }
             let capture = read_capture_when_ready(
@@ -1788,21 +1780,7 @@ command = ["cmd.exe", "/d", "/c", '.\slot.cmd', "default"]
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
         }
-        // PTY actor shutdown is queued, so its Windows handles can outlive `shutdown()`.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match std::fs::remove_dir_all(&cleanup_root) {
-                Ok(()) => break,
-                Err(error) => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "failed to remove {} after runtime shutdown: {error}",
-                        cleanup_root.display()
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-            }
-        }
+        std::fs::remove_dir_all(&cleanup_root).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -1870,6 +1848,7 @@ command = ["sh", "-c", '"$APOLLO_BIN_PATH" --list >/dev/null; printf "%s\n" "$?"
                 response_result(&open),
                 ResponseResult::PluginPaneOpened { .. }
             ));
+            run_programs_of_panes(&app);
             let pane_status = read_capture_when_ready(&plugin_root.join("pane-status"), || {});
             for (_, runtime) in app.terminal_runtimes.drain() {
                 runtime.shutdown();
@@ -1995,6 +1974,7 @@ command = ["sh", "-c", "printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \"$PWD\" \
         };
         assert!(app.state.plugin_panes.contains_key(&opened_pane_id));
 
+        run_programs_of_panes(&app);
         let text = read_capture_when_ready(&capture, || {});
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some(canonical_path_string(&root).as_str()));
@@ -2094,6 +2074,7 @@ command = ["sh", "-c", "printf '%s\n%s\n%s\n' \"$APOLLO_PLUGIN_ROOT\" \"$APOLLO_
             panic!("expected plugin pane opened response: {open}");
         };
 
+        run_programs_of_panes(&app);
         let text = read_capture_when_ready(&capture, || {});
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some(canonical_path_string(&root).as_str()));
@@ -2404,7 +2385,7 @@ title = "Plugin Popup"
 placement = "popup"
 width = "80%"
 height = "40%"
-command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
+command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'"]
 "#,
             env_capture.display()
         );
@@ -2434,6 +2415,7 @@ command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
         let duplicate: crate::api::schema::ErrorResponse =
             serde_json::from_str(&duplicate).unwrap();
         assert_eq!(duplicate.error.code, "ui_busy");
+        run_programs_of_panes(&app);
         assert_eq!(
             read_capture_when_ready(&env_capture, || {
                 app.drain_internal_events();
@@ -2472,7 +2454,6 @@ command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
 
         app.handle_internal_event(crate::events::AppEvent::PaneDied {
             pane_id: opened_pane_id,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
         assert!(app.state.popup_pane.is_none());
         assert!(event_hub.events_after(0).is_empty());
@@ -2695,7 +2676,7 @@ command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
         assert_eq!(pane["error"]["code"], "plugin_disabled");
 
         make_stale(&mut app);
-        let logs_before = app.state.plugin_command_logs.len();
+        let logs_before = app.plugin_runs.list(None, 200).len();
         let workspace = app.workspace_info(0);
         app.run_plugin_event_hooks(&crate::api::schema::EventEnvelope {
             event: crate::api::schema::EventKind::WorktreeCreated,
@@ -2713,7 +2694,7 @@ command = ["sh", "-c", "printf %s ${{APOLLO_PANE_ID-unset}} > '{}'; sleep 1"]
                 },
             },
         });
-        assert_eq!(app.state.plugin_command_logs.len(), logs_before);
+        assert_eq!(app.plugin_runs.list(None, 200).len(), logs_before);
 
         let _ = std::fs::remove_dir_all(&base);
         match previous_config_home {
@@ -2859,7 +2840,7 @@ command = ["sh", "-c", "printf '%s' \"$APOLLO_PLUGIN_ACTION_ID\""]
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             app.drain_all_internal_events();
-            if app.state.plugin_command_logs.iter().any(|entry| {
+            if app.plugin_runs.list(None, 200).iter().any(|entry| {
                 entry.log_id == log.log_id && entry.status != PluginCommandStatus::Running
             }) {
                 break;
@@ -2925,7 +2906,7 @@ command = ["sh", "-c", "printf '%s\n%s\n%s' \"$APOLLO_PLUGIN_ROOT\" \"$APOLLO_PL
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             app.drain_all_internal_events();
-            if app.state.plugin_command_logs.iter().any(|entry| {
+            if app.plugin_runs.list(None, 200).iter().any(|entry| {
                 entry.log_id == log.log_id && entry.status != PluginCommandStatus::Running
             }) {
                 break;
@@ -3109,7 +3090,7 @@ command = ["sh", "-c", "printf '%s' \"$APOLLO_PLUGIN_CONTEXT_JSON\" > {}"]
         let root = unique_temp_path("plugin-command-limit");
         write_manifest(&root);
         link_manifest(&mut app, &root);
-        app.state.plugin_commands_in_flight = MAX_PLUGIN_COMMANDS_IN_FLIGHT;
+        app.plugin_runs.fill_for_test();
 
         let invoke = app.handle_api_request(Request {
             id: "invoke-limit".into(),
@@ -3122,9 +3103,9 @@ command = ["sh", "-c", "printf '%s' \"$APOLLO_PLUGIN_CONTEXT_JSON\" > {}"]
         let value: serde_json::Value = serde_json::from_str(&invoke).unwrap();
         assert_eq!(value["error"]["code"], "plugin_command_limit_reached");
         let log = app
-            .state
-            .plugin_command_logs
-            .last()
+            .plugin_runs
+            .list(None, 200)
+            .pop()
             .expect("rejected command should be logged");
         assert_eq!(log.status, PluginCommandStatus::Failed);
         assert!(log
@@ -3300,16 +3281,15 @@ action = "open"
             .expect("link handler should invoke");
         assert!(handled);
         let log = app
-            .state
-            .plugin_command_logs
-            .last()
-            .expect("plugin command log should be recorded")
-            .clone();
+            .plugin_runs
+            .list(None, 200)
+            .pop()
+            .expect("plugin command log should be recorded");
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             app.drain_all_internal_events();
-            if app.state.plugin_command_logs.iter().any(|entry| {
+            if app.plugin_runs.list(None, 200).iter().any(|entry| {
                 entry.log_id == log.log_id && entry.status != PluginCommandStatus::Running
             }) {
                 break;
@@ -3318,9 +3298,9 @@ action = "open"
         }
 
         let finished = app
-            .state
-            .plugin_command_logs
-            .iter()
+            .plugin_runs
+            .list(None, 200)
+            .into_iter()
             .find(|entry| entry.log_id == log.log_id)
             .expect("log should exist");
         assert_eq!(finished.status, PluginCommandStatus::Succeeded);
@@ -3688,7 +3668,7 @@ command = ["sh", "-c", "echo ok"]
         });
 
         assert!(
-            app.state.plugin_command_logs.is_empty(),
+            app.plugin_runs.list(None, 200).is_empty(),
             "pane.output_changed hooks should be warning-only until hook semantics exist"
         );
 
@@ -3811,10 +3791,7 @@ command = ["sh", "-c", "echo ok"]
             },
         );
 
-        app.handle_internal_event(crate::events::AppEvent::PaneDied {
-            pane_id,
-            exit_reason: crate::platform::ChildExitReason::Exited,
-        });
+        app.handle_internal_event(crate::events::AppEvent::PaneDied { pane_id });
 
         assert!(!app.state.plugin_panes.contains_key(&pane_id));
     }
@@ -3826,7 +3803,7 @@ command = ["sh", "-c", "echo ok"]
 
         let registry_dir = unique_temp_path("registry-dir");
         std::fs::create_dir_all(&registry_dir).unwrap();
-        let registry_path = registry_dir.join("plugins.json");
+        let registry_path = registry_dir.join("registry.json");
 
         // link via load_plugin_manifest + save_to_path (simulating what the App does)
         let plugin = load_plugin_manifest(&root.display().to_string(), true).unwrap();
@@ -3835,7 +3812,7 @@ command = ["sh", "-c", "echo ok"]
         assert!(registry_path.exists());
 
         // load back and verify
-        let loaded = crate::persist::plugin_registry::load_from_path(&registry_path);
+        let loaded = crate::persist::plugin_registry::plugins_in(&registry_path);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].plugin_id, "example.worktree-bootstrap");
         assert_eq!(loaded[0].name, "Worktree Bootstrap");
@@ -4205,10 +4182,10 @@ command = ["act.exe"]
 
         let registry_dir = unique_temp_path("platform-rt-registry");
         std::fs::create_dir_all(&registry_dir).unwrap();
-        let registry_path = registry_dir.join("plugins.json");
+        let registry_path = registry_dir.join("registry.json");
         crate::persist::plugin_registry::save_to_path(&registry_path, &[plugin]).unwrap();
 
-        let loaded = crate::persist::plugin_registry::load_from_path(&registry_path);
+        let loaded = crate::persist::plugin_registry::plugins_in(&registry_path);
         assert_eq!(
             loaded[0].platforms,
             Some(vec![PluginPlatform::Linux, PluginPlatform::Macos])

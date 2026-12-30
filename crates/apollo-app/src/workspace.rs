@@ -20,7 +20,13 @@ mod git;
 mod tab;
 
 use self::git::git_status_cache_key_for_space;
-pub(crate) use self::{git::git_status_snapshot_for_cwd_with_demand, tab::MovedPane};
+pub(crate) use self::{
+    git::{
+        ask_git, checkout_root, git_status_snapshot_for_cwd_with_demand, is_git_unknown,
+        refresh_every as git_refresh_every,
+    },
+    tab::MovedPane,
+};
 pub use self::{
     git::{
         derive_label_from_cwd, fallback_label_from_cwd, git_branch, git_space_metadata,
@@ -102,111 +108,32 @@ impl WorkspaceGitStatusSnapshot {
 }
 
 static NEXT_WORKSPACE_ID: AtomicU64 = AtomicU64::new(1);
-const PUBLIC_ID_ALPHABET: &[u8; 32] = b"123456789ABCDEFGHJKMNPQRSTVWXYZ0";
-
 pub(crate) fn generate_workspace_id() -> String {
     let counter = NEXT_WORKSPACE_ID.fetch_add(1, Ordering::Relaxed);
     format!("w{}", encode_public_number(counter as usize))
 }
 
-pub(crate) fn encode_public_number(mut value: usize) -> String {
-    if value == 0 {
-        return "0".to_string();
-    }
-
-    let mut encoded = Vec::new();
-    while value > 0 {
-        let digit = (value - 1) % PUBLIC_ID_ALPHABET.len();
-        encoded.push(PUBLIC_ID_ALPHABET[digit] as char);
-        value = (value - 1) / PUBLIC_ID_ALPHABET.len();
-    }
-    encoded.iter().rev().collect()
-}
-
-pub(crate) fn decode_public_number(value: &str) -> Option<usize> {
-    let mut decoded = 0usize;
-    for ch in value.chars() {
-        let digit = PUBLIC_ID_ALPHABET
-            .iter()
-            .position(|candidate| *candidate as char == ch)?;
-        decoded = decoded
-            .checked_mul(PUBLIC_ID_ALPHABET.len())?
-            .checked_add(digit + 1)?;
-    }
-    Some(decoded)
-}
-
-pub(crate) fn public_workspace_number(id: &str) -> Option<usize> {
-    id.strip_prefix('w').and_then(decode_public_number)
-}
+pub(crate) use apollo_layout::ids::{
+    decode_number as decode_public_number, encode_number as encode_public_number,
+    pane_id as public_pane_id_for_number, tab_id as public_tab_id_for_number,
+    workspace_number as public_workspace_number,
+};
 
 /// Return the workspace part of a canonical pane ID; a lookup need not be live.
 pub(crate) fn public_pane_workspace(id: &str) -> Option<&str> {
-    let (ws, pane) = id.split_once(":p")?;
-    public_workspace_number(ws).filter(|n| *n > 0)?;
-    decode_public_number(pane).filter(|n| *n > 0)?;
-    Some(ws)
+    apollo_layout::ids::split_pane_id(id).map(|(workspace, _)| workspace)
 }
 
-pub(crate) fn public_pane_id_for_number(workspace_id: &str, pane_number: usize) -> String {
-    format!("{workspace_id}:p{}", encode_public_number(pane_number))
+/// Give no workspace a number below `next` from now on.
+pub(crate) fn reserve_workspace_number(next: usize) {
+    NEXT_WORKSPACE_ID.fetch_max(next as u64, Ordering::Relaxed);
 }
 
-pub(crate) fn public_tab_id_for_number(workspace_id: &str, tab_number: usize) -> String {
-    format!("{workspace_id}:t{}", encode_public_number(tab_number))
-}
-
+/// Stand in for another process, which has a counter of its own. Returns the
+/// counter of this one.
 #[cfg(test)]
-pub(crate) fn reserve_workspace_ids(workspaces: &[Workspace]) {
-    reserve_workspace_ids_with_detached(workspaces, &[]);
-}
-
-pub(crate) fn reserve_workspace_ids_with_detached(
-    workspaces: &[Workspace],
-    detached: &[crate::app::state::DetachedTerminalState],
-) {
-    let detached_workspace_numbers = detached.iter().flat_map(|entry| {
-        entry
-            .origin_workspace_id
-            .as_deref()
-            .and_then(public_workspace_number)
-            .into_iter()
-            .chain(
-                entry
-                    .origin_public_pane_id
-                    .as_deref()
-                    .and_then(public_pane_workspace)
-                    .and_then(public_workspace_number),
-            )
-            .chain(
-                entry
-                    .origin_public_pane_id_aliases
-                    .iter()
-                    .filter_map(|alias| public_pane_workspace(alias).and_then(public_workspace_number)),
-            )
-    });
-    let Some(next) = workspaces
-        .iter()
-        .filter_map(|workspace| public_workspace_number(&workspace.id))
-        .chain(detached_workspace_numbers)
-        .max()
-        .and_then(|max| u64::try_from(max.checked_add(1)?).ok())
-    else {
-        return;
-    };
-
-    let mut current = NEXT_WORKSPACE_ID.load(Ordering::Relaxed);
-    while current < next {
-        match NEXT_WORKSPACE_ID.compare_exchange_weak(
-            current,
-            next,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => break,
-            Err(observed) => current = observed,
-        }
-    }
+pub(crate) fn swap_workspace_counter_for_test(next: u64) -> u64 {
+    NEXT_WORKSPACE_ID.swap(next, Ordering::Relaxed)
 }
 
 /// A named workspace containing tabs.
@@ -397,6 +324,18 @@ impl Workspace {
         extra_env: Vec<(String, String)>,
     ) -> std::io::Result<(Self, TerminalState, TerminalRuntime)> {
         let id = generate_workspace_id();
+        crate::engine::comes(|coming| {
+            coming.to = Some(crate::shared::layout::Spot::NewWorkspace {
+                cwd: initial_cwd.to_string_lossy().into_owned(),
+                name: None,
+                tab_name: None,
+                worktree: None,
+                asked_for: None,
+                tab_asked_for: None,
+                at: None,
+            });
+            coming.content.argv = argv.map(<[String]>::to_vec);
+        });
         let launch_env = PaneLaunchEnv::from_extra(extra_env).with_identity(
             id.clone(),
             public_tab_id_for_number(&id, 1),
@@ -560,6 +499,16 @@ impl Workspace {
         self.next_public_tab_number += 1;
         let pane_number = self.next_public_pane_number;
         let launch_env = self.launch_env_for_new_pane(number, pane_number, extra_env);
+        crate::engine::comes(|coming| {
+            coming.to = Some(crate::shared::layout::Spot::NewTab {
+                workspace: self.id.clone(),
+                name: None,
+                automatic: false,
+                asked_for: None,
+                at: None,
+            });
+            coming.content.argv = argv.map(<[String]>::to_vec);
+        });
         let events = self
             .active_tab()
             .map(|tab| tab.events.clone())
@@ -674,6 +623,9 @@ impl Workspace {
             .map(|tab| tab.number)
             .expect("workspace must always have at least one tab");
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
+        if let Some(pane) = self.focused_pane_id() {
+            self.new_pane_goes_beside(pane, direction, None, None);
+        }
         let new_pane = self
             .active_tab_mut()
             .expect("workspace must always have at least one tab")
@@ -823,6 +775,32 @@ impl Workspace {
         )
     }
 
+    /// Tells the shared layout where the pane goes that is made now.
+    fn new_pane_goes_beside(
+        &self,
+        pane: PaneId,
+        direction: Direction,
+        ratio: Option<f32>,
+        argv: Option<&[String]>,
+    ) {
+        use crate::shared::layout::{Split, Spot};
+        let Some(number) = self.public_pane_number(pane) else {
+            return;
+        };
+        crate::engine::comes(|coming| {
+            coming.to = Some(Spot::Beside {
+                pane: public_pane_id_for_number(&self.id, number),
+                split: match direction {
+                    Direction::Horizontal => Split::Right,
+                    Direction::Vertical => Split::Down,
+                },
+                ratio: ratio.unwrap_or(0.5),
+                before: false,
+            });
+            coming.content.argv = argv.map(<[String]>::to_vec);
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn split_pane_with_runtime(
         &mut self,
@@ -844,6 +822,7 @@ impl Workspace {
         let pane_number = self.next_public_pane_number;
         let tab_number = self.tabs[tab_idx].number;
         let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, extra_env);
+        self.new_pane_goes_beside(pane_id, direction, ratio, argv);
         let tab = &mut self.tabs[tab_idx];
         let new_pane = match if let Some(argv) = argv {
             tab.split_pane_argv(
@@ -1493,18 +1472,6 @@ mod tests {
             let encoded = encode_public_number(value);
             assert_eq!(decode_public_number(&encoded), Some(value));
         }
-    }
-
-    #[test]
-    fn reserving_restored_workspace_ids_prevents_reuse() {
-        let mut restored = Workspace::test_new("restored");
-        restored.id = "wZ".to_string();
-
-        reserve_workspace_ids(&[restored]);
-
-        let generated = generate_workspace_id();
-        assert_ne!(generated, "wZ");
-        assert!(public_workspace_number(&generated) > public_workspace_number("wZ"));
     }
 
     #[test]

@@ -276,6 +276,7 @@ mod tests {
             sgr_pixel_mouse: false,
             pixel_width: 0,
             pixel_height: 0,
+            peek: None,
         }));
         let mut next = last.clone();
         next.surface_revision += 1;
@@ -483,7 +484,6 @@ mod tests {
 
     #[test]
     fn surface_delta_v1_binary_fixture_is_frozen() {
-        use sha2::{Digest, Sha256};
         let last = surface();
         let mut next = last.clone();
         next.surface_revision += 1;
@@ -493,7 +493,7 @@ mod tests {
         let mut bytes = Vec::new();
         crate::protocol::write_message(&mut bytes, &update).unwrap();
         assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
+            crate::checksum::sha256(bytes),
             "1effe2cbf998ff334bda9151995b87d54e646a1b90c10d853723d5bc1c8a84bf"
         );
     }

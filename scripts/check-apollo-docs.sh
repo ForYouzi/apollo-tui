@@ -5,8 +5,8 @@
 #
 # Fails, naming each problem, when README.md or README.zh-CN.md:
 # - is missing, or lacks link_detect, [apollo.ui.tab_style.active],
-#   host_hyperlinks, `apollo --remote`, checksum/named companion instructions or its locale's wiki link;
-# - lacks its exact credit sentence, has it twice, or has another herdr.dev docs link;
+#   host_hyperlinks, `apollo --remote`, checksum/named session instructions or its locale's wiki link;
+# - lacks its exact credit sentence, has it twice, or links to herdr's docs;
 # - names a local image (`src="..."` or `![...](...)`) that does not exist
 #   (paths resolve from the repo root);
 # - holds a video or animation: user-attachments/assets, <video, or a
@@ -52,28 +52,26 @@ for readme in $READMES; do
         problem "$readme: missing"
         continue
     fi
-    for term in link_detect '[apollo.ui.tab_style.active]' host_hyperlinks 'apollo --remote' SHA256SUMS 'apollo-server --session NAME server'; do
+    for term in link_detect '[apollo.ui.tab_style.active]' host_hyperlinks 'apollo --remote' SHA256SUMS 'apollo --session NAME'; do
         grep -qF -- "$term" "$readme" || problem "$readme: README lacks $term"
     done
     case $readme in
         README.zh-CN.md) wiki="$WIKI/Home-zh-CN"
-            credit='apollo 没有改动的部分，请阅读 [herdr 文档](https://herdr.dev/zh-cn/docs/)。' ;;
+            credit='Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。' ;;
         *) wiki="$WIKI"
-            credit='Read the [herdr docs](https://herdr.dev/docs/) for everything apollo does not change.' ;;
+            credit='Apollo is a fork of [herdr](https://github.com/herdrdev/herdr).' ;;
     esac
     grep -qF "($wiki)" "$readme" || problem "$readme: README lacks the wiki link $wiki"
-    # The one herdr.dev docs link is the exact credit sentence (AGENTS.md, Apollo fork: Docs).
     credits=$(( $(grep -oF -- "$credit" "$readme" | wc -l) ))
-    docs_links=$(( $(grep -oE 'herdr\.dev/([a-z-]+/)?docs' "$readme" | wc -l) ))
-    if [ "$credits" -ne 1 ] || [ "$docs_links" -ne 1 ]; then
-        problem "$readme: needs the exact credit sentence once and no other herdr.dev docs link"
-    fi
+    [ "$credits" -eq 1 ] || problem "$readme: needs the exact credit sentence once"
+    # herdr's docs describe another program.
+    ! grep -qF 'herdr.dev' "$readme" || problem "$readme: links herdr.dev"
     # Image paths resolve from the repo root.
     for image in $(images "$readme"); do
         [ -f "$image" ] || problem "$readme: missing image $image"
     done
-    # Preview builds are pre-releases, which /releases/latest never shows.
-    if grep -qF 'releases/latest' "$readme"; then
+    # Preview builds are pre-releases, which /releases/latest never shows. apollo-core has none.
+    if grep -F 'releases/latest' "$readme" | grep -qvF 'github.com/ForYouzi/apollo-core/releases/latest/'; then
         problem "$readme: links releases/latest (pre-releases are not listed there)"
     fi
     if grep -Eiq -e 'user-attachments/assets' -e '<video' \

@@ -143,7 +143,6 @@ pub(crate) fn spawn_response_waiter(
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use sha2::{Digest, Sha256};
 
     use super::*;
 
@@ -231,7 +230,7 @@ mod tests {
                 "definitions": selected_definitions,
             });
             let bytes = serde_json::to_vec(&shape).expect("method shape json");
-            digests.insert(method.to_string(), format!("{:x}", Sha256::digest(bytes)));
+            digests.insert(method.to_string(), crate::checksum::sha256(bytes));
         }
 
         digests
@@ -258,6 +257,18 @@ mod tests {
             actual.remove("tab.detach_close").as_deref(),
             Some("738d6be2b9b63025dd1a3d5496916842f35e70eea6bda91019d09a458c1bc669")
         );
+        for (method, shape) in [
+            (
+                "agent.rename",
+                "64ab3bd3539bf45342439e0ab4f20a1dcffbd3c5dc20cf8448131d998551a168",
+            ),
+            (
+                "pane.path.at",
+                "b1d03d3bb431c12b6a4d18b3e3829a961a17027d6e8833f968656629dba24429",
+            ),
+        ] {
+            assert_eq!(actual.remove(method).as_deref(), Some(shape), "{method}");
+        }
         assert_eq!(
             actual.remove("agent.detach").as_deref(),
             Some("77ad86302c6a7386df868a3982f5f4f387d43450d6bd907b07d15f5f0f4f57fd")
@@ -270,6 +281,17 @@ mod tests {
             actual.remove("agent.stop").as_deref(),
             Some("b46205e5a328312cda613790751460ee7f4473e28ec92295ea9cff5b6c4b7010")
         );
+
+        for (method, digest) in [
+            ("agent.find_installed", "0975d82a21532acb331b39dec3a90d3c361e3271d017f079e2f89294488fa863"),
+            ("agent.interrupt", "0127eb27fbaa3dc8cb29b0412116f455f3b8234ebdc869b85f1cdfb2f33ca097"),
+            ("agent.launch", "90dd5585b72f8ba5b020fb2e1b28c4ec4613baf194d3ae12647b2b8a64fe8661"),
+            ("agent.message", "9134ebf6344acfc529b85a10e93a2c10a73c4ff682b4817d58b2db08b1f63027"),
+            ("pane.move", "eaed63cf205db2dc043ecce9e1a79cdca7f6e2521b364226bbf3121affadce7c"),
+            ("popup.close", "776d774a3cfd2da2ce9d937ac58549e6022f0c265832c67c7dd9bf300955d304"),
+        ] {
+            assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");
+        }
 
         assert_eq!(
             actual, expected,

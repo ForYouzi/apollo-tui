@@ -614,6 +614,13 @@ pub enum ClientMessage {
     /// This variant is append-only. Its bincode tag and two-string payload are part
     /// of endpoint generation 1 and must not change.
     EndpointControl { kind: String, data: String },
+
+    /// Text that a person dropped or pasted and that may name files of this computer. They go to
+    /// the machine of the terminal, which then gets their paths there.
+    DroppedFiles {
+        target: ClientClipboardImageTarget,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -740,7 +747,7 @@ impl CellData {
             fg: color_to_u32(cell.fg),
             bg: color_to_u32(cell.bg),
             modifier: modifier_to_u16(cell.modifier),
-            skip: cell.skip,
+            skip: cell.diff_option == ratatui::buffer::CellDiffOption::Skip,
             hyperlink: None,
         }
     }
@@ -893,7 +900,9 @@ impl FrameData {
                 cell.fg = u32_to_color(cell_data.fg);
                 cell.bg = u32_to_color(cell_data.bg);
                 cell.modifier = u16_to_modifier(cell_data.modifier);
-                cell.skip = cell_data.skip;
+                if cell_data.skip {
+                    cell.set_diff_option(ratatui::buffer::CellDiffOption::Skip);
+                }
             }
         }
 
@@ -1092,6 +1101,13 @@ pub struct ClientShellAgent {
     pub state_labels: Vec<(String, String)>,
     pub tokens: Vec<(String, String)>,
     pub focused: bool,
+}
+
+impl ClientShellAgent {
+    /// One that another agent started has only a terminal, and that is its `pane_id`.
+    pub(crate) fn has_pane(&self) -> bool {
+        !self.tab_id.is_empty()
+    }
 }
 
 /// Origin-relative geometry for one pane in a rendered pane surface.
@@ -1328,6 +1344,39 @@ pub struct ClientShellPopupSurface {
     pub sgr_pixel_mouse: bool,
     pub pixel_width: u32,
     pub pixel_height: u32,
+    /// It shows an agent that has no pane, and stays when that one ends.
+    pub peek: Option<ClientShellPeek>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bincode::Decode)]
+pub struct ClientShellPeek {
+    pub name: String,
+    /// Which agent it is, such as `claude`.
+    pub agent: Option<String>,
+    pub starter: String,
+    pub state: PeekState,
+    pub message: Option<PeekMessage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, bincode::Decode)]
+pub enum PeekState {
+    Unknown,
+    Idle,
+    Working,
+    Blocked,
+    /// Its program goes on, but no agent is in front.
+    NoAgent,
+    Ended,
+    /// Somebody gave it a tab.
+    HasTab,
+}
+
+/// A text that is on its way to the agent, or that did not get there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bincode::Decode)]
+pub struct PeekMessage {
+    pub number: u64,
+    pub text: String,
+    pub failed: bool,
 }
 
 /// Terminal ANSI bytes encoded by the server for network-efficient clients.
@@ -1510,6 +1559,12 @@ pub enum ServerMessage {
     /// This variant is append-only. Its bincode tag and two-string payload are part
     /// of endpoint generation 1 and must not change.
     EndpointControl { kind: String, data: String },
+
+    /// The names of files that are beside a terminal now, and a sentence for each that is not.
+    FilesCopied {
+        names: Vec<String>,
+        failed: Vec<String>,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1862,11 +1917,10 @@ mod tests {
     }
 
     use ratatui::style::{Color, Modifier};
-    use sha2::{Digest, Sha256};
 
     fn encoded_sha256(value: &impl Serialize) -> String {
         let encoded = bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap();
-        format!("{:x}", Sha256::digest(encoded))
+        crate::checksum::sha256(encoded)
     }
 
     // These digests freeze representative generation-1 bincode payloads. A mismatch
@@ -2108,6 +2162,11 @@ mod tests {
             17
         );
         assert_eq!(tag(&ClientMessage::ClientShellFocus { focused: true }), 18);
+        let dropped = ClientMessage::DroppedFiles {
+            target: ClientClipboardImageTarget::DirectTerminal,
+            text: String::new(),
+        };
+        assert_eq!(tag(&dropped), 21);
         assert_eq!(
             tag(&ClientMessage::ClientShellMouseCapture { enabled: true }),
             19

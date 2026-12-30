@@ -1,0 +1,271 @@
+//! What core knows about the terminals: a copy that follows its events.
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde_json::Value;
+
+use crate::detect::AgentState;
+
+/// What the log says once when the computer ends all programs.
+const COMPUTER: &str = "the computer shuts down and stops the session";
+
+/// The `status_by` of a status that the program printed itself.
+pub(crate) const BY_PROGRAM: &str = "terminal";
+/// The source of a status that was read off the screen.
+pub(crate) const BY_SCREEN: &str = "apollo.screen";
+
+/// The leader of what is in front in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Front {
+    pub pid: u32,
+    pub name: String,
+    pub cwd: String,
+    /// It is a shell that takes commands, and runs no script and no command of its own.
+    pub prompts: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Status {
+    pub state: AgentState,
+    /// The program's name for machines, such as `claude`.
+    pub app: Option<String>,
+    pub message: Option<String>,
+    /// It says `error`: a person has to look, but it takes the next message.
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Record {
+    pub pid: Option<u32>,
+    pub front: Option<Front>,
+    pub status: Option<Status>,
+    pub status_by: Option<String>,
+    /// When the status last changed.
+    pub status_ms: u64,
+    /// The program of the status is stopped behind the shell.
+    pub suspended: bool,
+    /// Goes up when the status leaves `working`.
+    pub turn: u64,
+    /// The name that whoever started it gave.
+    pub name: Option<String>,
+    pub title: String,
+    /// What the program sent as progress, after `9;`.
+    pub progress: String,
+    pub labels: BTreeMap<String, String>,
+    /// The terminal that started it, and whether it ends with that one.
+    pub parent: Option<String>,
+    pub ends_with_parent: bool,
+}
+
+fn text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn number(value: &Value) -> Option<u32> {
+    value.as_u64()?.try_into().ok()
+}
+
+fn front(value: &Value) -> Option<Front> {
+    let name = value["name"].as_str().unwrap_or_default();
+    let mut words = value["argv"].as_array().into_iter().flatten().skip(1);
+    Some(Front {
+        pid: number(&value["pid"])?,
+        name: name.to_owned(),
+        cwd: value["cwd"].as_str().unwrap_or_default().to_owned(),
+        prompts: crate::platform::is_pane_shell_process_name(name)
+            && words.all(|word| word.as_str().is_some_and(|word| word.starts_with('-'))),
+    })
+}
+
+/// The words of a report as the screens know them. After an error, a person has to look.
+fn state(word: &str) -> Option<AgentState> {
+    match word {
+        "working" => Some(AgentState::Working),
+        "blocked" | "error" => Some(AgentState::Blocked),
+        "idle" | "done" => Some(AgentState::Idle),
+        _ => None,
+    }
+}
+
+impl Record {
+    pub(crate) fn read(value: &Value) -> Self {
+        let mut record = Self {
+            // Core keeps the number of a program that ended.
+            pid: number(&value["pid"])
+                .filter(|_| value["state"].as_str().is_none_or(|state| state == "live")),
+            front: front(&value["foreground"]),
+            suspended: value["suspended"] == true,
+            turn: value["turn"].as_u64().unwrap_or(0),
+            name: text(&value["name"]),
+            title: value["title"].as_str().unwrap_or_default().to_owned(),
+            progress: value["progress"]["raw"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            labels: serde_json::from_value(value["labels"].clone()).unwrap_or_default(),
+            parent: address(&value["parent"]),
+            ends_with_parent: value["die_with_parent"] == true,
+            ..Self::default()
+        };
+        record.read_status(value);
+        record
+    }
+
+    fn read_status(&mut self, value: &Value) {
+        let status = &value["status"];
+        self.status = status["state"].as_str().and_then(state).map(|state| Status {
+            state,
+            app: text(&status["app"]),
+            message: text(&status["msg"]),
+            failed: status["state"] == "error",
+        });
+        self.status_by = self
+            .status
+            .is_some()
+            .then(|| text(&value["status_by"]).unwrap_or_else(|| BY_PROGRAM.to_owned()));
+        self.status_ms = value["status_ms"].as_u64().unwrap_or(0);
+    }
+
+    /// Takes over an event about this terminal. False when it says nothing that is kept here.
+    fn apply(&mut self, kind: &str, data: &Value) -> bool {
+        match kind {
+            "status" => self.read_status(data),
+            "suspended" => self.suspended = data["suspended"] == true,
+            "turn" => self.turn = data["turn"].as_u64().unwrap_or(self.turn),
+            "title" => self.title = data["title"].as_str().unwrap_or_default().to_owned(),
+            "progress" => {
+                self.progress = data["raw"].as_str().unwrap_or_default().to_owned();
+            }
+            "labels" => {
+                self.labels = serde_json::from_value(data["labels"].clone()).unwrap_or_default();
+            }
+            "foreground" => self.front = front(data),
+            "keep" => self.ends_with_parent = data["die_with_parent"] == true,
+            "lost" | "finished" => {
+                if data["reason"] == "host_shutdown" && crate::logging::began(COMPUTER) {
+                    crate::logging::rare(format_args!("{COMPUTER}"));
+                }
+                self.pid = None;
+                self.front = None;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether the terminal's own program, its shell, is in front.
+    pub(crate) fn shell_in_front(&self) -> bool {
+        self.front.as_ref().map(|front| front.pid) == self.pid
+    }
+
+    /// Whether a shell waits there. The terminal's own program can be an agent too, or a script
+    /// that starts one.
+    pub(crate) fn shell_waits(&self) -> bool {
+        self.shell_in_front() && self.front.as_ref().is_some_and(|front| front.prompts)
+    }
+
+    pub(crate) fn label(&self, name: &str) -> Option<&str> {
+        self.labels
+            .get(name)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    }
+}
+
+/// The terminals of this core, by address. Those of other machines are left out.
+#[derive(Debug, Default)]
+pub(crate) struct Records(HashMap<String, Record>);
+
+impl Records {
+    /// Starts again from a snapshot.
+    pub(crate) fn replace(&mut self, terminals: &Value) {
+        self.0 = terminals
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| Some((address(&value["address"])?, Record::read(value))))
+            .collect();
+        for (id, record) in &self.0 {
+            crate::logging::name_terminal(id, &record.labels);
+        }
+    }
+
+    pub(crate) fn get(&self, terminal: &str) -> Option<&Record> {
+        self.0.get(terminal)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Record)> {
+        self.0.iter().map(|(terminal, record)| (terminal.as_str(), record))
+    }
+
+    /// Takes over the whole record that an answer or an event has.
+    pub(crate) fn put(&mut self, value: &Value) {
+        if let Some(id) = address(&value["address"]) {
+            let record = Record::read(value);
+            crate::logging::name_terminal(&id, &record.labels);
+            self.0.insert(id, record);
+        }
+    }
+
+    /// Takes over an event. False when nothing changed.
+    pub(crate) fn apply(&mut self, terminal: &str, kind: &str, data: &Value) -> bool {
+        match kind {
+            "created" | "restarted" => {
+                self.put(data);
+                true
+            }
+            "removed" => self.0.remove(terminal).is_some(),
+            _ => self
+                .0
+                .get_mut(terminal)
+                .is_some_and(|record| {
+                    let before = record.clone();
+                    let changed = record.apply(kind, data) && *record != before;
+                    if changed && kind == "labels" {
+                        crate::logging::name_terminal(terminal, &record.labels);
+                    }
+                    changed
+                }),
+        }
+    }
+}
+
+/// The address of a terminal of this core.
+pub(crate) fn address(value: &Value) -> Option<String> {
+    text(value).filter(|address| !address.contains('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_shell_without_a_script_waits_for_commands() {
+        let waits = |pid: u32, name: &str, argv: &[&str]| {
+            let front = serde_json::json!({"pid": pid, "name": name, "argv": argv, "cwd": "/"});
+            Record::read(&serde_json::json!({"pid": 7, "foreground": front})).shell_waits()
+        };
+        assert!(waits(7, "zsh", &["-zsh"]));
+        assert!(waits(7, "bash", &["/bin/bash", "-l", "-i"]));
+        assert!(waits(7, "sh", &[]), "its words can't be read");
+        assert!(!waits(8, "zsh", &["zsh"]), "another program is in front");
+        assert!(!waits(7, "claude", &["claude"]));
+        assert!(!waits(7, "sh", &["/bin/sh", "/usr/local/bin/codex"]));
+        assert!(!waits(7, "sh", &["sh", "-c", "sleep 1; exec codex"]));
+    }
+
+    #[test]
+    fn a_program_that_ends_with_the_computer_is_said_once_for_all() {
+        let terminal = serde_json::json!({"address": "t1"});
+        let mut records = Records::default();
+        records.put(&terminal);
+        records.apply("t1", "lost", &serde_json::json!({"reason": "server_stop"}));
+        assert!(!crate::logging::over(COMPUTER));
+        records.apply("t1", "lost", &serde_json::json!({"reason": "host_shutdown"}));
+        assert!(!crate::logging::began(COMPUTER));
+        assert!(crate::logging::over(COMPUTER));
+    }
+}

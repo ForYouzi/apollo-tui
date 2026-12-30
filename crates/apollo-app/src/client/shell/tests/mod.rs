@@ -93,6 +93,11 @@ pub(super) const DOT_CONFIGS_APOLLO: &str = include_str!(concat!(
     "/tests/fixtures/dot_configs_apollo.toml"
 ));
 
+/// An agent without anything special.
+pub(super) fn plain_agent() -> ClientShellAgent {
+    endpoints::agent("agent", AgentStatus::Idle, 1)
+}
+
 fn present_shell_test_frame(
     shell: &mut ClientShellState,
     frame: crate::client::frame_output::ComposedFrame,
@@ -101,6 +106,31 @@ fn present_shell_test_frame(
     std::mem::swap(shell, client.shell.as_mut().unwrap());
     assert!(client.try_present_frame_to(&mut Vec::new(), frame));
     std::mem::swap(shell, client.shell.as_mut().unwrap());
+}
+
+/// Composes a frame and shows it: the tree takes a click only for a row that was shown.
+fn compose_shown(state: &mut ClientShellState, cols: u16, rows: u16) -> FrameData {
+    let frame = state.compose(cols, rows).expect("composed frame");
+    let shown = frame.frame.clone();
+    present_shell_test_frame(state, frame);
+    shown
+}
+
+/// The whole tree, as `prefix+w` shows it: also spaces without agents and terminals.
+fn compose_tree(state: &mut ClientShellState, cols: u16, rows: u16) -> FrameData {
+    if !state.tree_selecting() {
+        state.handle_input_bytes(b"\x02w");
+    }
+    compose_shown(state, cols, rows)
+}
+
+/// The list of machines, spaces and agents. It fills the window while the
+/// sidebar is hidden and the machine has no terminals to show.
+fn compose_list(state: &mut ClientShellState, cols: u16, rows: u16) -> FrameData {
+    state.sidebar_collapsed = true;
+    state.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
+    state.pane_surface = None;
+    state.compose(cols, rows).expect("composed list").frame
 }
 
 pub(super) fn snapshot() -> ClientShellSnapshot {
@@ -337,16 +367,18 @@ fn surface_with_popup() -> PaneSurfaceFrame {
         sgr_pixel_mouse: false,
         pixel_width: 0,
         pixel_height: 0,
+        peek: None,
     }));
     surface
 }
 
 mod agents_worktrees_notifications;
-mod apollo_banner;
+mod settings_file;
 mod chrome_context;
 mod close_pane;
 mod close_tab;
 mod control_mode;
+mod command_lines;
 mod command_palette;
 mod copy;
 mod endpoint_requests;
@@ -365,7 +397,10 @@ mod link_hover;
 mod machines;
 mod mobile;
 mod mouse_selection;
+mod peek;
 mod popup_focus_projection;
+mod start_agent;
 mod startup_overlays;
 mod tab_golden;
 mod tab_look;
+mod typing_ahead;

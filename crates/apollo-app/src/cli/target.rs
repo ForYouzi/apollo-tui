@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 use std::io;
 
-use crate::api::client::{ApiClient, ConnectionTarget};
+use crate::api::client::ApiClient;
 use crate::client::endpoint::{EndpointCatalog, SavedSshEndpoint};
+use crate::core::machines;
 
 thread_local! {
     // CLI dispatch is synchronous. Scope routing to this command, never the runtime or TUI.
@@ -11,7 +12,6 @@ thread_local! {
 
 struct MachineTarget {
     profile: SavedSshEndpoint,
-    bridge: Option<crate::remote::SavedSshApiBridge>,
     #[cfg(test)]
     client_override: Option<ApiClient>,
 }
@@ -37,15 +37,28 @@ pub(super) fn maybe_run(args: &[String]) -> Option<io::Result<super::CommandOutc
         if super::spec::print_requested_help(&args)? {
             return Ok(super::CommandOutcome::Handled(0));
         }
-        let profiles = EndpointCatalog::load_profiles().map_err(io::Error::other)?;
+        if args.get(1..3) == Some(&["agent", "list"].map(str::to_owned))
+            && args.iter().any(|arg| arg == "--current")
+        {
+            return super::agent::no_caller().map(super::CommandOutcome::Handled);
+        }
+        if let Err(error) = crate::session::use_named() {
+            return usage_error(error);
+        }
+        let core = machines::home()?;
+        let profiles = EndpointCatalog::load_profiles(&core).map_err(io::Error::other)?;
         let profile = match resolve_machine(&profiles, &selector) {
             Ok(profile) => profile.clone(),
             Err(error) => return usage_error(error),
         };
+        let machine = machines::reached(&core, profile.id.as_str())?;
+        // The rest of this command runs here, with the core there.
+        machines::work_on(&core, machine)?;
+        // It names a terminal of this computer.
+        std::env::remove_var("APC_TERMINAL_ID");
         let _scope = TARGET.with(|target| {
             TargetScope(target.replace(Some(MachineTarget {
                 profile,
-                bridge: None,
                 #[cfg(test)]
                 client_override: None,
             })))
@@ -64,88 +77,18 @@ pub(super) fn is_remote() -> bool {
 }
 
 pub(super) fn api_client() -> io::Result<ApiClient> {
-    TARGET.with(|target| {
-        let mut target = target.borrow_mut();
-        let Some(target) = target.as_mut() else {
-            return Ok(ApiClient::local());
-        };
-        #[cfg(test)]
-        if let Some(client) = &target.client_override {
-            return Ok(client.clone());
-        }
-        if target.bridge.is_none() {
-            target.bridge = Some(
-                crate::remote::SavedSshApiBridge::start(
-                    target.profile.id.as_str(),
-                    &target.profile.target,
-                    &target.profile.session,
-                    true,
-                    true,
-                )
-                .map_err(|error| {
-                    io::Error::new(
-                        error.kind(),
-                        format!("machine '{}': {error}", target.profile.label),
-                    )
-                })?,
-            );
-        }
-        let bridge = target
-            .bridge
-            .as_ref()
-            .ok_or_else(|| io::Error::other("machine bridge unavailable"))?;
-        Ok(ApiClient::for_target(ConnectionTarget::SocketPath(
-            bridge.socket_path().to_owned(),
-        )))
-    })
-}
-
-pub(super) fn server_status(
-    client: &ApiClient,
-) -> Result<crate::api::RuntimeStatus, crate::api::client::ApiClientError> {
-    let probe = || {
-        if is_remote() {
-            client.status_with_timeout(std::time::Duration::from_secs(15))
-        } else {
-            client.status()
-        }
-    };
-    let error = match probe() {
-        Ok(status) => return Ok(status),
-        Err(error) => error,
-    };
-    // Only this read-only probe may rediscover and retry. Requests that follow
-    // the probe must never be replayed after an ambiguous SSH failure.
-    TARGET.with(|target| {
-        let mut target = target.borrow_mut();
-        let Some(target) = target.as_mut() else {
-            return Err(error);
-        };
-        let Some(bridge) = target.bridge.as_ref() else {
-            return Err(error);
-        };
-        let failure = bridge.reported_failure();
-        let stale_metadata = bridge.used_cached_metadata
-            && failure
-                .as_ref()
-                .is_some_and(crate::remote::SavedSshApiBridge::stale_metadata_failure);
-        if !bridge.can_retry || (!stale_metadata && !bridge.recover_transport()) {
-            return Err(failure.map(Into::into).unwrap_or(error));
-        }
-        if stale_metadata {
-            bridge.invalidate_metadata();
-        }
-        target.bridge.take();
-        target.bridge = Some(crate::remote::SavedSshApiBridge::start(
-            target.profile.id.as_str(),
-            &target.profile.target,
-            &target.profile.session,
-            !stale_metadata,
-            false,
-        )?);
-        Ok(())
-    })?;
-    probe()
+    #[cfg(test)]
+    if let Some(client) = TARGET.with(|target| {
+        let target = target.borrow();
+        target.as_ref().and_then(|target| target.client_override.clone())
+    }) {
+        return Ok(client);
+    }
+    #[cfg(all(test, unix))]
+    if let Some(client) = super::request_tests::api() {
+        return Ok(client);
+    }
+    Ok(ApiClient::local())
 }
 
 pub(super) fn remote_error(error: io::Error) -> io::Error {
@@ -154,11 +97,6 @@ pub(super) fn remote_error(error: io::Error) -> io::Error {
         let Some(target) = target.as_ref() else {
             return error;
         };
-        let error = target
-            .bridge
-            .as_ref()
-            .and_then(|bridge| bridge.reported_failure())
-            .unwrap_or(error);
         io::Error::new(
             error.kind(),
             format!(
@@ -166,13 +104,6 @@ pub(super) fn remote_error(error: io::Error) -> io::Error {
                 target.profile.label, target.profile.session
             ),
         )
-    })
-}
-
-pub(super) fn restart_guidance() -> String {
-    TARGET.with(|target| match target.borrow().as_ref() {
-        Some(target) => format!("Update Apollo and restart the server on machine '{}' (session {}). Stopping the server exits its pane processes.", target.profile.label, target.profile.session),
-        None => crate::session::active_restart_after_update_guidance(),
     })
 }
 
@@ -185,13 +116,6 @@ pub(super) fn remote_identity() -> Option<(String, String)> {
             )
         })
     })
-}
-
-pub(super) fn socket_label() -> String {
-    match remote_identity() {
-        Some((id, session)) => format!("machine:{id}/{session}"),
-        None => crate::api::socket_path().display().to_string(),
-    }
 }
 
 pub(super) fn remote_path_is_absolute(path: &str) -> bool {
@@ -307,11 +231,23 @@ fn validate_machine_command(args: &[String]) -> Result<(), String> {
                         .iter()
                         .any(|arg| arg == "--file" || arg.starts_with("--file=")))
         }
-        "api" => subcommand == "snapshot",
+        "api" => matches!(subcommand, "snapshot" | "call" | "subscribe"),
         "status" => subcommand == "server",
         "plugin" => matches!(
             subcommand,
-            "link" | "unlink" | "enable" | "disable" | "list" | "action" | "log" | "logs" | "pane"
+            "link"
+                | "unlink"
+                | "enable"
+                | "disable"
+                | "list"
+                | "action"
+                | "log"
+                | "logs"
+                | "pane"
+                | "install"
+                | "update"
+                | "uninstall"
+                | "config-dir"
         ),
         "server" => matches!(
             subcommand,
@@ -333,7 +269,6 @@ pub(super) fn with_test_client<T>(client: ApiClient, run: impl FnOnce() -> T) ->
             target.replace(Some(MachineTarget {
                 profile: SavedSshEndpoint::new("test-machine", "unused", "remote-session")
                     .expect("valid test profile"),
-                bridge: None,
                 client_override: Some(client),
             })),
         )
@@ -452,11 +387,10 @@ mod tests {
             &["config", "reset-keys"],
             &["machine", "remove", "mac"],
             &["session", "delete", "default"],
-            &["server", "live-handoff"],
+            &["server", "update-agent-manifests"],
             &["agent", "attach", "w4:p1"],
             &["terminal", "attach", "w4:p1"],
             &["terminal", "session", "control", "w4:p1"],
-            &["plugin", "install", "./plugin"],
             &["integration", "install", "pi"],
             &["api", "schema", "--output", "schema.json"],
             &["status", "client"],
@@ -467,6 +401,8 @@ mod tests {
         }
         for command in [
             &["agent", "list"][..],
+            // Nobody can do it there: only core is.
+            &["plugin", "install", "owner/repo"],
             &["agent", "wait", "w4:p1"],
             &["pane", "split", "w4:p1", "--direction", "right"],
             &["workspace", "list"],

@@ -158,15 +158,14 @@ impl HeadlessServer {
             }) {
                 Ok(framed) => framed,
                 Err(err) => {
-                    warn!(err = %err, "failed to serialize mouse capture mode for client");
+                    tracing::debug!(
+                        "a message for a window could not be made: {}",
+                        crate::logging::known(&err)
+                    );
                     continue;
                 }
             };
             if writer.control.send(serialized).is_err() {
-                debug!(
-                    client_id,
-                    "client writer channel closed during mouse capture update"
-                );
                 broken_clients.push(client_id);
                 continue;
             }
@@ -208,17 +207,19 @@ impl HeadlessServer {
             let Some(writer) = &client.writer else {
                 continue;
             };
-            let serialized = match Self::frame_server_message(
-                &ServerMessage::ClientShellKeyboardReportAll {
+            let serialized =
+                match Self::frame_server_message(&ServerMessage::ClientShellKeyboardReportAll {
                     enabled: report_all,
-                },
-            ) {
-                Ok(serialized) => serialized,
-                Err(err) => {
-                    warn!(err = %err, "failed to serialize client shell keyboard report-all mode");
-                    continue;
-                }
-            };
+                }) {
+                    Ok(serialized) => serialized,
+                    Err(err) => {
+                        tracing::debug!(
+                            "a message for a window could not be made: {}",
+                            crate::logging::known(&err)
+                        );
+                        continue;
+                    }
+                };
             if writer.control.send(serialized).is_err() {
                 broken_clients.push(client_id);
                 continue;
@@ -263,15 +264,14 @@ impl HeadlessServer {
                 }) {
                     Ok(framed) => framed,
                     Err(err) => {
-                        warn!(err = %err, "failed to serialize direct terminal keyboard mode");
+                        tracing::debug!(
+                            "a message for a window could not be made: {}",
+                            crate::logging::known(&err)
+                        );
                         continue;
                     }
                 };
             if writer.control.send(serialized).is_err() {
-                debug!(
-                    client_id,
-                    "client writer channel closed during direct terminal keyboard update"
-                );
                 broken_clients.push(client_id);
                 continue;
             }
@@ -474,10 +474,6 @@ impl HeadlessServer {
             }
             self.app.full_redraw_pending = false;
             crate::render_prof::duration_since("full_render.total", full_started);
-            debug!(
-                cols,
-                rows, resize_panes, "updated geometry with no attached clients"
-            );
             return;
         }
 
@@ -635,6 +631,10 @@ impl HeadlessServer {
                     .get(&client_id)
                     .and_then(|client| client.shell_location.clone());
                 let agent_view = self.app.state.agent_view_override.clone();
+                let Some(client) = self.clients.get(&client_id) else {
+                    continue;
+                };
+                let diagnostic = self.window_diagnostic(client.shell_uses_endpoint_keybindings);
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     continue;
                 };
@@ -642,14 +642,9 @@ impl HeadlessServer {
                     &self.app,
                     &self.client_shell_boot_id,
                     client.shell_projection_revision,
-                    None,
+                    diagnostic.as_deref(),
                     location.as_ref(),
                 );
-                candidate.core.config_diagnostic = if client.shell_uses_endpoint_keybindings {
-                    self.server_config_diagnostic.clone()
-                } else {
-                    self.server_config_diagnostic_without_keybindings.clone()
-                };
                 candidate.core.revision = client.shell_projection_revision;
                 let command_keys = command_keys.as_ref().expect("shell command keys collected");
                 if client.shell_metadata_changed(&candidate, command_keys)
@@ -668,34 +663,42 @@ impl HeadlessServer {
                             }) {
                             Ok(message) => message,
                             Err(err) => {
-                                warn!(client_id, err = %err, "failed to frame agent completions");
+                                tracing::debug!(
+                                    "a message for a window could not be made: {}",
+                                    crate::logging::known(&err)
+                                );
                                 broken_clients.push(client_id);
                                 continue;
                             }
                         };
-                    let projection_message = if agent_view.is_some()
-                        || client.shell_agent_view.is_some()
-                    {
-                        match crate::protocol::endpoint::agent_view_projection_message(
-                            &candidate.core.boot_id,
-                            candidate.core.revision,
-                            agent_view.as_ref(),
-                        ) {
-                            Ok(message) => Some(message),
-                            Err(err) => {
-                                warn!(client_id, err = %err, "failed to encode endpoint agent view");
-                                broken_clients.push(client_id);
-                                continue;
+                    let projection_message =
+                        if agent_view.is_some() || client.shell_agent_view.is_some() {
+                            match crate::protocol::endpoint::agent_view_projection_message(
+                                &candidate.core.boot_id,
+                                candidate.core.revision,
+                                agent_view.as_ref(),
+                            ) {
+                                Ok(message) => Some(message),
+                                Err(err) => {
+                                    tracing::debug!(
+                                        "a message for a window could not be made: {}",
+                                        crate::logging::known(&err)
+                                    );
+                                    broken_clients.push(client_id);
+                                    continue;
+                                }
                             }
-                        }
-                    } else {
-                        None
-                    };
+                        } else {
+                            None
+                        };
                     let snapshot_message =
                         match crate::protocol::endpoint::snapshot_message(&candidate) {
                             Ok(message) => message,
                             Err(err) => {
-                                warn!(client_id, err = %err, "failed to encode endpoint snapshot");
+                                tracing::debug!(
+                                    "a message for a window could not be made: {}",
+                                    crate::logging::known(&err)
+                                );
                                 broken_clients.push(client_id);
                                 continue;
                             }
@@ -707,7 +710,10 @@ impl HeadlessServer {
                     {
                         Ok(framed) => framed,
                         Err(err) => {
-                            warn!(client_id, err = %err, "failed to frame endpoint agent view");
+                            tracing::debug!(
+                                "a message for a window could not be made: {}",
+                                crate::logging::known(&err)
+                            );
                             broken_clients.push(client_id);
                             continue;
                         }
@@ -715,7 +721,10 @@ impl HeadlessServer {
                     let snapshot_framed = match Self::frame_server_message(&snapshot_message) {
                         Ok(framed) => framed,
                         Err(err) => {
-                            warn!(client_id, err = %err, "failed to frame endpoint snapshot");
+                            tracing::debug!(
+                                "a message for a window could not be made: {}",
+                                crate::logging::known(&err)
+                            );
                             broken_clients.push(client_id);
                             continue;
                         }
@@ -886,10 +895,7 @@ impl HeadlessServer {
             {
                 Ok(frame) => frame,
                 Err(protocol::FramingError::Oversized { claimed, max }) if has_graphics => {
-                    warn!(
-                        client_id,
-                        claimed, max, "trimming inline graphics assets from oversized pane surface"
-                    );
+                    tracing::debug!("a picture of {claimed} bytes is too long, {max} are the most; leaves images out");
                     let framed = loop {
                         let Some(key) = prepared.pop_pane_surface_asset() else {
                             break None;
@@ -899,7 +905,10 @@ impl HeadlessServer {
                             Ok(framed) => break Some(framed),
                             Err(protocol::FramingError::Oversized { .. }) => {}
                             Err(err) => {
-                                warn!(client_id, err = %err, "failed to serialize trimmed pane surface");
+                                tracing::debug!(
+                                    "a message for a window could not be made: {}",
+                                    crate::logging::known(&err)
+                                );
                                 broken_clients.push(client_id);
                                 break None;
                             }
@@ -934,23 +943,22 @@ impl HeadlessServer {
                         // Keep the asset absent from the delivery cache, but do not spin on
                         // an identical frame when no payload can fit beside its metadata.
                         suppress_impossible_asset_retry = true;
-                        warn!(
-                            client_id,
-                            "inline graphics asset cannot fit in a graphics frame; waiting for a later scene change"
-                        );
+                        tracing::debug!("an image is too large to show");
                     }
                     framed
                 }
                 Err(protocol::FramingError::Oversized { claimed, max }) => {
-                    warn!(
-                        client_id,
-                        claimed, max, "skipping oversized frame for client"
+                    tracing::debug!(
+                        "a picture of {claimed} bytes is too long, {max} are the most; skips it"
                     );
                     crate::render_prof::event("full_render.serialize_oversized");
                     continue;
                 }
                 Err(err) => {
-                    warn!(client_id, err = %err, "failed to serialize frame");
+                    tracing::debug!(
+                        "a message for a window could not be made: {}",
+                        crate::logging::known(&err)
+                    );
                     broken_clients.push(client_id);
                     crate::render_prof::event("full_render.serialize_error");
                     continue;
@@ -1009,12 +1017,10 @@ impl HeadlessServer {
             }
         }
 
-        let (cols, rows) = self.effective_size;
         // Full-frame recovery is tracked per connection. A slow client must not
         // keep responsive peers on the global full-render path while it waits
         // for its render slot to drain.
         self.app.full_redraw_pending = false;
         crate::render_prof::duration_since("full_render.total", full_started);
-        debug!(cols, rows, foreground_client_id = ?self.foreground_client_id, "rendered virtual frame(s)");
     }
 }

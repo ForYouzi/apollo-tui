@@ -29,6 +29,16 @@ pub(crate) enum TerminalTargetError {
     },
 }
 
+/// Whether a target is the id of a pane or a terminal, such as `w1:p2` or `t7`, also of one that
+/// is gone. Then it never means an agent whose name looks like that.
+pub(super) fn is_id(target: &str) -> bool {
+    let is_terminal = target.strip_prefix('t').is_some_and(|number| {
+        number.starts_with(|c: char| c.is_ascii_digit())
+            && number.bytes().all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
+    });
+    is_terminal || crate::workspace::public_pane_workspace(target).is_some()
+}
+
 impl App {
     pub(crate) fn resolve_terminal_target(
         &self,
@@ -47,6 +57,12 @@ impl App {
             if let Some(resolved) = self.terminal_target_for_pane(ws_idx, pane_id) {
                 return Ok(resolved);
             }
+        }
+
+        if is_id(target) {
+            return Err(TerminalTargetError::NotFound {
+                target: target.to_string(),
+            });
         }
 
         let agent_matches: Vec<_> = self
@@ -84,14 +100,18 @@ impl App {
             }
         }
 
+        if is_id(target) {
+            return Err(TerminalTargetError::NotFound {
+                target: target.to_string(),
+            });
+        }
+
         let name_matches: Vec<_> = self
             .terminal_targets()
             .into_iter()
             .filter(|candidate| {
-                self.state
-                    .terminals
-                    .get(candidate.terminal_id.as_str())
-                    .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
+                let id = crate::terminal::TerminalId::of_core(&candidate.terminal_id);
+                self.shown_name(&id).as_deref() == Some(target)
             })
             .collect();
         if let Some(resolved) = self.single_terminal_match(target, name_matches)? {
@@ -227,6 +247,61 @@ mod tests {
             assert_eq!(app.resolve_agent_target(&pane).unwrap(), *target);
         }
         app.state.assert_invariants_for_test();
+    }
+
+    #[test]
+    fn a_stop_ends_only_the_agent_that_it_meant() {
+        use crate::api::schema::{AgentTarget, Method, Request};
+
+        let mut app = test_app();
+        for (id, name) in [("t7", "reviewer"), ("t8", "t7")] {
+            let id = crate::terminal::TerminalId::of_core(id);
+            let mut terminal =
+                crate::terminal::TerminalState::new(id.clone(), std::env::temp_dir());
+            terminal.set_agent_name(name.into());
+            app.state.terminals.insert(id.clone(), terminal);
+            app.state
+                .detached_terminals
+                .push(crate::app::state::DetachedTerminalState {
+                    terminal_id: id,
+                    pane_id: crate::layout::PaneId::alloc(),
+                    origin_public_pane_id: None,
+                    origin_public_pane_id_aliases: Vec::new(),
+                    origin_workspace_id: None,
+                    origin_tab_label: None,
+                    seen: true,
+                    detached_at_unix_ms: 0,
+                    was: Default::default(),
+                });
+        }
+        let stop = |target: &str| Request {
+            id: "stop".into(),
+            method: Method::AgentStop(AgentTarget {
+                target: target.into(),
+            }),
+        };
+        let bound = app.bind_target(stop("reviewer")).unwrap();
+        assert_eq!(bound, stop("t7"));
+
+        // Meanwhile somebody takes that agent back, and another one gets its name.
+        app.state.detached_terminals.remove(0);
+        for name in ["reviewer", "t7"] {
+            let other = app.state.terminals.get_mut("t8").unwrap();
+            other.set_agent_name(name.into());
+            assert!(app.resolve_detached_agent_index("t7").is_err(), "{name}");
+        }
+        assert!(app.bind_target(stop("t7")).unwrap_err().contains("agent_not_found"));
+        assert_eq!(app.bind_target(stop("t8")).unwrap(), stop("t8"));
+    }
+
+    #[test]
+    fn ids_are_not_names() {
+        for id in ["t7", "t1b", "t145", "w1:p2"] {
+            assert!(is_id(id), "{id}");
+        }
+        for name in ["t", "tester", "T7", "t-7", "t7 b", "w1", "p7"] {
+            assert!(!is_id(name), "{name}");
+        }
     }
 
     #[test]

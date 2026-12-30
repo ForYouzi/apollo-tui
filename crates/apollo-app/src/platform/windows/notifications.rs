@@ -356,6 +356,9 @@ pub(crate) fn show_actionable_desktop_notification(
     key: String,
     callback: Callback,
 ) -> io::Result<bool> {
+    if crate::platform::desktop::noted("notification", title.as_bytes()) {
+        return Ok(true);
+    }
     let service = {
         let mut service = lock(&SERVICE);
         if service.is_none() {

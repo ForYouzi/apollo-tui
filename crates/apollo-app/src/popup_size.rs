@@ -47,6 +47,18 @@ pub(crate) struct PopupResolvedGeometry {
     pub inner: Rect,
 }
 
+/// The rows under the program in the box that looks at an agent: a line, a field for text, and a
+/// line of keys.
+pub(crate) const PEEK_ROWS: u16 = 3;
+
+impl PopupResolvedGeometry {
+    /// Leaves room under the program for the text field.
+    pub(crate) fn with_field(mut self) -> Self {
+        self.inner.height = self.inner.height.saturating_sub(PEEK_ROWS).max(1);
+        self
+    }
+}
+
 pub(crate) fn resolve_popup_geometry(
     width: Option<PopupSize>,
     height: Option<PopupSize>,

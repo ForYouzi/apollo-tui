@@ -13,13 +13,7 @@ use super::common::{AgentStatus, PaneAgentState, ReadFormat, ReadSource, SplitDi
 )]
 #[serde(rename_all = "snake_case")]
 pub enum PaneRightClickTarget {
-    // The frozen generation-1 wire value is the upstream name `"herdr"`
-    // (see tests/fixtures/endpoint-method-shapes-v1.json); `"apollo"` is
-    // accepted as input. Users only ever see `apollo`.
-    // Keep this as a plain comment (not a doc comment) so schemars emits a
-    // unit string enum instead of a oneOf wrapper.
     #[default]
-    #[serde(rename = "herdr", alias = "apollo")]
     Apollo,
     Pane,
 }
@@ -755,18 +749,21 @@ pub struct PaneLinkRegion {
 mod tests {
     use super::PaneRightClickTarget;
 
-    /// The generation-1 wire keeps the upstream value; both spellings parse.
+    /// The words of the layout document, and no other one.
     #[test]
-    fn right_click_target_keeps_the_frozen_wire_value() {
-        assert_eq!(
-            serde_json::to_string(&PaneRightClickTarget::Apollo).unwrap(),
-            "\"herdr\""
-        );
-        for input in ["\"herdr\"", "\"apollo\""] {
+    fn right_click_target_is_apollo_or_pane() {
+        for (target, word) in [
+            (PaneRightClickTarget::Apollo, "apollo"),
+            (PaneRightClickTarget::Pane, "pane"),
+        ] {
+            let json = serde_json::json!(word);
+            assert_eq!(serde_json::to_value(target).unwrap(), json);
             assert_eq!(
-                serde_json::from_str::<PaneRightClickTarget>(input).unwrap(),
-                PaneRightClickTarget::Apollo
+                serde_json::from_value::<PaneRightClickTarget>(json).unwrap(),
+                target
             );
         }
+        let schema = serde_json::to_value(schemars::schema_for!(PaneRightClickTarget)).unwrap();
+        assert_eq!(schema["enum"], serde_json::json!(["apollo", "pane"]));
     }
 }

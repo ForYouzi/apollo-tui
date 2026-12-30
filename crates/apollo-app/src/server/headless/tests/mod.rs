@@ -1,4 +1,6 @@
 use super::*;
+use bytes::Bytes;
+use std::path::PathBuf;
 
 mod event_fairness;
 mod native_graphics;
@@ -55,54 +57,64 @@ fn client_agent_view_projection(
     serde_json::from_str(&data).expect("decode client agent view projection")
 }
 
+const DAMAGED: &str = "the saved layout was damaged and is lost";
+
 #[test]
-fn restart63_recovery_notice_survives_config_summary_and_local_keybindings() {
-    let recovery = "Recovered saved session from session-snapshots/001.json";
-    for diagnostics in [vec![], vec!["unknown config key keys.fixture; ignoring key".to_owned()]] {
-        let (all, local) = super::server_diagnostics_with_recovery(&diagnostics, Some(recovery));
-        assert!(all.unwrap().contains(recovery));
-        assert!(local.unwrap().contains(recovery));
-    }
+fn a_damaged_layout_is_told_before_what_is_wrong_in_the_settings() {
+    let mut server = test_headless_server();
+    let settings = Some("config.toml has unknown keys".to_owned());
+    server.server_config_diagnostic.clone_from(&settings);
+    assert_eq!(server.window_diagnostic(true), settings);
+    assert_eq!(server.window_diagnostic(false), None);
+    server.app.layout_diagnostic = Some(DAMAGED.into());
+    assert_eq!(
+        server.window_diagnostic(true).unwrap(),
+        format!("{DAMAGED}\nconfig.toml has unknown keys")
+    );
+    assert_eq!(server.window_diagnostic(false).as_deref(), Some(DAMAGED));
+    server.away = Some("buero is out of reach".into());
+    assert_eq!(server.window_diagnostic(true), server.away);
+    (server.away, server.app.layout_diagnostic) = (None, None);
+    assert_eq!(server.window_diagnostic(true), settings);
 }
 
 #[test]
-fn restart63_recovery_notice_survives_server_reload() {
+fn a_damaged_layout_is_still_told_after_the_settings_were_read_again() {
     let _guard = crate::config::test_config_env_lock().lock().unwrap();
     let mut server = test_headless_server();
-    let path = server.client_socket_path.with_file_name("reload.toml");
+    let path = std::env::temp_dir().join(format!("apollo-damaged-{}.toml", std::process::id()));
     let previous = std::env::var_os(crate::config::CONFIG_PATH_ENV_VAR);
     std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-    let recovery = "Recovered saved session from session-snapshots/001.json";
-    server.app.session_recovery_diagnostic = Some(recovery.into());
-    let mut outcomes = Vec::new();
-    for config in ["", "[keys]\nunknown_restart_key = true\n", "[broken"] {
+    server.app.layout_diagnostic = Some(DAMAGED.into());
+    let mut told = Vec::new();
+    for config in ["", "[keys]\nunknown_key = true\n", "[broken"] {
         std::fs::write(&path, config).unwrap();
         server.reload_server_config(false);
-        outcomes.push(server.app.state.config_diagnostic.clone());
-        server.sync_visible_server_config_diagnostic(true);
-        outcomes.push(server.app.state.config_diagnostic.clone());
+        told.push(server.window_diagnostic(true).unwrap_or_default());
+        told.push(server.window_diagnostic(false).unwrap_or_default());
     }
     match previous {
         Some(value) => std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, value),
         None => std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR),
     }
     std::fs::remove_file(path).unwrap();
-    for notice in outcomes {
-        assert!(notice.as_deref().is_some_and(|notice| notice.contains(recovery)), "recovery warning lost: {notice:?}");
-    }
+    assert!(
+        told.iter().all(|told| told.starts_with(DAMAGED)),
+        "{told:?}"
+    );
+    assert!(told[2].contains('\n'), "{told:?}");
 }
 
 #[test]
-fn restart63_recovery_notice_returns_after_transient_diagnostic_expires() {
+fn a_damaged_layout_is_still_told_when_a_passing_message_is_over() {
     let mut server = test_headless_server();
-    let recovery = "Session saves are disabled until restart.";
-    server.app.session_recovery_diagnostic = Some(recovery.into());
+    server.app.layout_diagnostic = Some(DAMAGED.into());
     server.app.state.config_diagnostic = Some("temporary error".into());
     let now = Instant::now();
     server.app.config_diagnostic_deadline = Some(now);
     assert!(server.handle_scheduled_tasks_headless(now, false));
-    assert_eq!(server.app.state.config_diagnostic.as_deref(), Some(recovery));
     assert!(server.app.config_diagnostic_deadline.is_none());
+    assert_eq!(server.window_diagnostic(true).as_deref(), Some(DAMAGED));
 }
 
 fn test_headless_server() -> HeadlessServer {
@@ -135,15 +147,12 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     let socket_path = dir.join("client.sock");
     let _ = fs::remove_file(&socket_path);
     let listener = bind_local_listener(&socket_path).expect("bind test listener");
-    let client_socket_identity =
-        socket_file_identity(&socket_path).expect("test listener socket identity");
     #[cfg(unix)]
     listener
         .set_nonblocking(ListenerNonblockingMode::Accept)
         .expect("set listener nonblocking");
     let (server_event_tx, server_event_rx) = mpsc::channel(64);
-    let server_stop = ServerStop::default();
-    let should_quit = server_stop.flag().clone();
+    let should_quit = Arc::new(AtomicBool::new(false));
     #[cfg(windows)]
     spawn_windows_client_accept_thread(listener, should_quit.clone(), server_event_tx.clone())
         .expect("spawn client accept thread");
@@ -153,12 +162,7 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     HeadlessServer {
         app,
         #[cfg(unix)]
-        api_tx: None,
-        api_server: None,
-        #[cfg(unix)]
         client_listener: listener,
-        client_socket_path: socket_path,
-        client_socket_identity,
         clients: HashMap::new(),
         native_graphics: Default::default(),
         interactive_input_deadlines: HashMap::new(),
@@ -173,59 +177,27 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         api_window_title: None,
         server_keybindings,
         server_config_diagnostic: None,
+        away: None,
         server_config_diagnostic_without_keybindings: None,
         terminal_attach_owners: HashMap::new(),
-        pending_alt_screen_reads: Vec::new(),
-        deferred_alt_screen_reads: Vec::new(),
         next_activity_stamp: 1,
         headless_size,
         effective_size: headless_size,
         shutting_down: false,
-        host_shutdown_requested: Arc::new(AtomicBool::new(false)),
-        host_shutdown_intent: Default::default(),
-        host_shutdown_probe: crate::platform::host_shutdown_in_progress,
-        handoff_in_progress: false,
-        #[cfg(unix)]
-        pending_handoff_repaint_nudge: false,
         should_quit,
-        server_stop,
         server_event_rx,
         server_event_tx,
+        copies: Vec::new(),
+        last_copy: 0,
     }
 }
 
-#[test]
-fn companion_direct_handoff_is_rejected_without_state_changes() {
-    if !crate::brand::IS_APOLLO_SERVER {
-        return;
-    }
-    let mut server = test_headless_server();
-    // Put the dispatchers in a state where an accidental call into the inner
-    // handler would return server_unavailable. No import may run in this test.
-    server.shutting_down = true;
-    for client_local in [false, true] {
-        let (respond_to, response) = std::sync::mpsc::channel();
-        let msg = api::ApiRequestMessage {
-            request: api::schema::Request {
-                id: "direct".into(),
-                method: api::schema::Method::ServerLiveHandoff(Default::default()),
-            },
-            respond_to,
-            response_write_complete: None,
-        };
-        let changed = if client_local {
-            server.handle_client_shell_api_request(7, msg)
-        } else {
-            server.handle_api_request_with_shutdown_check(msg)
-        };
-        assert!(!changed);
-        let refusal: api::schema::ErrorResponse =
-            serde_json::from_str(&response.recv().unwrap()).unwrap();
-        assert_eq!(refusal.id, "direct");
-        assert_eq!(refusal.error.code, "handoff_disabled");
-        assert!(!server.handoff_in_progress);
-        assert!(!server.server_stop.is_requested());
-    }
+/// A terminal of core that this process has.
+fn add_runtime_of_core(server: &mut HeadlessServer, address: &str) {
+    server.app.terminal_runtimes.insert(
+        crate::terminal::TerminalId::of_core(address),
+        crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b""),
+    );
 }
 
 fn shutdown_test_runtimes(server: &mut HeadlessServer) {
@@ -257,22 +229,6 @@ fn read_server_shutdown_reason(bytes: Vec<u8>) -> Option<String> {
         ServerMessage::ServerShutdown { reason } => reason,
         other => panic!("expected shutdown, got {other:?}"),
     }
-}
-
-#[test]
-fn completed_handoff_disables_only_old_server_session_persistence() {
-    let mut server = test_headless_server();
-    server.app.policy = crate::app::AppPolicy::PRODUCTION;
-
-    server.finish_live_handoff_shutdown();
-
-    assert!(!server.app.policy.persist_session);
-    assert!(server.app.policy.restore_session);
-    assert!(server.app.policy.persist_plugin_registry);
-    assert_eq!(
-        server.app.policy.background_updates,
-        crate::app::AppPolicy::PRODUCTION.background_updates
-    );
 }
 
 #[test]
@@ -345,7 +301,6 @@ fn headless_pane_list(server: &mut HeadlessServer) -> Vec<api::schema::PaneInfo>
             method: api::schema::Method::PaneList(api::schema::PaneListParams::default()),
         },
         respond_to,
-        response_write_complete: None,
     });
     let response: api::schema::SuccessResponse =
         serde_json::from_str(&response_rx.recv().unwrap()).unwrap();
@@ -398,11 +353,10 @@ fn headless_api_request_drains_all_pending_internal_events_before_reading_state(
     assert!(
         server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
             request: api::schema::Request {
-                id: "headless_stop_after_events".into(),
-                method: api::schema::Method::ServerStop(api::schema::EmptyParams::default()),
+                id: "headless_list_after_events".into(),
+                method: api::schema::Method::WorkspaceList(api::schema::EmptyParams::default()),
             },
             respond_to,
-            response_write_complete: None,
         })
     );
     let response = response_rx
@@ -410,7 +364,7 @@ fn headless_api_request_drains_all_pending_internal_events_before_reading_state(
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&response).unwrap();
 
-    assert_eq!(response["result"]["type"], "ok");
+    assert_eq!(response["result"]["type"], "workspace_list");
     let expected_version = format!("4.0.{}", crate::app::APP_EVENT_DRAIN_LIMIT);
     assert_eq!(
         server.app.state.update_available.as_deref(),
@@ -2206,7 +2160,6 @@ async fn client_local_navigation_does_not_emit_global_focus_transitions() {
                 }),
             },
             respond_to,
-            response_write_complete: None,
         },
     );
     server.app.sync_focus_events();
@@ -2296,7 +2249,6 @@ async fn client_local_navigation_emits_pane_focused_only_when_that_client_moves(
                     method,
                 },
                 respond_to,
-                response_write_complete: None,
             },
         );
         let response = response_rx.recv().expect("navigation response");
@@ -2427,7 +2379,6 @@ async fn repeated_layout_action_reapplies_controller_geometry() {
                 ),
             },
             respond_to,
-            response_write_complete: None,
         },
     ));
 
@@ -2471,7 +2422,6 @@ async fn public_close_reapplies_controller_geometry() {
                 }),
             },
             respond_to,
-            response_write_complete: None,
         })
     );
 
@@ -2674,7 +2624,6 @@ async fn public_background_tab_create_preserves_client_locations() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert_eq!(
@@ -2721,7 +2670,6 @@ async fn public_workspace_focus_preserves_each_clients_remembered_tabs() {
             ),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     let first_location = server.clients[&41].shell_location.as_ref().unwrap();
@@ -2786,9 +2734,13 @@ async fn public_agent_focus_replaces_a_diverged_client_shell_projection() {
     server
         .app
         .event_tx
-        .try_send(AppEvent::AgentProcessDetected {
+        .try_send(AppEvent::StateChanged {
             pane_id: first_pane,
-            agent: crate::detect::Agent::Claude,
+            agent: Some(crate::detect::Agent::Claude),
+            state: crate::detect::AgentState::Unknown,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
             observed_at: Instant::now(),
         })
         .unwrap();
@@ -2801,7 +2753,6 @@ async fn public_agent_focus_replaces_a_diverged_client_shell_projection() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
     let response: crate::api::schema::SuccessResponse =
         serde_json::from_str(&response_rx.recv().expect("agent focus response")).unwrap();
@@ -2876,7 +2827,6 @@ async fn public_api_focus_replaces_every_client_shell_projection() {
             ),
         },
         respond_to,
-        response_write_complete: None,
     });
     assert_eq!(server.app.state.active, Some(1));
     server.render_and_stream();
@@ -2977,23 +2927,51 @@ async fn client_shell_input_targets_runtime_without_server_shell_classification(
     );
     assert_eq!(server.foreground_client_id, Some(11));
     let pane_id = server.app.session_snapshot().focused_pane_id.unwrap();
-    assert!(server.paste_client_clipboard_image_path(
+    assert!(server.paste_behind_files(
         11,
-        crate::protocol::ClientClipboardImageTarget::Pane(pane_id.clone()),
+        &crate::protocol::ClientClipboardImageTarget::Pane(pane_id.clone()),
         "/tmp/client-image.png".into(),
     ));
     assert_eq!(
         input_rx.try_recv().expect("targeted clipboard image path"),
         Bytes::from_static(b"/tmp/client-image.png")
     );
-    assert!(!server.paste_client_clipboard_image_path(
+    // What is typed during a copy comes behind the paths. A copy that takes too long is given up.
+    for (given_up, first) in [(false, "/there/plan.txt"), (true, "echo ")] {
+        let target = crate::protocol::ClientClipboardImageTarget::Pane(pane_id.clone());
+        let id = server.expect_files(11, target);
+        for text in ["echo ", "done"] {
+            server.handle_server_event(ServerEvent::ClientShellPaneInput {
+                client_id: 11,
+                pane_id: pane_id.clone(),
+                events: vec![crate::protocol::ClientPaneInputEvent::TextCommit(
+                    text.into(),
+                )],
+            });
+        }
+        assert!(input_rx.try_recv().is_err(), "it waits");
+        if given_up {
+            server.handle_server_event(ServerEvent::ClientFilesLate { id });
+        }
+        let copied = crate::server::client_transport::FilesCopied {
+            text: "/there/plan.txt".into(),
+            names: vec!["plan.txt".into()],
+            failed: Vec::new(),
+        };
+        server.handle_server_event(ServerEvent::ClientFilesCopied { id, copied });
+        let typed: Vec<_> = std::iter::from_fn(|| input_rx.try_recv().ok()).collect();
+        assert_eq!(typed[0], first.as_bytes());
+        assert_eq!(typed.last().unwrap(), &Bytes::from_static(b"done"));
+        assert_eq!(typed.len(), if given_up { 2 } else { 3 });
+    }
+    assert!(!server.paste_behind_files(
         11,
-        crate::protocol::ClientClipboardImageTarget::DirectTerminal,
+        &crate::protocol::ClientClipboardImageTarget::DirectTerminal,
         "/tmp/wrong-target.png".into(),
     ));
-    assert!(!server.paste_client_clipboard_image_path(
+    assert!(!server.paste_behind_files(
         11,
-        crate::protocol::ClientClipboardImageTarget::Popup("missing-popup".into()),
+        &crate::protocol::ClientClipboardImageTarget::Popup("missing-popup".into()),
         "/tmp/wrong-target.png".into(),
     ));
     assert!(input_rx.try_recv().is_err());
@@ -3014,6 +2992,124 @@ async fn client_shell_input_targets_runtime_without_server_shell_classification(
     assert_eq!(runtime.current_size(), (24, 79));
     assert!(input_rx.try_recv().is_err(), "legacy release emitted bytes");
     shutdown_test_runtimes(&mut server);
+}
+
+/// A person drops a file, then another one, and types. Before the first one is there, something else
+/// is in front.
+#[tokio::test]
+async fn what_waits_behind_files_goes_where_it_was_typed() {
+    use crate::protocol::ClientClipboardImageTarget as Target;
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Now {
+        Same,
+        Machine,
+        Tab,
+        Popup,
+    }
+    for (in_popup, now) in [
+        (false, Now::Same),
+        (false, Now::Machine),
+        (false, Now::Tab),
+        (false, Now::Popup),
+        (true, Now::Same),
+        (true, Now::Machine),
+        (true, Now::Tab),
+    ] {
+        let mut server = test_headless_server();
+        let mut workspace = crate::workspace::Workspace::test_new("files");
+        let pane = workspace.tabs[0].root_pane;
+        let other_tab = workspace.test_add_tab(Some("other"));
+        let runtime = || {
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                80, 23, 0, b"", 8,
+            )
+        };
+        let (pane_runtime, pane_input) = runtime();
+        workspace.insert_test_runtime(pane, pane_runtime);
+        server.app.state.workspaces = vec![workspace];
+        server.app.state.active = Some(0);
+        server.app.state.selected = 0;
+        server.app.state.mode = crate::app::Mode::Terminal;
+        let first_tab = server.app.public_tab_id(0, 0).unwrap();
+        let other_tab = server.app.public_tab_id(0, other_tab).unwrap();
+        let pane_id = server.app.public_pane_id(0, pane).unwrap();
+        let _shell = connect_matching_test_shell(&mut server, 31);
+        let (popup_runtime, popup_input) = runtime();
+        let show_popup = |server: &mut HeadlessServer| {
+            let (_, popup) = server.app.install_test_popup_runtime(popup_runtime);
+            server.popup_owner_tab_id = Some(first_tab);
+            popup.to_string()
+        };
+        let (target, mut input, show_popup) = if in_popup {
+            (Target::Popup(show_popup(&mut server)), popup_input, None)
+        } else {
+            (Target::Pane(pane_id), pane_input, Some(show_popup))
+        };
+        let types = |server: &mut HeadlessServer, text: &str| {
+            let events = vec![crate::protocol::ClientPaneInputEvent::TextCommit(text.into())];
+            server.handle_server_event(match target.clone() {
+                Target::Popup(terminal_id) => ServerEvent::ClientShellPopupInput {
+                    client_id: 31,
+                    terminal_id,
+                    events,
+                },
+                Target::Pane(pane_id) => ServerEvent::ClientShellPaneInput {
+                    client_id: 31,
+                    pane_id,
+                    events,
+                },
+                Target::DirectTerminal => unreachable!(),
+            });
+        };
+
+        let id = server.expect_files(31, target.clone());
+        types(&mut server, "a");
+        // It is no file, so its path stays text.
+        server.handle_server_event(ServerEvent::ClientDroppedFiles {
+            client_id: 31,
+            target: target.clone(),
+            text: "/no/such/second".into(),
+        });
+        server.handle_server_event(ServerEvent::ClientClipboardImage {
+            client_id: 31,
+            target: target.clone(),
+            extension: "png".into(),
+            data: b"a picture".to_vec(),
+        });
+        types(&mut server, "b");
+        match now {
+            Now::Same => {}
+            Now::Machine => {
+                let client = server.clients.get_mut(&31).unwrap();
+                client.shell_surface_active = false;
+            }
+            Now::Tab => assert!(server.focus_shell_client_on_tab(31, &other_tab)),
+            Now::Popup => {
+                let show = show_popup.unwrap();
+                show(&mut server);
+            }
+        }
+        let copied = crate::server::client_transport::FilesCopied {
+            text: "/there/first".into(),
+            names: vec!["first".into()],
+            failed: Vec::new(),
+        };
+        server.handle_server_event(ServerEvent::ClientFilesCopied { id, copied });
+        // The second file and the picture, one after the other. Without a core the picture fails.
+        let mut copies = 0;
+        while !server.copies.is_empty() {
+            let event = tokio::time::timeout(Duration::from_secs(5), server.server_event_rx.recv());
+            let event = event.await.expect("a copy ends").unwrap();
+            copies += usize::from(matches!(event, ServerEvent::ClientFilesCopied { .. }));
+            server.handle_server_event(event);
+        }
+        let typed: Vec<_> = std::iter::from_fn(|| input.try_recv().ok()).collect();
+        let want = ["/there/first", "a", "/no/such/second", "b"].map(Bytes::from);
+        assert_eq!(typed, want, "{in_popup} {now:?}");
+        assert_eq!(copies, 2, "{in_popup} {now:?}");
+        shutdown_test_runtimes(&mut server);
+    }
 }
 
 #[tokio::test]
@@ -3175,18 +3271,18 @@ async fn client_shell_streams_and_targets_popup_terminal_content() {
         popup_input.try_recv().expect("popup input"),
         Bytes::from_static(b"typed")
     );
-    assert!(server.paste_client_clipboard_image_path(
+    assert!(server.paste_behind_files(
         12,
-        crate::protocol::ClientClipboardImageTarget::Popup(popup_terminal_id.to_string()),
+        &crate::protocol::ClientClipboardImageTarget::Popup(popup_terminal_id.to_string()),
         "/tmp/popup-image.png".into(),
     ));
     assert_eq!(
         popup_input.try_recv().expect("popup clipboard image path"),
         Bytes::from_static(b"/tmp/popup-image.png")
     );
-    assert!(!server.paste_client_clipboard_image_path(
+    assert!(!server.paste_behind_files(
         12,
-        crate::protocol::ClientClipboardImageTarget::Popup("stale-popup".into()),
+        &crate::protocol::ClientClipboardImageTarget::Popup("stale-popup".into()),
         "/tmp/wrong-popup.png".into(),
     ));
     assert!(popup_input.try_recv().is_err());
@@ -3493,7 +3589,6 @@ async fn worktree_discovery_does_not_block_client_typing() {
                 method,
             },
             respond_to,
-            response_write_complete: None,
         });
         entered
             .recv_timeout(Duration::from_secs(5))
@@ -4721,59 +4816,6 @@ fn terminal_control_resolves_public_pane_id_and_takes_ownership() {
 }
 
 #[test]
-fn terminal_control_rejects_attach_during_alt_screen_read() {
-    with_terminal_session_test_server(|server, terminal_id, terminal_id_string, _| {
-        let (respond_to, _response_rx) = std::sync::mpsc::channel();
-        server.pending_alt_screen_reads.push(
-            crate::server::alt_screen_read::PendingAltScreenRead::start(
-                terminal_id,
-                "read".into(),
-                respond_to,
-                "fallback".into(),
-                api::schema::PaneReadResult {
-                    pane_id: "w1:p1".into(),
-                    workspace_id: "w1".into(),
-                    tab_id: "w1:t1".into(),
-                    source: api::schema::ReadSource::Recent,
-                    format: api::schema::ReadFormat::Text,
-                    text: String::new(),
-                    revision: 0,
-                    truncated: false,
-                },
-                120,
-                false,
-                crate::terminal::ScreenSnapshot {
-                    cols: 80,
-                    rows: Vec::new(),
-                },
-                0,
-                Instant::now(),
-            ),
-        );
-        let control_rx = connect_pending_terminal_client_with_control_rx(server, 7);
-
-        assert!(
-            !server.handle_server_event(ServerEvent::ClientControlTerminal {
-                client_id: 7,
-                target: terminal_id_string.clone(),
-                takeover: false,
-            })
-        );
-        assert!(!server.clients.contains_key(&7));
-        assert!(!server
-            .terminal_attach_owners
-            .contains_key(&terminal_id_string));
-        let reason = read_server_shutdown_reason(control_rx.recv().expect("shutdown message"));
-        assert_eq!(
-                reason,
-                Some(format!(
-                    "terminal attach failed: terminal {terminal_id_string} has a read in progress; retry"
-                ))
-            );
-    });
-}
-
-#[test]
 fn terminal_control_rejects_second_controller_without_takeover() {
     with_terminal_session_test_server(|server, _terminal_id, terminal_id_string, _| {
         connect_pending_terminal_client(server, 7);
@@ -4999,7 +5041,8 @@ fn failed_startup_git_refresh_retries_without_clients() {
     assert_eq!(server.app_client_count(), 0);
 
     crate::thread_spawn::test_hook::fail_next_spawns(1);
-    server.app.refresh_restored_workspace_git_metadata();
+    server.app.request_git_identity_refresh(Instant::now());
+    server.app.start_git_status_refresh_if_due(Instant::now());
     assert!(!server.app.git_refresh_in_flight);
 
     let now = Instant::now();
@@ -5046,247 +5089,6 @@ fn changed_git_refresh_requests_headless_render() {
 }
 
 #[tokio::test]
-async fn host_shutdown_preserves_panes_from_queued_and_selected_death_events() {
-    let mut server = test_headless_server();
-    let workspace = crate::workspace::Workspace::test_new("host-shutdown");
-    let pane_id = workspace.tabs[0].root_pane;
-    server.app.state.workspaces = vec![workspace];
-    server.app.state.ensure_test_terminals();
-    server.app.state.active = Some(0);
-    let event = || AppEvent::PaneDied {
-        pane_id,
-        exit_reason: crate::platform::ChildExitReason::Exited,
-    };
-    server.app.event_tx.try_send(event()).unwrap();
-    server
-        .host_shutdown_requested
-        .store(true, Ordering::Release);
-    assert_eq!(
-        server.drain_internal_events_with_forwarding_up_to(16),
-        (false, false)
-    );
-    assert!(!server.handle_internal_event_with_forwarding(event()));
-    assert!(server.app.find_pane(pane_id).is_some());
-    assert!(server.app.event_rx.try_recv().is_ok());
-    server
-        .host_shutdown_requested
-        .store(false, Ordering::Release);
-    assert!(server.handle_internal_event_with_forwarding(event()));
-    assert!(server.app.find_pane(pane_id).is_none());
-    shutdown_test_runtimes(&mut server);
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_shutdown_probe_preserves_panes_and_agent_sessions() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _runtime = runtime.enter();
-    thread_local! {
-        static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-    fn shutdown_after_api_entry() -> bool {
-        PROBES.with(|probes| {
-            let count = probes.get();
-            probes.set(count + 1);
-            count > 0
-        })
-    }
-    let _guard = crate::config::test_config_env_lock().lock().unwrap();
-    struct RestoreEnv([(&'static str, Option<std::ffi::OsString>); 2]);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (key, previous) in &self.0 {
-                match previous {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-    let _env = RestoreEnv(
-        ["XDG_CONFIG_HOME", crate::session::SESSION_ENV_VAR]
-            .map(|key| (key, std::env::var_os(key))),
-    );
-    let config_home = std::env::temp_dir().join(format!(
-        "apollo-shutdown-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    ));
-    std::env::set_var("XDG_CONFIG_HOME", &config_home);
-    std::env::remove_var(crate::session::SESSION_ENV_VAR);
-
-    for entry in [
-        "queued-death",
-        "selected-death",
-        "agent-exit",
-        "autosave",
-        "api-drain",
-    ] {
-        let mut server = test_headless_server();
-        server.app.policy.persist_session = true;
-        let workspace = crate::workspace::Workspace::test_new("shutdown");
-        let pane_id = workspace.tabs[0].root_pane;
-        let terminal_id = workspace.terminal_id(pane_id).cloned().unwrap();
-        server.app.state.workspaces = vec![workspace];
-        server.app.state.ensure_test_terminals();
-        server.app.state.active = Some(0);
-        let terminal = server.app.state.terminals.get_mut(&terminal_id).unwrap();
-        terminal.respawn_shell_on_exit = true;
-        terminal.set_agent_name("codex".into());
-        terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
-            source: "apollo:codex".into(),
-            agent: "codex".into(),
-            session_ref: crate::agent_resume::AgentSessionRef::id("previous-session").unwrap(),
-        });
-        server.app.save_session_now();
-        // Leave both the extra pane and new resume identity unsaved. The real
-        // server loop must write them rather than merely retain the old file.
-        let other_pane =
-            server.app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
-        server.app.state.ensure_test_terminals();
-        server
-            .app
-            .state
-            .terminals
-            .get_mut(&terminal_id)
-            .unwrap()
-            .set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
-                source: "apollo:codex".into(),
-                agent: "codex".into(),
-                session_ref: crate::agent_resume::AgentSessionRef::id("shutdown-session").unwrap(),
-            });
-        server.host_shutdown_probe = || true;
-        let death = || AppEvent::PaneDied {
-            pane_id,
-            exit_reason: crate::platform::classify_child_exit(
-                &portable_pty::ExitStatus::with_exit_code(0x40010004),
-            ),
-        };
-        let agent_exit = || AppEvent::StateChanged {
-            pane_id,
-            agent: Some(crate::detect::Agent::Codex),
-            state: crate::detect::AgentState::Idle,
-            visible_blocker: false,
-            visible_working: false,
-            process_exited: true,
-            observed_at: Instant::now(),
-        };
-        match entry {
-            "queued-death" => {
-                server.app.event_tx.try_send(death()).unwrap();
-                assert_eq!(
-                    server.drain_internal_events_with_forwarding_up_to(16),
-                    (false, false)
-                );
-                assert!(server.app.event_rx.try_recv().is_ok());
-            }
-            "selected-death" => assert!(!server.handle_internal_event_with_forwarding(death())),
-            "agent-exit" => assert!(!server.handle_internal_event_with_forwarding(agent_exit())),
-            "autosave" => {
-                server.app.session_save_deadline = Some(Instant::now());
-                assert!(!server.handle_scheduled_tasks_headless(Instant::now(), false));
-            }
-            "api-drain" => {
-                PROBES.with(|probes| probes.set(0));
-                server.host_shutdown_probe = shutdown_after_api_entry;
-                server.app.event_tx.try_send(death()).unwrap();
-                let (respond_to, response_rx) = std::sync::mpsc::channel();
-                server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
-                    request: api::schema::Request {
-                        id: "shutdown-race".into(),
-                        method: api::schema::Method::WorkspaceRename(
-                            api::schema::WorkspaceRenameParams {
-                                workspace_id: server.app.public_workspace_id(0),
-                                label: "must-not-be-saved".into(),
-                            },
-                        ),
-                    },
-                    respond_to,
-                    response_write_complete: None,
-                });
-                let response: api::schema::ErrorResponse =
-                    serde_json::from_str(&response_rx.recv().unwrap()).unwrap();
-                assert_eq!(response.error.code, "server_unavailable");
-            }
-            _ => unreachable!(),
-        }
-        // Latch the warning: later process exits and due autosaves must not
-        // erase resume identity or layout, even if the native probe changes.
-        server.host_shutdown_probe = || false;
-        assert!(!server.handle_internal_event_with_forwarding(agent_exit()));
-        assert!(!server.handle_internal_event_with_forwarding(death()));
-        assert!(
-            !server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-                pane_id: other_pane,
-                exit_reason: crate::platform::classify_child_exit(
-                    &portable_pty::ExitStatus::with_exit_code(0xC0000142),
-                ),
-            })
-        );
-        assert!(server.should_quit.load(Ordering::Acquire));
-        assert_eq!(
-            server.app.terminal_runtimes.len(),
-            0,
-            "shutdown must not respawn a shell"
-        );
-        server.app.session_save_deadline = Some(Instant::now());
-        assert!(
-            !server.handle_scheduled_tasks_headless(Instant::now() + Duration::from_secs(6), false)
-        );
-        assert!(server.app.session_save_thread.is_none());
-        runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), server.run())
-                .await
-                .expect("host shutdown must stop the isolated server loop")
-                .expect("server loop shuts down cleanly");
-        });
-        let snapshot = crate::persist::load().expect("shutdown session should be saved");
-        let panes = &snapshot.workspaces[0].tabs[0].panes;
-        assert_eq!(panes.len(), 2);
-        assert_eq!(
-            snapshot.workspaces[0].custom_name.as_deref(),
-            Some("shutdown")
-        );
-        assert_eq!(
-            panes[&pane_id.raw()].agent_session.as_ref().unwrap().value,
-            "shutdown-session"
-        );
-        shutdown_test_runtimes(&mut server);
-    }
-
-    // The same code outside host shutdown must not stop unrelated panes.
-    for code in [0x40010004, 0xC0000142] {
-        let mut server = test_headless_server();
-        server.host_shutdown_probe = || false;
-        let mut workspace = crate::workspace::Workspace::test_new("ordinary-exit");
-        let pane_id = workspace.tabs[0].root_pane;
-        let other_pane = workspace.test_split(ratatui::layout::Direction::Horizontal);
-        server.app.state.workspaces = vec![workspace];
-        server.app.state.ensure_test_terminals();
-        assert!(
-            server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-                pane_id,
-                exit_reason: crate::platform::classify_child_exit(
-                    &portable_pty::ExitStatus::with_exit_code(code)
-                ),
-            })
-        );
-        assert!(server.app.find_pane(pane_id).is_none());
-        assert!(server.app.find_pane(other_pane).is_some());
-        assert!(!server.should_quit.load(Ordering::Acquire));
-        shutdown_test_runtimes(&mut server);
-    }
-
-    std::fs::remove_dir_all(config_home).unwrap();
-}
-
-#[tokio::test]
 async fn pane_death_reconciles_each_client_view_and_focus() {
     let mut server = test_headless_server();
     let mut workspace = crate::workspace::Workspace::test_new("pane-death-views");
@@ -5320,12 +5122,7 @@ async fn pane_death_reconciles_each_client_view_and_focus() {
     server.clients.get_mut(&71).unwrap().outer_terminal_focus = Some(true);
     server.clients.get_mut(&72).unwrap().outer_terminal_focus = Some(false);
 
-    assert!(
-        server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-            pane_id: dead_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited
-        })
-    );
+    assert!(server.handle_internal_event_with_forwarding(AppEvent::PaneDied { pane_id: dead_pane }));
 
     assert_eq!(
         server.shell_tab_id_for_client(71).as_deref(),
@@ -5389,12 +5186,7 @@ async fn pane_death_reapplies_controller_geometry() {
     let shrunk = server.app.state.workspaces[0].test_runtimes[&first_pane].current_size();
     assert!(shrunk.0 < 46);
 
-    assert!(
-        server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-            pane_id: dead_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited
-        })
-    );
+    assert!(server.handle_internal_event_with_forwarding(AppEvent::PaneDied { pane_id: dead_pane }));
 
     let runtime = &server.app.state.workspaces[0].test_runtimes[&first_pane];
     let grown = runtime.current_size();
@@ -5537,8 +5329,10 @@ fn terminal_attach_client_exits_when_worktree_remove_succeeds() {
                     id: "req".into(),
                     operation_id: 7,
                     checkout_key,
+                    panes: vec![pane_id],
                     shutdown_panes: vec![pane_id],
                     respond_to,
+                    lease: None,
                 }),
                 result: Ok(()),
             }
@@ -5574,12 +5368,7 @@ fn expected_worktree_runtime_exit_does_not_release_agent() {
         .pending_worktree_remove_runtime_exits
         .insert(pane_id, 1);
 
-    assert!(
-        server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
-            pane_id,
-            exit_reason: crate::platform::ChildExitReason::Exited
-        })
-    );
+    assert!(server.handle_internal_event_with_forwarding(AppEvent::PaneDied { pane_id }));
 
     assert_eq!(
         server.app.state.terminals[&terminal_id].state,
@@ -7205,9 +6994,10 @@ fn client_config_reload_request_refreshes_attached_clients() {
     assert!(!server.app.state.request_client_config_reload);
 }
 
-#[test]
-fn terminal_bell_targets_foreground_client_only() {
+#[tokio::test]
+async fn terminal_bell_targets_foreground_client_only() {
     let mut server = test_headless_server();
+    add_runtime_of_core(&mut server, "t1");
     let (background_tx, background_control_rx, _background_rx) = test_client_writer();
     let (foreground_tx, foreground_control_rx, _foreground_rx) = test_client_writer();
 
@@ -7233,18 +7023,14 @@ fn terminal_bell_targets_foreground_client_only() {
     );
     server.foreground_client_id = Some(2);
 
-    let changed = server.handle_internal_event_with_forwarding(AppEvent::TerminalBell {
-        pane_id: crate::layout::PaneId::from_raw(1),
-        count: 3,
-    });
+    server.act_on_effect("t1", &serde_json::json!({"kind": "bell"}));
 
-    assert!(!changed);
     match read_server_message(
         foreground_control_rx
             .recv_timeout(Duration::from_millis(100))
             .expect("foreground terminal bell message"),
     ) {
-        ServerMessage::TerminalBell { count } => assert_eq!(count, 3),
+        ServerMessage::TerminalBell { count } => assert_eq!(count, 1),
         other => panic!("expected terminal bell message, got {other:?}"),
     }
     assert!(
@@ -7255,10 +7041,7 @@ fn terminal_bell_targets_foreground_client_only() {
     );
 
     server.foreground_client_id = None;
-    server.handle_internal_event_with_forwarding(AppEvent::TerminalBell {
-        pane_id: crate::layout::PaneId::from_raw(1),
-        count: 1,
-    });
+    server.act_on_effect("t1", &serde_json::json!({"kind": "bell"}));
     assert!(
         foreground_control_rx
             .recv_timeout(Duration::from_millis(50))
@@ -7267,9 +7050,10 @@ fn terminal_bell_targets_foreground_client_only() {
     );
 }
 
-#[test]
-fn clipboard_write_targets_foreground_client_only() {
+#[tokio::test]
+async fn clipboard_write_targets_foreground_client_only() {
     let mut server = test_headless_server();
+    add_runtime_of_core(&mut server, "t1");
     let (background_tx, background_control_rx, _background_rx) = test_client_writer();
     let (foreground_tx, foreground_control_rx, _foreground_rx) = test_client_writer();
 
@@ -7296,11 +7080,11 @@ fn clipboard_write_targets_foreground_client_only() {
     server.foreground_client_id = Some(2);
     server.sync_foreground_client_state();
 
-    let changed = server.handle_internal_event_with_forwarding(AppEvent::ClipboardWrite {
-        content: b"test".to_vec(),
-    });
+    server.act_on_effect(
+        "t1",
+        &serde_json::json!({"kind": "clipboard", "data": "dGVzdA=="}),
+    );
 
-    assert!(!changed);
     match read_server_message(
         foreground_control_rx
             .recv_timeout(Duration::from_millis(100))
@@ -7317,21 +7101,10 @@ fn clipboard_write_targets_foreground_client_only() {
     );
 }
 
-#[test]
-fn clipboard_write_without_foreground_client_does_not_change_visual_state() {
+#[tokio::test]
+async fn clipboard_write_failed_foreground_send_removes_client() {
     let mut server = test_headless_server();
-    server.foreground_client_id = None;
-
-    let changed = server.handle_internal_event_with_forwarding(AppEvent::ClipboardWrite {
-        content: b"test".to_vec(),
-    });
-
-    assert!(!changed);
-}
-
-#[test]
-fn clipboard_write_failed_foreground_send_removes_client_without_visual_change() {
-    let mut server = test_headless_server();
+    add_runtime_of_core(&mut server, "t1");
     let (foreground_tx, foreground_control_rx, _foreground_rx) = test_client_writer();
     drop(foreground_control_rx);
     foreground_tx.test_close();
@@ -7348,11 +7121,11 @@ fn clipboard_write_failed_foreground_send_removes_client_without_visual_change()
     );
     server.foreground_client_id = Some(1);
 
-    let changed = server.handle_internal_event_with_forwarding(AppEvent::ClipboardWrite {
-        content: b"test".to_vec(),
-    });
+    server.act_on_effect(
+        "t1",
+        &serde_json::json!({"kind": "clipboard", "data": "dGVzdA=="}),
+    );
 
-    assert!(!changed);
     assert!(
         !server.clients.contains_key(&1),
         "failed targeted send should remove the broken foreground client"
@@ -7722,7 +7495,6 @@ fn notification_show_api_forwards_one_semantic_client_notification() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);
@@ -7784,7 +7556,6 @@ fn notification_show_api_preserves_colon_in_forwarded_title() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);
@@ -7829,7 +7600,6 @@ fn notification_show_api_validates_empty_title_before_disabled_delivery() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);
@@ -7859,7 +7629,6 @@ fn notification_show_api_reports_no_foreground_client() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);
@@ -7909,7 +7678,6 @@ fn notification_show_api_includes_sound_in_semantic_event() {
                 ),
             },
             respond_to,
-            response_write_complete: None,
         })
     );
 
@@ -7970,7 +7738,6 @@ fn completion_guard_api_report(server: &mut HeadlessServer, method: api::schema:
             method,
         },
         respond_to,
-        response_write_complete: None,
     });
     let response = response_rx
         .recv_timeout(Duration::from_millis(100))
@@ -8006,7 +7773,8 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     );
     assert_eq!(
         server.app.state.terminals[&terminal_id]
-            .reported_resume()
+            .reported_resume
+            .as_ref()
             .unwrap()
             .argv,
         vec!["prime-agent", "--resume", "01a0", "--model", "x"]
@@ -8015,7 +7783,8 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     completion_guard_api_report(&mut server, report(vec!["prime-agent", "--resume", "dup"]));
     assert_eq!(
         server.app.state.terminals[&terminal_id]
-            .reported_resume()
+            .reported_resume
+            .as_ref()
             .unwrap()
             .argv[2],
         "01a0",
@@ -8029,7 +7798,6 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
             method: report(vec!["/opt/prime/prime-agent", "--resume", "01a0"]),
         },
         respond_to,
-        response_write_complete: None,
     });
     let response = response_rx
         .recv_timeout(Duration::from_millis(100))
@@ -8037,7 +7805,8 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     assert!(response.contains("invalid_resume_argv"), "{response}");
     assert_eq!(
         server.app.state.terminals[&terminal_id]
-            .reported_resume()
+            .reported_resume
+            .as_ref()
             .unwrap()
             .argv[0],
         "prime-agent"
@@ -8061,7 +7830,6 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
             ),
         },
         respond_to,
-        response_write_complete: None,
     });
     let response = response_rx
         .recv_timeout(Duration::from_millis(100))
@@ -8069,7 +7837,8 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     assert!(response.contains("resume_not_accepted"), "{response}");
     assert_eq!(
         server.app.state.terminals[&terminal_id]
-            .reported_resume()
+            .reported_resume
+            .as_ref()
             .unwrap()
             .agent,
         "prime-agent"
@@ -8084,9 +7853,13 @@ fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
     let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
         .attached_terminal_id
         .clone();
-    server.handle_internal_event_with_forwarding(AppEvent::AgentProcessDetected {
+    server.handle_internal_event_with_forwarding(AppEvent::StateChanged {
         pane_id,
-        agent: crate::detect::Agent::Claude,
+        agent: Some(crate::detect::Agent::Claude),
+        state: crate::detect::AgentState::Unknown,
+        visible_blocker: false,
+        visible_working: false,
+        process_exited: false,
         observed_at: Instant::now(),
     });
     let report = |session: &str| {
@@ -8109,7 +7882,7 @@ fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
     assert!(terminal
         .session_ref_is_current(&crate::agent_resume::AgentSessionRef::id("session-a").unwrap()));
     assert_eq!(
-        terminal.reported_resume().unwrap().argv,
+        terminal.reported_resume.as_ref().unwrap().argv,
         vec!["claude", "--resume", "session-a"]
     );
 }
@@ -8148,11 +7921,16 @@ fn completion_guard_api_startup_blocker_respects_suppression() {
 
     let (writer, control_rx, _render_rx) = test_client_writer();
     let (mut server, pane_id) = completion_guard_server(writer);
-    server.handle_internal_event_with_forwarding(AppEvent::AgentProcessDetected {
-        pane_id,
-        agent: crate::detect::Agent::Pi,
-        observed_at: Instant::now(),
-    });
+    let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
+        .attached_terminal_id
+        .clone();
+    server
+        .app
+        .state
+        .terminals
+        .get_mut(&terminal_id)
+        .unwrap()
+        .set_detected_agent_process_at(crate::detect::Agent::Pi, Instant::now(), true);
     let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
     for (seq, state) in [
         api::schema::PaneAgentState::Blocked,
@@ -8310,9 +8088,13 @@ fn startup_idle_does_not_forward_completion() {
     server.app.state.sound.enabled = true;
 
     assert!(
-        server.handle_internal_event_with_forwarding(AppEvent::AgentProcessDetected {
+        server.handle_internal_event_with_forwarding(AppEvent::StateChanged {
             pane_id,
-            agent: crate::detect::Agent::Pi,
+            agent: Some(crate::detect::Agent::Pi),
+            state: crate::detect::AgentState::Unknown,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
             observed_at: Instant::now(),
         })
     );
@@ -8444,7 +8226,6 @@ fn stale_api_agent_report_does_not_forward_done_sound() {
             }),
         },
         respond_to,
-        response_write_complete: None,
     });
 
     assert!(changed);

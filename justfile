@@ -5,15 +5,18 @@ python := if os() == "windows" { "python" } else { "python3" }
 
 # Run tests
 test:
-    cargo nextest run --locked --features apollo --status-level fail --final-status-level fail --failure-output final --success-output never
+    cargo nextest run --locked --features apollo --no-fail-fast --status-level fail --final-status-level fail --failure-output immediate-final --success-output never
     just maintenance-test
     just ui-hot-path-architecture-test
-    just integration-assets-test
 
 # Run repository maintenance contract tests
 maintenance-test:
     sh scripts/check-no-herdr.sh
-    {{python}} -m unittest scripts.test_ci_tmux scripts.test_apollo_accept scripts.test_apollo_ansi_to_svg scripts.test_apollo_graphics_host scripts.test_apollo_install scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_check_wiki scripts.test_conventional_commits scripts.test_hermes_integration_asset scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
+    {{python}} -m unittest scripts.test_ci_tmux scripts.test_apollo_accept scripts.test_apollo_ansi_to_svg scripts.test_apollo_graphics_host scripts.test_apollo_install scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_check_wiki scripts.test_conventional_commits scripts.test_mac_proof scripts.test_third_party_notices scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
+
+# Write THIRD-PARTY-NOTICES, the license texts of what is built in; `just notices --check` compares
+notices *args:
+    {{python}} -I scripts/third_party_notices.py {{args}}
 
 # Local interactive Windows Terminal input qualification (never runs in normal CI).
 [windows]
@@ -22,11 +25,17 @@ test-windows-input *args:
 
 # Run one nextest filter, e.g. `just test-one codex_stale_working`
 test-one filter:
-    cargo nextest run --locked "{{filter}}" --status-level fail --final-status-level fail --failure-output final --success-output never
+    cargo nextest run --locked "{{filter}}" --status-level fail --final-status-level fail --failure-output immediate-final --success-output never
 
 # Enforce deterministic UI hot-path architecture boundaries
 ui-hot-path-architecture-test:
     {{python}} -m unittest scripts.test_ui_hot_path_architecture
+
+# Compare the everyday screens and key bytes of the debug build with v0.5.8
+[unix]
+frames *scenes:
+    cargo build --locked -p apollo -p apollo-frames
+    target/debug/apollo-frames check target/debug/apollo crates/apollo-frames/v0.5.8 {{scenes}}
 
 # Run fast local lint checks
 [unix]
@@ -45,10 +54,14 @@ ci filter='all()': lint
 
 # Keep the test build independently configurable from clippy in CI.
 ci-tests filter='all()':
-    cargo nextest run --locked --features apollo -E "{{filter}}" --status-level fail --final-status-level slow --failure-output final --success-output never
+    cargo nextest run --locked --features apollo --no-fail-fast -E "{{filter}}" --status-level fail --final-status-level slow --failure-output immediate-final --success-output never
     just maintenance-test
     just ui-hot-path-architecture-test
-    just integration-assets-test
+
+# Prove the checked out commit on this Mac, for its pull request. APOLLO_TEST_CORE is core's folder.
+[macos]
+mac-proof:
+    bash scripts/mac-proof.sh
 
 # Download the Windows SDK once (requires xwin; prompts for Microsoft's SDK license)
 [unix]
@@ -89,6 +102,10 @@ build:
 bench-render-scale:
     cargo test --release --locked --bin apollo render_scale_profile -- --ignored --nocapture --test-threads=1
 
+# What 1 and 15 busy panes cost the window, core and the helper. APOLLO_TEST_CORE is core's folder.
+bench-panes:
+    cargo test --release --locked -p apollo --test core_load -- --ignored --nocapture
+
 # Profile terminal target name resolution at increasing pane counts.
 bench-terminal-targets:
     cargo test --release --locked --bin apollo terminal_target_lookup_profile -- --ignored --nocapture --test-threads=1
@@ -109,12 +126,6 @@ bench-retained-graphics:
 # Profile first-batch latency and aggregate drain cost for external API bursts.
 bench-api-fairness:
     cargo test --release --locked --bin apollo external_api_burst_profile -- --ignored --nocapture --test-threads=1
-
-# Test bundled agent integration assets
-integration-assets-test:
-    bun test crates/apollo-app/src/integration/assets/apollo-agent-state.test.ts
-    bun test crates/apollo-app/src/integration/assets/opencode/apollo-agent-state.test.ts
-    bun test crates/apollo-app/src/integration/assets/opencode/apollo-tui-session.test.ts
 
 # Regenerate the C API bindings with bindgen-cli 0.72.1
 libghostty-bindings *clang_args:

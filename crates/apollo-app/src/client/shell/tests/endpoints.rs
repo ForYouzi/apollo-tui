@@ -23,7 +23,7 @@ fn remote_profile() -> SavedSshEndpoint {
     }
 }
 
-fn agent(
+pub(super) fn agent(
     name: &str,
     status: crate::api::schema::AgentStatus,
     state_change_seq: u64,
@@ -65,10 +65,7 @@ fn current_workspace_view() -> crate::api::schema::AgentViewSetParams {
 }
 
 fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -80,6 +77,121 @@ fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
     remote.workspaces[0].label = "remote-workspace".into();
     state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
     (state, endpoint_id)
+}
+
+#[test]
+fn what_waits_for_a_new_pane_never_goes_to_another_machine_and_the_next_line_goes_whole() {
+    let (mut state, remote) = state_with_remote();
+    let opened = state.handle_input_bytes(b"\x02v");
+    assert!(matches!(&opened.actions[..], [ClientShellAction::Endpoint { .. }]));
+    assert!(state.handle_input_bytes(b"\x1b").requests.is_empty());
+    assert!(state.handle_input_bytes(b"half").requests.is_empty());
+    assert!(state.activate_endpoint_projection(&remote));
+    state.set_pane_surface(surface());
+    let left = state.typed_ahead(std::time::Instant::now()).unwrap();
+    assert!(state.handle_raw_events(left).requests.is_empty());
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    let typed = state.handle_input_bytes(b"ls\r");
+    let [ClientMessage::ClientShellPaneInput { events, .. }] = &typed.requests[..] else {
+        panic!("one line: {:?}", typed.requests);
+    };
+    assert_eq!(events.len(), 3, "{events:?}");
+}
+
+/// Types `a`, this and `b` while a split on another machine is on its way. Gives what goes out once
+/// it is there, or once it is known that it does not start.
+fn waits_on_another_machine(typed: &str, starts: bool) -> Vec<String> {
+    use crate::client::clipboard_images::{brings, endpoint_accepts_local_images};
+
+    let (mut state, remote) = state_with_remote();
+    assert!(state.activate_endpoint_projection(&remote));
+    assert!(endpoint_accepts_local_images(false, &remote, true));
+    let opened = state.handle_input_bytes(b"\x02v");
+    let [ClientShellAction::Endpoint { request, .. }] = &opened.actions[..] else {
+        panic!("a split: {:?}", opened.actions);
+    };
+    state.mode = ClientShellMode::Terminal;
+    for typed in ["a", typed, "b"] {
+        assert_eq!(state.clipboard_image_target(), None, "the old pane gets none");
+        assert!(state.handle_input_bytes(typed.as_bytes()).requests.is_empty());
+    }
+    assert!(state.typed_ahead(std::time::Instant::now()).is_none());
+
+    let crate::api::schema::ResponseResult::PaneInfo { mut pane } = pane_scroll_result(0, 0, 1)
+    else {
+        panic!("a pane");
+    };
+    pane.pane_id = "pane_new".into();
+    let answer = if starts {
+        Ok(crate::api::schema::ResponseResult::PaneInfo { pane })
+    } else {
+        Err(ClientShellEndpointError {
+            code: Some("denied".into()),
+            message: "no".into(),
+        })
+    };
+    state.handle_endpoint_result("remote-boot", &request.id, answer);
+    if starts {
+        let mut now = snapshot();
+        now.boot_id = "remote-boot".into();
+        now.revision = 2;
+        let mut new = now.panes[0].clone();
+        new.pane_id = "pane_new".into();
+        now.panes.push(new);
+        now.focused_pane_id = Some("pane_new".into());
+        state.set_endpoint_snapshot(&remote, Box::new(now));
+        let mut surface = surface();
+        surface.boot_id = "remote-boot".into();
+        surface.panes[0].pane_id = "pane_new".into();
+        surface.projection_revision = 2;
+        state.set_pane_surface(surface);
+    }
+    let key = Some((KeyCode::Char('v'), KeyModifiers::CONTROL));
+    let mut out = Vec::new();
+    let waited = state.typed_ahead(std::time::Instant::now());
+    for event in waited.unwrap_or_default() {
+        if let Some((target, what)) = brings(&state, &event, key) {
+            out.push(format!("{target:?} {what:?}"));
+            continue;
+        }
+        for request in state.handle_raw_events(vec![event]).requests {
+            if let ClientMessage::ClientShellPaneInput { pane_id, events } = request {
+                out.push(format!("{pane_id} {} key", events.len()));
+            }
+        }
+    }
+    // Nor does the rest of a dropped line bring anything.
+    assert_eq!(state.clipboard_image_target().is_some(), starts);
+    out
+}
+
+#[test]
+fn a_picture_waits_for_its_turn_in_the_new_pane_of_another_machine() {
+    // The key for it, and the empty paste that some terminals send for a picture.
+    for paste in ["\x16", "\x1b[200~\x1b[201~"] {
+        assert_eq!(
+            waits_on_another_machine(paste, true),
+            ["pane_new 1 key", r#"Pane("pane_new") Picture"#, "pane_new 1 key"]
+        );
+        assert!(waits_on_another_machine(paste, false).is_empty());
+    }
+}
+
+#[test]
+fn a_dropped_file_waits_for_its_turn_in_the_new_pane_of_another_machine() {
+    let file = if cfg!(windows) { "C:/Users/me/a.txt" } else { "/home/me/a.txt" };
+    let drop = format!("\x1b[200~{file}\x1b[201~");
+    let files = format!("Pane(\"pane_new\") Files({file:?})");
+    assert_eq!(
+        waits_on_another_machine(&drop, true),
+        ["pane_new 1 key", &files, "pane_new 1 key"]
+    );
+    assert!(waits_on_another_machine(&drop, false).is_empty());
+    // Other text is pasted as it is.
+    assert_eq!(
+        waits_on_another_machine("\x1b[200~some text\x1b[201~", true),
+        ["pane_new 1 key"; 3]
+    );
 }
 
 #[test]
@@ -183,6 +295,23 @@ fn workspace_navigation_waits_for_the_target_presentation_fence() {
     }
 }
 
+#[test]
+fn a_failure_on_a_machine_that_is_not_in_front_names_it() {
+    let (mut state, remote) = state_with_remote();
+    let label = state.endpoint_label(&remote).to_owned();
+    let title = |state: &ClientShellState| {
+        state.visible_endpoint_notice.as_ref().unwrap().title.clone()
+    };
+    for (endpoint, machine) in [(&ClientEndpointId::Local, String::new()), (&remote, format!("{label}: "))] {
+        assert!(state.receive_endpoint_error(endpoint, "make failed\nno such port".into()));
+        assert_eq!(title(&state), format!("{machine}make failed"));
+        assert!(state.receive_endpoint_error(endpoint, "too large".into()));
+        assert_eq!(title(&state), format!("{machine}Paste rejected"));
+        state.show_files_copied(endpoint, &[], vec!["a.zip was not copied".into()]);
+        assert_eq!(title(&state), format!("{machine}Not copied"));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn system_notification_clicks_keep_endpoint_and_boot_identity() {
@@ -283,7 +412,11 @@ fn system_notification_clicks_keep_endpoint_and_boot_identity() {
 }
 
 fn click_machine(state: &mut ClientShellState, id: &ClientEndpointId, badge: bool) -> bool {
-    state.compose(120, 40).unwrap();
+    compose_shown(state, 120, 40);
+    click_drawn_machine(state, id, badge)
+}
+
+fn click_drawn_machine(state: &mut ClientShellState, id: &ClientEndpointId, badge: bool) -> bool {
     let hit = state
         .hits
         .machines
@@ -412,7 +545,7 @@ fn active_retry_failure_preserves_diagnostic_and_presentation_freeze() {
                         .shell
                         .as_mut()
                         .unwrap()
-                        .receive_endpoint_error("another notice".into());
+                        .receive_endpoint_error(&id, "another notice".into());
                 }
                 Some("other") => {
                     state
@@ -472,7 +605,8 @@ fn selecting_a_reconnecting_machine_retries_it() {
             assert!(state.activate_endpoint_projection(&id));
         }
         state.mark_endpoint_disconnected(&id);
-        assert!(click_machine(&mut state, &id, false));
+        compose_list(&mut state, 120, 40);
+        assert!(click_drawn_machine(&mut state, &id, false));
         assert_eq!(state.take_machine_retries(), vec![id.clone()]);
         assert!(state.visible_endpoint_notice.is_none());
         assert_eq!(
@@ -488,7 +622,8 @@ fn selecting_a_reconnecting_machine_retries_it() {
         assert!(state.visible_endpoint_notice.is_none());
 
         state.set_endpoint_status(&id, ClientEndpointStatus::Disabled);
-        assert!(click_machine(&mut state, &id, false));
+        compose_list(&mut state, 120, 40);
+        assert!(click_drawn_machine(&mut state, &id, false));
         assert!(state.take_machine_retries().is_empty());
         if active {
             assert!(state.visible_endpoint_notice.is_none());
@@ -531,20 +666,18 @@ fn state_with_scrollable_agents() -> (ClientShellState, ClientEndpointId) {
             .collect();
         state.set_endpoint_snapshot(&endpoint_id, projection);
     }
-    state.compose(100, 28).unwrap();
+    compose_list(&mut state, 100, 28);
     state.agent_scroll = 6;
-    state.compose(100, 28).unwrap();
+    compose_list(&mut state, 100, 28);
     assert_eq!(state.agent_scroll, 6);
     (state, remote)
 }
 
 #[test]
 fn sidebar_side_keeps_a_recovery_machine_clickable_with_no_snapshot_or_surface() {
-    for (side, stock) in [("left", true), ("left", false), ("right", false)] {
-        let config = legacy_shell_config_with(&format!(
-            "[apollo.ui]\nsidebar_side={side:?}"
-        ));
-        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, !stock));
+    for side in ["left", "right"] {
+        let config = legacy_shell_config_with(&format!("[apollo.ui]\nsidebar_side={side:?}"));
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config(&config));
         let remote = remote_profile();
         let id = ClientEndpointId::Ssh(remote.id.clone());
         shell.set_endpoint_catalog(&[remote]);
@@ -593,13 +726,16 @@ fn sidebar_toggle_remains_clickable_with_overflowing_agents() {
     for saved_machine in [false, true] {
         for scroll_to_bottom in [false, true] {
             let (mut state, _) = state_with_scrollable_agents();
+            state.sidebar_collapsed = false;
+            state.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Compact;
+            state.set_pane_surface(surface());
             if !saved_machine {
                 state.set_endpoint_catalog(&[]);
             }
-            state.agent_scroll = if scroll_to_bottom { usize::MAX } else { 0 };
-            let frame = state.compose(100, 28).expect("overflowing agent panel");
-            assert!(!state.hits.agent_scrollbar.is_empty());
-            let scroll = state.agent_scroll;
+            state.workspace_scroll = if scroll_to_bottom { usize::MAX } else { 0 };
+            let frame = compose_shown(&mut state, 100, 16);
+            assert!(!state.hits.workspace_scrollbar.is_empty());
+            let scroll = state.workspace_scroll;
 
             let toggle = state.hits.sidebar_toggle;
             let buffer = frame.to_ratatui_buffer().expect("sidebar buffer");
@@ -623,10 +759,10 @@ fn sidebar_toggle_remains_clickable_with_overflowing_agents() {
             );
             assert!(state.sidebar_collapsed_manual);
             assert!(outcome.repaint && outcome.resize);
-            assert_eq!(state.agent_scroll, scroll);
+            assert_eq!(state.workspace_scroll, scroll);
             assert!(state.chrome_drag.is_none());
 
-            state.compose(100, 28).expect("collapsed sidebar");
+            compose_shown(&mut state, 100, 16);
             let toggle = state.hits.sidebar_toggle;
             let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
@@ -661,7 +797,7 @@ fn agent_navigation_reveals_offscreen_targets() {
         } else {
             state.hits.agent_max_scroll
         };
-        state.compose(100, 28).unwrap();
+        compose_list(&mut state, 100, 28);
         assert!(!state
             .hits
             .endpoint_agents
@@ -674,7 +810,7 @@ fn agent_navigation_reveals_offscreen_targets() {
         if endpoint_id != state.active_endpoint_id {
             assert!(state.activate_endpoint_projection(&endpoint_id));
         }
-        state.compose(100, 28).unwrap();
+        compose_list(&mut state, 100, 28);
         assert!(
             state
                 .hits
@@ -719,7 +855,7 @@ fn agent_navigation_reveals_target_using_destination_sort() {
         order: AgentViewSortOrder::Desc,
     }];
     state.set_test_endpoint_agent_view(&remote, Some(view));
-    state.compose(100, 28).unwrap();
+    compose_list(&mut state, 100, 28);
 
     let mut outcome = ClientShellInput::default();
     assert!(state
@@ -734,9 +870,9 @@ fn agent_navigation_reveals_target_using_destination_sort() {
     ));
     // A superseded handoff restores its source before activating the new target.
     assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
-    state.compose(100, 28).unwrap();
+    compose_list(&mut state, 100, 28);
     assert!(state.activate_endpoint_projection(&remote));
-    state.compose(100, 28).unwrap();
+    compose_list(&mut state, 100, 28);
     assert!(state
         .hits
         .endpoint_agents
@@ -763,7 +899,7 @@ fn agent_navigation_reveal_is_cancelled_by_another_selection() {
             assert!(state.activate_endpoint(remote.clone(), &mut outcome));
         }
         assert!(state.activate_endpoint_projection(&remote));
-        state.compose(100, 28).unwrap();
+        compose_list(&mut state, 100, 28);
         assert_eq!(state.agent_scroll, scroll);
     }
 }
@@ -786,7 +922,7 @@ fn agent_navigation_keeps_scroll_when_target_is_visible() {
         crate::input::KeybindAction::FocusAgent(index),
         &mut ClientShellInput::default(),
     ));
-    state.compose(100, 28).unwrap();
+    compose_list(&mut state, 100, 28);
     assert_eq!(state.agent_scroll, scroll);
 }
 
@@ -825,7 +961,7 @@ fn switching_machines_preserves_aggregate_agent_scroll_and_visible_rows() {
         let mut next_surface = surface();
         next_surface.boot_id = state.endpoint_boot_id(&endpoint_id).unwrap().into();
         state.set_pane_surface(next_surface);
-        state.compose(100, 28).unwrap();
+        compose_list(&mut state, 100, 28);
         assert_eq!(state.agent_scroll, 6);
         assert_eq!(state.hits.endpoint_agents, visible);
     }
@@ -839,7 +975,7 @@ fn local_agent_click_can_cancel_a_pending_remote_switch() {
         if reconnecting {
             state.mark_endpoint_disconnected(&ClientEndpointId::Local);
         }
-        state.compose(100, 28).unwrap();
+        compose_list(&mut state, 100, 28);
         let (rect, _, pane_id) = state
             .hits
             .endpoint_agents
@@ -880,7 +1016,7 @@ fn aggregate_agent_scroll_still_clamps_when_rows_shrink_on_activation() {
         state.set_endpoint_snapshot(&endpoint_id, projection);
     }
     assert!(state.activate_endpoint_projection(&remote));
-    state.compose(100, 28).unwrap();
+    compose_list(&mut state, 100, 28);
     assert_eq!(state.agent_scroll, 0);
     assert_eq!(state.hits.agent_max_scroll, 0);
     assert_eq!(state.hits.endpoint_agents.len(), 2);
@@ -984,10 +1120,8 @@ fn live_catalog_active_removal_does_not_retain_remote_projection_or_input() {
 #[test]
 fn machine_navigation_does_not_require_a_local_snapshot_or_surface() {
     for (cols, rows) in [(100, 28), (36, 18)] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-            &legacy_shell_config(),
-            false,
-        ));
+        let mut state =
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
         let profile = remote_profile();
         let remote = ClientEndpointId::Ssh(profile.id.clone());
         state.set_endpoint_catalog(&[profile]);
@@ -996,9 +1130,7 @@ fn machine_navigation_does_not_require_a_local_snapshot_or_surface() {
         state.set_endpoint_snapshot(&remote, Box::new(snapshot()));
         assert!(state.snapshot.is_none());
         assert!(state.pane_surface.is_none());
-        let frame = state
-            .compose(cols, rows)
-            .expect("connection chrome without Local");
+        let frame = compose_list(&mut state, cols, rows);
         let local = state
             .hits
             .machines
@@ -1047,7 +1179,27 @@ fn machine_navigation_does_not_require_a_local_snapshot_or_surface() {
 #[test]
 fn sidebar_renders_local_and_saved_ssh_endpoints_with_status() {
     let (mut state, _) = state_with_remote();
-    let frame = state.compose(100, 28).expect("combined endpoint frame");
+    state.sidebar_collapsed = true;
+    let frame = state.compose(100, 28).expect("collapsed endpoint frame");
+    let local = state
+        .hits
+        .machines
+        .iter()
+        .find(|hit| hit.endpoint_id.is_local())
+        .expect("collapsed local machine row")
+        .rect;
+    let remote = state
+        .hits
+        .machines
+        .iter()
+        .find(|hit| !hit.endpoint_id.is_local())
+        .expect("collapsed remote machine row")
+        .rect;
+    let buffer = frame.to_ratatui_buffer().expect("frame should reconstruct");
+    assert_ne!(buffer[(local.right() - 1, local.y)].symbol(), "●");
+    assert_eq!(buffer[(remote.right() - 1, remote.y)].symbol(), "●");
+
+    let frame = compose_list(&mut state, 100, 28);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -1082,26 +1234,6 @@ fn sidebar_renders_local_and_saved_ssh_endpoints_with_status() {
         buffer[(remote.right() - 1, remote.y)].fg,
         state.config.palette.green
     );
-
-    state.sidebar_collapsed = true;
-    let frame = state.compose(100, 28).expect("collapsed endpoint frame");
-    let local = state
-        .hits
-        .machines
-        .iter()
-        .find(|hit| hit.endpoint_id.is_local())
-        .expect("collapsed local machine row")
-        .rect;
-    let remote = state
-        .hits
-        .machines
-        .iter()
-        .find(|hit| !hit.endpoint_id.is_local())
-        .expect("collapsed remote machine row")
-        .rect;
-    let buffer = frame.to_ratatui_buffer().expect("frame should reconstruct");
-    assert_ne!(buffer[(local.right() - 1, local.y)].symbol(), "●");
-    assert_eq!(buffer[(remote.right() - 1, remote.y)].symbol(), "●");
 }
 
 #[test]
@@ -1149,9 +1281,7 @@ fn saved_machine_preserves_endpoint_scoped_worktree_collapses() {
     };
     state.activate_context_menu_item(toggle_index, &mut ClientShellInput::default());
 
-    let frame = state
-        .compose(100, 28)
-        .expect("collapsed local worktree group");
+    let frame = compose_list(&mut state, 100, 28);
     assert!(!state
         .hits
         .workspaces
@@ -1186,9 +1316,7 @@ fn saved_machine_preserves_endpoint_scoped_worktree_collapses() {
     let mut remote_surface = surface();
     remote_surface.boot_id = "remote-boot".into();
     state.set_pane_surface(remote_surface);
-    state
-        .compose(100, 28)
-        .expect("active remote worktree group");
+    compose_list(&mut state, 100, 28);
     let mut switch = ClientShellInput::default();
     state.record_binding(
         crate::input::KeybindMatch::Action(crate::input::KeybindAction::SwitchWorkspace(1)),
@@ -1219,13 +1347,13 @@ fn saved_machine_preserves_endpoint_scoped_worktree_collapses() {
         .rect;
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: remote_parent.x + 3,
+        column: remote_parent.x + 7,
         row: remote_parent.y,
         modifiers: KeyModifiers::empty(),
     })]);
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
-        column: remote_child.x + 3,
+        column: remote_child.x + 7,
         row: remote_child.bottom(),
         modifiers: KeyModifiers::empty(),
     })]);
@@ -1253,7 +1381,7 @@ fn saved_machine_preserves_endpoint_scoped_worktree_collapses() {
         row: remote_toggle.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    state.compose(100, 28).expect("both groups collapsed");
+    compose_list(&mut state, 100, 28);
     assert!(!state
         .hits
         .workspaces
@@ -1274,7 +1402,7 @@ fn saved_machine_preserves_endpoint_scoped_worktree_collapses() {
         row: local_toggle.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    state.compose(100, 28).expect("only remote group collapsed");
+    compose_list(&mut state, 100, 28);
     assert!(state
         .hits
         .workspaces
@@ -1312,7 +1440,7 @@ fn expanded_machine_sidebar_reveals_newly_focused_workspace() {
     });
     state.set_endpoint_snapshot(&remote_id, Box::new(remote));
     state.set_snapshot(Box::new(initial));
-    state.compose(106, 20).expect("full machines sidebar");
+    compose_list(&mut state, 106, 20);
     assert!(state.hits.workspace_max_scroll > 0);
 
     let mut update = state.snapshot.as_deref().expect("snapshot").clone();
@@ -1331,9 +1459,9 @@ fn expanded_machine_sidebar_reveals_newly_focused_workspace() {
     let mut updated_surface = surface();
     updated_surface.projection_revision = 2;
     state.set_pane_surface(updated_surface);
-    state.compose(106, 2).expect("zero-height workspace body");
+    compose_list(&mut state, 106, 2);
     assert!(state.reveal_focused_workspace);
-    state.compose(106, 20).expect("new workspace revealed");
+    compose_list(&mut state, 106, 20);
     assert!(state
         .hits
         .workspaces
@@ -1341,7 +1469,7 @@ fn expanded_machine_sidebar_reveals_newly_focused_workspace() {
         .any(|hit| { hit.endpoint_id == ClientEndpointId::Local && hit.workspace_id == "ws_13" }));
 
     state.workspace_scroll = 0;
-    state.compose(106, 20).expect("manual scroll");
+    compose_list(&mut state, 106, 20);
     assert_eq!(state.workspace_scroll, 0);
     assert!(!state
         .hits
@@ -1350,9 +1478,7 @@ fn expanded_machine_sidebar_reveals_newly_focused_workspace() {
         .any(|hit| { hit.endpoint_id == ClientEndpointId::Local && hit.workspace_id == "ws_13" }));
     let unchanged = state.snapshot.as_deref().expect("snapshot").clone();
     state.set_snapshot(Box::new(unchanged));
-    state
-        .compose(106, 20)
-        .expect("unchanged focus preserves scroll");
+    compose_list(&mut state, 106, 20);
     assert_eq!(state.workspace_scroll, 0);
 }
 
@@ -1394,7 +1520,7 @@ fn expanded_machine_sidebar_applies_space_row_gap_within_each_machine() {
     remote.workspaces.push(third);
     state.set_endpoint_snapshot(&remote_id, Box::new(remote));
 
-    state.compose(100, 40).expect("combined endpoint frame");
+    compose_list(&mut state, 100, 40);
     let local_workspaces = state
         .hits
         .workspaces
@@ -1440,7 +1566,7 @@ fn expanded_machine_sidebar_applies_space_row_gap_within_each_machine() {
     );
 
     state.workspace_scroll = usize::MAX;
-    state.compose(100, 18).expect("scrolled endpoint frame");
+    compose_list(&mut state, 100, 20);
     let metrics = state
         .hits
         .workspace_scroll_metrics
@@ -1473,7 +1599,7 @@ fn active_workspace_is_the_only_highlight_when_machine_is_expanded() {
     remote_surface.boot_id = "remote-boot".into();
     state.set_pane_surface(remote_surface);
 
-    let frame = state.compose(100, 28).expect("combined endpoint frame");
+    let frame = compose_list(&mut state, 100, 28);
     let machine = state
         .hits
         .machines
@@ -1499,7 +1625,7 @@ fn active_workspace_is_the_only_highlight_when_machine_is_expanded() {
     );
 
     state.collapsed_endpoints.insert(endpoint_id.clone());
-    let frame = state.compose(100, 28).expect("collapsed endpoint frame");
+    let frame = compose_list(&mut state, 100, 28);
     let machine = state
         .hits
         .machines
@@ -1526,7 +1652,7 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
         AgentSidebarToken::Machine,
         AgentSidebarToken::Agent,
     ]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1541,7 +1667,7 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
     remote.agents = vec![agent("remote agent", AgentStatus::Blocked, 1)];
     state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
 
-    let frame = state.compose(100, 28).expect("combined endpoint frame");
+    let frame = compose_list(&mut state, 100, 28);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -1586,7 +1712,7 @@ fn current_workspace_agent_view_excludes_same_workspace_id_on_other_machine() {
     let mut config = legacy_shell_config();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1609,7 +1735,7 @@ fn current_workspace_agent_view_excludes_same_workspace_id_on_other_machine() {
     state.set_test_endpoint_agent_view(&ClientEndpointId::Local, Some(view.clone()));
     state.set_test_endpoint_agent_view(&endpoint_id, Some(view));
 
-    let frame = state.compose(100, 28).expect("combined endpoint frame");
+    let frame = compose_list(&mut state, 100, 28);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -1627,7 +1753,7 @@ fn current_workspace_agent_view_excludes_same_workspace_id_on_other_machine() {
     let mut remote_surface = surface();
     remote_surface.boot_id = "remote-boot".into();
     state.set_pane_surface(remote_surface);
-    let frame = state.compose(100, 28).expect("remote endpoint frame");
+    let frame = compose_list(&mut state, 100, 28);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -1652,7 +1778,7 @@ fn current_workspace_or_blocked_keeps_foreign_attention_only() {
     let mut config = legacy_shell_config();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1696,7 +1822,7 @@ fn current_workspace_or_blocked_keeps_foreign_attention_only() {
     });
     state.set_test_endpoint_agent_view(&ClientEndpointId::Local, Some(view));
 
-    let frame = state.compose(100, 28).expect("combined endpoint frame");
+    let frame = compose_list(&mut state, 100, 28);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -1722,7 +1848,7 @@ fn selected_default_view_ignores_inactive_endpoint_projection() {
     let mut config = legacy_shell_config();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1752,7 +1878,7 @@ fn selected_default_view_ignores_inactive_endpoint_projection() {
         }),
     );
 
-    let frame = state.compose(100, 28).expect("combined endpoint frame");
+    let frame = compose_list(&mut state, 100, 28);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -1819,7 +1945,7 @@ fn legacy_custom_views_keep_v1_per_endpoint_projection() {
     let mut config = legacy_shell_config();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1838,7 +1964,7 @@ fn legacy_custom_views_keep_v1_per_endpoint_projection() {
     remote.agents = vec![agent("remote agent", AgentStatus::Idle, 1)];
     state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
 
-    let frame = state.compose(100, 28).expect("legacy combined frame");
+    let frame = compose_list(&mut state, 100, 28);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -1865,7 +1991,7 @@ fn selected_custom_sort_orders_rendering_and_indexed_navigation() {
     config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -1890,7 +2016,7 @@ fn selected_custom_sort_orders_rendering_and_indexed_navigation() {
     }];
     state.set_test_endpoint_agent_view(&ClientEndpointId::Local, Some(view));
 
-    let frame = state.compose(100, 28).expect("custom sorted frame");
+    let frame = compose_list(&mut state, 100, 28);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -1997,7 +2123,7 @@ fn aggregate_priority_uses_client_observed_recency_across_machines() {
     config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
     state.set_endpoint_catalog(&[profile]);
@@ -2016,7 +2142,7 @@ fn aggregate_priority_uses_client_observed_recency_across_machines() {
     local.agents = vec![agent("local agent", AgentStatus::Idle, 2)];
     state.set_snapshot(Box::new(local));
     let frame_text = |state: &mut ClientShellState| {
-        let frame = state.compose(100, 28).expect("combined endpoint frame");
+        let frame = compose_list(state, 100, 28);
         frame
             .cells
             .chunks(frame.width as usize)
@@ -2073,7 +2199,7 @@ fn unselected_endpoint_completion_projects_done_client_side() {
     remote.agents = vec![agent("background agent", AgentStatus::Working, 2)];
     state.set_endpoint_snapshot(&endpoint_id, Box::new(remote.clone()));
     remote.revision = 2;
-    remote.agents = vec![agent("background agent", AgentStatus::Idle, 3)];
+    remote.agents = vec![agent("background agent", AgentStatus::Done, 3)];
 
     state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
 
@@ -2091,7 +2217,7 @@ fn unselected_endpoint_completion_projects_done_client_side() {
 #[test]
 fn clicking_remote_machine_name_requests_activation_without_mutating_projection() {
     let (mut state, endpoint_id) = state_with_remote();
-    state.compose(100, 28).expect("combined endpoint frame");
+    compose_list(&mut state, 100, 28);
     let hit = state
         .hits
         .machines
@@ -2127,7 +2253,7 @@ fn clicking_remote_machine_name_requests_activation_without_mutating_projection(
 fn clicking_local_can_cancel_a_remote_switch_while_local_is_still_displayed() {
     for workspace in [false, true] {
         let (mut state, remote) = state_with_remote();
-        state.compose(100, 28).unwrap();
+        compose_list(&mut state, 100, 28);
         let mut pending = ClientShellInput::default();
         assert!(state.activate_endpoint(remote, &mut pending));
         assert_eq!(state.active_endpoint_id, ClientEndpointId::Local);
@@ -2197,7 +2323,6 @@ fn navigator_space_folds_and_unfolds_a_remote_sidebar_section_without_activation
         ClientEndpointStatus::Reconnecting,
     ] {
         let (mut state, remote) = state_with_remote();
-        state.config.apollo_ui = true;
         state.set_endpoint_status(&remote, status);
         state.compose(106, 30).unwrap();
         for collapsed in [true, false] {
@@ -2237,7 +2362,6 @@ fn navigator_space_folds_and_unfolds_a_remote_sidebar_section_without_activation
 #[test]
 fn navigator_fold_local_preserves_remote_and_default_selection_matches_enter() {
     let (mut state, remote) = state_with_remote();
-    state.config.apollo_ui = true;
     state.compose(106, 30).unwrap();
     state.handle_input_bytes(b"\x02g\x1b[A\x1b[A");
     let out = state.handle_input_bytes(b" ");
@@ -2274,7 +2398,6 @@ fn navigator_fold_local_preserves_remote_and_default_selection_matches_enter() {
 fn navigator_fold_stale_selection_does_not_fall_back_to_another_machine() {
     for remove_selected in [true, false] {
         let (mut state, selected_id) = state_with_remote();
-        state.config.apollo_ui = true;
         let mut spare = remote_profile();
         spare.id = ProfileId::parse("1123456789abcdef0123456789abcdef").unwrap();
         spare.label = "Build spare".into();
@@ -2326,9 +2449,8 @@ fn navigator_fold_stale_selection_does_not_fall_back_to_another_machine() {
 }
 
 #[test]
-fn navigator_fold_key_respects_search_stock_and_visibility() {
+fn navigator_fold_key_respects_search_and_visibility() {
     for case in [
-        "stock",
         "workspace",
         "pane",
         "search",
@@ -2338,7 +2460,6 @@ fn navigator_fold_key_respects_search_stock_and_visibility() {
         "mobile",
     ] {
         let (mut state, remote) = state_with_remote();
-        state.config.apollo_ui = case != "stock";
         state.sidebar_collapsed = case == "compact";
         if case == "single" {
             state.set_endpoint_catalog(&[]);
@@ -2387,7 +2508,7 @@ fn navigator_fold_key_respects_search_stock_and_visibility() {
 
 #[test]
 fn machine_arrow_toggles_inactive_machine_without_switching() {
-    for sidebar_collapsed in [false, true] {
+    for list in [false, true] {
         for status in [
             ClientEndpointStatus::Online,
             ClientEndpointStatus::Reconnecting,
@@ -2400,10 +2521,17 @@ fn machine_arrow_toggles_inactive_machine_without_switching() {
             state.set_endpoint_status(&other_id, ClientEndpointStatus::Online);
             state.set_endpoint_snapshot(&other_id, Box::new(snapshot()));
             state.set_endpoint_status(&remote_id, status);
-            state.sidebar_collapsed = sidebar_collapsed;
+            state.sidebar_collapsed = true;
+            let compose_machines = |state: &mut ClientShellState, cols, rows| {
+                if list {
+                    compose_list(state, cols, rows)
+                } else {
+                    compose_shown(state, cols, rows)
+                }
+            };
 
             for collapsed in [true, false] {
-                let frame = state.compose(100, 28).expect("three machine frame");
+                let frame = compose_machines(&mut state, 100, 28);
                 let machine = state
                     .hits
                     .machines
@@ -2411,7 +2539,7 @@ fn machine_arrow_toggles_inactive_machine_without_switching() {
                     .find(|hit| hit.endpoint_id == remote_id)
                     .expect("remote machine")
                     .rect;
-                let column = machine.x + u16::from(!sidebar_collapsed);
+                let column = machine.x + u16::from(list);
                 let buffer = frame.to_ratatui_buffer().expect("frame buffer");
                 assert_eq!(
                     buffer[(column, machine.y)].symbol(),
@@ -2445,7 +2573,7 @@ fn machine_arrow_toggles_inactive_machine_without_switching() {
                 assert!(!state.collapsed_endpoints.contains(&other_id));
                 assert!(state.endpoint_error.is_none());
 
-                state.compose(100, 28).expect("toggled machine frame");
+                compose_machines(&mut state, 100, 28);
                 assert_eq!(
                     state
                         .hits
@@ -2695,14 +2823,17 @@ fn disconnected_active_endpoint_freezes_surface_and_marks_cached_ui_stale() {
         state.endpoint_status(&endpoint_id),
         Some(ClientEndpointStatus::Reconnecting)
     );
-    assert!(text.contains("◐ reconnecting"), "frame: {text}");
-    assert!(text.contains("Build · remote agent"), "frame: {text}");
+    assert!(text.contains("remote agent"), "frame: {text}");
     assert!(
         text.contains("PANE"),
         "frozen surface should remain: {text}"
     );
     assert!(state.hits.panes.is_empty());
     assert!(frame.cursor.is_none());
+    let frame = compose_list(&mut state, 100, 28);
+    let text = frame_rows(&frame).join("\n");
+    assert!(text.contains("◐ reconnecting"), "frame: {text}");
+    assert!(text.contains("Build · remote agent"), "frame: {text}");
     let buffer = frame.to_ratatui_buffer().expect("frame should reconstruct");
     let stale_icon = buffer
         .content()
@@ -3325,30 +3456,6 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
 mod tree_tests;
 use tree_tests::{populated_tree_shell, show_tree};
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn rename_fixture(shell: &mut ClientShellState) -> (crate::ipc::LocalStream, ClientShellSnapshot) {
-    use interprocess::local_socket::traits::Listener as _;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "arn-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
-    let client = crate::ipc::connect_local_stream(&path).unwrap();
-    let peer = listener.accept().unwrap();
-    shell.rename_session = crate::client::agent_rename::Session::capture(
-        &client,
-        1,
-        true,
-        Some(path.with_extension("api")),
-    );
-    shell.rename_session.as_ref().unwrap().activate(true);
-    std::fs::remove_file(path).unwrap();
-    (peer, rename_snapshot())
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn rename_snapshot() -> ClientShellSnapshot {
     let mut snap = snapshot();
     snap.agents = vec![agent("reviewer", AgentStatus::Working, 1)];
@@ -3364,15 +3471,30 @@ fn rename_snapshot() -> ClientShellSnapshot {
     snap
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// The one request to rename an agent: its ID, the agent and the name.
+fn agent_rename(input: &ClientShellInput) -> Option<(String, String, Option<String>)> {
+    let [ClientShellAction::Endpoint { request, .. }] = input.actions.as_slice() else {
+        return None;
+    };
+    let crate::api::schema::Method::AgentRename(params) = &request.method else {
+        return None;
+    };
+    Some((request.id.clone(), params.target.clone(), params.name.clone()))
+}
+
+fn answer_agent_rename(shell: &mut ClientShellState, request: &str, refused: Option<(&str, &str)>) -> bool {
+    let result = refused.map_or(Ok(crate::api::schema::ResponseResult::Ok {}), |(code, message)| {
+        Err(ClientShellEndpointError { code: Some(code.into()), message: message.into() })
+    });
+    shell.handle_endpoint_result("boot-1", request, result).0
+}
+
 #[test]
 fn apollo_rename_agent_key_and_palette_open_the_same_name_prompt() {
-    for (apollo, palette) in [(false, false), (true, false), (true, true)] {
-        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
-            &legacy_shell_config(),
-            apollo,
-        ));
-        let (_peer, snap) = rename_fixture(&mut shell);
+    for palette in [false, true] {
+        let mut shell =
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+        let snap = rename_snapshot();
         shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snap));
         let mut projected = surface();
         projected.panes[0].pane_id = "w1:p1".into();
@@ -3397,63 +3519,17 @@ fn apollo_rename_agent_key_and_palette_open_the_same_name_prompt() {
         }
         let f = shell.compose(106, 30).unwrap();
         let rows = frame_rows(&f);
-        assert_eq!(
+        assert!(
             rows.iter()
                 .any(|row| row.to_lowercase().contains("rename agent")),
-            apollo,
-            "focused agent name prompt did not open: apollo={apollo}, palette={palette}"
+            "focused agent name prompt did not open: palette={palette}"
         );
-        if apollo {
-            assert!(rows.iter().any(|row| row.contains("esc cancel")));
-            shell.handle_input_bytes(b"\x1b");
-            assert!(shell.overlay.is_none());
-        }
+        assert!(rows.iter().any(|row| row.contains("esc cancel")));
+        shell.handle_input_bytes(b"\x1b");
+        assert!(shell.overlay.is_none());
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[test]
-fn rename_agent_editor_cannot_resume_after_local_lease_was_retired() {
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
-    let (_peer, snap) = rename_fixture(&mut shell);
-    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snap));
-    shell.handle_input_bytes(b"\x02a");
-    let session = shell.rename_session.as_ref().unwrap();
-    session.activate(false);
-    session.activate(true);
-    let submit = shell.handle_input_bytes(b"new-label\r");
-    assert!(
-        submit.actions.is_empty(),
-        "the reopened lease must not inherit the editor"
-    );
-    assert!(
-        matches!(shell.overlay.as_ref(),Some(ClientShellOverlay::Rename(p)) if p.input.as_str()=="new-label")
-    );
-}
-
-#[test]
-fn rename_agent_without_local_peer_proof_only_notifies() {
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
-    let mut s = snapshot();
-    s.agents.push(agent("known", AgentStatus::Working, 1));
-    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(s));
-    let out = shell.handle_input_bytes(b"\x02a");
-    assert!(out.actions.is_empty() && out.requests.is_empty() && shell.overlay.is_none());
-    assert!(shell
-        .visible_endpoint_notice
-        .as_ref()
-        .unwrap()
-        .body
-        .contains("Local"));
-    shell.handle_input_bytes(b"\x1b");
-    let typed = shell.handle_input_bytes(b"x");
-    assert!(!typed.requests.is_empty());
-    assert!(shell.visible_endpoint_notice.is_some());
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn rename_agent_editor_rejects_replaced_or_ambiguous_targets_but_not_focus_changes() {
     for change in [
@@ -3468,8 +3544,8 @@ fn rename_agent_editor_rejects_replaced_or_ambiguous_targets_but_not_focus_chang
     ] {
         let local = ClientEndpointId::Local;
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
-        let (_peer, mut snap) = rename_fixture(&mut shell);
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+        let mut snap = rename_snapshot();
         shell.set_endpoint_snapshot_for_generation(&local, 1, Box::new(snap.clone()));
         shell.handle_input_bytes(b"\x02a");
         match change {
@@ -3490,7 +3566,7 @@ fn rename_agent_editor_rejects_replaced_or_ambiguous_targets_but_not_focus_chang
         );
         let out = shell.handle_input_bytes(b"updated\r");
         assert_eq!(
-            matches!(out.actions.as_slice(), [ClientShellAction::RenameAgent(_)]),
+            agent_rename(&out).is_some(),
             change == "focus",
             "{change}"
         );
@@ -3498,7 +3574,7 @@ fn rename_agent_editor_rejects_replaced_or_ambiguous_targets_but_not_focus_chang
             assert!(
                 frame_rows(&shell.compose(106, 30).unwrap())
                     .iter()
-                    .any(|r| r.contains(crate::client::agent_rename::STALE)),
+                    .any(|r| r.contains(crate::client::shell::agent_rename::STALE)),
                 "{change}: missing stale reason"
             );
         }
@@ -3513,12 +3589,10 @@ fn rename_agent_editor_rejects_replaced_or_ambiguous_targets_but_not_focus_chang
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn rename_agent_server_error_keeps_text_and_late_results_do_not_capture_input_or_save_recents() {
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
-    let (_peer, mut snap) = rename_fixture(&mut shell);
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    let mut snap = rename_snapshot();
     let mut other = snap.agents[0].clone();
     other.pane_id = "w1:p2".into();
     other.name = Some("taken".into());
@@ -3551,13 +3625,10 @@ fn rename_agent_server_error_keeps_text_and_late_results_do_not_capture_input_or
     }
     let submit = |s: &mut ClientShellState, bytes: &[u8]| {
         let out = s.handle_input_bytes(bytes);
-        let [ClientShellAction::RenameAgent(seq)] = out.actions[..] else {
-            panic!("expected one rename submission")
-        };
-        seq
+        agent_rename(&out).expect("one request to rename").0
     };
     let first = submit(&mut shell, b"\x03Agent Hello\r");
-    assert!(shell.finish_agent_rename(first, Err("startup pending".into())));
+    assert!(answer_agent_rename(&mut shell, &first, Some(("agent_pending", "startup pending"))));
     assert!(
         matches!(&shell.overlay,Some(ClientShellOverlay::Rename(p)) if p.input.as_str()=="Agent Hello")
     );
@@ -3566,15 +3637,15 @@ fn rename_agent_server_error_keeps_text_and_late_results_do_not_capture_input_or
         .any(|r| r.contains("startup pending")));
     let cancelled = submit(&mut shell, b"\r");
     shell.handle_input_bytes(b"\x1b");
-    assert!(!shell.finish_agent_rename(cancelled, Ok(())));
+    assert!(!answer_agent_rename(&mut shell, &cancelled, None));
     assert!(shell.overlay.is_none());
     shell.handle_input_bytes(b"\x02prename agent");
     let frame = shell.compose(106, 30).unwrap();
     present_shell_test_frame(&mut shell, frame);
     shell.handle_input_bytes(b"\r");
     let fresh = submit(&mut shell, b"\x03another-private-name\r");
-    assert!(!shell.finish_agent_rename(first, Ok(())));
-    assert!(!shell.finish_agent_rename(cancelled, Err("timeout".into())));
+    assert!(!answer_agent_rename(&mut shell, &first, None));
+    assert!(!answer_agent_rename(&mut shell, &cancelled, Some(("endpoint_timeout", ""))));
     assert!(
         matches!(&shell.overlay,Some(ClientShellOverlay::Rename(p)) if p.input.as_str()=="another-private-name")
     );
@@ -3582,7 +3653,7 @@ fn rename_agent_server_error_keeps_text_and_late_results_do_not_capture_input_or
         serde_json::to_value(&shell.palette_recents).unwrap(),
         serde_json::json!({})
     );
-    assert!(shell.finish_agent_rename(fresh, Ok(())));
+    assert!(answer_agent_rename(&mut shell, &fresh, None));
     assert!(shell.overlay.is_none());
     let recent = serde_json::to_string(&shell.palette_recents).unwrap();
     assert!(
@@ -3592,59 +3663,81 @@ fn rename_agent_server_error_keeps_text_and_late_results_do_not_capture_input_or
     );
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn rename_agent_ssh_projection_and_direct_bridge_cannot_use_proven_local_session() {
-    for mode in [
-        "inactive",
-        "federated",
-        "bridge-local-keys",
-        "bridge-server-keys",
+fn an_agent_of_the_machine_on_screen_gets_a_name_on_every_machine() {
+    let remote = remote_profile();
+    let ssh = ClientEndpointId::Ssh(remote.id.clone());
+    for (shown, source) in [
+        (ClientEndpointId::Local, ClientShellKeybindingSource::Local),
+        (ClientEndpointId::Local, ClientShellKeybindingSource::RemoteLocal),
+        (ssh.clone(), ClientShellKeybindingSource::Local),
     ] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
-        let (_peer, snap) = rename_fixture(&mut shell);
-        let remote = remote_profile();
-        let ssh = ClientEndpointId::Ssh(remote.id.clone());
-        shell.set_endpoint_catalog(&[remote]);
-        shell.set_endpoint_snapshot_for_generation(
-            &ClientEndpointId::Local,
-            1,
-            Box::new(snap.clone()),
-        );
-        shell.set_endpoint_status(&ssh, ClientEndpointStatus::Online);
-        shell.set_endpoint_snapshot_for_generation(&ssh, 1, Box::new(snap));
-        match mode {
-            "federated" => assert!(shell.activate_endpoint_projection(&ssh)),
-            "bridge-local-keys" => {
-                shell.config.keybinding_source = ClientShellKeybindingSource::RemoteLocal
-            }
-            "bridge-server-keys" => {
-                shell.config.keybinding_source = ClientShellKeybindingSource::Endpoint
-            }
-            _ => {}
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+        shell.config.keybinding_source = source;
+        shell.set_endpoint_catalog(std::slice::from_ref(&remote));
+        for endpoint in [&ClientEndpointId::Local, &ssh] {
+            shell.set_endpoint_status(endpoint, ClientEndpointStatus::Online);
+            shell.set_endpoint_snapshot_for_generation(endpoint, 1, Box::new(rename_snapshot()));
         }
-        let out = if mode == "inactive" {
-            let mut out = ClientShellInput::default();
-            shell.open_agent_rename_for(&ssh, "w1:p1", &mut out);
-            out
-        } else {
-            shell.handle_input_bytes(b"\x02a")
-        };
-        assert!(
-            out.actions.is_empty() && out.requests.is_empty() && shell.overlay.is_none(),
-            "{mode}"
-        );
+        if !shown.is_local() {
+            assert!(shell.activate_endpoint_projection(&shown));
+        }
+        let opened = shell.handle_input_bytes(b"\x02a");
+        assert!(opened.actions.is_empty() && opened.requests.is_empty());
+        let sent = shell.handle_input_bytes(b"\x03night shift\r");
+        let (request, pane, name) = agent_rename(&sent).expect("one request to rename");
+        assert_eq!((pane.as_str(), name.as_deref()), ("w1:p1", Some("night shift")));
+        assert!(matches!(
+            &sent.actions[0],
+            ClientShellAction::Endpoint { endpoint_id, .. } if endpoint_id == &shown
+        ));
+        // The new name can arrive before the answer.
+        let mut named = rename_snapshot();
+        named.revision += 1;
+        named.agents[0].name = Some("night shift".into());
+        shell.set_endpoint_snapshot_for_generation(&shown, 1, Box::new(named));
+        assert!(answer_agent_rename(&mut shell, &request, None));
+        assert!(shell.overlay.is_none());
+
+        // One of a machine that is not on screen waits until it is.
+        let other = if shown.is_local() { &ssh } else { &ClientEndpointId::Local };
+        let mut out = ClientShellInput::default();
+        shell.open_agent_rename_for(other, "w1:p1", &mut out);
+        assert!(out.actions.is_empty() && shell.overlay.is_none());
         assert!(shell.visible_endpoint_notice.is_some());
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_agent_is_not_renamed_after_its_machine_was_left_or_lost() {
+    let remote = remote_profile();
+    let ssh = ClientEndpointId::Ssh(remote.id.clone());
+    for lost in [false, true] {
+        let mut shell =
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+        shell.set_endpoint_catalog(std::slice::from_ref(&remote));
+        for endpoint in [&ClientEndpointId::Local, &ssh] {
+            shell.set_endpoint_status(endpoint, ClientEndpointStatus::Online);
+            shell.set_endpoint_snapshot_for_generation(endpoint, 1, Box::new(rename_snapshot()));
+        }
+        assert!(shell.activate_endpoint_projection(&ssh));
+        shell.handle_input_bytes(b"\x02a");
+        if lost {
+            shell.set_endpoint_status(&ssh, ClientEndpointStatus::Reconnecting);
+            shell.set_endpoint_status(&ssh, ClientEndpointStatus::Online);
+        } else {
+            assert!(shell.activate_endpoint_projection(&ClientEndpointId::Local));
+        }
+        let sent = shell.handle_input_bytes(b"other\r");
+        assert!(sent.actions.is_empty() && sent.requests.is_empty(), "lost: {lost}");
+    }
+}
+
 #[test]
 fn rename_agent_does_not_open_from_an_outdated_active_projection() {
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
-    let (_peer, mut snap) = rename_fixture(&mut shell);
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    let mut snap = rename_snapshot();
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snap.clone()));
     snap.revision += 1;
     snap.agents.clear();
@@ -3661,7 +3754,6 @@ fn rename_agent_does_not_open_from_an_outdated_active_projection() {
     );
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn rename_agent_effective_chord_respects_kitty_shift_prefix_escape_and_palette_priority() {
     for (key, extra, events, chip, expected) in [
@@ -3713,11 +3805,10 @@ fn rename_agent_effective_chord_respects_kitty_shift_prefix_escape_and_palette_p
         ("prefix+esc", "", b"\x02\x1b", "", None),
         ("", "", b"\x02a", "", None),
     ] {
-        let config = legacy_shell_config_with(&format!(
-            "[apollo.ui]\nrename_agent_key={key:?}\n{extra}"
-        ));
-        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&config, true));
-        let (_peer, snap) = rename_fixture(&mut shell);
+        let config =
+            legacy_shell_config_with(&format!("[apollo.ui]\nrename_agent_key={key:?}\n{extra}"));
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config(&config));
+        let snap = rename_snapshot();
         shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snap));
         let row = shell
             .palette_rows(&Default::default())
@@ -3756,14 +3847,13 @@ fn rename_agent_effective_chord_respects_kitty_shift_prefix_escape_and_palette_p
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn rename_agent_requires_a_snapshot_generation_and_nonempty_boot() {
     let local = ClientEndpointId::Local;
     for missing in ["snapshot", "boot", "generation"] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
-        let (_peer, mut snap) = rename_fixture(&mut shell);
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+        let mut snap = rename_snapshot();
         match missing {
             "boot" => {
                 snap.boot_id.clear();
@@ -3779,230 +3869,11 @@ fn rename_agent_requires_a_snapshot_generation_and_nonempty_boot() {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[tokio::test]
-async fn rename_dispatch_verifies_real_registry_before_sending_to_the_stock_worker() {
-    use crate::client::{
-        agent_rename as lane,
-        endpoint::{EndpointNegotiation, EndpointRegistry, NativeEndpointTransport},
-        ClientLoopEvent,
-    };
-    use std::{
-        io::{BufRead, BufReader, Write},
-        os::unix::net::UnixListener,
-        time::Duration,
-    };
-    let local = ClientEndpointId::Local;
-    for case in [
-        "current",
-        "session",
-        "generation",
-        "surface",
-        "boot",
-        "different modal",
-        "remote active",
-        "full",
-        "disconnected",
-        "missing worker",
-    ] {
-        let path = std::env::temp_dir().join(format!("ard-{}", std::process::id()));
-        let api = UnixListener::bind(&path).unwrap();
-        let tui = path.with_extension("tui");
-        let listener = UnixListener::bind(&tui).unwrap();
-        let client = crate::ipc::connect_local_stream(&tui).unwrap();
-        let (_peer, _) = listener.accept().unwrap();
-        std::fs::remove_file(tui).unwrap();
-        let session = lane::Session::capture(&client, 1, true, Some(path.clone())).unwrap();
-        let other = lane::Session::capture(&client, 1, true, Some(path.clone())).unwrap();
-        let writer = NativeEndpointTransport::with_lifetime(client, ()).unwrap();
-        let mut registry = EndpointRegistry::new(writer, 1, EndpointNegotiation::default());
-        registry.bind_rename_session(Some(session.clone()));
-        let (events, mut replies) = tokio::sync::mpsc::channel(1);
-        let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
-        shell.rename_session = Some(session);
-        shell.rename_worker = Some(lane::spawn(events).unwrap());
-        let mut snap = rename_snapshot();
-        shell.set_endpoint_snapshot_for_generation(&local, 1, Box::new(snap.clone()));
-        let mut projected = surface();
-        projected.panes[0].pane_id = "w1:p1".into();
-        shell.set_pane_surface(projected);
-        let (queued, mut waiting) = {
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            (tx, Some(rx))
-        };
-        match case {
-            "full" => {
-                shell.rename_worker = Some(queued);
-                let old = shell.handle_input_bytes(b"\x02a\x03first-name\r");
-                let [ClientShellAction::RenameAgent(seq)] = old.actions[..] else {
-                    panic!("expected a queued rename")
-                };
-                shell.dispatch_agent_rename(seq, &registry);
-                shell.handle_input_bytes(b"\x1b");
-            }
-            "disconnected" => {
-                drop(waiting.take());
-                shell.rename_worker = Some(queued);
-            }
-            "missing worker" => shell.rename_worker = None,
-            _ => {}
-        }
-        shell.handle_input_bytes(b"\x02prename agent");
-        let frame = shell.compose(106, 30).unwrap();
-        present_shell_test_frame(&mut shell, frame);
-        shell.handle_input_bytes(b"\r");
-        let input = shell.handle_input_bytes(b"renamed\r");
-        let [ClientShellAction::RenameAgent(seq)] = input.actions[..] else {
-            panic!("missing rename action")
-        };
-        match case {
-            "session" => registry.bind_rename_session(Some(other)),
-            "generation" | "remote active" => {
-                let other_path = path.with_extension("other");
-                let listener = UnixListener::bind(&other_path).unwrap();
-                let stream = crate::ipc::connect_local_stream(&other_path).unwrap();
-                let (_new_peer, _) = listener.accept().unwrap();
-                std::fs::remove_file(other_path).unwrap();
-                let endpoint = if case == "generation" {
-                    local.clone()
-                } else {
-                    ClientEndpointId::Ssh(remote_profile().id)
-                };
-                registry.insert(
-                    endpoint.clone(),
-                    NativeEndpointTransport::with_lifetime(stream, ()).unwrap(),
-                    2,
-                    Default::default(),
-                    true,
-                );
-                if case == "remote active" {
-                    assert!(registry.set_active(&endpoint));
-                }
-            }
-            "surface" => {
-                registry.set_surface_active(&local, false);
-            }
-            "boot" => {
-                snap.boot_id = "next-boot".into();
-                shell.set_endpoint_snapshot_for_generation(&local, 1, Box::new(snap));
-            }
-            _ => {}
-        }
-        shell.dispatch_agent_rename(seq, &registry);
-        if matches!(case, "current" | "different modal") {
-            // The real worker's success may already be queued when the client opens
-            // another modal. Deliver it only after that input, as the event loop can.
-            let listen = api.try_clone().unwrap();
-            let server = std::thread::spawn(move || {
-                let (mut stream, _) = listen.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).unwrap();
-                let req: crate::api::schema::Request = serde_json::from_str(&line).unwrap();
-                assert!(
-                    matches!(req.method, crate::api::schema::Method::AgentRename(ref p) if p.target=="w1:p1" && p.name.as_deref()==Some("renamed"))
-                );
-                let reply = serde_json::json!({"id":req.id,"result":{"type":"agent_info","agent":{"terminal_id":"term","name":"renamed","pane_id":"w1:p1","workspace_id":"w1","tab_id":"tab_1","agent_status":"working","focused":true,"revision":1}}});
-                writeln!(stream, "{reply}").unwrap();
-            });
-            let Some(ClientLoopEvent::AgentRenamed(returned, result)) =
-                tokio::time::timeout(Duration::from_secs(3), replies.recv())
-                    .await
-                    .unwrap()
-            else {
-                panic!("expected a worker reply")
-            };
-            server.join().unwrap();
-            assert_eq!(returned, seq);
-            assert_eq!(result, Ok(()));
-            if case == "different modal" {
-                shell.handle_input_bytes(b"\x1b");
-                shell.handle_input_bytes(b"\x02?");
-                assert!(matches!(shell.overlay, Some(ClientShellOverlay::Help(_))));
-            }
-            assert_eq!(shell.finish_agent_rename(seq, result), case == "current");
-            if case == "different modal" {
-                assert!(matches!(shell.overlay, Some(ClientShellOverlay::Help(_))));
-            } else {
-                assert!(shell.overlay.is_none());
-            }
-        } else {
-            assert!(
-                matches!(&shell.overlay,Some(ClientShellOverlay::Rename(p)) if !p.saving_agent() && p.input.as_str()=="renamed")
-            );
-            assert!(
-                frame_rows(&shell.compose(106, 30).unwrap())
-                    .iter()
-                    .any(|r| r.contains(match case {
-                        "full" | "disconnected" => "Rename worker unavailable or busy",
-                        "missing worker" => lane::UNAVAILABLE,
-                        _ => lane::STALE,
-                    })),
-                "{case}"
-            );
-        }
-        assert_eq!(
-            serde_json::to_string(&shell.palette_recents)
-                .unwrap()
-                .contains("rename_agent"),
-            case == "current",
-            "{case}"
-        );
-        if matches!(case, "full" | "disconnected" | "missing worker") {
-            assert!(!shell.finish_agent_rename(seq, Ok(())));
-            if case == "full" {
-                let rx = waiting.as_ref().unwrap();
-                let old = rx.try_recv().unwrap();
-                assert!(old.stopped.load(std::sync::atomic::Ordering::Acquire));
-                assert_ne!(old.seq, seq);
-                assert!(matches!(
-                    rx.try_recv(),
-                    Err(std::sync::mpsc::TryRecvError::Empty)
-                ));
-            }
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            shell.rename_worker = Some(tx);
-            let next = shell.handle_input_bytes(b"\r");
-            let [ClientShellAction::RenameAgent(retry)] = next.actions[..] else {
-                panic!("expected an explicit retry")
-            };
-            shell.dispatch_agent_rename(retry, &registry);
-            let job = rx.try_recv().unwrap();
-            assert_eq!(job.seq, retry);
-            assert_ne!(job.seq, seq);
-            assert_eq!(job.target.target, "w1:p1");
-            assert_eq!(job.target.name.as_deref(), Some("renamed"));
-        }
-        // Joining via channel closure ensures no queued worker can write after the assertion.
-        drop(shell);
-        assert!(tokio::time::timeout(Duration::from_secs(3), replies.recv())
-            .await
-            .unwrap()
-            .is_none());
-        api.set_nonblocking(true).unwrap();
-        assert_eq!(
-            api.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock,
-            "{case}: unwanted API connection"
-        );
-        std::fs::remove_file(&path).unwrap();
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn tree_rename_dispatches_only_the_displayed_nonfocused_local_agent() {
-    use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry, EndpointTransport};
-    struct Sink;
-    impl EndpointTransport for Sink {
-        fn send(&mut self, _: &crate::protocol::ClientMessage) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+fn tree_rename_dispatches_only_the_displayed_nonfocused_agent() {
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     shell.sidebar_width = 36;
-    let (_peer, mut snap) = rename_fixture(&mut shell);
+    let mut snap = rename_snapshot();
     let mut second_pane = snap.panes[0].clone();
     second_pane.pane_id = "w1:p2".into();
     second_pane.focused = false;
@@ -4016,10 +3887,6 @@ fn tree_rename_dispatches_only_the_displayed_nonfocused_local_agent() {
     let mut projected = surface();
     projected.panes[0].pane_id = "w1:p1".into();
     shell.set_pane_surface(projected);
-    let mut endpoints = EndpointRegistry::new(Sink, 1, EndpointNegotiation::default());
-    endpoints.bind_rename_session(shell.rename_session.clone());
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    shell.rename_worker = Some(tx);
     let frame = shell.compose(120, 40).unwrap();
     let (column, row) = cell_symbol_position(&frame, shell.layout(120, 40).sidebar, "second-reviewer");
     present_shell_test_frame(&mut shell, frame);
@@ -4061,12 +3928,7 @@ fn tree_rename_dispatches_only_the_displayed_nonfocused_local_agent() {
         "r must open the selected agent's editor without focusing it"
     );
     let submit = shell.handle_input_bytes(b"\x03new-reviewer\r");
-    let [ClientShellAction::RenameAgent(seq)] = submit.actions[..] else {
-        panic!("expected one rename submission: {:?}", submit.actions)
-    };
-    shell.dispatch_agent_rename(seq, &endpoints);
-    let job = rx.try_recv().unwrap();
-    assert_eq!(job.target.target, "w1:p2");
-    assert_eq!(job.target.name.as_deref(), Some("new-reviewer"));
+    let (_, pane, name) = agent_rename(&submit).expect("one request to rename");
+    assert_eq!((pane.as_str(), name.as_deref()), ("w1:p2", Some("new-reviewer")));
     assert_eq!(shell.focused_pane_id().as_deref(), Some("w1:p1"));
 }

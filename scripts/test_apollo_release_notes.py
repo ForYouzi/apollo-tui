@@ -19,9 +19,9 @@ def when(day):
 def release(tag, day, preview=False, draft=False, apollo=True):
     version = tag.removeprefix('apollo-')[1:]
     names = ['SHA256SUMS'] + [f'apollo-{version}-{platform}.zip' for platform in
-                              ('macos-aarch64', 'macos-x86_64', 'linux-aarch64', 'linux-x86_64')]
+                              ('macos-aarch64', 'linux-aarch64', 'linux-x86_64')]
     return dict(tag_name=tag, published_at=when(day), prerelease=preview, draft=draft,
-                assets=[{'name': name} for name in (names if apollo else ['SHA256SUMS', 'herdr-linux-x86_64'])])
+                assets=[{'name': name} for name in (names if apollo else ['SHA256SUMS', 'other-linux-x86_64'])])
 
 
 def issue(number, day=4, reason='completed', milestone=None):

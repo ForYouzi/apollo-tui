@@ -52,7 +52,10 @@ pub(super) fn path_for_remote_endpoint(target: &str, session: &str) -> PathBuf {
     }
     crate::config::state_dir()
         .join("client-shell")
-        .join(format!("remote-{:x}.json", hash.finalize()))
+        .join(format!(
+            "remote-{}.json",
+            crate::checksum::to_lower_hex(&hash.finalize())
+        ))
 }
 
 pub(super) fn load(path: &Path) -> Option<ClientChromePreferences> {
@@ -66,7 +69,6 @@ pub(super) fn store(path: &Path, preferences: ClientChromePreferences) -> Result
 
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub(super) struct PaletteHistory {
-    boot: String,
     entries: Vec<(String, Option<String>)>,
 }
 
@@ -84,13 +86,11 @@ impl PaletteRecents {
     pub fn position(
         &self,
         endpoint: &str,
-        boot: &str,
         command: &str,
         target: Option<&str>,
     ) -> Option<usize> {
         self.0
-            .get(endpoint)
-            .filter(|h| h.boot == boot)?
+            .get(endpoint)?
             .entries
             .iter()
             .take(8)
@@ -100,16 +100,11 @@ impl PaletteRecents {
     pub fn record(
         &mut self,
         endpoint: String,
-        boot: &str,
         command: &str,
         target: Option<&str>,
         preferences: Option<&Path>,
     ) -> Result<(), String> {
         let history = self.0.entry(endpoint).or_default();
-        if history.boot != boot {
-            history.entries.clear();
-            history.boot = boot.into();
-        }
         history
             .entries
             .retain(|(id, t)| id != command || t.as_deref() != target);

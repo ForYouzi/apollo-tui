@@ -5,10 +5,13 @@ pub(super) fn merged_config_diagnostic(
     endpoint: Option<&str>,
 ) -> Option<String> {
     match (local, endpoint) {
-        (Some(local), Some(endpoint)) if local == endpoint => {
-            Some(format!("client + endpoint: {local}"))
-        }
-        (Some(local), Some(endpoint)) => Some(format!("client: {local}\nendpoint: {endpoint}")),
+        (Some(local), Some(endpoint)) => Some(match endpoint.strip_suffix(local) {
+            // What is wrong with the saved layout stands before the same mistakes.
+            Some(before) if before.is_empty() || before.ends_with('\n') => {
+                format!("{before}client + endpoint: {local}")
+            }
+            _ => format!("client: {local}\nendpoint: {endpoint}"),
+        }),
         (Some(local), None) => Some(local.to_owned()),
         (None, Some(endpoint)) => Some(endpoint.to_owned()),
         (None, None) => None,
@@ -48,22 +51,10 @@ impl ClientShellState {
         self.local_config_diagnostic = diagnostic;
         self.config_diagnostic = merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),
-            self.visible_endpoint_config_diagnostic(
-                self.snapshot
-                    .as_deref()
-                    .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
-            ),
+            self.snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
         );
-    }
-
-    pub(super) fn visible_endpoint_config_diagnostic<'a>(
-        &self,
-        endpoint: Option<&'a str>,
-    ) -> Option<&'a str> {
-        endpoint.filter(|&summary| {
-            self.active_endpoint_id != ClientEndpointId::Local
-                || self.config.apollo_only_endpoint_diagnostic.as_deref() != Some(summary)
-        })
     }
 
     /// Shared by keyboard and drag; the caller persists on keypress or drag release.
@@ -211,7 +202,7 @@ impl ClientShellState {
 
     /// Store changed sidebar memory outside rendering; keep dirty on failure so retries persist.
     pub(super) fn flush_sidebar_memory(&mut self) -> Result<(), String> {
-        if !self.config.apollo_ui || !self.sidebar_memory.is_dirty() {
+        if !self.sidebar_memory.is_dirty() {
             return Ok(());
         }
         let Some(path) = self.config.preferences_path.as_deref() else {
@@ -231,20 +222,13 @@ impl ClientShellState {
     }
 
     pub(crate) fn reload_client_config(&mut self) {
-        self.apply_reloaded_client_config(crate::config::load_live_config_with_apollo_banner());
+        self.apply_reloaded_client_config(crate::config::load_live_config());
     }
 
-    /// Apply one live load. `apollo_banner` was computed from the same text
-    /// the load parsed, so suppression never follows a later file.
     pub(crate) fn apply_reloaded_client_config(
         &mut self,
-        (loaded, apollo_banner): (
-            Result<crate::config::LoadedConfig, Vec<String>>,
-            Option<String>,
-        ),
+        loaded: Result<crate::config::LoadedConfig, Vec<String>>,
     ) {
-        self.config
-            .set_apollo_only_endpoint_diagnostic(apollo_banner);
         match loaded {
             Ok(loaded) => {
                 let agent_panel_sort = self.config.agent_panel_sort;
@@ -282,18 +266,10 @@ impl ClientShellState {
 
 impl ClientShellConfig {
     pub(crate) fn from_config(config: &Config) -> Self {
-        Self::from_config_for(config, crate::brand::IS_APOLLO)
-    }
-
-    /// `apollo` is whether this is the apollo bin: only apollo applies
-    /// `[apollo.ui]`, so the stock apollo bin always draws the stock bar.
-    pub(crate) fn from_config_for(config: &Config, apollo: bool) -> Self {
-        let stock_ui = crate::config::ApolloUiConfig::default();
-        let apollo_ui = if apollo { &config.apollo.ui } else { &stock_ui };
+        let apollo_ui = &config.apollo.ui;
         let theme_runtime = crate::app::client_theme_runtime_from_config(config);
         Self {
-            sidebar_right: apollo
-                && apollo_ui.sidebar_side != crate::config::SidebarSideConfig::Left,
+            sidebar_right: apollo_ui.sidebar_side != crate::config::SidebarSideConfig::Left,
             sidebar_width: config.ui.sidebar_width,
             sidebar_min_width: config.ui.sidebar_min_width,
             sidebar_max_width: config.ui.sidebar_max_width,
@@ -326,7 +302,6 @@ impl ClientShellConfig {
             local_keys: config.keys.clone(),
             keybinding_source: ClientShellKeybindingSource::Local,
             prompt_new_tab_name: config.ui.prompt_new_tab_name,
-            prompt_new_workspace_name: config.ui.prompt_new_workspace_name,
             confirm_close: config.ui.confirm_close,
             mouse_capture: config.ui.mouse_capture,
             mouse_scroll_lines: config.ui.mouse_scroll_lines(),
@@ -341,11 +316,10 @@ impl ClientShellConfig {
             startup_config_diagnostic: None,
             update_channel: config.update.channel.as_str(),
             startup_onboarding: false,
-            apollo_banner_local_process: false,
-            apollo_only_endpoint_diagnostic: None,
-            tab_look: super::tab_look::TabLook::for_client(apollo_ui, apollo),
+            local_process: false,
+            tab_look: super::tab_look::TabLook::for_client(apollo_ui),
             pills: super::pills::PillBar::from_ui(apollo_ui),
-            apollo_ui: apollo,
+            path_links: apollo_ui.link_detect == crate::config::LinkDetectConfig::UrlsAndPaths,
             rename_combo: apollo_ui.effective_rename_combo(),
             palette_combo: apollo_ui.effective_palette_combo(),
             sidebar_icons: super::render::sidebar::SidebarIcons::from_config(
@@ -354,20 +328,10 @@ impl ClientShellConfig {
         }
     }
 
-    /// Remote clients cannot verify the local endpoint’s config.
-    pub(crate) fn with_apollo_banner_check(
-        mut self,
-        local_process: bool,
-        apollo_banner: Option<String>,
-    ) -> Self {
-        self.apollo_banner_local_process = local_process;
-        self.set_apollo_only_endpoint_diagnostic(apollo_banner);
+    /// Whether this window is not one of `apollo --remote`.
+    pub(crate) fn with_local_process(mut self, local_process: bool) -> Self {
+        self.local_process = local_process;
         self
-    }
-
-    pub(super) fn set_apollo_only_endpoint_diagnostic(&mut self, banner: Option<String>) {
-        self.apollo_only_endpoint_diagnostic =
-            banner.filter(|_| crate::brand::IS_APOLLO && self.apollo_banner_local_process);
     }
 
     pub(crate) fn with_startup_config_diagnostic(mut self, diagnostic: Option<String>) -> Self {
@@ -399,7 +363,13 @@ impl ClientShellConfig {
     }
 
     pub(crate) fn with_local_endpoint(self, socket_path: &std::path::Path) -> Self {
-        self.with_preferences_path(preferences::path_for_local_endpoint(socket_path))
+        // The socket of an engine has another folder each time.
+        let session = crate::engine::folder()
+            .filter(|folder| socket_path.starts_with(folder))
+            .map(|_| crate::server::socket_paths::session_socket_path());
+        self.with_preferences_path(preferences::path_for_local_endpoint(
+            session.as_deref().unwrap_or(socket_path),
+        ))
     }
 
     pub(crate) fn with_process_endpoint_preferences(self, socket_path: &std::path::Path) -> Self {
@@ -771,7 +741,6 @@ impl ClientShellConfig {
                 self.clipboard_toast_enabled = ui.toast.clipboard.enabled;
                 self.clipboard_toast_position = ui.toast.clipboard.position;
                 self.prompt_new_tab_name = ui.prompt_new_tab_name;
-                self.prompt_new_workspace_name = ui.prompt_new_workspace_name;
                 self.confirm_close = ui.confirm_close;
                 self.mouse_capture = ui.mouse_capture;
                 self.mouse_scroll_lines = ui.mouse_scroll_lines();
@@ -785,15 +754,17 @@ impl ClientShellConfig {
             self.theme_name = self.theme_runtime.manual_name.clone();
             self.palette = crate::app::client_palette_from_config(config);
         }
-        if self.apollo_ui && !invalid_section("apollo") {
+        if !invalid_section("apollo") {
             self.rename_combo = config.apollo.ui.effective_rename_combo();
             self.palette_combo = config.apollo.ui.effective_palette_combo();
+            self.path_links =
+                config.apollo.ui.link_detect == crate::config::LinkDetectConfig::UrlsAndPaths;
             self.sidebar_icons =
                 super::render::sidebar::SidebarIcons::from_config(&config.apollo.ui.sidebar_icons);
             self.sidebar_right =
                 config.apollo.ui.sidebar_side != crate::config::SidebarSideConfig::Left;
             let titles = self.tab_look.titles.take();
-            self.tab_look = super::tab_look::TabLook::for_client(&config.apollo.ui, true);
+            self.tab_look = super::tab_look::TabLook::for_client(&config.apollo.ui);
             self.tab_look.titles = titles;
             self.pills = super::pills::PillBar::from_ui(&config.apollo.ui);
         }
@@ -954,23 +925,20 @@ mod tests {
         let defaults = ClientShellConfig::from_config(&Config::default());
         assert_eq!(
             defaults.tab_look,
-            super::super::tab_look::TabLook::for_client(
-                &Config::default().apollo.ui,
-                crate::brand::IS_APOLLO
-            )
+            super::super::tab_look::TabLook::for_client(&Config::default().apollo.ui)
         );
 
         let mut apollo = Config::default();
         apollo.apollo.ui.tab_label = Some("{number}:{name}".into());
         apollo.apollo.ui.tab_separator = String::new();
         apollo.apollo.ui.tab_style.active.bg = Some("blue".into());
-        let startup = ClientShellConfig::from_config_for(&apollo, true);
+        let startup = ClientShellConfig::from_config(&apollo);
         assert_eq!(
             startup.tab_look,
             super::super::tab_look::TabLook::from_ui(&apollo.apollo.ui)
         );
 
-        let mut shell = ClientShellConfig::from_config_for(&Config::default(), true);
+        let mut shell = ClientShellConfig::from_config(&Config::default());
         shell.apply_live_config(&apollo, &[], &[]);
         assert_eq!(shell.tab_look.label.as_deref(), Some("{number}:{name}"));
         assert_eq!(shell.tab_look.active.bg, Some(ratatui::style::Color::Blue));
@@ -983,7 +951,7 @@ mod tests {
         shell.apply_live_config(&Config::default(), &[], &[]);
         assert_eq!(
             shell.tab_look,
-            super::super::tab_look::TabLook::for_client(&Config::default().apollo.ui, true)
+            super::super::tab_look::TabLook::for_client(&Config::default().apollo.ui)
         );
     }
 

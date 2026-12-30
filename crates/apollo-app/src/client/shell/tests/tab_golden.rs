@@ -16,10 +16,10 @@ fn stock_geometry() -> Config {
     )
 }
 
-fn legacy_capture_config(source: &Config, apollo: bool) -> ClientShellConfig {
-    let mut config = ClientShellConfig::from_config_for(source, apollo);
-    if !apollo {
-        // Binary defaults now differ; pin the unchanged renderer inputs captured upstream.
+fn legacy_capture_config(source: &Config, styled: bool) -> ClientShellConfig {
+    let mut config = ClientShellConfig::from_config(source);
+    if !styled {
+        // The defaults now differ; pin the unchanged renderer inputs captured upstream.
         config.tab_look = super::tab_look::unstyled_tab_look();
         config.pills = super::super::pills::PillBar::default();
     }
@@ -51,22 +51,16 @@ pub(super) fn tab_state(
     mouse: bool,
     position: TabBarPositionConfig,
 ) -> ClientShellState {
-    tab_state_for(
-        tabs,
-        mouse,
-        position,
-        &Config::default(),
-        crate::brand::IS_APOLLO,
-    )
+    tab_state_for(tabs, mouse, position, &Config::default(), true)
 }
 
-/// [`tab_state`] on `source`, as the apollo (`apollo = false`) or apollo bin.
+/// [`tab_state`] on `source`. Not `styled`, it has the plain tabs of the captures.
 fn tab_state_for(
     tabs: usize,
     mouse: bool,
     position: TabBarPositionConfig,
     source: &Config,
-    apollo: bool,
+    styled: bool,
 ) -> ClientShellState {
     let mut projected = snapshot();
     let base = projected.tabs[0].clone();
@@ -92,7 +86,7 @@ fn tab_state_for(
         projected.focused_tab_id = Some("tab_7".into());
         projected.workspaces[0].active_tab_id = "tab_7".into();
     }
-    let mut config = legacy_capture_config(source, apollo);
+    let mut config = legacy_capture_config(source, styled);
     config.mouse_capture = mouse;
     config.tab_bar_position = position;
     let mut state = ClientShellState::new(config);
@@ -107,12 +101,12 @@ fn upstream_tab_row_capture() -> String {
     tab_row_capture(&stock_geometry(), false)
 }
 
-fn tab_row_capture(base: &Config, apollo: bool) -> String {
+fn tab_row_capture(base: &Config, styled: bool) -> String {
     let mut out = String::new();
     for position in [TabBarPositionConfig::Top, TabBarPositionConfig::Bottom] {
         for tabs in [1usize, 12] {
             for mouse in [true, false] {
-                let mut state = tab_state_for(tabs, mouse, position, base, apollo);
+                let mut state = tab_state_for(tabs, mouse, position, base, styled);
                 let frame = state.compose(COLS, ROWS).expect("tab row frame");
                 let bar = state.layout(COLS, ROWS).tab_bar;
                 out.push_str(&format!(
@@ -156,24 +150,27 @@ fn host_bytes_capture() -> String {
 /// `host_bytes_capture` with `[apollo.ui]` applied to a client that owns the
 /// composed shell, so the frame writer sees the real pane rects.
 fn host_bytes_capture_with(ui: &crate::config::ApolloUiConfig) -> String {
-    host_bytes_capture_for(&stock_geometry(), crate::brand::IS_APOLLO, Some(ui))
+    host_bytes_capture_for(&stock_geometry(), true, Some(ui))
 }
 
-/// The capture with `base` config, the brand passed in, and an optional
+/// The capture with `base` config, styled or not, and an optional
 /// `[apollo.ui]` table for the client frame writer (lane B links).
 fn host_bytes_capture_for(
     base: &Config,
-    apollo: bool,
+    styled: bool,
     ui: Option<&crate::config::ApolloUiConfig>,
 ) -> String {
     let mut out = String::new();
     for mouse in [true, false] {
-        let mut state = tab_state_for(12, mouse, TabBarPositionConfig::Top, base, apollo);
+        let mut state = tab_state_for(12, mouse, TabBarPositionConfig::Top, base, styled);
+        // Without the sidebar: the captured program had another one.
+        state.sidebar_collapsed = true;
+        state.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
         let frame = state.compose(COLS, ROWS).expect("host frame");
         let mut client = crate::client::state::ClientState::test_new();
         client.shell = Some(state);
         if let Some(ui) = ui {
-            crate::client::config_reload::apply_apollo_ui_for(&mut client, ui, true);
+            crate::client::config_reload::apply_apollo_ui(&mut client, ui);
         }
         client.shell_mouse_capture_preference = mouse;
         client.mouse_capture_active = mouse;
@@ -276,7 +273,7 @@ fn link_detect_without_links_matches_v095_host_bytes() {
         };
         assert_eq!(
             host_bytes_capture_with(&ui),
-            host_bytes_capture_for(&stock_geometry(), crate::brand::IS_APOLLO, None)
+            host_bytes_capture_for(&stock_geometry(), true, None)
         );
         check_with(
             "v095_host_bytes.txt",
@@ -291,32 +288,6 @@ fn unset_keys_match_v095_host_bytes() {
     check_with("v095_host_bytes.txt", host_bytes_capture(), |golden| {
         host_bytes_for_platform(golden, cfg!(windows))
     })
-}
-
-/// Only the `[apollo]` part of the dot-configs config, on stock defaults.
-fn dot_configs_apollo_only() -> Config {
-    Config {
-        apollo: super::tab_look::dot_configs_config().apollo,
-        ..stock_geometry()
-    }
-}
-
-#[test]
-fn apollo_bin_with_the_dot_configs_apollo_ui_matches_v095() {
-    check(
-        "v095_tab_rows.txt",
-        tab_row_capture(&dot_configs_apollo_only(), false),
-    );
-    check_with(
-        "v095_host_bytes.txt",
-        host_bytes_capture_for(&dot_configs_apollo_only(), false, None),
-        |golden| host_bytes_for_platform(golden, cfg!(windows)),
-    );
-    assert_ne!(
-        tab_row_capture(&dot_configs_apollo_only(), true),
-        std::fs::read_to_string(fixture_path("v095_tab_rows.txt")).unwrap(),
-        "the apollo bin draws the apollo look, so the check above is not vacuous"
-    );
 }
 
 /// Upstream cells for labels that start with or are a combining mark, as
@@ -386,9 +357,8 @@ fn unset_keys_match_v095_combining_mark_labels() {
     // Colours alone do not change the new Apollo names or hit geometry.
     let mut coloured = stock_geometry();
     coloured.apollo.ui.tab_style.inactive.fg = Some("#abcdef".into());
-    let got = combining_tab_capture(|| ClientShellConfig::from_config_for(&coloured, true));
-    let want =
-        combining_tab_capture(|| ClientShellConfig::from_config_for(&stock_geometry(), true));
+    let got = combining_tab_capture(|| ClientShellConfig::from_config(&coloured));
+    let want = combining_tab_capture(|| ClientShellConfig::from_config(&stock_geometry()));
     let symbols = |capture: &str| {
         capture
             .lines()

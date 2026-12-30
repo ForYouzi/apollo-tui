@@ -6,10 +6,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::{layout::Rect, Frame};
-#[cfg(any(unix, test))]
-use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, Notify};
-use tracing::{debug, error, warn};
+use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthStr;
 
 use crate::detect::ProgramStatus;
@@ -31,18 +28,16 @@ use super::{
         ghostty_mouse_event_from_motion_kind, ghostty_mouse_event_from_wheel_kind,
         legacy_shell_key, legacy_super_chord,
     },
-    kitty_keyboard::KittyKeyboardTracker,
     osc::{
         current_transient_default_color_owner, parse_reported_cwd,
         restore_host_terminal_theme_if_needed, write_host_terminal_theme_selective,
         AgentOscStateTracker, DefaultColorEvent, DefaultColorEventTracker, DefaultColorOscTracker,
-        DefaultColorQuery, DefaultColorTrackedEvent, OscDebugTracker, ProgramStatusQuery,
+        DefaultColorQuery, DefaultColorTrackedEvent, ProgramStatusQuery,
     },
     xtgettcap::{C1XtgettcapQueryTracker, C1XtgettcapResponse},
 };
 
 const DEFAULT_DETECTION_ROWS: usize = 24;
-const MAX_QUEUED_PROGRAM_STATUS_REPORTS: usize = 64;
 const PROGRAM_STATUS_REPLY_PREFIX: &[u8] =
     b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth";
 const KITTY_GRAPHICS_REDRAW_SETTLE: Duration = Duration::from_millis(20);
@@ -145,37 +140,6 @@ fn decscusr_cursor_shape(style: crate::ghostty::CursorVisualStyle, blinking: boo
     }
 }
 
-#[cfg(any(unix, test))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InputState {
-    pub alternate_screen: bool,
-    pub application_cursor: bool,
-    pub bracketed_paste: bool,
-    pub focus_reporting: bool,
-    pub mouse_protocol_mode: crate::input::MouseProtocolMode,
-    pub mouse_protocol_encoding: crate::input::MouseProtocolEncoding,
-    pub mouse_alternate_scroll: bool,
-    #[serde(default)]
-    pub modify_other_keys: bool,
-    #[serde(default)]
-    pub color_scheme_reporting: bool,
-}
-
-#[cfg(test)]
-impl InputState {
-    pub fn mouse_reporting_enabled(self) -> bool {
-        self.mouse_protocol_mode.reporting_enabled()
-    }
-
-    pub fn plain_page_keys_use_host_scrollback(self) -> bool {
-        !self.alternate_screen
-            && !self.mouse_reporting_enabled()
-            // Bracketed paste distinguishes zsh's line editor (where it's on)
-            // from e.g. less -X (where it's off).
-            && (!self.application_cursor || self.bracketed_paste)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProcessBytesResult {
     pub request_render: bool,
@@ -219,7 +183,6 @@ pub(crate) struct GhosttyPaneCore {
     #[cfg(windows)]
     recent_fallback: windows_recent_fallback::Cache,
     pub render_state: crate::ghostty::RenderState,
-    pub kitty_keyboard: KittyKeyboardTracker,
     pub initial_default_foreground: Option<crate::ghostty::RgbColor>,
     pub initial_default_background: Option<crate::ghostty::RgbColor>,
     pub host_terminal_theme: crate::terminal_theme::TerminalTheme,
@@ -229,92 +192,56 @@ pub(crate) struct GhosttyPaneCore {
     c1_xtgettcap_tracker: C1XtgettcapQueryTracker,
     pub child_default_foreground_changed: bool,
     pub child_default_background_changed: bool,
-    pub osc_debug_tracker: OscDebugTracker,
     pub agent_osc_state: AgentOscStateTracker,
     decscusr_tracker: DecscusrTracker,
     cursor_settle_state: CursorPositionSettleState,
     windows_powershell_prompt_cwd_reporting: bool,
 }
 
-pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
+impl GhosttyPaneCore {
+    fn show_title(&mut self, title: &str) {
+        let title: String = title.chars().filter(|c| !c.is_control()).collect();
+        if self.agent_osc_state.terminal_title().unwrap_or_default() != title {
+            self.agent_osc_state
+                .observe(format!("\x1b]2;{title}\x07").as_bytes());
+        }
+    }
 
-#[derive(Default)]
-struct ProgramStatusInbox {
-    reports: VecDeque<ProgramStatusReport>,
-    latest: Option<ProgramStatusReport>,
+    fn show(&mut self, told: &Told) {
+        self.show_title(&told.title);
+        let progress: String = told.progress.chars().filter(|c| !c.is_control()).collect();
+        if self.agent_osc_state.latest_progress() != progress {
+            self.agent_osc_state
+                .observe(format!("\x1b]9;{progress}\x07").as_bytes());
+        }
+    }
+}
+
+/// What the program told about itself. It is on no screen, so core says it.
+#[derive(Debug, Default)]
+pub(super) struct Told {
+    pub(super) title: String,
+    /// What came after `9;`.
+    pub(super) progress: String,
+}
+
+impl Told {
+    pub(super) fn of(record: &serde_json::Value) -> Self {
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+        Self {
+            title: text(&record["title"]),
+            progress: text(&record["progress"]["raw"]),
+        }
+    }
 }
 
 pub(crate) struct PaneTerminal {
     pub(crate) ghostty: GhosttyPaneTerminal,
-    program_status: Mutex<ProgramStatusInbox>,
-    pub(super) program_status_ready: Notify,
 }
 
 impl PaneTerminal {
     pub(crate) fn new(ghostty: GhosttyPaneTerminal) -> Self {
-        Self {
-            ghostty,
-            program_status: Mutex::default(),
-            program_status_ready: Notify::new(),
-        }
-    }
-
-    pub(super) fn queue_program_status_reports(&self, reports: Vec<Option<ProgramStatus>>) {
-        if reports.is_empty() {
-            return;
-        }
-        let mut inbox = self
-            .program_status
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        let was_empty = inbox.reports.is_empty();
-        for status in reports {
-            let report = (Instant::now(), status);
-            let repeated = inbox.latest.is_some_and(|(_, previous)| previous == status);
-            inbox.latest = Some(report);
-            if repeated {
-                if let Some(queued) = inbox.reports.back_mut() {
-                    *queued = report;
-                }
-                continue;
-            }
-            // Keep the latest state even if the server falls behind the PTY.
-            if inbox.reports.len() == MAX_QUEUED_PROGRAM_STATUS_REPORTS {
-                inbox.reports.pop_front();
-            }
-            inbox.reports.push_back(report);
-        }
-        let needs_wake = was_empty && !inbox.reports.is_empty();
-        drop(inbox);
-        if needs_wake {
-            self.program_status_ready.notify_one();
-        }
-    }
-
-    pub(super) fn take_program_status_reports(&self) -> VecDeque<ProgramStatusReport> {
-        let mut inbox = self
-            .program_status
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        std::mem::take(&mut inbox.reports)
-    }
-
-    #[cfg(unix)]
-    pub(super) fn latest_program_status_report(&self) -> Option<ProgramStatusReport> {
-        self.program_status.lock().ok()?.latest
-    }
-
-    pub(super) fn accept_reported_shell_return(&self, observed_at: Instant) -> bool {
-        let mut inbox = self
-            .program_status
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        if inbox.latest.is_some_and(|(at, _)| at > observed_at) {
-            return false;
-        }
-        // Let the next program report the same state as the one that just exited.
-        inbox.latest = None;
-        true
+        Self { ghostty }
     }
 
     pub fn process_pty_bytes(
@@ -337,6 +264,26 @@ impl PaneTerminal {
     ) -> Vec<Bytes> {
         self.ghostty
             .resize(rows, cols, cell_width_px, cell_height_px)
+    }
+
+    /// The same grid with cells of another size.
+    pub(crate) fn resize_cells(&self, width: u32, height: u32) {
+        if let Some((cols, rows)) = self.dimensions() {
+            let _ = self.resize(rows, cols, width, height);
+        }
+    }
+
+    /// Another grid with the cells as large as now.
+    pub(crate) fn resize_grid(&self, rows: u16, cols: u16) {
+        let cell = self.ghostty.core.lock().ok().and_then(|core| {
+            let (now_cols, now_rows) = (core.terminal.cols().ok()?, core.terminal.rows().ok()?);
+            Some((
+                core.terminal.width_px().ok()? / u32::from(now_cols.max(1)),
+                core.terminal.height_px().ok()? / u32::from(now_rows.max(1)),
+            ))
+        });
+        let (width, height) = cell.unwrap_or_default();
+        let _ = self.resize(rows, cols, width, height);
     }
 
     pub fn scroll_up(&self, lines: usize) {
@@ -573,11 +520,6 @@ impl PaneTerminal {
         )
     }
 
-    #[cfg(any(unix, test))]
-    pub fn input_state(&self) -> Option<InputState> {
-        self.ghostty.input_state()
-    }
-
     pub fn bracketed_paste_enabled(&self) -> bool {
         self.ghostty.bracketed_paste_enabled()
     }
@@ -608,16 +550,6 @@ impl PaneTerminal {
 
     pub fn wheel_routing(&self) -> Option<crate::pane::WheelRouting> {
         self.ghostty.wheel_routing()
-    }
-
-    pub(crate) fn screen_text_snapshot(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        u16,
-        Vec<crate::ghostty::ScreenTextRow>,
-    )> {
-        self.ghostty.screen_text_snapshot()
     }
 
     pub fn cursor_state(&self) -> Option<TerminalCursorState> {
@@ -673,10 +605,6 @@ impl PaneTerminal {
         self.ghostty.recent_unwrapped_text_snapshot(lines)
     }
 
-    pub fn recent_unwrapped_ansi(&self, lines: usize) -> String {
-        self.ghostty.recent_unwrapped_ansi(lines)
-    }
-
     pub(crate) fn recent_unwrapped_ansi_snapshot(&self, lines: usize) -> TerminalReadSnapshot {
         self.ghostty.recent_unwrapped_ansi_snapshot(lines)
     }
@@ -708,6 +636,11 @@ impl PaneTerminal {
         resolve: fn(&str, usize) -> Option<std::ops::Range<usize>>,
     ) -> Vec<crate::api::schema::PaneLinkRegion> {
         self.ghostty.link_regions_at(col, row, resolve)
+    }
+
+    /// Whether something that a person typed stands at the prompt, if the shell marks its prompt.
+    pub(crate) fn has_typed_input(&self) -> bool {
+        self.ghostty.has_typed_input()
     }
 
     pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
@@ -748,9 +681,9 @@ impl PaneTerminal {
         self.ghostty.has_transient_default_color_override()
     }
 
-    pub fn maybe_restore_host_terminal_theme(&self, pane_id: PaneId, shell_pid: u32) -> bool {
+    pub fn maybe_restore_host_terminal_theme(&self, shell_pid: u32) -> bool {
         self.ghostty
-            .maybe_restore_host_terminal_theme(pane_id, shell_pid)
+            .maybe_restore_host_terminal_theme(shell_pid)
     }
 
     pub fn terminal_title(&self) -> Option<String> {
@@ -770,18 +703,10 @@ impl PaneTerminal {
         self.ghostty.clear_agent_osc_state()
     }
 
-    pub fn keyboard_protocol(
-        &self,
-        fallback: crate::input::KeyboardProtocol,
-    ) -> crate::input::KeyboardProtocol {
-        self.ghostty.keyboard_protocol().unwrap_or(fallback)
-    }
-
-    #[cfg(unix)]
-    pub fn kitty_keyboard_state_ansi(&self) -> Option<String> {
+    pub fn keyboard_protocol(&self) -> crate::input::KeyboardProtocol {
         self.ghostty
-            .kitty_keyboard_state_ansi()
-            .filter(|ansi| !ansi.is_empty())
+            .keyboard_protocol()
+            .unwrap_or(crate::input::KeyboardProtocol::Legacy)
     }
 
     pub fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
@@ -1600,7 +1525,6 @@ impl GhosttyPaneTerminal {
                 #[cfg(windows)]
                 recent_fallback: windows_recent_fallback::Cache::default(),
                 render_state,
-                kitty_keyboard: KittyKeyboardTracker::default(),
                 initial_default_foreground,
                 initial_default_background,
                 host_terminal_theme: crate::terminal_theme::TerminalTheme::default(),
@@ -1610,7 +1534,6 @@ impl GhosttyPaneTerminal {
                 c1_xtgettcap_tracker: C1XtgettcapQueryTracker::default(),
                 child_default_foreground_changed: false,
                 child_default_background_changed: false,
-                osc_debug_tracker: OscDebugTracker::default(),
                 agent_osc_state: AgentOscStateTracker::default(),
                 decscusr_tracker: DecscusrTracker::default(),
                 cursor_settle_state: CursorPositionSettleState::default(),
@@ -1619,6 +1542,149 @@ impl GhosttyPaneTerminal {
             key_encoder: Mutex::new(key_encoder),
             pending_pty_responses,
         })
+    }
+
+    /// Takes over the title that core knows.
+    pub(super) fn show_title(&self, title: &str) {
+        if let Ok(mut core) = self.core.lock() {
+            core.show_title(title);
+        }
+    }
+
+    pub(super) fn show(&self, told: &Told) {
+        if let Ok(mut core) = self.core.lock() {
+            core.show(told);
+        }
+    }
+
+    /// The terminal was reset, so the program has no colors of its own any more and those of the
+    /// window are gone.
+    pub(super) fn take_colors_again(&self) {
+        let theme = {
+            let Ok(mut core) = self.core.lock() else {
+                return;
+            };
+            core.child_default_foreground_changed = false;
+            core.child_default_background_changed = false;
+            core.transient_default_color_owner_pgid = None;
+            core.default_color_tracker = DefaultColorOscTracker::default();
+            core.default_color_event_tracker = DefaultColorEventTracker::default();
+            core.host_terminal_theme
+        };
+        self.apply_host_terminal_theme(theme);
+    }
+
+    /// Shows a snapshot of core in place of everything before, with the settings of this pane.
+    /// Without a word of core, the program told what it told before. Gives the folder that the
+    /// program told.
+    pub(super) fn load_snapshot(
+        &self,
+        snapshot: &[u8],
+        told: Option<Told>,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
+        let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
+        let terminal = {
+            let core = self.lock()?;
+            crate::ghostty::Terminal::from_snapshot(snapshot, core.terminal.max_scrollback())
+                .map_err(failed)?
+        };
+        let cwd = terminal
+            .pwd()
+            .ok()
+            .and_then(|pwd| parse_reported_cwd(&pwd));
+        self.replace_terminal(terminal, told)?;
+        Ok(cwd)
+    }
+
+    /// Lets go of the screen and its history.
+    pub(super) fn forget(&self) -> std::io::Result<()> {
+        let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
+        let terminal = {
+            let core = self.lock()?;
+            let old = &core.terminal;
+            let terminal = crate::ghostty::Terminal::new(
+                old.cols().map_err(failed)?,
+                old.rows().map_err(failed)?,
+                old.max_scrollback(),
+            );
+            terminal.map_err(failed)?
+        };
+        self.replace_terminal(terminal, None)
+    }
+
+    fn lock(&self) -> std::io::Result<std::sync::MutexGuard<'_, GhosttyPaneCore>> {
+        self.core
+            .lock()
+            .map_err(|_| std::io::Error::other("the pane's terminal is unusable"))
+    }
+
+    fn replace_terminal(
+        &self,
+        mut terminal: crate::ghostty::Terminal,
+        told: Option<Told>,
+    ) -> std::io::Result<()> {
+        let failed = |error: crate::ghostty::Error| std::io::Error::other(error.to_string());
+        let mut core = self.lock()?;
+        let old = &mut core.terminal;
+        let responses = self.pending_pty_responses.clone();
+        terminal
+            .set_write_pty_callback(move |bytes| {
+                if let Ok(mut responses) = responses.lock() {
+                    responses.push(Bytes::copy_from_slice(bytes));
+                }
+            })
+            .map_err(failed)?;
+        if crate::kitty_graphics::is_enabled() {
+            crate::kitty_graphics::enable_for_pane(&mut terminal).map_err(failed)?;
+        }
+        let (old_cols, old_rows) = (old.cols().map_err(failed)?, old.rows().map_err(failed)?);
+        let cell_width = old.width_px().map_err(failed)? / u32::from(old_cols.max(1));
+        let cell_height = old.height_px().map_err(failed)? / u32::from(old_rows.max(1));
+        let (cols, rows) = (terminal.cols().map_err(failed)?, terminal.rows().map_err(failed)?);
+        terminal
+            .resize(cols, rows, cell_width, cell_height)
+            .map_err(failed)?;
+        let color_scheme = old.set_color_scheme(None);
+        terminal.set_color_scheme(color_scheme);
+
+        // The snapshot has only the colors that the program chose.
+        core.child_default_foreground_changed =
+            terminal.effective_foreground_color().map_err(failed)?.is_some();
+        core.child_default_background_changed =
+            terminal.effective_background_color().map_err(failed)?.is_some();
+        core.transient_default_color_owner_pgid = None;
+        core.default_color_tracker = DefaultColorOscTracker::default();
+        core.default_color_event_tracker = DefaultColorEventTracker::default();
+        core.c1_xtgettcap_tracker = C1XtgettcapQueryTracker::default();
+        core.cursor_settle_state = CursorPositionSettleState::default();
+        let told = told.unwrap_or_else(|| Told {
+            title: core.agent_osc_state.terminal_title().unwrap_or_default().to_owned(),
+            progress: core.agent_osc_state.latest_progress().to_owned(),
+        });
+        core.agent_osc_state = AgentOscStateTracker::default();
+        core.show(&told);
+
+        let mut render_state = crate::ghostty::RenderState::new().map_err(failed)?;
+        render_state.update(&terminal).map_err(failed)?;
+        let cursor = render_state.cursor().map_err(failed)?;
+        core.decscusr_tracker = DecscusrTracker::default();
+        if cursor.blinking || cursor.visual_style != crate::ghostty::CursorVisualStyle::Block {
+            core.decscusr_tracker.observe(b"\x1b[1 q");
+        }
+        core.render_state = render_state;
+        core.synchronized_output_epoch = core.synchronized_output_epoch.wrapping_add(1);
+        #[cfg(windows)]
+        {
+            core.recent_fallback = windows_recent_fallback::Cache::default();
+        }
+        if let Ok(mut encoder) = self.key_encoder.lock() {
+            configure_key_encoder(&mut encoder, &terminal);
+        }
+        core.terminal = terminal;
+        let theme = core.host_terminal_theme;
+        drop(core);
+        self.apply_host_terminal_theme(theme);
+        Ok(())
     }
 
     pub(super) fn set_windows_powershell_prompt_cwd_reporting(&self, enabled: bool) {
@@ -1647,7 +1713,10 @@ impl GhosttyPaneTerminal {
                 }
             }
             if let Err(err) = core.terminal.set_default_palette(&palette) {
-                debug!(err = %err, "failed to apply host terminal palette");
+                tracing::debug!(
+                    "the colors of the window were not taken over: {}",
+                    crate::logging::known(&err)
+                );
             }
 
             write_host_terminal_theme_selective(
@@ -1692,7 +1761,7 @@ impl GhosttyPaneTerminal {
             .unwrap_or(false)
     }
 
-    pub fn maybe_restore_host_terminal_theme(&self, pane_id: PaneId, shell_pid: u32) -> bool {
+    pub fn maybe_restore_host_terminal_theme(&self, shell_pid: u32) -> bool {
         {
             let Ok(core) = self.core.lock() else {
                 return false;
@@ -1714,7 +1783,6 @@ impl GhosttyPaneTerminal {
             .unwrap_or(false);
         restore_host_terminal_theme_if_needed(
             &mut core,
-            pane_id,
             shell_pid,
             alternate_screen,
             foreground_job.as_ref(),
@@ -1726,13 +1794,6 @@ impl GhosttyPaneTerminal {
             .lock()
             .ok()
             .and_then(|core| core.agent_osc_state.terminal_title().map(str::to_string))
-    }
-
-    #[cfg(unix)]
-    pub fn seed_terminal_title(&self, title: Option<String>) {
-        if let Ok(mut core) = self.core.lock() {
-            core.agent_osc_state.seed_terminal_title(title);
-        }
     }
 
     /// Returns the latest OSC 0/2 title retained for agent detection, or `""`
@@ -1770,7 +1831,8 @@ impl GhosttyPaneTerminal {
     ) -> ProcessBytesResult {
         crate::render_prof::counter("pty.bytes", bytes.len() as u64);
         let Ok(mut core) = self.core.lock() else {
-            error!(pane = pane_id.raw(), "ghostty core lock poisoned in reader");
+            let what = format!("the screen of pane {}", pane_id.raw());
+            crate::logging::failing!(&what, "{what} broke and stands still");
             return ProcessBytesResult {
                 request_render: false,
                 render_delay: None,
@@ -1792,25 +1854,11 @@ impl GhosttyPaneTerminal {
         if shell_pid > 0 && default_color_observation {
             if let Some(owner_pgid) = current_transient_default_color_owner(shell_pid) {
                 core.transient_default_color_owner_pgid = Some(owner_pgid);
-                debug!(
-                    pane = pane_id.raw(),
-                    owner_pgid, "tracked transient default color override"
-                );
             }
         }
 
-        core.osc_debug_tracker.observe(bytes);
-        for event in core.osc_debug_tracker.drain_pending() {
-            debug!(
-                pane = pane_id.raw(),
-                osc_command = %event.command,
-                osc_payload = ?event.payload,
-                "agent OSC evidence observed"
-            );
-        }
         let terminal_title_changed = core.agent_osc_state.observe(bytes);
 
-        core.kitty_keyboard.observe(bytes);
         let mut terminal_responses = Vec::new();
         core.default_color_event_tracker.observe(bytes);
         core.c1_xtgettcap_tracker.observe(bytes);
@@ -1861,9 +1909,6 @@ impl GhosttyPaneTerminal {
 
         let has_kitty_graphics_sequence =
             crate::kitty_graphics::is_enabled() && contains_kitty_graphics_sequence(bytes);
-        if has_kitty_graphics_sequence {
-            debug!(pane = pane_id.raw(), "processed kitty graphics sequence");
-        }
         if let Ok(mut key_encoder) = self.key_encoder.lock() {
             configure_key_encoder(&mut key_encoder, &core.terminal);
         }
@@ -2001,109 +2046,6 @@ impl GhosttyPaneTerminal {
             .lock()
             .map(|mut responses| std::mem::take(&mut *responses))
             .unwrap_or_default()
-    }
-
-    pub fn seed_history_ansi(&self, ansi: &str) {
-        if ansi.is_empty() {
-            return;
-        }
-        let Ok(mut core) = self.core.lock() else {
-            return;
-        };
-        core.kitty_keyboard.observe(ansi.as_bytes());
-        core.terminal.write(ansi.as_bytes());
-        #[cfg(windows)]
-        windows_recent_fallback::update(&mut core);
-        if let Ok(mut key_encoder) = self.key_encoder.lock() {
-            configure_key_encoder(&mut key_encoder, &core.terminal);
-        }
-    }
-
-    #[cfg(unix)]
-    pub fn seed_handoff_input_state(&self, input_state: InputState) {
-        let Ok(mut core) = self.core.lock() else {
-            return;
-        };
-
-        if input_state.alternate_screen {
-            core.terminal.write(b"\x1b[?1049h");
-        }
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_APPLICATION_CURSOR_KEYS,
-            input_state.application_cursor,
-        );
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_BRACKETED_PASTE,
-            input_state.bracketed_paste,
-        );
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_FOCUS_EVENT,
-            input_state.focus_reporting,
-        );
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_MOUSE_ALTERNATE_SCROLL,
-            input_state.mouse_alternate_scroll,
-        );
-        let _ = core.terminal.mode_set(
-            crate::ghostty::MODE_COLOR_SCHEME_REPORT,
-            input_state.color_scheme_reporting,
-        );
-
-        core.terminal
-            .write(b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l");
-        let mouse_mode_ansi: Option<&[u8]> = match input_state.mouse_protocol_mode {
-            crate::input::MouseProtocolMode::None => None,
-            crate::input::MouseProtocolMode::Press => Some(b"\x1b[?9h"),
-            crate::input::MouseProtocolMode::PressRelease => Some(b"\x1b[?1000h"),
-            crate::input::MouseProtocolMode::ButtonMotion => Some(b"\x1b[?1002h"),
-            crate::input::MouseProtocolMode::AnyMotion => Some(b"\x1b[?1003h"),
-        };
-        if let Some(ansi) = mouse_mode_ansi {
-            core.terminal.write(ansi);
-        }
-
-        core.terminal.write(b"\x1b[?1005l\x1b[?1006l\x1b[?1016l");
-        let mouse_encoding_ansi: Option<&[u8]> = match input_state.mouse_protocol_encoding {
-            crate::input::MouseProtocolEncoding::Default => None,
-            crate::input::MouseProtocolEncoding::Utf8 => Some(b"\x1b[?1005h"),
-            crate::input::MouseProtocolEncoding::Sgr => Some(b"\x1b[?1006h"),
-            crate::input::MouseProtocolEncoding::SgrPixels => Some(b"\x1b[?1016h"),
-        };
-        if let Some(ansi) = mouse_encoding_ansi {
-            core.terminal.write(ansi);
-        }
-
-        if input_state.modify_other_keys {
-            core.kitty_keyboard.observe(b"\x1b[>4;2m");
-            core.terminal.write(b"\x1b[>4;2m");
-        }
-
-        if let Ok(mut key_encoder) = self.key_encoder.lock() {
-            configure_key_encoder(&mut key_encoder, &core.terminal);
-        }
-    }
-
-    #[cfg(unix)]
-    pub fn seed_keyboard_protocol_flags(&self, flags: u16) {
-        if flags == 0 {
-            return;
-        }
-        self.seed_keyboard_protocol_ansi(&format!("\x1b[>{flags}u"));
-    }
-
-    #[cfg(unix)]
-    pub fn seed_keyboard_protocol_ansi(&self, ansi: &str) {
-        if ansi.is_empty() {
-            return;
-        }
-        let Ok(mut core) = self.core.lock() else {
-            return;
-        };
-        core.kitty_keyboard.observe(ansi.as_bytes());
-        core.terminal.write(ansi.as_bytes());
-        if let Ok(mut key_encoder) = self.key_encoder.lock() {
-            configure_key_encoder(&mut key_encoder, &core.terminal);
-        }
     }
 
     pub fn resize(
@@ -2267,12 +2209,6 @@ impl GhosttyPaneTerminal {
         ))
     }
 
-    #[cfg(unix)]
-    pub fn kitty_keyboard_state_ansi(&self) -> Option<String> {
-        let core = self.core.lock().ok()?;
-        core.kitty_keyboard.replay_ansi()
-    }
-
     pub fn bracketed_paste_enabled(&self) -> bool {
         self.mode_enabled(crate::ghostty::MODE_BRACKETED_PASTE)
     }
@@ -2328,79 +2264,6 @@ impl GhosttyPaneTerminal {
     pub fn alternate_screen_active(&self) -> bool {
         self.core.lock().is_ok_and(|core| {
             core.terminal.active_screen().ok() == Some(crate::ghostty::ActiveScreen::Alternate)
-        })
-    }
-
-    // This aggregate snapshot performs multiple terminal queries. Pane-scaled
-    // callers should add a narrow accessor instead.
-    #[cfg(any(unix, test))]
-    pub fn input_state(&self) -> Option<InputState> {
-        let Ok(core) = self.core.lock() else {
-            return None;
-        };
-        let alternate_screen =
-            core.terminal.active_screen().ok()? == crate::ghostty::ActiveScreen::Alternate;
-        let application_cursor = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_APPLICATION_CURSOR_KEYS)
-            .ok()?;
-        let bracketed_paste = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_BRACKETED_PASTE)
-            .ok()?;
-        let focus_reporting = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_FOCUS_EVENT)
-            .ok()?;
-        let mouse_sgr = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_MOUSE_SGR)
-            .ok()?;
-        let mouse_utf8 = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_MOUSE_UTF8)
-            .ok()?;
-        let mouse_sgr_pixels = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_MOUSE_SGR_PIXELS)
-            .ok()?;
-        let mouse_alternate_scroll = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_MOUSE_ALTERNATE_SCROLL)
-            .ok()?;
-        let mouse_protocol_mode = if core.terminal.mode_get(MODE_MOUSE_ANY_MOTION).ok()? {
-            crate::input::MouseProtocolMode::AnyMotion
-        } else if core.terminal.mode_get(MODE_MOUSE_BUTTON_MOTION).ok()? {
-            crate::input::MouseProtocolMode::ButtonMotion
-        } else if core.terminal.mode_get(MODE_MOUSE_PRESS_RELEASE).ok()? {
-            crate::input::MouseProtocolMode::PressRelease
-        } else if core.terminal.mode_get(MODE_MOUSE_X10).ok()? {
-            crate::input::MouseProtocolMode::Press
-        } else {
-            crate::input::MouseProtocolMode::None
-        };
-        let mouse_protocol_encoding = if mouse_sgr_pixels {
-            crate::input::MouseProtocolEncoding::SgrPixels
-        } else if mouse_sgr {
-            crate::input::MouseProtocolEncoding::Sgr
-        } else if mouse_utf8 {
-            crate::input::MouseProtocolEncoding::Utf8
-        } else {
-            crate::input::MouseProtocolEncoding::Default
-        };
-        Some(InputState {
-            alternate_screen,
-            application_cursor,
-            bracketed_paste,
-            focus_reporting,
-            mouse_protocol_mode,
-            mouse_protocol_encoding,
-            mouse_alternate_scroll,
-            modify_other_keys: core.terminal.modify_other_keys_enabled().ok()?,
-            color_scheme_reporting: core
-                .terminal
-                .mode_get(crate::ghostty::MODE_COLOR_SCHEME_REPORT)
-                .ok()?,
         })
     }
 
@@ -2474,7 +2337,6 @@ impl GhosttyPaneTerminal {
         // Before the Windows record fallback too: a remote client can report
         // Super, and a record would deliver the bare key (#3710).
         if negotiated_nothing && legacy_super_chord(&key) {
-            debug!(code = ?key.code, "super chord in a pane without keyboard protocol; not forwarded");
             return Vec::new();
         }
         #[cfg(windows)]
@@ -2569,21 +2431,6 @@ impl GhosttyPaneTerminal {
             .encode(&event)
             .ok()
             .filter(|bytes| !bytes.is_empty())
-    }
-
-    pub(crate) fn screen_text_snapshot(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        u16,
-        Vec<crate::ghostty::ScreenTextRow>,
-    )> {
-        let core = self.core.lock().ok()?;
-        Some((
-            core.terminal.active_screen().ok()?,
-            core.terminal.cols().ok()?,
-            core.terminal.screen_text_rows().ok()?,
-        ))
     }
 
     pub fn visible_text(&self) -> String {
@@ -2687,10 +2534,6 @@ impl GhosttyPaneTerminal {
             .unwrap_or_default()
     }
 
-    pub fn recent_unwrapped_ansi(&self, lines: usize) -> String {
-        self.recent_unwrapped_ansi_snapshot(lines).text
-    }
-
     pub(crate) fn recent_unwrapped_ansi_snapshot(&self, lines: usize) -> TerminalReadSnapshot {
         self.core
             .lock()
@@ -2721,6 +2564,11 @@ impl GhosttyPaneTerminal {
                 end_col: region.end_col,
             })
             .collect()
+    }
+
+    pub(crate) fn has_typed_input(&self) -> bool {
+        let core = self.core.lock();
+        core.is_ok_and(|core| core.terminal.has_typed_input().unwrap_or(false))
     }
 
     pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
@@ -2936,7 +2784,6 @@ fn encode_key_with(
 ) -> Vec<u8> {
     // Before the shell table: Super+Enter must not become a plain Enter.
     if negotiated_nothing && legacy_super_chord(&key) {
-        debug!(code = ?key.code, "super chord in a pane without keyboard protocol; not forwarded");
         return Vec::new();
     }
     let key = if negotiated_nothing {
@@ -2945,11 +2792,10 @@ fn encode_key_with(
         key
     };
     let Some(event) = ghostty_key_event_from_terminal_key(&key, negotiated_nothing) else {
-        debug!(code = ?key.code, modifiers = ?key.modifiers, "key has no libghostty equivalent; not forwarded");
         return Vec::new();
     };
     encoder.encode(&event).unwrap_or_else(|err| {
-        warn!(?err, code = ?key.code, "libghostty key encoding failed");
+        tracing::debug!("a key could not be encoded: {}", crate::logging::known(&err));
         Vec::new()
     })
 }
@@ -3356,7 +3202,7 @@ fn windows_powershell_prompt_line_cwd(line: &str) -> Option<std::path::PathBuf> 
         raw_cwd = filesystem_path;
     }
     let cwd = std::path::PathBuf::from(raw_cwd);
-    (cwd.is_absolute() && cwd.is_dir()).then_some(cwd)
+    crate::place::place().may_be_folder(&cwd).then_some(cwd)
 }
 
 fn ghostty_recent_text_snapshot(
@@ -4160,18 +4006,23 @@ mod tests {
 
     #[test]
     fn plain_page_keys_host_scroll_for_shell_like_decckm_with_bracketed_paste() {
-        assert!(InputState {
-            alternate_screen: false,
-            application_cursor: true,
-            bracketed_paste: true,
-            focus_reporting: false,
-            mouse_protocol_mode: crate::input::MouseProtocolMode::None,
-            mouse_protocol_encoding: crate::input::MouseProtocolEncoding::Default,
-            mouse_alternate_scroll: false,
-            modify_other_keys: false,
-            color_scheme_reporting: false,
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        for (bytes, scrolls) in [
+            (b"\x1b[?1h".as_slice(), false),
+            (b"\x1b[?2004h", true),
+            (b"\x1b[?1000h", false),
+            (b"\x1b[?1000l", true),
+            (b"\x1b[?1049h", false),
+        ] {
+            pane.process_pty_bytes(PaneId::from_raw(1), 0, bytes, &tx);
+            assert_eq!(
+                pane.plain_page_keys_use_host_scrollback(),
+                Some(scrolls),
+                "after {bytes:?}"
+            );
         }
-        .plain_page_keys_use_host_scrollback());
     }
 
     fn text_cell(text: &str) -> crate::ghostty::ScreenTextCell {
@@ -4969,7 +4820,6 @@ mod tests {
         let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
         let pane_id = PaneId::from_raw(1);
 
-        pane.seed_history_ansi("stale\x07");
         let result = pane.process_pty_bytes(pane_id, 0, b"\x07\x1b]0;title\x07\x07", &tx);
 
         assert_eq!(result.terminal_bells, 2);
@@ -5023,30 +4873,6 @@ mod tests {
         assert_eq!(result.clipboard_writes, vec![b"clipboard".to_vec()]);
         assert_eq!(result.reported_cwd, None);
         assert!(result.terminal_responses.is_empty());
-    }
-
-    #[test]
-    fn seeded_history_clipboard_write_does_not_leak_into_live_output() {
-        let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
-        pane.seed_history_ansi("\x1b]52;c;c3RhbGU=\x07");
-
-        let result = pane.process_pty_bytes(PaneId::from_raw(1), 0, b"live output", &tx);
-
-        assert!(result.clipboard_writes.is_empty());
-    }
-
-    #[test]
-    fn seeded_history_pwd_does_not_leak_into_live_output() {
-        let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
-        pane.seed_history_ansi("\x1b]7;file:///tmp/restored\x07");
-
-        let result = pane.process_pty_bytes(PaneId::from_raw(1), 0, b"live output", &tx);
-
-        assert_eq!(result.reported_cwd, None);
     }
 
     #[cfg(windows)]
@@ -5980,59 +5806,6 @@ mod tests {
         assert_eq!(encoded, b"\x1bOA");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn ghostty_seed_handoff_input_state_restores_input_modes() {
-        let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
-
-        pane.seed_handoff_input_state(InputState {
-            alternate_screen: true,
-            application_cursor: true,
-            bracketed_paste: true,
-            focus_reporting: true,
-            mouse_protocol_mode: crate::input::MouseProtocolMode::ButtonMotion,
-            mouse_protocol_encoding: crate::input::MouseProtocolEncoding::Sgr,
-            mouse_alternate_scroll: true,
-            modify_other_keys: true,
-            color_scheme_reporting: true,
-        });
-
-        assert_eq!(
-            pane.input_state(),
-            Some(InputState {
-                alternate_screen: true,
-                application_cursor: true,
-                bracketed_paste: true,
-                focus_reporting: true,
-                mouse_protocol_mode: crate::input::MouseProtocolMode::ButtonMotion,
-                mouse_protocol_encoding: crate::input::MouseProtocolEncoding::Sgr,
-                mouse_alternate_scroll: true,
-                modify_other_keys: true,
-                color_scheme_reporting: true,
-            })
-        );
-        assert_eq!(pane.modify_other_keys_level(), 2);
-
-        let encoded = pane.encode_terminal_key(crate::input::TerminalKey::new(
-            crossterm::event::KeyCode::Up,
-            crossterm::event::KeyModifiers::empty(),
-        ));
-        assert_eq!(encoded, b"\x1bOA");
-
-        let key = crate::input::parse_terminal_key_sequence("\x1b[13;2u").unwrap();
-        let encoded = pane.encode_terminal_key(key.clone());
-        assert_eq!(encoded, b"\x1b[27;2;13~");
-
-        let encoded = pane.encode_mouse_wheel(
-            crossterm::event::MouseEventKind::ScrollUp,
-            crate::input::mouse::Position::Cell { column: 11, row: 9 },
-            crossterm::event::KeyModifiers::empty(),
-        );
-        assert_eq!(encoded.as_deref(), Some(&b"\x1b[<64;12;10M"[..]));
-    }
-
     #[test]
     fn grouped_key_repeats_expand_at_the_destination() {
         let (tx, _rx) = mpsc::channel(4);
@@ -6152,52 +5925,6 @@ mod tests {
         assert_eq!(encoded, b"\x1b[13;2u");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn ghostty_seed_keyboard_protocol_flags_restores_shift_enter_encoding() {
-        let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
-        pane.seed_keyboard_protocol_flags(5);
-
-        let key = crate::input::parse_terminal_key_sequence("\x1b[13;2u").unwrap();
-        let encoded = pane.encode_terminal_key(key.clone());
-
-        assert_eq!(
-            pane.keyboard_protocol(),
-            Some(crate::input::KeyboardProtocol::Kitty { flags: 5 })
-        );
-        assert_eq!(encoded, b"\x1b[13;2u");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ghostty_keyboard_protocol_state_replays_nested_stack() {
-        let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
-        let pane_id = PaneId::from_raw(1);
-        pane.process_pty_bytes(pane_id, 0, b"\x1b[>1u\x1b[>5u", &tx);
-
-        let ansi = pane.kitty_keyboard_state_ansi().unwrap();
-
-        let (restored_tx, _restored_rx) = mpsc::channel(4);
-        let restored_terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-        let restored = GhosttyPaneTerminal::new(restored_terminal, restored_tx).unwrap();
-        restored.seed_keyboard_protocol_ansi(&ansi);
-        assert_eq!(
-            restored.keyboard_protocol(),
-            Some(crate::input::KeyboardProtocol::Kitty { flags: 5 })
-        );
-
-        let (pop_tx, _pop_rx) = mpsc::channel(4);
-        restored.process_pty_bytes(pane_id, 0, b"\x1b[<u", &pop_tx);
-        assert_eq!(
-            restored.keyboard_protocol(),
-            Some(crate::input::KeyboardProtocol::Kitty { flags: 1 })
-        );
-    }
-
     #[cfg(windows)]
     #[test]
     fn windows_ghostty_default_pane_preserves_synthesized_shift_enter_fallback() {
@@ -6237,10 +5964,10 @@ mod tests {
     fn ghostty_modify_other_keys_mode_one_is_treated_as_unnegotiated() {
         let (tx, _rx) = mpsc::channel(4);
         let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
         let key = crate::input::parse_terminal_key_sequence("\x1b[13;2u").unwrap();
 
-        pane.seed_history_ansi("\x1b[>4;1m");
+        pane.process_pty_bytes(PaneId::from_raw(1), 0, b"\x1b[>4;1m", &tx);
         assert_eq!(pane.modify_other_keys_level(), 0);
         let encoded = pane.encode_terminal_key(key.clone());
 
@@ -6573,10 +6300,13 @@ mod tests {
 
         let backend = ratatui::backend::TestBackend::new(20, 1);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut buffer = ratatui::buffer::Buffer::default();
         terminal
-            .draw(|frame| pane.render(frame, Rect::new(0, 0, 20, 1), false))
+            .draw(|frame| {
+                pane.render(frame, Rect::new(0, 0, 20, 1), false);
+                buffer = frame.buffer_mut().clone();
+            })
             .unwrap();
-        let buffer = terminal.backend().buffer();
 
         assert_eq!(buffer[(0, 0)].symbol(), "ｶ\u{ff9e}");
         assert_eq!(
@@ -7034,11 +6764,11 @@ mod tests {
     }
 
     #[test]
-    fn seeded_history_is_rendered_on_next_draw() {
+    fn output_is_rendered_on_next_draw() {
         let (tx, _rx) = mpsc::channel(4);
         let terminal = crate::ghostty::Terminal::new(20, 5, 100).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
-        pane.seed_history_ansi("restored history");
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        pane.process_pty_bytes(PaneId::from_raw(1), 0, b"all of history", &tx);
 
         let backend = ratatui::backend::TestBackend::new(20, 5);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -7048,7 +6778,7 @@ mod tests {
 
         let buffer = terminal.backend().buffer();
         let row = (0..16).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
-        assert_eq!(row, "restored history");
+        assert_eq!(row.trim_end(), "all of history");
     }
 
     #[test]
@@ -7074,8 +6804,8 @@ mod tests {
     fn pane_created_large_renders_correctly_after_shrinking_before_first_draw() {
         let (tx, _rx) = mpsc::channel(4);
         let terminal = crate::ghostty::Terminal::new(200, 60, 100).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
-        pane.seed_history_ansi("restored\r\n");
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        pane.process_pty_bytes(PaneId::from_raw(1), 0, b"restored\r\n", &tx);
         pane.resize(5, 20, 0, 0);
         {
             let mut core = pane.core.lock().unwrap();
@@ -7309,6 +7039,52 @@ mod tests {
         assert_eq!(result.terminal_responses.len(), 1);
         assert!(String::from_utf8_lossy(&result.terminal_responses[0]).contains('R'));
         assert!(rx.try_recv().is_err());
+    }
+
+    /// The connection is back, and what comes is no snapshot: core has another version there.
+    #[test]
+    fn a_terminal_that_begins_anew_has_the_colors_of_the_window() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let color = |r| crate::terminal_theme::RgbColor { r, g: 2, b: 3 };
+        pane.apply_host_terminal_theme(crate::terminal_theme::TerminalTheme {
+            foreground: Some(color(1)),
+            background: Some(color(9)),
+            ..Default::default()
+        });
+        let colors = || {
+            let core = pane.core.lock().unwrap();
+            let foreground = core.terminal.effective_foreground_color().unwrap();
+            let background = core.terminal.effective_background_color().unwrap();
+            (foreground.map(|color| color.r), background.map(|color| color.r))
+        };
+        assert_eq!(colors(), (Some(1), Some(9)));
+        // The program chose one, and has to say so again.
+        let id = PaneId::from_raw(1);
+        pane.process_pty_bytes(id, 0, b"\x1b]10;rgb:44/44/44\x07", &tx);
+        assert_eq!(colors(), (Some(0x44), Some(9)));
+        pane.process_pty_bytes(id, 0, b"\x1bc\x1b[3J", &tx);
+        pane.take_colors_again();
+        assert_eq!(colors(), (Some(1), Some(9)));
+    }
+
+    /// Nobody prints them again for somebody who comes later.
+    #[test]
+    fn a_new_picture_comes_with_what_the_program_told() {
+        let (tx, _rx) = mpsc::channel(4);
+        let new = || crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(new(), tx).unwrap();
+        let record = serde_json::json!({"title": "work", "progress": {"raw": "4;1;-1"}});
+        pane.replace_terminal(new(), Some(Told::of(&record))).unwrap();
+        let told = || (pane.agent_osc_title(), pane.agent_osc_progress());
+        let both = ("work".to_owned(), "4;1;-1".to_owned());
+        assert_eq!(told(), both);
+        pane.forget().unwrap();
+        assert_eq!(told(), both, "core said nothing");
+        let record = serde_json::json!({"title": "", "progress": null});
+        pane.replace_terminal(new(), Some(Told::of(&record))).unwrap();
+        assert_eq!(told(), Default::default());
     }
 
     #[test]
@@ -8014,13 +7790,6 @@ mod tests {
         assert!(da.starts_with(b"\x1b[?") && da.ends_with(b"c"));
 
         let result = pane.process_pty_bytes(pane_id, 0, b"\\\x1b[c\x1b]7501;?\x07", &tx);
-        if !crate::brand::IS_APOLLO_SERVER {
-            assert_eq!(
-                result.terminal_responses.as_slice(),
-                std::slice::from_ref(da)
-            );
-            return;
-        }
         let prefix = PROGRAM_STATUS_REPLY_PREFIX;
         assert_eq!(
             result.terminal_responses,
@@ -8031,46 +7800,6 @@ mod tests {
             ]
         );
         assert!(result.program_status_reports.is_empty());
-    }
-
-    #[tokio::test]
-    async fn duplicate_program_reports_do_not_wake_detection_but_still_order_shell_return() {
-        let (tx, _rx) = mpsc::channel(4);
-        let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-        let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap());
-        let working = Some(ProgramStatus {
-            state: crate::detect::AgentState::Working,
-            agent: None,
-        });
-        let blocked = Some(ProgramStatus {
-            state: crate::detect::AgentState::Blocked,
-            agent: None,
-        });
-        pane.queue_program_status_reports(vec![working, working, blocked, blocked]);
-        pane.program_status_ready.notified().await;
-        let statuses: Vec<_> = pane
-            .take_program_status_reports()
-            .into_iter()
-            .map(|(_, status)| status)
-            .collect();
-        assert_eq!(statuses, vec![working, blocked]);
-
-        let shell_return = Instant::now() - std::time::Duration::from_millis(1);
-        pane.queue_program_status_reports(vec![blocked]);
-        tokio::select! {
-            biased;
-            _ = pane.program_status_ready.notified() => panic!("duplicate report woke detection"),
-            _ = std::future::ready(()) => {}
-        }
-        assert!(pane.take_program_status_reports().is_empty());
-        assert!(!pane.accept_reported_shell_return(shell_return));
-        assert!(pane.accept_reported_shell_return(Instant::now()));
-        pane.queue_program_status_reports(vec![blocked]);
-        pane.program_status_ready.notified().await;
-        assert_eq!(
-            pane.take_program_status_reports().pop_front().unwrap().1,
-            blocked
-        );
     }
 
     #[test]
@@ -8091,11 +7820,6 @@ mod tests {
               \x1b]7501;state=clear\x1b\\",
             &tx,
         );
-        if !crate::brand::IS_APOLLO_SERVER {
-            assert!(result.program_status_reports.is_empty());
-            assert!(result.terminal_responses.is_empty());
-            return;
-        }
         assert_eq!(
             result.program_status_reports,
             [

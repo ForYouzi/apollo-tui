@@ -200,6 +200,7 @@ pub const MODE_COLOR_SCHEME_REPORT: u16 = 2031;
 // These are documented in vendor/libghostty-vt/include/ghostty/vt/terminal.h,
 // but the generated bindings do not currently expose named constants for them.
 const TERMINAL_DATA_COLOR_FOREGROUND: ffi::GhosttyTerminalData = 18;
+const TERMINAL_DATA_COLOR_BACKGROUND: ffi::GhosttyTerminalData = 19;
 const TERMINAL_DATA_COLOR_CURSOR: ffi::GhosttyTerminalData = 20;
 
 const KITTY_IMAGE_STORAGE_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
@@ -497,6 +498,19 @@ type WritePtyCallback = dyn FnMut(&[u8]) + Send;
 
 const MAX_CLIPBOARD_BYTES: usize = 192 * 1024;
 
+/// The snapshots this build can decode: Ghostty's snapshot version, `-`, and
+/// the full Ghostty commit. apollo-core writes its `codec` the same way.
+pub fn snapshot_codec() -> &'static str {
+    static CODEC: OnceLock<String> = OnceLock::new();
+    CODEC.get_or_init(|| {
+        let blank = Terminal::new(1, 1, 0)
+            .and_then(|terminal| terminal.snapshot())
+            .expect("a blank terminal has a snapshot");
+        let version = u16::from_le_bytes([blank[8], blank[9]]);
+        format!("{version}-{}", env!("LIBGHOSTTY_VT_COMMIT"))
+    })
+}
+
 #[derive(Default)]
 struct TerminalCallbackState {
     write_pty: Option<Box<WritePtyCallback>>,
@@ -735,6 +749,8 @@ thread_local! {
 mod native_source_tests;
 #[cfg(test)]
 mod png_forward_tests;
+#[cfg(test)]
+mod snapshot_tests;
 
 unsafe extern "C" fn decode_png_trampoline(
     _userdata: *mut c_void,
@@ -778,7 +794,7 @@ fn decode_png_rgba(bytes: &[u8]) -> Option<DecodedPng> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()];
+    let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     let frame = &buf[..info.buffer_size()];
     if info.bit_depth != png::BitDepth::Eight {
@@ -789,7 +805,7 @@ fn decode_png_rgba(bytes: &[u8]) -> Option<DecodedPng> {
         png::ColorType::Rgba => frame.to_vec(),
         png::ColorType::Rgb => {
             let mut out = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
-            for rgb in frame.chunks_exact(3) {
+            for rgb in frame.as_chunks::<3>().0 {
                 out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
             out
@@ -803,7 +819,7 @@ fn decode_png_rgba(bytes: &[u8]) -> Option<DecodedPng> {
         }
         png::ColorType::GrayscaleAlpha => {
             let mut out = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
-            for ga in frame.chunks_exact(2) {
+            for ga in frame.as_chunks::<2>().0 {
                 out.extend_from_slice(&[ga[0], ga[0], ga[0], ga[1]]);
             }
             out
@@ -886,25 +902,32 @@ impl Terminal {
         unsafe {
             ffi::ghostty_terminal_new(ptr::null(), &mut raw, cols, rows).into_result()?;
         }
+        let mut terminal = Self::own(raw, max_scrollback);
+        terminal.configure()?;
+        Ok(terminal)
+    }
 
-        let mut terminal = Self {
+    fn own(raw: ffi::GhosttyTerminal, max_scrollback: usize) -> Self {
+        Self {
             raw,
             max_scrollback,
             #[cfg(windows)]
             tracked_row: ptr::null_mut(),
-            callback_state: Box::new(TerminalCallbackState {
-                size_report: ffi::GhosttySizeReportSize {
-                    rows,
-                    columns: cols,
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
+            callback_state: Box::default(),
             kitty_fingerprints: Mutex::new(HashMap::new()),
             kitty_empty_generation: Cell::new(None),
             kitty_png_forwarding: false,
+        }
+    }
+
+    /// Gives a new or decoded terminal Apollo's settings.
+    fn configure(&mut self) -> Result<(), Error> {
+        self.callback_state.size_report = ffi::GhosttySizeReportSize {
+            rows: self.rows()?,
+            columns: self.cols()?,
+            ..Default::default()
         };
-        let userdata = (&mut *terminal.callback_state as *mut TerminalCallbackState).cast();
+        let userdata = (&mut *self.callback_state as *mut TerminalCallbackState).cast();
         let glyph_protocol = false;
         // libghostty enables image storage by default; Apollo opts in explicitly.
         let kitty_storage_limit: u64 = 0;
@@ -920,76 +943,130 @@ impl Terminal {
             Some(clipboard_write_trampoline);
         unsafe {
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
                 (&kitty_storage_limit as *const u64).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_TERMINFO_NAME,
                 (&terminfo_name as *const ffi::GhosttyString).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
-                (&max_scrollback as *const usize).cast(),
+                (&self.max_scrollback as *const usize).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_MODE_DEFAULT,
                 (&grapheme_default as *const ffi::GhosttyTerminalModeConfig).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_USERDATA,
                 userdata,
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_SIZE,
                 (size_trampoline as *const ()).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_BELL,
                 (bell_trampoline as *const ()).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
                 (pwd_changed_trampoline as *const ()).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                 clipboard_callback.map_or(ptr::null(), |callback| (callback as *const ()).cast()),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_SCHEME,
                 (color_scheme_trampoline as *const ()).cast(),
             )
             .into_result()?;
             ffi::ghostty_terminal_set(
-                terminal.raw,
+                self.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_GLYPH_PROTOCOL,
                 (&glyph_protocol as *const bool).cast(),
             )
             .into_result()?;
         }
         // Disabling storage advances its generation even though it is empty.
-        terminal
-            .kitty_empty_generation
-            .set(Some(terminal.kitty_graphics_generation()?));
+        self.kitty_empty_generation
+            .set(Some(self.kitty_graphics_generation()?));
+        Ok(())
+    }
+
+    /// The whole terminal without its images, in Ghostty's snapshot format.
+    /// Fails while the parser is inside an escape sequence.
+    pub fn snapshot(&self) -> Result<Vec<u8>, Error> {
+        let mut out = ptr::null_mut();
+        let mut len = 0;
+        // SAFETY: self.raw is live, both out pointers are valid, and libghostty
+        // allocates `len` bytes that its own `ghostty_free` releases.
+        unsafe {
+            ffi::ghostty_snapshot_encode_alloc(self.raw, ptr::null(), &mut out, &mut len)
+                .into_result()?;
+            let bytes = slice::from_raw_parts(out, len).to_vec();
+            ffi::ghostty_free(ptr::null(), out, len);
+            Ok(bytes)
+        }
+    }
+
+    /// Decodes a snapshot made by a terminal with the same [`snapshot_codec`].
+    /// The terminal has the same settings as one from [`Terminal::new`]. Colors
+    /// that the program set stay; the default colors of the other terminal go.
+    pub fn from_snapshot(bytes: &[u8], max_scrollback: usize) -> Result<Self, Error> {
+        let mut decoder = ptr::null_mut();
+        let mut raw = ptr::null_mut();
+        // SAFETY: the decoder borrows `bytes` and is freed before they go. On
+        // success the decoded terminal belongs to the caller.
+        unsafe {
+            ffi::ghostty_snapshot_decoder_new_buf(
+                ptr::null(),
+                &mut decoder,
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+            .into_result()?;
+            let decoded = ffi::ghostty_snapshot_decoder_decode(decoder, &mut raw).into_result();
+            ffi::ghostty_snapshot_decoder_free(decoder);
+            decoded?;
+        }
+        let mut terminal = Self::own(raw, max_scrollback);
+        // Setting the default of a mode also sets the mode.
+        let grapheme_cluster = terminal.mode_get(MODE_GRAPHEME_CLUSTER)?;
+        terminal.configure()?;
+        terminal.mode_set(MODE_GRAPHEME_CLUSTER, grapheme_cluster)?;
+        for option in [
+            ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
+            ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
+            ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_CURSOR,
+            ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
+        ] {
+            // SAFETY: the terminal is live, and a null color clears the default.
+            unsafe {
+                ffi::ghostty_terminal_set(terminal.raw, option, ptr::null()).into_result()?;
+            }
+        }
         Ok(terminal)
     }
 
@@ -1832,12 +1909,59 @@ impl Terminal {
         self.get_u16(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_Y)
     }
 
+    /// Whether a person typed something at the prompt, as far as the shell marks its prompt
+    /// (OSC 133): a cell of input before the cursor that is not blank.
+    pub fn has_typed_input(&self) -> Result<bool, Error> {
+        let y = u32::from(self.cursor_y()?);
+        let cursor = self.get_u16(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_X)?;
+        for x in 0..cursor {
+            let cell = self.grid_ref(ffi::GhosttyPoint {
+                tag: ffi::GhosttyPointTag_GHOSTTY_POINT_TAG_ACTIVE,
+                ..ghostty_viewport_point(x, y)
+            })?;
+            let mut content = ffi::GhosttyCellSemanticContent_GHOSTTY_CELL_SEMANTIC_OUTPUT;
+            unsafe {
+                ffi::ghostty_cell_get(
+                    grid_ref_cell(&cell)?,
+                    ffi::GhosttyCellData_GHOSTTY_CELL_DATA_SEMANTIC_CONTENT,
+                    (&mut content as *mut ffi::GhosttyCellSemanticContent).cast(),
+                )
+                .into_result()?;
+            }
+            let is_input = content == ffi::GhosttyCellSemanticContent_GHOSTTY_CELL_SEMANTIC_INPUT;
+            let blank = |code: u32| char::from_u32(code).is_none_or(char::is_whitespace);
+            if is_input && !grid_ref_graphemes(&cell)?.into_iter().all(blank) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn effective_foreground_color(&self) -> Result<Option<RgbColor>, Error> {
         self.get_optional_rgb_color(TERMINAL_DATA_COLOR_FOREGROUND)
     }
 
+    pub fn effective_background_color(&self) -> Result<Option<RgbColor>, Error> {
+        self.get_optional_rgb_color(TERMINAL_DATA_COLOR_BACKGROUND)
+    }
+
     pub fn effective_cursor_color(&self) -> Result<Option<RgbColor>, Error> {
         self.get_optional_rgb_color(TERMINAL_DATA_COLOR_CURSOR)
+    }
+
+    /// The folder that the program told last, as it wrote it.
+    pub fn pwd(&self) -> Result<Vec<u8>, Error> {
+        let mut pwd = ffi::GhosttyString::default();
+        unsafe {
+            ffi::ghostty_terminal_get(
+                self.raw,
+                ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_PWD,
+                (&mut pwd as *mut ffi::GhosttyString).cast(),
+            )
+        }
+        .into_result()?;
+        // SAFETY: the terminal is borrowed, so nothing changes the text before it is copied.
+        Ok(unsafe { borrowed_bytes(pwd) }.unwrap_or_default().to_vec())
     }
 
     pub fn width_px(&self) -> Result<u32, Error> {
@@ -3918,6 +4042,21 @@ mod tests {
             .unwrap();
         }
         out
+    }
+
+    #[test]
+    fn typed_input_is_what_a_person_wrote_after_a_marked_prompt() {
+        for (output, typed) in [
+            ("\x1b]133;A\x07$ \x1b]133;B\x07", false),
+            ("\x1b]133;A\x07$ \x1b]133;B\x07  ", false),
+            ("\x1b]133;A\x07$ \x1b]133;B\x07rm -rf ", true),
+            // A shell that marks nothing.
+            ("$ rm -rf ", false),
+        ] {
+            let mut terminal = Terminal::new(40, 5, 0).unwrap();
+            terminal.write(output.as_bytes());
+            assert_eq!(terminal.has_typed_input().unwrap(), typed, "{output:?}");
+        }
     }
 
     #[test]

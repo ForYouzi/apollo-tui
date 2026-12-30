@@ -120,6 +120,17 @@ pub(crate) fn is_enabled() -> bool {
     KITTY_GRAPHICS_ENABLED.load(Ordering::Acquire)
 }
 
+/// `TERM_PROGRAM` and `TERM_PROGRAM_VERSION` of a pane. Many programs draw images
+/// only in a terminal they know by this name, so a pane that draws them is `kitty`.
+pub(crate) fn pane_identity(images: bool) -> (&'static str, String) {
+    let version = crate::build_info::version();
+    if images {
+        ("kitty", format!("apollo {version}"))
+    } else {
+        ("apollo", version)
+    }
+}
+
 /// Turns on Kitty graphics for a pane terminal. The pane then answers
 /// XTVERSION with a Kitty-family name: some agents (Claude Code) draw images
 /// only when that name starts with `ghostty` or `kitty`, even after a Kitty
@@ -128,7 +139,8 @@ pub(crate) fn enable_for_pane(
     terminal: &mut crate::ghostty::Terminal,
 ) -> Result<(), crate::ghostty::Error> {
     terminal.enable_kitty_graphics()?;
-    terminal.set_xtversion(&format!("kitty apollo {}", crate::build_info::version()))
+    let (program, version) = pane_identity(true);
+    terminal.set_xtversion(&format!("{program} {version}"))
 }
 
 pub(crate) fn image_transfer_estimated_size(data_len: usize) -> usize {
@@ -322,26 +334,14 @@ fn collect_visible_placements(
         .and_then(|workspace| workspace.tabs.get(target.tab_index))
         .is_none()
     {
-        tracing::debug!(
-            ws_idx,
-            tab_idx = target.tab_index,
-            "collect_visible_placements: no target tab"
-        );
         return Vec::new();
     }
 
-    tracing::debug!(
-        ws_idx,
-        terminal_runtimes_len = terminal_runtimes.len(),
-        pane_infos_len = surface.pane_infos.len(),
-        "collect_visible_placements: starting iteration"
-    );
     let mut placements = Vec::new();
     for info in surface.pane_infos {
         let runtime = match app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id) {
             Some(rt) => rt,
             None => {
-                tracing::debug!(pane_id = ?info.id, "collect_visible_placements: runtime not found");
                 continue;
             }
         };
@@ -375,10 +375,6 @@ fn collect_visible_placements(
             });
         }
     }
-    tracing::debug!(
-        placements_len = placements.len(),
-        "collect_visible_placements: done"
-    );
     placements
 }
 
@@ -505,20 +501,10 @@ fn append_placement_controls(control: &mut String, clipped: ClippedPlacement) {
 
 fn clipped_placement(placement: &HostPlacement) -> Option<(ClippedPlacement, u32)> {
     if placement.area.width == 0 || placement.area.height == 0 {
-        tracing::debug!(
-            area_w = placement.area.width,
-            area_h = placement.area.height,
-            "clipped_placement: area zero"
-        );
         return None;
     }
     let render = placement.placement.render;
     if render.grid_cols == 0 || render.grid_rows == 0 {
-        tracing::debug!(
-            grid_cols = render.grid_cols,
-            grid_rows = render.grid_rows,
-            "clipped_placement: grid zero"
-        );
         return None;
     }
     let format_code = kitty_format_code(placement.placement.format);
@@ -535,17 +521,6 @@ fn clipped_placement(placement: &HostPlacement) -> Option<(ClippedPlacement, u32
     };
     let viewport_col = render.viewport_col.max(0) as u32;
     let viewport_row = render.viewport_row.max(0) as u32;
-    tracing::debug!(
-        viewport_col = viewport_col,
-        viewport_row = viewport_row,
-        area_w = placement.area.width,
-        area_h = placement.area.height,
-        scrollback_offset = placement.scrollback_offset,
-        raw_viewport_row = render.viewport_row,
-        cond1 = viewport_col >= placement.area.width as u32,
-        cond2 = viewport_row >= placement.area.height as u32,
-        "clipped_placement: viewport check"
-    );
     if viewport_col >= placement.area.width as u32 || viewport_row >= placement.area.height as u32 {
         return None;
     }
@@ -558,13 +533,6 @@ fn clipped_placement(placement: &HostPlacement) -> Option<(ClippedPlacement, u32
         .grid_rows
         .saturating_sub(top_clip_cells)
         .min(placement.area.height as u32 - viewport_row);
-    tracing::debug!(
-        visible_cols = visible_cols,
-        visible_rows = visible_rows,
-        left_clip_cells = left_clip_cells,
-        top_clip_cells = top_clip_cells,
-        "clipped_placement: visible dims check"
-    );
     if visible_cols == 0 || visible_rows == 0 {
         return None;
     }
@@ -611,17 +579,9 @@ fn clipped_placement(placement: &HostPlacement) -> Option<(ClippedPlacement, u32
         .min(placement.placement.image_height.saturating_sub(source_y));
 
     if source_width == 0 || source_height == 0 {
-        tracing::debug!(
-            source_width = source_width,
-            source_height = source_height,
-            image_width = placement.placement.image_width,
-            image_height = placement.placement.image_height,
-            "clipped_placement: source dims zero"
-        );
         return None;
     }
 
-    tracing::debug!("clipped_placement: success");
     Some((
         ClippedPlacement {
             x: placement.area.x + viewport_col as u16,

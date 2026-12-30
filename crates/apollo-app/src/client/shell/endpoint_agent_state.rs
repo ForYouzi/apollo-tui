@@ -9,6 +9,8 @@ pub(super) struct EndpointAgentPresentation {
     acknowledged: HashMap<String, u64>,
     completed: HashMap<String, u64>,
     working: HashSet<String>,
+    /// Whether somebody saw the last work, as the endpoint says it for all windows.
+    seen_by_others: HashMap<String, (bool, u64)>,
     pending_completions: Option<(
         Option<u64>,
         crate::protocol::endpoint::EndpointAgentCompletions,
@@ -35,6 +37,20 @@ impl EndpointAgentPresentation {
         self.pending_completions = Some((generation, completions));
     }
 
+    /// Another window can see the last work of an agent, or mark it as unread again.
+    fn follow_others(&mut self, agent: &ClientShellAgent) {
+        let now = (
+            agent.agent_status == AgentStatus::Idle,
+            agent.state_change_seq,
+        );
+        let before = self.seen_by_others.insert(agent.pane_id.clone(), now);
+        if now.0 {
+            self.acknowledged.insert(agent.pane_id.clone(), now.1);
+        } else if before == Some((true, now.1)) {
+            self.acknowledged.remove(&agent.pane_id);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn project_snapshot(&mut self, snapshot: &mut ClientShellSnapshot) {
         self.project_snapshot_for_generation(snapshot, None);
@@ -50,10 +66,12 @@ impl EndpointAgentPresentation {
             self.acknowledged.clear();
             self.completed.clear();
             self.working.clear();
+            self.seen_by_others.clear();
             self.acknowledged.extend(
                 snapshot
                     .agents
                     .iter()
+                    .filter(|agent| agent.agent_status != AgentStatus::Done)
                     .map(|agent| (agent.pane_id.clone(), agent.state_change_seq)),
             );
         }
@@ -68,6 +86,8 @@ impl EndpointAgentPresentation {
             .retain(|pane_id, _| pane_ids.contains(pane_id.as_str()));
         self.working
             .retain(|pane_id| pane_ids.contains(pane_id.as_str()));
+        self.seen_by_others
+            .retain(|pane_id, _| pane_ids.contains(pane_id.as_str()));
         let completions = self
             .pending_completions
             .take()
@@ -78,6 +98,10 @@ impl EndpointAgentPresentation {
             })
             .map(|(_, projection)| projection.completions);
         for agent in &mut snapshot.agents {
+            // Who started it looks after it, so its work is never `done` here.
+            if !agent.has_pane() {
+                continue;
+            }
             match agent.agent_status {
                 AgentStatus::Working => {
                     self.working.insert(agent.pane_id.clone());
@@ -87,6 +111,7 @@ impl EndpointAgentPresentation {
                     self.completed.remove(&agent.pane_id);
                 }
                 AgentStatus::Idle | AgentStatus::Done => {
+                    self.follow_others(agent);
                     let observed_work = self.working.remove(&agent.pane_id);
                     let completed = completions.as_ref().map_or_else(
                         || {
@@ -348,15 +373,15 @@ mod tests {
             let mut baseline = snapshot(AgentStatus::Idle, 4, 1);
             presentation.project_snapshot(&mut baseline);
             presentation.receive_completions(None, completions(&baseline.boot_id, 2, completion));
-            let mut settled = snapshot(AgentStatus::Idle, 6, 2);
-
-            presentation.project_snapshot(&mut settled);
-
             let expected = if completion.is_some() {
                 AgentStatus::Done
             } else {
                 AgentStatus::Idle
             };
+            let mut settled = snapshot(expected, 6, 2);
+
+            presentation.project_snapshot(&mut settled);
+
             assert_eq!(settled.agents[0].agent_status, expected);
             presentation.project_snapshot(&mut settled);
             assert_eq!(settled.agents[0].agent_status, expected);
@@ -415,7 +440,7 @@ mod tests {
         let mut presentation = EndpointAgentPresentation::default();
         let mut initial = snapshot(AgentStatus::Working, 4, 1);
         presentation.project_snapshot(&mut initial);
-        let mut completed = snapshot(AgentStatus::Idle, 5, 2);
+        let mut completed = snapshot(AgentStatus::Done, 5, 2);
 
         presentation.project_snapshot(&mut completed);
 
@@ -427,7 +452,7 @@ mod tests {
         let mut presentation = EndpointAgentPresentation::default();
         let mut initial = snapshot(AgentStatus::Working, 4, 1);
         presentation.project_snapshot(&mut initial);
-        let mut completed = snapshot(AgentStatus::Idle, 5, 2);
+        let mut completed = snapshot(AgentStatus::Done, 5, 2);
         presentation.project_snapshot(&mut completed);
 
         assert!(presentation.acknowledge_surface(&mut completed, &surface(2), Some(true)));
@@ -435,32 +460,18 @@ mod tests {
     }
 
     #[test]
-    fn clients_acknowledge_the_same_endpoint_completion_independently() {
-        let mut viewing_client = EndpointAgentPresentation::default();
-        let mut background_client = EndpointAgentPresentation::default();
-        let mut initial_for_viewer = snapshot(AgentStatus::Working, 4, 1);
-        let mut initial_for_background = initial_for_viewer.clone();
-        viewing_client.project_snapshot(&mut initial_for_viewer);
-        background_client.project_snapshot(&mut initial_for_background);
-        let mut completed_for_viewer = snapshot(AgentStatus::Idle, 5, 2);
-        let mut completed_for_background = completed_for_viewer.clone();
-        viewing_client.project_snapshot(&mut completed_for_viewer);
-        background_client.project_snapshot(&mut completed_for_background);
-
-        assert!(viewing_client.acknowledge_surface(
-            &mut completed_for_viewer,
-            &surface(2),
-            Some(true)
-        ));
-
-        assert_eq!(
-            completed_for_viewer.agents[0].agent_status,
-            AgentStatus::Idle
-        );
-        assert_eq!(
-            completed_for_background.agents[0].agent_status,
-            AgentStatus::Done
-        );
+    fn what_one_window_saw_is_seen_in_all_until_it_is_unread_again() {
+        let mut presentation = EndpointAgentPresentation::default();
+        let mut show = |status: AgentStatus, revision: u64| {
+            let mut now = snapshot(status, 5, revision);
+            presentation.receive_completions(None, completions(&now.boot_id, revision, Some(5)));
+            presentation.project_snapshot(&mut now);
+            now.agents[0].agent_status
+        };
+        // Also a window that is new shows what nobody saw.
+        assert_eq!(show(AgentStatus::Done, 1), AgentStatus::Done);
+        assert_eq!(show(AgentStatus::Idle, 2), AgentStatus::Idle);
+        assert_eq!(show(AgentStatus::Done, 3), AgentStatus::Done);
     }
 
     #[test]
@@ -468,7 +479,7 @@ mod tests {
         let mut presentation = EndpointAgentPresentation::default();
         let mut initial = snapshot(AgentStatus::Working, 4, 1);
         presentation.project_snapshot(&mut initial);
-        let mut completed = snapshot(AgentStatus::Idle, 5, 2);
+        let mut completed = snapshot(AgentStatus::Done, 5, 2);
         presentation.project_snapshot(&mut completed);
 
         assert!(!presentation.acknowledge_surface(&mut completed, &surface(1), Some(true)));

@@ -134,6 +134,7 @@ fn agent_start_and_prompt_requests_round_trip() {
                 until: vec![AgentStatus::Idle, AgentStatus::Done],
                 timeout_ms: Some(120_000),
                 submission_deadline: None,
+                only_for: None,
             }),
         }),
     };
@@ -717,17 +718,9 @@ fn agent_status_request_values_remain_strict() {
 fn success_response_round_trips() {
     let response = SuccessResponse {
         id: "req_1".into(),
-        result: ResponseResult::Pong {
-            version: "0.1.2".into(),
-            protocol: 6,
-            capabilities: Some(ServerCapabilities {
-                live_handoff: true,
-                detached_server_daemon: true,
-                endpoint_protocol_generation: Some(1),
-                surface_interest: true,
-                health_check: true,
-                ssh_agent_registration: false,
-            }),
+        result: ResponseResult::ClientShellSurfaceSet {
+            active: true,
+            projection_revision: 6,
         },
     };
 

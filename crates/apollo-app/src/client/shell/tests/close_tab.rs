@@ -32,7 +32,7 @@ fn request_close(state: &mut ClientShellState, menu: bool) -> ClientShellInput {
     if menu {
         state.open_tab_context_menu("tab_1".into(), 30, 1);
         state.compose(106, 24).unwrap();
-        let close_row = state.hits.context_menu_rows[2].0;
+        let close_row = state.hits.context_menu_rows[3].0;
         click(state, close_row)
     } else {
         let mut outcome = ClientShellInput::default();
@@ -110,6 +110,8 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
             detach_close_params: None,
             title: "close".into(),
             detail: "confirm".into(),
+            end_agent: None,
+            ends_too: None,
         }),
         ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
             origin: None,
@@ -309,10 +311,7 @@ fn last_tab_close_preserves_parent_group_and_linked_workspace_scope() {
 
 #[test]
 fn tab_context_menu_offers_keep_agents_and_sidebar_reattaches_detached_agents() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        true,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let mut projected = snapshot();
     projected.agents.push(ClientShellAgent {
         pane_id: "pane_1".into(),

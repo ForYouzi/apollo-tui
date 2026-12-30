@@ -1,26 +1,49 @@
 use super::*;
 
-pub(super) fn watch_profiles(
-    event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
-    should_quit: Arc<AtomicBool>,
-) {
-    // One bounded read per second per client, independent of rendering and pane count.
-    std::thread::spawn(move || {
-        let mut previous = None;
-        while !should_quit.load(Ordering::Acquire) {
-            let current = endpoint::EndpointCatalog::load_profiles();
-            if previous.as_ref() != Some(&current) {
-                previous = Some(current.clone());
-                if event_tx
-                    .blocking_send(ClientLoopEvent::EndpointCatalog(current))
-                    .is_err()
-                {
-                    break;
+/// Follows core's list of machines.
+pub(super) fn watch_machines(event_tx: &tokio::sync::mpsc::Sender<ClientLoopEvent>) {
+    let Some(core) = crate::core::active().cloned() else {
+        return;
+    };
+    let before = core.clone();
+    let _ = crate::thread_spawn::spawn_named("apollo-machines-before", move || {
+        endpoint::give_machines_to_core(&before);
+    });
+    let events = event_tx.clone();
+    let mut connected = std::collections::HashSet::new();
+    let look = move |core: &crate::core::Core| {
+        let machines = crate::core::machines::list(core);
+        if let Ok(machines) = &machines {
+            let now = machines.iter().filter(|machine| machine.is_connected());
+            let now = now.map(|machine| machine.id.clone()).collect();
+            let before = std::mem::replace(&mut connected, now);
+            for id in connected.difference(&before) {
+                // Nobody waits for the next try when core has a line again.
+                if let Ok(id) = endpoint::ProfileId::parse(id.as_str()) {
+                    let _ = events.blocking_send(ClientLoopEvent::MachineConnected(id));
                 }
             }
-            std::thread::sleep(Duration::from_secs(1));
+        }
+        let profiles = machines.map_err(|error| error.message).map(|machines| {
+            let rows = machines.iter().filter_map(endpoint::SavedSshEndpoint::of);
+            rows.collect()
+        });
+        let _ = events.blocking_send(ClientLoopEvent::EndpointCatalog(profiles));
+    };
+    let failed = |error: &(dyn std::error::Error + 'static)| {
+        error!(
+            "cannot follow the machines of core: {}",
+            crate::logging::known(error)
+        );
+    };
+    let started = crate::thread_spawn::spawn_named("apollo-machines", move || {
+        if let Err(error) = crate::core::machines::watch(&core, look) {
+            failed(&error);
         }
     });
+    if let Err(error) = started {
+        failed(&error);
+    }
 }
 
 // Only called between surface handoffs: removing a source must not invalidate an in-flight

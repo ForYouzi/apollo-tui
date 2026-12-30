@@ -266,6 +266,8 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             detach_close_params: None,
             title: "close".into(),
             detail: "confirm".into(),
+            end_agent: None,
+            ends_too: None,
         }),
         ClientShellOverlay::Help(ClientHelpOverlay {
             query: TextEditor::default(),
@@ -566,7 +568,7 @@ fn popup_terminal_keeps_own_graphics_and_hides_only_background_overlap() {
 fn palette_narrow_rows_keep_the_reason_and_bound_key_visible() {
     for width in [40, 64, 66, 68, 70, 80, 106] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
         shell.set_endpoint_snapshot_for_generation(
             &ClientEndpointId::Local,
             1,
@@ -621,8 +623,7 @@ fn palette_narrow_rows_keep_the_reason_and_bound_key_visible() {
 
 #[test]
 fn palette_mouse_dismisses_at_presented_footer_or_outside_even_when_empty() {
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     shell.set_pane_surface(surface());
     let click = |x, y| {
@@ -678,7 +679,7 @@ fn sidebar_side_aligns_image_and_cursor_with_the_same_pane_origin() {
         } else {
             0
         };
-        let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(&cfg, true));
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config(&cfg));
         shell.set_snapshot(Box::new(snapshot()));
         let mut pane = surface();
         let (asset, placement) = image(

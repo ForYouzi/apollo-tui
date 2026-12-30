@@ -27,7 +27,10 @@ pub(crate) fn monitor_host_power(
     let registration = match Registration::new(sender) {
         Ok(registration) => registration,
         Err(error) => {
-            tracing::debug!(%error, "host power notifications unavailable");
+            tracing::debug!(
+                "cannot hear when the computer sleeps: {}",
+                crate::logging::known(&error)
+            );
             return None;
         }
     };
@@ -84,7 +87,7 @@ impl Drop for Registration {
         if !self.handle.is_null() {
             let error = unsafe { PowerUnregisterSuspendResumeNotification(self.handle as isize) };
             if error != 0 {
-                tracing::debug!(error, "host power notification unregistration failed");
+                tracing::debug!("cannot stop hearing when the computer sleeps: error {error}");
             }
         }
     }

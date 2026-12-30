@@ -12,7 +12,6 @@ fn queue_requests(server: &mut HeadlessServer, count: usize) -> std::sync::mpsc:
                     method: api::schema::Method::WorkspaceList(api::schema::EmptyParams::default()),
                 },
                 respond_to: respond_to.clone(),
-                response_write_complete: None,
             })
             .unwrap();
     }
@@ -103,14 +102,8 @@ async fn server_loop_drains_api_backlog_and_runs_scheduled_work() {
     server.app.api_rx = receiver;
     let (respond_to, responses) = std::sync::mpsc::channel();
     let count = EXTERNAL_EVENT_DRAIN_LIMIT * 2 + 1;
-    for index in 0..=count {
-        // A queued stop terminates the real loop without a concurrent producer
-        // or a timing assertion. Earlier requests must all receive responses.
-        let method = if index == count {
-            api::schema::Method::ServerStop(api::schema::EmptyParams::default())
-        } else {
-            api::schema::Method::WorkspaceList(api::schema::EmptyParams::default())
-        };
+    let request = move |index: usize| {
+        let method = api::schema::Method::WorkspaceList(api::schema::EmptyParams::default());
         sender
             .send(api::ApiRequestMessage {
                 request: api::schema::Request {
@@ -118,26 +111,33 @@ async fn server_loop_drains_api_backlog_and_runs_scheduled_work() {
                     method,
                 },
                 respond_to: respond_to.clone(),
-                response_write_complete: None,
             })
             .unwrap();
-    }
+    };
+    (0..count).for_each(&request);
     server.app.config_diagnostic_deadline = Some(Instant::now());
     server.app.state.config_diagnostic = Some("expired diagnostic".into());
+    // The session is stopped when all have an answer; one more request wakes the loop.
+    let should_quit = server.should_quit.clone();
+    let stops = std::thread::spawn(move || {
+        let answers: Vec<String> = responses.iter().take(count).collect();
+        should_quit.store(true, Ordering::Release);
+        request(count);
+        answers
+    });
 
     tokio::time::timeout(Duration::from_secs(5), server.run())
         .await
         .expect("queued API requests must wake the server loop")
         .expect("server loop shuts down cleanly");
 
-    let responses: Vec<_> = responses.try_iter().collect();
-    assert_eq!(responses.len(), count + 1);
+    let responses = stops.join().unwrap();
+    assert_eq!(responses.len(), count);
     for (index, response) in responses.iter().enumerate() {
         let response: serde_json::Value = serde_json::from_str(response).unwrap();
         assert_eq!(response["id"], index.to_string());
         assert!(response.get("result").is_some());
     }
-    assert!(server.app.api_rx.is_empty());
     assert!(server.app.state.config_diagnostic.is_none());
     assert!(server.app.config_diagnostic_deadline.is_none());
     assert_eq!(server.app.terminal_runtimes.len(), 0);

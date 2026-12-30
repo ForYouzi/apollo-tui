@@ -1,5 +1,32 @@
 use super::*;
 
+/// The kind of a notice about an agent, what it says, and its sound.
+fn event_of(
+    kind: crate::app::state::ToastKind,
+) -> (
+    protocol::SemanticNotificationKind,
+    &'static str,
+    Option<protocol::SemanticNotificationSound>,
+) {
+    match kind {
+        crate::app::state::ToastKind::NeedsAttention => (
+            protocol::SemanticNotificationKind::NeedsAttention,
+            "needs attention",
+            Some(protocol::SemanticNotificationSound::Request),
+        ),
+        crate::app::state::ToastKind::Finished => (
+            protocol::SemanticNotificationKind::Finished,
+            "finished",
+            Some(protocol::SemanticNotificationSound::Done),
+        ),
+        crate::app::state::ToastKind::UpdateInstalled => (
+            protocol::SemanticNotificationKind::UpdateInstalled,
+            "updated",
+            None,
+        ),
+    }
+}
+
 impl HeadlessServer {
     fn pane_effective_state(&self, pane_id: crate::layout::PaneId) -> crate::detect::AgentState {
         self.app
@@ -19,7 +46,7 @@ impl HeadlessServer {
             .unwrap_or(crate::detect::AgentState::Unknown)
     }
 
-    fn forward_semantic_agent_notification(
+    pub(super) fn forward_semantic_agent_notification(
         &mut self,
         update: &crate::app::actions::PaneStateUpdate,
     ) -> bool {
@@ -67,23 +94,7 @@ impl HeadlessServer {
         let Some(agent_label) = agent_label.or(previous_agent_label) else {
             return false;
         };
-        let (semantic_kind, event_text, sound) = match kind {
-            crate::app::state::ToastKind::NeedsAttention => (
-                protocol::SemanticNotificationKind::NeedsAttention,
-                "needs attention",
-                Some(protocol::SemanticNotificationSound::Request),
-            ),
-            crate::app::state::ToastKind::Finished => (
-                protocol::SemanticNotificationKind::Finished,
-                "finished",
-                Some(protocol::SemanticNotificationSound::Done),
-            ),
-            crate::app::state::ToastKind::UpdateInstalled => (
-                protocol::SemanticNotificationKind::UpdateInstalled,
-                "updated",
-                None,
-            ),
-        };
+        let (semantic_kind, event_text, sound) = event_of(kind);
         let workspace_id = workspace.id.clone();
         let tab_id = crate::workspace::public_tab_id_for_number(&workspace_id, tab_number);
         let workspace_label =
@@ -93,22 +104,119 @@ impl HeadlessServer {
         let agent = known_agent
             .map(crate::detect::agent_label)
             .map(str::to_owned);
-        self.send_to_client_shells(ServerMessage::SemanticNotification(
-            protocol::SemanticNotification {
-                kind: semantic_kind,
-                title: format!("{agent_label} {event_text}"),
-                body: non_empty_body(&context),
-                sound,
-                agent,
-                workspace_id: Some(workspace_id),
-                tab_id: Some(tab_id),
-                pane_id: Some(public_pane_id),
-                position: None,
-            },
-        ))
+        let message = protocol::SemanticNotification {
+            kind: semantic_kind,
+            title: format!("{agent_label} {event_text}"),
+            body: non_empty_body(&context),
+            sound,
+            agent,
+            workspace_id: Some(workspace_id),
+            tab_id: Some(tab_id),
+            pane_id: Some(public_pane_id),
+            position: None,
+        };
+        if self.app.rings_for_all(message.agent.as_deref()) {
+            self.send_to_client_shells(ServerMessage::SemanticNotification(message))
+        } else {
+            self.show_without_alert(message)
+        }
     }
 
-    fn forward_pane_state_update_notifications_to_clients(
+    /// The same for what has no pane: an agent in the background, and a program that failed as
+    /// soon as it was started.
+    pub(super) fn tell_background_news(&mut self) -> bool {
+        let delay = self
+            .app
+            .state
+            .toast_config
+            .delay_seconds
+            .min(config::MAX_TOAST_DELAY_SECONDS);
+        let agents = self.app.take_background_notices(Duration::from_secs(delay));
+        let failed = self.app.take_failed_starts();
+        let mut messages: Vec<_> = agents
+            .into_iter()
+            .map(|notice| {
+                let (kind, text, sound) = event_of(notice.kind);
+                let text = notice.child.as_ref().map_or(text, |_| "needs you");
+                protocol::SemanticNotification {
+                    kind,
+                    title: format!("{} {text}", notice.label),
+                    body: non_empty_body(&notice.context),
+                    sound,
+                    agent: notice.agent.map(|agent| crate::detect::agent_label(agent).to_owned()),
+                    workspace_id: None,
+                    tab_id: None,
+                    pane_id: notice.child,
+                    position: None,
+                }
+            })
+            .collect();
+        let mut told = false;
+        for (title, lines) in failed {
+            let body = sanitize_notification_text(&lines, 240);
+            // The pane is gone, so this is all that a person gets to see of it. Every window
+            // shows it on its own screen, and none calls a person.
+            if self.app.state.toast_config.delivery == config::ToastDelivery::Off {
+                let message = format!("{title}\n{}", body.unwrap_or_default());
+                told |= self.send_to_client_shells(ServerMessage::ClientShellError { message });
+                continue;
+            }
+            messages.push(protocol::SemanticNotification {
+                kind: protocol::SemanticNotificationKind::Custom,
+                title,
+                body,
+                sound: None,
+                agent: None,
+                workspace_id: None,
+                tab_id: None,
+                pane_id: None,
+                position: None,
+            });
+        }
+        for message in messages {
+            told |= if self.app.rings_for_all(message.agent.as_deref()) {
+                self.send_to_client_shells(ServerMessage::SemanticNotification(message))
+            } else {
+                self.show_without_alert(message)
+            };
+        }
+        told
+    }
+
+    /// Shows a message on this screen while another window calls the person.
+    pub(super) fn show_without_alert(&mut self, message: protocol::SemanticNotification) -> bool {
+        self.app.state.toast_config.delivery == config::ToastDelivery::Apollo
+            && self.send_to_client_shells(ServerMessage::SemanticNotification(
+                protocol::SemanticNotification {
+                    sound: None,
+                    ..message
+                },
+            ))
+    }
+
+    /// A program rang the bell or wrote to the clipboard. One window does it for all.
+    pub(super) fn act_on_effect(&mut self, terminal: &str, effect: &serde_json::Value) {
+        let id = crate::terminal::TerminalId::of_core(terminal);
+        if !self.app.shows_effects_of(&id) {
+            return;
+        }
+        let message = match effect["kind"].as_str() {
+            // Who started it looks after it.
+            Some("bell") if self.app.child(&id).is_some() => return,
+            Some("bell") => ServerMessage::TerminalBell { count: 1 },
+            Some("clipboard") => match effect["data"].as_str() {
+                Some(data) => ServerMessage::Clipboard {
+                    data: data.to_owned(),
+                },
+                None => return,
+            },
+            // A pane's own notifications are not shown.
+            _ => return,
+        };
+        self.send_to_foreground_client(message);
+    }
+
+    pub(super) fn forward_pane_state_update_notifications_to_clients(
         &mut self,
         update: &crate::app::actions::PaneStateUpdate,
     ) {
@@ -262,20 +370,24 @@ impl HeadlessServer {
                 Some(protocol::SemanticNotificationSound::Request)
             }
         };
-        let shown = self.send_to_client_shells(ServerMessage::SemanticNotification(
-            protocol::SemanticNotification {
-                kind: protocol::SemanticNotificationKind::Custom,
-                title,
-                body,
-                sound,
-                agent: None,
-                workspace_id: None,
-                tab_id: None,
-                pane_id: None,
-                position: params.position,
-            },
-        ));
+        let message = protocol::SemanticNotification {
+            kind: protocol::SemanticNotificationKind::Custom,
+            title,
+            body,
+            sound,
+            agent: None,
+            workspace_id: None,
+            tab_id: None,
+            pane_id: None,
+            position: params.position,
+        };
+        let shown =
+            self.send_to_client_shells(ServerMessage::SemanticNotification(message.clone()));
         if shown {
+            self.app.tell_others(
+                crate::app::on_core::NOTIFY_TOPIC,
+                serde_json::json!(message),
+            );
             self.app.mark_api_notification_shown(Instant::now());
         }
         notification_show_result(
@@ -298,10 +410,15 @@ impl HeadlessServer {
     /// in the headless server — use this method instead.
     ///
     /// Returns true if the event changed visual state (requiring a re-render).
-    pub(super) fn handle_internal_event_with_forwarding(&mut self, mut ev: AppEvent) -> bool {
-        if self.host_shutdown_requested() {
-            return false;
+    pub(super) fn handle_internal_event_with_forwarding(&mut self, ev: AppEvent) -> bool {
+        if let AppEvent::Core(news) = ev {
+            return self.handle_core_news(news);
         }
+        let mut ev = Some(ev);
+        if let Some(changed) = self.finish_worktree_command(&mut ev) {
+            return changed;
+        }
+        let Some(mut ev) = ev else { return false };
         let focus_response = match &mut ev {
             AppEvent::WorktreeAddFinished(result) => result
                 .api_request
@@ -322,22 +439,6 @@ impl HeadlessServer {
             (original, proxy_rx)
         });
         match &ev {
-            AppEvent::TerminalBell { pane_id, count } => {
-                if !self.send_to_foreground_client(ServerMessage::TerminalBell { count: *count }) {
-                    debug!(
-                        pane = pane_id.raw(),
-                        count, "dropped terminal bell without a foreground client"
-                    );
-                }
-                false
-            }
-            AppEvent::ClipboardWrite { content } => {
-                // Clipboard writes are client-local side effects. Forward them only to
-                // the foreground client instead of broadcasting to every attached client.
-                let data = base64::engine::general_purpose::STANDARD.encode(content.as_slice());
-                self.send_to_foreground_client(ServerMessage::Clipboard { data });
-                false
-            }
             AppEvent::StateChanged { pane_id, agent, .. } => {
                 // Capture toast before handling.
                 let toast_before = self.app.state.toast.clone();
@@ -428,15 +529,6 @@ impl HeadlessServer {
                 }
 
                 true
-            }
-            AppEvent::ProgramStatusChanged { .. } => {
-                self.sync_foreground_client_state();
-                let pane_updates = self.app.handle_internal_event_with_pane_updates(ev);
-                for update in &pane_updates {
-                    self.forward_semantic_agent_notification(update);
-                    self.forward_pane_state_update_notifications_to_clients(update);
-                }
-                !pane_updates.is_empty()
             }
             AppEvent::HookStateReported {
                 pane_id,
@@ -672,6 +764,7 @@ impl HeadlessServer {
                         .app
                         .pending_worktree_remove_runtime_exits
                         .contains_key(&pane_id_val)
+                    && !self.app.is_pane_held(pane_id_val)
                 {
                     if let Some(update) = self
                         .app
@@ -743,9 +836,6 @@ impl HeadlessServer {
         let mut had_event = false;
         let mut changed = false;
         for _ in 0..limit {
-            if self.host_shutdown_requested() {
-                break;
-            }
             let Ok(ev) = self.app.event_rx.try_recv() else {
                 break;
             };

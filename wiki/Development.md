@@ -18,28 +18,37 @@ Use the recipes in `justfile`:
 just test
 just lint
 just check
-cargo build --release --locked --features apollo --bin apollo --bin apollo-server
+cargo build --release --locked --features apollo --bin apollo
 ```
 
 These recipes turn on the `apollo` feature. It only adds the Apollo CLI tests, so one run covers the default build too.
+
+Tests that start `apollo` need apollo-core. Set `APOLLO_TEST_CORE` to its folder. `crates/apollo-app/tests/support/own_folders.rs` gives every program of a test its own folders and session. It also gives it stand-ins for the clipboard, sound, notifications, browser and launchd. Code that reaches the desktop asks `platform::desktop` which program to run.
 
 Each hosted CI run has these build jobs:
 
 | Job | Runner | What it does |
 |---|---|---|
-| `check` | Linux, macOS on Apple silicon, Windows | The full test suite once, the script suites, and the version of both programs. Linux and Windows also lint. |
-| `macos lint` | Linux | Lints the macOS code for Apple silicon and Intel. |
+| `check` | Linux, Windows | Lint, the full test suite once, the script suites, and the version of the program. |
+| `mac-tests` | macOS on Apple silicon | The steps of `check` without lint, and the acceptance here and over SSH. |
+| `macos lint` | Linux | Lints the macOS code for Apple silicon. |
 | `windows installer` | Windows | Tests the installer, with a full release build. |
 
-macOS runners are scarce, so CI uses only one. A CI run does not test on an Intel Mac. The release workflow builds both macOS targets on one Intel runner and runs the Intel pair there.
+Every job runs on the newest system that GitHub has: `ubuntu-latest`, `macos-latest` (Apple silicon) and `windows-latest`. Linux on arm64 has no such name, so the release uses `ubuntu-26.04-arm`. GitHub has few Macs, so CI and the release use only one each. No job needs an Intel Mac; v0.5.8 was the last release for Intel Macs.
 
-The `check` job has 45 minutes on macOS and Windows, and 20 minutes on Linux. The budget includes smoke tests and cache uploads. All test and failure gates still apply. After the test suite, the version, installer, acceptance and smoke steps still report when an earlier step failed. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before they build or test.
+The files of a release still run on older systems. The release stops if a Mac program needs more than macOS 11.0, or a Linux program more than glibc 2.28.
 
-The macOS `check` job downloads the official tmux 3.8a binary into a private runner-temporary directory instead of building Homebrew dependencies. Setup has a five-minute limit. It verifies a pinned SHA-256, accepts only the expected regular binary, and checks its version and terminal output on a private tmux socket before adding it to the job path. Setup failure stops the job; no fallback skips acceptance. An always-run step removes the temporary binary. The job then runs the isolated local and remote acceptance checks.
+The `check` job has 45 minutes. The budget includes smoke tests and cache uploads. All test and failure gates still apply. After the test suite, the version, installer and smoke steps still report when an earlier step failed. Both Windows jobs install pinned Chocolatey `unzip` version `6.0.0.20250209` and verify it from Bash before they build or test.
+
+`mac-tests` reports when GitHub has a machine. No job, gate or release waits for it, and its failure does not fail the run, so look at the job itself. It downloads the official tmux 3.8a, checks its pinned SHA-256, tries it on a private socket, and removes it at the end. Without that tmux the acceptance does not run and the job fails.
+
+The proof for a pull request comes from a Mac of the maintainer. `just mac-proof` checks the commit that is checked out, and refuses when a file is changed or new. It runs the lint, the full test suite with the script suites, the frames, the version check, the installer test, and the acceptance here and over SSH. A check that fails hides no later one. At the end it prints the commit and the numbers for the pull request. A new commit needs a new proof.
+
+`mac-proof` needs `just`, `cargo-nextest`, Zig 0.16.0 and tmux, and `APOLLO_TEST_CORE` with the folder of the apollo-core commit that `ci.yml` names; `scripts/build-test-core.sh` builds it. It uses the installed tmux only on a private socket, never your tmux server. The output of all checks is in `target/mac-proof.log`.
 
 On Unix, `just check` includes the Windows cross-check. Use an existing SDK through `LIBGHOSTTY_VT_WINDOWS_LIBC`, or run `just setup-windows-cross` with the license holder’s approval. Do not silently accept licenses or install shared toolchains. A cross-build is not a native runtime test. Run only one heavy Cargo gate per machine, and do not let simultaneous worktrees overwrite the same target binaries.
 
-For user-visible changes, run the real CLI or TUI in a disposable session, the Apollo-feature tests, and a matching executable pair. `scripts/apollo-accept.sh` and `scripts/apollo-screenshots.sh` use `scripts/apollo-env.sh`; every tmux call goes through `tm` on its private socket. Never touch the operator’s config, sockets, SSH files, tmux server or launchd jobs. Generate tracked screenshots with the capture script and pass its privacy gate before copying images. tmux keeps no images, so the script runs the client under `scripts/apollo-graphics-host.py`. That host answers the Kitty graphics query, records the images the client places, and the renderer draws them over the captured text. Demo text uses Rec Mono St.Helens in regular, bold, italic and bold-italic faces, with a 0.6-em cell width. Private-use icons use Symbols Nerd Font Mono. The script requires these installed faces and stages copies in its temporary directory. On macOS, the rasterizer uses CoreText and system fallback for symbols not present in those fonts; its Fontconfig file does not isolate CoreText. Inspect the final PNGs for missing glyphs.
+For user-visible changes, run the real CLI or TUI in a disposable session and the Apollo-feature tests. `scripts/apollo-accept.sh` and `scripts/apollo-screenshots.sh` use `scripts/apollo-env.sh`. They need a folder with `apollo-core` (`--core DIR` for the first, the second argument for the other), else they take it from `APOLLO_TEST_CORE` or `PATH`, and they start a core of their own here and on the fake SSH host. Every tmux call goes through `tm` on its private socket. Never touch the operator’s config, sockets, SSH files, tmux server or launchd jobs. Generate tracked screenshots with the capture script and pass its privacy gate before copying images. tmux keeps no images, so the script runs the client under `scripts/apollo-graphics-host.py`. That host answers the Kitty graphics query, records the images the client places, and the renderer draws them over the captured text. Demo text uses Rec Mono St.Helens in regular, bold, italic and bold-italic faces, with a 0.6-em cell width. Private-use icons use Symbols Nerd Font Mono. The script requires these installed faces and stages copies in its temporary directory. On macOS, the rasterizer uses CoreText and system fallback for symbols not present in those fonts; its Fontconfig file does not isolate CoreText. Inspect the final PNGs for missing glyphs.
 
 ## Review and merge
 
@@ -58,22 +67,30 @@ Wait for successful required checks on the exact reviewed head. Missing, pending
 ## Engineering contracts
 
 - Keep `AppState` and `PaneState` testable without a PTY. Terminal handles, async tasks and processes belong to runtime objects. Compute geometry and mutations before rendering; rendering only draws.
-- Put shared session facts in server state and the public API when practical. Keep selection, sidebar layout, mouse state, overlays and paint in the client. Never use a preview or pending focus request as a keyboard-input target.
-- Use `crate::brand::IS_APOLLO` for client presentation and `crate::brand::IS_APOLLO_SERVER` for companion-only persistence. Attach to a compatible listener first; never replace it to change roles or upgrade. Validate the sibling executable. Never upload either role over SSH, and install over SSH only in the guided setup, after the person confirmed the exact command. Follow [Install](Install) for fallback and migration rules.
+- Every `apollo` process runs the shared state itself, in `src/server/` and `src/app/`; `src/engine.rs` starts it. What all windows and commands must agree on is in apollo-core. Put shared session facts there and in the public API when practical. Keep selection, sidebar layout, mouse state, overlays and paint in the client. Never use a preview or pending focus request as a keyboard-input target.
+- Never upload a program over SSH. Install apollo-core over SSH only in the guided setup, after the person confirmed the exact command.
 - Keep generation-1 codecs, enum tags, fixture digests and method shapes immutable. New JSON fields must be optional or have field-specific defaults. Negotiate a new method or codec for incompatible changes. Test old readers and servers; do not rewrite fixtures to bless breakage. An optional action’s failure affects only the requesting client.
-- Keep OS-specific implementation in `crates/apollo-app/src/platform/` behind compile-time gates. Use `tracing` for diagnostics, avoid production `unwrap()`, and prefer existing dependencies, helpers and UI patterns.
-- On render, layout, detection, PTY and fanout paths, count work per event, pane and attached client. Avoid I/O and terminal locks for presentation work; preserve hidden-pane early exits. For a changed hot path, run `just bench-render-scale` at fixed geometry with one and at least 15 populated panes. Keep deterministic correctness tests alongside measurements.
+- Keep OS-specific implementation in `crates/apollo-app/src/platform/` behind compile-time gates. Log with `error!`, `info!` or `debug!` of `tracing` and one text of your own; `src/logging.rs` has the rules, and a test fails when code goes around them. Avoid production `unwrap()`, and prefer existing dependencies, helpers and UI patterns.
+- On render, layout, detection, PTY and fanout paths, count work per event, pane and attached client. Avoid I/O and terminal locks for presentation work; preserve hidden-pane early exits. For a changed hot path, run `just bench-render-scale` at fixed geometry with one and at least 15 populated panes. `APOLLO_RENDER_PROF=<file>` writes counts and times of drawing to a file each second. Keep deterministic correctness tests alongside measurements.
+- A popup or an overlay belongs to one window. Its terminal has the labels `tui.popup` and `tui.window`, and is not in the layout. The window ends it when it closes. After a killed window, the next Apollo process on that core ends it. Never start such a program, or any other command that must run once, inside `App::change_layout`: a change runs again when somebody else changed the layout meanwhile.
+- Each open window tells about itself in the document `apollo.window.<id>`, in the memory of the core that it works for: `shows` (terminals), `focused`, `used_ms`, `rings`, `off_for` and `expires_ms`. The Apollo app writes the same fields. `off_for` has the kinds of agents, such as `claude`, for which the window makes no sound and shows no notification of the system or terminal. A window never gives a size to a pane that another client made or sized, until it shows that pane. One window rings for all: of those with `rings` and without the kind of the agent in `off_for`, the one with the focus, or else the one used last. After a new connection to core, a window decides about alerts 2 seconds after its own document is there again, so that the other windows are back too.
 - For restore or identity changes, exercise adversarial workspace/tab/pane state and existing invariant helpers. A saved alias is not a process or resume command: restore only when the agent kind and any saved native session reference match live evidence in that pane.
 - For agent detection, capture the detection buffer, not the scrolled viewport. Test real idle, working and blocked transitions in a disposable session and synthetic engine rules. Do not overwrite manifest overrides. Apollo ships bundled manifests, not a hosted catalog.
+- What is known about agents is in the crate `apollo-agents`: the list, how to find them, the rules for their screens, their hooks, and how they come back. It reads no file and calls nobody. `src/integration` writes the hooks on this computer, `src/detect` gives it processes and screens. Hooks need only apollo-core, no program of Apollo. See [Agents](https://github.com/ForYouzi/apollo-core/wiki/Agents).
+- Commands and hooks of plugins run through the crate `apollo-hooks` of apollo-core. Its script runs them on the computer that the plugins are on, for Apollo TUI and the Apollo app. `src/plugin_hooks.rs` gives it the hooks of the installed plugins, and `src/app/plugins_on_core.rs` notes what this process did. A process that changes the layout notes its events before the change and settles them after it. See [Hooks](https://github.com/ForYouzi/apollo-core/wiki/Hooks).
+- The conversation of an agent and how it starts again are only on the labels of its terminal, and core decides who keeps a conversation. The document `tui.agent.<terminal>` has only what Apollo TUI alone needs: the kind and process of the agent, how often it began another conversation, its own title, its hook and its launch.
 - Preserve vendor history, licenses and notices. Record each libghostty-vt patch, reason, base, verification and removal condition in `vendor/libghostty-vt.patches.md`. Verify retained patches still reverse-apply after a vendor update.
+- `THIRD-PARTY-NOTICES` has the license text of everything built into `apollo`. After a change of `Cargo.lock`, run `just notices` and commit the file. CI fails when it is not current. For Ghostty, Zig, Rust and cargo-zigbuild, see `packaging/notices/README.md`.
 
 ## Repository and crate layout
 
 Apollo uses a virtual Cargo workspace at the repository root with shared metadata and dependencies in `Cargo.toml`, matching SonicTerm’s folder and crate conventions:
 
-- `crates/apollo-app/` — the `apollo` package (`apollo` client and `apollo-server` companion binaries, `src/`, `tests/`, `build.rs`). Keep OS-specific code under `crates/apollo-app/src/platform/` and unit/integration tests alongside the owning crate.
+- `crates/apollo-app/` — the `apollo` package (the program `apollo`, `src/`, `tests/`, `build.rs`). Keep OS-specific code under `crates/apollo-app/src/platform/` and unit/integration tests alongside the owning crate.
+- `crates/apollo-frames/` — records the everyday screens of an `apollo` build, and the bytes a pane receives for keys, mouse and paste. `just frames` compares the debug build with the reference in `crates/apollo-frames/v0.5.8/`, which comes from the released v0.5.8. Screens that v0.5.8 does not have are in `v1.0.0/`. The few differences that are allowed are listed in `src/allowed.rs`, each with its reason; the check prints them. It needs Linux or macOS.
+- `apollo-layout` and `apollo-agents` come from the repository of apollo-core, at the commit in `Cargo.toml`. They are the layout and the knowledge about agents that Apollo TUI and the Apollo app share: see [Layout](https://github.com/ForYouzi/apollo-core/wiki/Layout) and [Agents](https://github.com/ForYouzi/apollo-core/wiki/Agents). Change it there first, then the commit here.
 - `crates/ghostty-vt/` — the `ghostty-vt` binding crate for the vendored `libghostty-vt` runtime.
-- `assets/`, `packaging/`, `schema/`, `skills/`, `scripts/`, `vendor/`, `wiki/` — repository-level assets, packaging manifests, public API schema, bundled skill, maintenance/acceptance scripts, vendored sources/patches, and documentation.
+- `assets/`, `packaging/`, `schema/`, `skills/`, `scripts/`, `vendor/`, `wiki/` — repository-level assets, packaging manifests, public API schema, bundled skill, maintenance/acceptance scripts, vendored sources/patches, and documentation. `schema/apollo-methods.tsv` names the command and a test for every method of the API; a new method needs a line there.
 - Add a new crate under `crates/` only when it owns a distinct responsibility or dependency boundary; do not invent empty wrapper crates. Keep root `install.sh` and `install.ps1` as the user-facing installers.
 
 ## Documentation contracts
@@ -90,13 +107,9 @@ Apollo uses a virtual Cargo workspace at the repository root with shared metadat
 
 Use only new canonical `vX.Y.Z` tags, for example `v0.2.0`: three decimal numbers without leading zeroes, extra prefixes or suffixes. Confirm [Install](Install) and the release workflow at the candidate commit support this format; otherwise stop. Never retag or alter historical tags, releases, checksums or download links. A workflow dry run is not a release.
 
-Release only a reviewed commit on `origin/master` with all required checks successful on that SHA. Use Apollo’s workflow, never upstream channels. The release gate and the builds run side by side; nothing is published until all of them pass. Before release, validate the bundled manifests:
+Release only a reviewed commit on `origin/master` with all required checks successful on that SHA. Use Apollo’s workflow, never upstream channels. The release gate and the builds run side by side; nothing is published until all of them pass. The rules for agents are tested in the repository of apollo-core.
 
-```sh
-cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
-```
-
-Verify tag, version and embedded identity of both binaries. Each archive contains exactly `apollo` and `apollo-server` for its platform (`apollo.exe` and `apollo-server.exe` on Windows) and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
+Verify tag, version and embedded identity of the binary. Each archive contains exactly `apollo` for its platform (`apollo.exe` on Windows), `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
 
 ## Cleanup
 

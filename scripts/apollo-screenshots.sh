@@ -1,18 +1,22 @@
 #!/bin/bash
-# Real screenshots of the local Apollo pair and a stock apollo SSH fixture.
+# Real screenshots of Apollo on apollo-core, here and over SSH.
 #
-#   scripts/apollo-screenshots.sh <apollo> [stock=/opt/homebrew/bin/apollo]
+#   scripts/apollo-screenshots.sh <apollo> [folder-of-apollo-core]
 #   scripts/apollo-screenshots.sh --privacy-check <dir>
 #
-# Everything runs under one fresh root $T (see apollo-env.sh): the local
-# server, an isolated tmux server at $T/tmux.sock with one 160x40 pane per
+# The default folder is $APOLLO_TEST_CORE, then PATH.
+#
+# Everything runs under one fresh root $T (see apollo-env.sh): a local
+# core, an isolated tmux server at $T/tmux.sock with one 160x40 pane per
 # client, a demo git project in the isolated HOME ($T/home/apollo-demo), a
-# fake `claude` on PATH, a fake `ssh` and a fake remote HOME ($T/rhome). The
+# fake `claude` on PATH, a fake `ssh` and a fake remote HOME ($T/rhome) with a
+# core of its own. The
 # user and host on every screen are `demo` and `apollo`/`demo-host`.
 #
 # Scenes, each a `capture-pane -p -e` to $T/out/<name>.ansi: hero, prefix,
 # workspace-tree, command-palette, shortcut-help, navigator, links, split, zoom,
-# remote. Each is rendered to SVG by apollo-ansi-to-svg.py
+# start-agent, agent-children, agent-message, agent-keys, background-agents,
+# remote, and the ledger-* and focus-* views of the sidebar. Each is rendered to SVG by apollo-ansi-to-svg.py
 # (links twice: `links` underlines the cells inside OSC 8 links, which the
 # capture keeps; `links-plain` does not). tmux keeps no images, so the local
 # client runs under apollo-graphics-host.py, which acts as a Kitty graphics
@@ -29,7 +33,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/.." && pwd -P)
 
 usage() {
-    echo "usage: $(basename "$0") <apollo> [stock-apollo] | --privacy-check <dir>" >&2
+    echo "usage: $(basename "$0") <apollo> [folder-of-apollo-core] | --privacy-check <dir>" >&2
     exit 2
 }
 die() {
@@ -102,17 +106,12 @@ fi
 [ $# -ge 1 ] && [ $# -le 2 ] || usage
 case "$1" in -*) usage ;; esac
 APOLLO=$1
-STOCK=${2:-/opt/homebrew/bin/apollo}
 [ -x "$APOLLO" ] || die "not executable: $APOLLO"
-[ -x "$STOCK" ] || die "not executable: $STOCK"
+find_core "${2:-}" || die "no apollo-core in ${2:-${TEST_CORE_DIR:-PATH}}"
 [ -n "$PYTHON_BIN" ] || die "python3 not found"
 APOLLO=$("$PYTHON_BIN" -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$APOLLO") || die "cannot resolve apollo"
-COMPANION=$(dirname "$APOLLO")/apollo-server
-[ -x "$COMPANION" ] || die "install the matching apollo-server beside apollo to capture live status"
-version=$("$APOLLO" --version) && [[ "$version" == apollo\ * ]] &&
-    [ "$("$COMPANION" --version)" = "apollo-server ${version#apollo }" ] || die "Apollo pair does not match"
-printf 'capturing %s\n' "$version"
-STOCK_REAL=$(cd "$(dirname "$STOCK")" && pwd -P)/$(basename "$STOCK")
+version=$("$APOLLO" --version) && [[ "$version" == apollo\ * ]] || die "not Apollo: $APOLLO"
+printf 'capturing %s on %s\n' "$version" "$("$CORE" --version)"
 FIXTURE=$REPO/crates/apollo-app/tests/fixtures/dot_configs_apollo.toml
 SHOTS_DIR=$REPO/assets/screenshots
 RENDER=$HERE/apollo-ansi-to-svg.py
@@ -168,14 +167,18 @@ for d in "$DEMO/src" "$T/fakebin" "$T/rbin" "$T/work" "$OUT" \
     guard_dir "$d"
 done
 chmod 700 "$RHOME/run"
-for f in "$AE_CONFIG" "$AE_HOME/.shrc" "$AE_HOME/.gitconfig" "$RHOME/.shrc" \
+for f in "$AE_CONFIG" "$AE_HOME/.shrc" "$AE_HOME/.gitconfig" "$RHOME/.shrc" "$RHOME/.profile" \
     "$RHOME/.config/apollo/config.toml" "$T/bin/isolated" "$T/bin/claude" "$T/bin/review-demo" \
-    "$T/fakebin/ssh" "$T/bin/apollo" "$T/rbin/apollo"; do
+    "$T/bin/codex" "$T/bin/pi" "$T/bin/docs-demo" "$T/bin/notes-demo" "$T/bin/bench-demo" \
+    "$T/ask" "$T/kept" "$AE_HOME/.profile" \
+    "$T/fakebin/ssh" "$T/bin/apollo" "$T/bin/apollo-core" "$T/rbin/apollo-core" "$T/offline"; do
     guard_path "$f"
 done
 export PATH="$T/fakebin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-ln -s "$STOCK_REAL" "$T/bin/apollo"
-ln -s "$STOCK_REAL" "$T/rbin/apollo"
+ln -s "$APOLLO" "$T/bin/apollo"
+ln -s "$CORE" "$T/bin/apollo-core"
+# Nothing of Apollo is there.
+ln -s "$CORE" "$T/rbin/apollo-core"
 
 {
     # This demo runs both endpoints on the capture machine. Never publish its real hostname.
@@ -186,15 +189,18 @@ sidebar_width = 40
 '
     # Safe glyph-only copy of current appearance; never read the live config here.
     cat "$HERE/fixtures/apollo-capture-icons.toml"
-    # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
-    printf '\n[remote]\nmanage_ssh_config = false\n'
 } >"$AE_CONFIG"
 echo "onboarding = false" >"$RHOME/.config/apollo/config.toml"
+# A login shell of macOS puts the programs of this computer in front. Take them out again, or the
+# list of agents to start would show them.
+printf 'PATH=%q\n' "$PATH" >"$AE_HOME/.profile"
 # sh reads $ENV in interactive shells; fixed, fake user and host names.
 # shellcheck disable=SC2016 # \w and \$ are prompt escapes, not expansions
 printf '%s\n' "PS1='demo@apollo:\\w\\$ '" >"$AE_HOME/.shrc"
 # shellcheck disable=SC2016
 printf '%s\n' "PS1='demo@demo-host:\\w\\$ '" >"$RHOME/.shrc"
+# A core that Apollo starts there gives its programs the variables of a login.
+printf 'export ENV=%q\n' "$RHOME_REAL/.shrc" >"$RHOME/.profile"
 cat >"$AE_HOME/.gitconfig" <<'EOF'
 [user]
 	name = demo
@@ -325,7 +331,65 @@ IFS= read -r _ || exit 1
 printf '\033]7501;state=blocked:app=pi\007Review ready. Waiting for approval.\n'
 exec sleep 600
 EOF
-chmod 755 "$T/bin/claude" "$T/bin/review-demo"
+ln -s review-demo "$T/bin/pi"
+# The agents that builder starts. Each changes its state once, or the window could not say how old
+# that is: the first one asks something as soon as $T/ask is there, and the one that is kept as a
+# tab works as soon as $T/kept is there.
+printf '#!/bin/sh\nask=%q\n' "$T/ask" >"$T/bin/codex"
+cat >>"$T/bin/codex" <<'EOF'
+g='\033[38;2;184;187;38m' c='\033[38;2;131;165;152m' d='\033[38;2;146;131;116m'
+e='\033[38;2;251;73;52m' b='\033[1m' r='\033[0m'
+stty -echo
+printf '\033]0;Run the tests\007\033]7501;state=idle:app=codex\007'
+sleep 2
+printf '\033]7501;state=working:app=codex\007'
+printf "$d"'╭──────────────────────────────────────────╮'"$r"'\n'
+printf "$d"'│'"$r"' >_ '"$b"'OpenAI Codex'"$r"'                          '"$d"'│'"$r"'\n'
+printf "$d"'│                                          │'"$r"'\n'
+printf "$d"'│'"$r"' directory: ~/apollo-demo                 '"$d"'│'"$r"'\n'
+printf "$d"'╰──────────────────────────────────────────╯'"$r"'\n\n'
+printf "$c"'› '"$r"'Run the tests and fix what fails.\n\n'
+printf '• '"$b"'Ran'"$r"' cargo test\n'
+printf "$d"'  └ '"$r"'running 2 tests\n'
+printf '    test tests::greets_by_name ... '"$g"'ok'"$r"'\n'
+printf '    test flags::names_verbose ... '"$e"'FAILED'"$r"'\n\n'
+printf '• '"$b"'Edited'"$r"' src/flags.rs ('"$g"'+2'"$r"' '"$e"'-1'"$r"')\n\n'
+if [ -n "$ask" ]; then
+    while [ ! -e "$ask" ]; do sleep 0.2; done
+    printf '\033]7501;state=blocked:app=codex\007'
+    printf "$b"'  Would you like to run the following command?'"$r"'\n\n'
+    printf '  $ cargo test --workspace\n\n'
+    printf "$c"'› 1. Yes, proceed'"$r"'\n'
+    printf '  2. No, and tell Codex what to do differently\n\n'
+    printf "$d"'  Press enter to confirm or esc to cancel'"$r"'\n'
+fi
+while :; do sleep 60; done
+EOF
+cat >"$T/bin/docs-demo" <<'EOF'
+#!/bin/sh
+stty -echo
+printf '\033]0;Describe --verbose\007\033]7501;state=working:app=claude-code\007'
+sleep 2
+printf ' ● Described --verbose in README.md.\n\033]7501;state=idle:app=claude-code\007'
+while :; do sleep 60; done
+EOF
+printf '#!/bin/sh\nkept=%q\n' "$T/kept" >"$T/bin/notes-demo"
+cat >>"$T/bin/notes-demo" <<'EOF'
+stty -echo
+printf '\033]0;Draft the release notes\007\033]7501;state=idle:app=claude-code\007'
+while [ ! -e "$kept" ]; do sleep 0.2; done
+printf '\033]7501;state=working:app=claude-code\007'
+printf ' ● Reading the commits since the last release.\n'
+while :; do sleep 60; done
+EOF
+cat >"$T/bin/bench-demo" <<'EOF'
+#!/bin/sh
+stty -echo
+printf '\033]0;Measure the start time\007\033]7501;state=working:app=codex\007'
+printf '• Ran cargo build --release\n'
+while :; do sleep 60; done
+EOF
+chmod 755 "$T/bin/claude" "$T/bin/review-demo" "$T/bin/codex" "$T/bin/docs-demo" "$T/bin/notes-demo" "$T/bin/bench-demo"
 
 # `isolated CMD...` runs CMD under exactly the isolated env, with the fake
 # user, the resolved HOME and the prompt file.
@@ -357,17 +421,21 @@ while [ \$# -gt 0 ]; do
         *) host=\$1; shift; break ;;
     esac
 done
-if [ "\$host" = offline-host ]; then echo 'ssh: connection refused' >&2; exit 255; fi
+# It answers until the file is there.
+if [ "\$host" = offline-host ]; then
+    [ ! -e '$T/offline' ] || { echo 'ssh: connection refused' >&2; exit 255; }
+    host=demo-host
+fi
 [ "\$host" = demo-host ] || { echo "fake ssh: unknown host \$host" >&2; exit 255; }
 [ -z "\$query" ] || exit 0
 [ \$# -gt 0 ] || { echo "fake ssh: no remote command" >&2; exit 255; }
 cd '$RHOME_REAL' || exit 255
-exec /usr/bin/env -i HOME='$RHOME_REAL' USER=demo LOGNAME=demo \\
-    PATH='$T/rbin':/usr/bin:/bin:/usr/sbin:/sbin ENV='$RHOME_REAL/.shrc' \\
+/usr/bin/env -i HOME='$RHOME_REAL' USER=demo LOGNAME=demo \\
+    PATH='$T/rbin':/usr/bin:/bin:/usr/sbin:/sbin \\
     XDG_CONFIG_HOME='$RHOME/.config' XDG_STATE_HOME='$RHOME/.local/state' \\
     XDG_DATA_HOME='$RHOME/.local/share' XDG_CACHE_HOME='$RHOME/.cache' \\
     XDG_RUNTIME_DIR='$RHOME/run' TMPDIR='$RHOME/tmp' SHELL=/bin/sh \\
-    SSH_CONNECTION='$FAKE_SSH_CONNECTION' \\
+    SSH_CONNECTION='$FAKE_SSH_CONNECTION' APOLLO_TEST_DESKTOP='$T/rbin' \\
     TERM=xterm-256color LANG=en_US.UTF-8 /bin/sh -c "\$*"
 EOF
 chmod 755 "$T/fakebin/ssh"
@@ -381,20 +449,22 @@ remote_env_run() {
         SSH_CONNECTION="$FAKE_SSH_CONNECTION" "$@"
 }
 
-# Stops both servers with their own `server stop`; the EXIT trap then
-# signals only the pids recorded at spawn time.
+# Stops both cores and their programs; the EXIT trap then signals only the
+# pids recorded at spawn time.
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
-    if [ -S "$RHOME/.config/apollo/apollo.sock" ] || [ -S "$RHOME/.config/apollo-dev/apollo.sock" ]; then
-        remote_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
-    fi
-    [ -S "$AE_SOCKET" ] && apollo_env_run "$STOCK_REAL" server stop >/dev/null 2>&1
+    # A window with --remote has a line of its own, and starts the other core again too.
+    tm kill-server >/dev/null 2>&1
+    # The core here first: it dials the other one again when that is gone, and so starts it.
+    apollo_env_run "$CORE" server stop >/dev/null 2>&1
+    remote_env_run "$CORE" server stop >/dev/null 2>&1
+    remote_env_run env APC_SESSION=lab "$CORE" server stop >/dev/null 2>&1
 }
 APOLLO_ENV_STOP_HOOK=stop_servers
 
 # --- helpers --------------------------------------------------------------------
 SESSION=shots
-hcli() { "$T/bin/isolated" "$STOCK_REAL" "$@"; }
+hcli() { "$T/bin/isolated" "$APOLLO" "$@"; }
 # jget KEY.PATH: one field of the JSON on stdin.
 jget() {
     "$PYTHON_BIN" -I -c '
@@ -487,15 +557,9 @@ tm new-session -d -s "$SESSION" -n idle -x 160 -y 40 "/bin/sh -c 'while :; do sl
 apollo_record_pid "$(tm display-message -p -t "$SESSION:idle" '#{pid}' 2>/dev/null)"
 tm set-option -g status off >/dev/null 2>&1
 
-# --- companion server, apollo window ----------------------------------------------
-(cd "$T/work" && exec "$T/bin/isolated" "$COMPANION" server) \
-    </dev/null >"$T/server.out" 2>&1 &
-apollo_record_pid "$!"
-for _ in $(seq 1 100); do
-    [ -S "$AE_RUNTIME_DIR/apollo-client.sock" ] && break
-    sleep 0.1
-done
-[ -S "$AE_RUNTIME_DIR/apollo-client.sock" ] || die "companion server did not come up"
+# --- core, apollo window ------------------------------------------------------------
+core_pid=$("$T/bin/isolated" "$CORE" --json server start </dev/null | jget pid) || die "core did not come up"
+apollo_record_pid "$core_pid"
 window ui "$PYTHON_BIN" -I "$GRAPHICS_HOST" "$OUT/graphics" "$CELL_PX_W" "$CELL_PX_H" -- "$APOLLO"
 wait_for ui ' #1 ' 20 || die "apollo drew no tab row"
 
@@ -582,7 +646,7 @@ for scope in 'Focus workspace' 'All workspaces'; do
     typing ui
     wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "scope action redirected input"
 done
-# Check the first-create prompt against the isolated stock API, not just its pixels.
+# Check the first-create prompt against the API, not just its pixels.
 workspace_ids() {
     hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys;print(sorted(w["workspace_id"] for w in json.load(sys.stdin)["result"]["workspaces"]))'
 }
@@ -706,7 +770,82 @@ wait_for ui ' ZOOM' 5 || scene_failed ui "zoom drew no ZOOM"
 sleep 0.5
 shoot ui zoom
 
-# --- 6 remote ---------------------------------------------------------------------
+# --- 6 agents that agents started, background, the list of agents -------------------
+hcli tab focus "$T1" >/dev/null || die "could not focus builder for its agents"
+wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "builder is not the pane of its agents"
+prefix ui C
+agents_list='Start an agent +3 installed'
+wait_for ui "$agents_list" 10 || scene_failed ui "the list of agents did not open with the three of the demo"
+shoot ui start-agent
+tm send-keys -t "$SESSION:ui" Escape
+wait_absent ui "$agents_list" 5 || scene_failed ui "the list of agents did not close"
+typing ui
+
+starter=$(hcli pane get "$P1" | jget result.pane.terminal_id) || die "builder has no terminal"
+# starts NAME PROGRAM: another agent, as builder would start it. Prints its terminal.
+starts() {
+    "$T/bin/isolated" "$CORE" --json run --bg --no-notify --parent "$starter" --name "$1" \
+        --cwd "$DEMO_REAL" "$2" </dev/null | jget address
+}
+tests=$(starts tests "$T/bin/codex") || die "could not start tests"
+wait_for ui '│ +↳ +[^ ]+ +tests +● working' 10 || scene_failed ui "tests is not below builder"
+docs=$(starts docs "$T/bin/docs-demo") || die "could not start docs"
+wait_for ui '│ +↳ +[^ ]+ +docs +○ idle' 10 || scene_failed ui "docs is not below builder"
+notes=$(starts notes "$T/bin/notes-demo") || die "could not start notes"
+wait_for ui '│ +↳ +[^ ]+ +notes +○ idle' 10 || scene_failed ui "notes is not below builder"
+hcli agent focus "$notes" >/dev/null || die "could not look at notes"
+wait_for ui 'notes · idle · from builder' 5 || scene_failed ui "no box for notes"
+prefix ui t
+typing ui
+wait_for ui ' notes #4 ' 8 || scene_failed ui "notes was not kept as a tab"
+wait_absent ui '↳ +[^ ]+ +notes' 5 || scene_failed ui "the kept agent is still below builder"
+: >"$T/kept"
+hcli tab focus "$T1" >/dev/null || die "could not go back to builder"
+wait_for ui '│ +[^ ]+ +notes +● working' 8 || scene_failed ui "the kept agent does not work"
+wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "builder lost the focus"
+sleep 1
+shoot ui agent-children
+hcli agent focus "$tests" >/dev/null || die "could not look at tests"
+wait_for ui 'tests · working · from builder' 5 || scene_failed ui "no box for tests"
+wait_for ui 'Message to tests' 5 || scene_failed ui "the box has no empty field"
+sleep 0.5
+shoot ui agent-message
+: >"$T/ask"
+wait_for ui 'tests · blocked · from builder' 8 || scene_failed ui "tests asked nothing"
+tm send-keys -t "$SESSION:ui" Tab
+wait_for ui 'back to the text' 5 || scene_failed ui "the program did not get the keys"
+sleep 0.5
+shoot ui agent-keys
+tm send-keys -t "$SESSION:ui" Tab
+wait_absent ui 'back to the text' 5 || scene_failed ui "the field did not get the keys back"
+tm send-keys -t "$SESSION:ui" Escape
+wait_absent ui 'from builder' 5 || scene_failed ui "the box did not close"
+hcli agent stop "$tests" >/dev/null || die "could not end tests"
+hcli agent stop "$docs" >/dev/null || die "could not end docs"
+notes_tab=$(hcli agent list | "$PYTHON_BIN" -I -c 'import json,sys; print(*(a["tab_id"] for a in json.load(sys.stdin)["result"]["agents"] if a["terminal_id"]==sys.argv[1]))' "$notes") ||
+    die "notes has no tab"
+hcli tab close "$notes_tab" >/dev/null || die "could not close notes"
+wait_absent ui '↳| notes ' 8 || scene_failed ui "an agent of builder stayed"
+
+created=$(hcli tab create --workspace "$WS" --cwd "$DEMO_REAL" --no-focus) || die "no tab for the background"
+bench_pane=$(printf '%s' "$created" | jget result.root_pane.pane_id)
+hcli pane wait-output "$bench_pane" --match 'demo@apollo' --timeout 10000 >/dev/null || die "background shell not ready"
+hcli pane run "$bench_pane" bench-demo >/dev/null || die "could not start the background agent"
+wait_agent "$bench_pane" working || die "background agent did not report working"
+hcli agent rename "$bench_pane" benchmark >/dev/null || die "could not name the background agent"
+# Without a pane, the list shows only the title that an integration reports.
+hcli pane report-metadata "$bench_pane" --source demo --agent codex --title 'Measure the start time' >/dev/null ||
+    die "could not report the title of the background agent"
+bench=$(hcli agent get "$bench_pane" | jget result.agent.terminal_id) || die "background agent has no terminal"
+hcli agent detach "$bench_pane" >/dev/null || die "could not detach the background agent"
+wait_for ui 'BACKGROUND' 8 || scene_failed ui "no background section"
+wait_for ui 'benchmark' 5 || scene_failed ui "the detached agent is not listed"
+sleep 1
+shoot ui background-agents
+hcli agent stop "$bench" >/dev/null || die "could not end the background agent"
+wait_absent ui 'BACKGROUND' 8 || scene_failed ui "the background section stayed"
+
+# --- 7 remote ---------------------------------------------------------------------
 window remote "$APOLLO" --remote demo-host
 wait_for remote ' #1 ' 40 || scene_failed remote "apollo --remote drew no tab row"
 wait_for remote 'demo@demo-host' 20 || scene_failed remote "remote pane shows no prompt"
@@ -722,17 +861,16 @@ shoot ui ledger-long-names
 hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
 
-for appdir in apollo apollo-dev; do
-    catalog="$AE_STATE_HOME/$appdir/client/endpoints.json"
-    guard_path "$catalog"
-    [ ! -e "$catalog" ] || die "unexpected fixture catalog"
-    printf '%s\n' '{"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"Build host","target":"offline-host","session":"default","enabled":true}]}' >"$catalog"
-done
-wait_for ui 'Build host ◐ reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
+hcli machine add offline-host --label build-host --remote-session lab >/dev/null </dev/null || die "could not add the machine"
+build_host=$(hcli machine list --json | jget 0.id) || die "could not find the machine"
+hcli machine disable "$build_host" >/dev/null || die "could not turn the machine off"
+: >"$T/offline"
+hcli machine enable "$build_host" >/dev/null || true
+wait_for ui 'build-host ◐ reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
 shoot ui ledger-reconnecting
 
 # --- render, gate, write PNGs -------------------------------------------------------
-for name in hero prefix links workspace-tree command-palette shortcut-help navigator split zoom remote ledger-overview ledger-folded ledger-long-names ledger-reconnecting focus-single focus-preview focus-blocked; do
+for name in hero prefix links workspace-tree command-palette shortcut-help navigator split zoom start-agent agent-children agent-message agent-keys background-agents remote ledger-overview ledger-folded ledger-long-names ledger-reconnecting focus-single focus-preview focus-blocked; do
     flags=()
     [ "$name" = links ] && flags+=(--underline-links)
     [ -f "$OUT/graphics/$name.json" ] && flags+=("--graphics=$OUT/graphics/$name.json")

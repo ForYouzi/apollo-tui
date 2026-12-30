@@ -8,6 +8,8 @@ pub(super) struct TextEditor {
     cursor: usize,
     replace_on_type: bool,
     killed: String,
+    /// Whether a new line stays one.
+    lines: bool,
 }
 
 impl std::ops::Deref for TextEditor {
@@ -35,6 +37,11 @@ impl TextEditor {
         editor.insert(text);
         editor.replace_on_type = replace_on_type;
         editor
+    }
+
+    /// One for text of several lines.
+    pub fn with_lines() -> Self {
+        Self { lines: true, ..Self::default() }
     }
 
     pub fn as_str(&self) -> &str {
@@ -68,6 +75,7 @@ impl TextEditor {
 
     pub fn insert(&mut self, text: &str) -> bool {
         let mut normalized = String::new();
+        let line_end = if self.lines { '\n' } else { ' ' };
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
             match ch {
@@ -75,9 +83,10 @@ impl TextEditor {
                     if chars.peek() == Some(&'\n') {
                         chars.next();
                     }
-                    normalized.push(' ');
+                    normalized.push(line_end);
                 }
-                '\n' | '\t' => normalized.push(' '),
+                '\n' => normalized.push(line_end),
+                '\t' => normalized.push(' '),
                 ch if !ch.is_control() => normalized.push(ch),
                 _ => {}
             }
@@ -186,10 +195,10 @@ impl TextEditor {
                 KeyCode::Char('b') if ctrl => Some(self.previous()),
                 KeyCode::Right if plain => Some(self.next()),
                 KeyCode::Char('f') if ctrl => Some(self.next()),
-                KeyCode::Home if plain => Some(0),
-                KeyCode::Char('a') if ctrl => Some(0),
-                KeyCode::End if plain => Some(self.text.len()),
-                KeyCode::Char('e') if ctrl => Some(self.text.len()),
+                KeyCode::Home if plain => Some(self.line().start),
+                KeyCode::Char('a') if ctrl => Some(self.line().start),
+                KeyCode::End if plain => Some(self.line().end),
+                KeyCode::Char('e') if ctrl => Some(self.line().end),
                 KeyCode::Char('b') if alt => Some(self.word_boundary(true)),
                 KeyCode::Char('f') if alt => Some(self.word_boundary(false)),
                 _ => None,
@@ -211,8 +220,12 @@ impl TextEditor {
                     }
                     KeyCode::Delete if plain => self.remove(self.cursor, self.next(), false),
                     KeyCode::Char('d') if ctrl => self.remove(self.cursor, self.next(), false),
-                    KeyCode::Char('u') if ctrl => self.remove(0, self.cursor, true),
-                    KeyCode::Char('k') if ctrl => self.remove(self.cursor, self.text.len(), true),
+                    KeyCode::Char('u') if ctrl => {
+                        self.remove(self.line().start, self.cursor, true)
+                    }
+                    KeyCode::Char('k') if ctrl => {
+                        self.remove(self.cursor, self.line().end, true)
+                    }
                     KeyCode::Char('w') if ctrl => {
                         self.remove(self.word_boundary(true), self.cursor, true)
                     }
@@ -235,6 +248,72 @@ impl TextEditor {
             }
         }
         Some(content_changed || self.text.len() != previous_len)
+    }
+
+    /// The line with the cursor, without its end.
+    fn line(&self) -> std::ops::Range<usize> {
+        let start = self.text[..self.cursor].rfind('\n').map_or(0, |at| at + 1);
+        let end = self.text[self.cursor..].find('\n').map_or(self.text.len(), |at| self.cursor + at);
+        start..end
+    }
+
+    /// The text in rows of at most `width` cells, broken at spaces where it can.
+    pub fn rows(&self, width: u16) -> Vec<std::ops::Range<usize>> {
+        let width = usize::from(width.max(1));
+        let mut rows = Vec::new();
+        let mut start = 0;
+        for line in self.text.split('\n') {
+            let end = start + line.len();
+            let (mut row, mut cells, mut space) = (start, 0, None);
+            for (at, grapheme) in line.grapheme_indices(true) {
+                let at = start + at;
+                if cells + grapheme.width() > width && at > row {
+                    let next = space.take().unwrap_or(at);
+                    rows.push(row..next);
+                    cells = self.text[next..at].width();
+                    row = next;
+                }
+                cells += grapheme.width();
+                if grapheme == " " {
+                    space = Some(at + 1);
+                }
+            }
+            rows.push(row..end);
+            start = end + 1;
+        }
+        rows
+    }
+
+    /// The row and the column of the cursor among `rows`.
+    pub fn place(&self, rows: &[std::ops::Range<usize>]) -> (usize, u16) {
+        let row = rows.iter().rposition(|row| row.start <= self.cursor).unwrap_or(0);
+        let start = rows.get(row).map_or(0, |row| row.start);
+        (row, self.text[start..self.cursor].width() as u16)
+    }
+
+    /// Goes one row up or down. False when there is none.
+    pub fn go_row(&mut self, width: u16, down: bool) -> bool {
+        let rows = self.rows(width);
+        let (row, column) = self.place(&rows);
+        let next = if down { Some(row + 1) } else { row.checked_sub(1) };
+        let Some(next) = next.and_then(|next| rows.get(next)) else {
+            return false;
+        };
+        let mut cells = 0;
+        let last = self.text[next.clone()].grapheme_indices(true);
+        self.cursor = last
+            .take_while(|(_, grapheme)| {
+                cells += grapheme.width();
+                cells <= usize::from(column)
+            })
+            .last()
+            .map_or(next.start, |(at, grapheme)| next.start + at + grapheme.len());
+        // The space at which a row is broken belongs to the next one.
+        if self.cursor == next.end && next.end < self.text.len() && !self.text[next.end..].starts_with('\n') {
+            self.cursor = self.previous();
+        }
+        self.replace_on_type = false;
+        true
     }
 
     pub fn viewport(&self, width: u16) -> (&str, u16) {
@@ -303,6 +382,45 @@ mod tests {
                     .any(|(i, _)| i == editor.cursor)
         );
         result
+    }
+
+    #[test]
+    fn a_text_of_several_lines_keeps_them() {
+        let mut editor = TextEditor::with_lines();
+        editor.insert("one\r\ntwo\nthree\tfour");
+        assert_eq!(editor.as_str(), "one\ntwo\nthree four");
+        assert_eq!(TextEditor::from("one\ntwo").as_str(), "one two");
+        assert_eq!(editor.place(&editor.rows(20)), (2, 10));
+        key(&mut editor, KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(editor.place(&editor.rows(20)), (2, 0));
+        key(&mut editor, KeyCode::Char('k'), KeyModifiers::CONTROL);
+        assert_eq!(editor.as_str(), "one\ntwo\n", "only to the end of the line");
+        key(&mut editor, KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(editor.as_str(), "one\ntwo");
+        assert!(editor.go_row(20, false));
+        assert_eq!(editor.place(&editor.rows(20)), (0, 3));
+        assert!(!editor.go_row(20, false), "there is no row above");
+        editor.insert("!");
+        assert_eq!(editor.as_str(), "one!\ntwo");
+    }
+
+    #[test]
+    fn long_lines_are_broken_at_spaces() {
+        let mut editor = TextEditor::with_lines();
+        editor.insert("run all the tests");
+        let shown = |editor: &TextEditor, width| -> Vec<String> {
+            let rows = editor.rows(width).into_iter();
+            rows.map(|row| editor.as_str()[row].to_owned()).collect()
+        };
+        assert_eq!(shown(&editor, 8), ["run all ", "the ", "tests"]);
+        assert_eq!(shown(&editor, 3).concat(), "run all the tests");
+        assert_eq!(editor.place(&editor.rows(8)), (2, 5));
+        assert!(editor.go_row(8, false));
+        assert_eq!(editor.place(&editor.rows(8)), (1, 3));
+        editor.clear();
+        assert_eq!(editor.rows(8).len(), 1);
+        editor.insert("\n");
+        assert_eq!(editor.rows(8).len(), 2);
     }
 
     #[test]

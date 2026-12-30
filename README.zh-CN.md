@@ -10,7 +10,7 @@
 
 **[下载](https://github.com/ForYouzi/apollo-tui/releases)** · **[文档](https://github.com/ForYouzi/apollo-tui/wiki/Home-zh-CN)**
 
-<sub>macOS（Apple 芯片与 Intel）· Linux x86_64 与 arm64</sub>
+<sub>Apple 芯片的 macOS · Linux x86_64 与 arm64 · Windows x86_64</sub>
 
 [English](README.md) · 简体中文
 
@@ -26,13 +26,21 @@
 
 ## 快速开始
 
-在 **macOS 或 Linux**（x86_64 或 arm64）上，一行命令即可安装：
+在 **Apple 芯片的 Mac**（macOS 11 或更新版本）或 **Linux**（x86_64 或 arm64）上，一行命令即可安装：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
 ```
 
-它会下载最新的 Apollo 发行版，校验 `SHA256SUMS`，把 `apollo` 和 `apollo-server` 安装到 `~/.local/opt`，并链接到 `~/.local/bin`。传入 `-s -- --no-link` 可跳过链接。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要添加的那一行。然后运行：
+它会下载最新的 Apollo 发行版，校验 `SHA256SUMS`，把 `apollo` 安装到 `~/.local/opt`，并链接到 `~/.local/bin`。传入 `-s -- --no-link` 可跳过链接。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要添加的那一行。0.5.8 是支持 Intel Mac 的最后一个版本；在 Intel Mac 上，安装脚本会说明这一点，并且不做任何改动。
+
+你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后它们仍会继续运行。只需安装一次：
+
+```sh
+curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+```
+
+然后运行：
 
 ```sh
 apollo
@@ -44,31 +52,42 @@ apollo
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
 ```
 
-它以同样的方式校验下载内容，把两个程序安装到 `%LOCALAPPDATA%\Apollo\releases`，并打印运行命令和加入 `PATH` 的命令。
+它以同样的方式校验下载内容，把 `apollo.exe` 安装到 `%LOCALAPPDATA%\Apollo\releases`，并打印运行命令和加入 `PATH` 的命令。在 Windows 上用这条命令安装 apollo-core：
 
-首次运行时，Apollo 会自动启动自己的 `apollo-server`。要使用单独的会话，先运行 `apollo-server --session NAME server`，再在另一终端运行 `apollo --session NAME`。手动安装、在 Windows 上编译、从 0.1.x 升级和智能体钩子请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
+```
+
+没有 apollo-core 在运行时，Apollo 会启动它。要使用有自己工作区的单独会话，请运行 `apollo --session NAME`。手动安装、在 Windows 上编译和智能体钩子请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
 
 手动安装时，请把同一发行版的 zip 和 `SHA256SUMS` 放在新的目录中。在该目录运行 `shasum -a 256 -c SHA256SUMS --ignore-missing`，确认所选 zip 显示 `OK` 后再解压。
 
-**从 0.1.x 升级：** Apollo 现在把配置、套接字和会话放在 `~/.config/apollo`，与 herdr 分开。首次启动时，会把 `~/.config/herdr/config.toml` 复制过去一次，不改动 herdr。会话重新开始。请对你使用的每个智能体重新运行 `apollo integration install <agent>`，让它的钩子向 Apollo 报告。
-
 ## 为什么选择 Apollo TUI
 
-- **独立的运行时。** `apollo-server` 运行你的窗格和智能体，并在重启后恢复智能体名称。
+- **关掉窗口，工作继续。** apollo-core 运行你的窗格和智能体。所有窗口关闭后它们继续运行，计算机重启后也会回来。
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
 - **任务笔记。** 侧栏先列出智能体，再列出普通终端。工作区名称使用自己的颜色，其下的条目分两行显示：粗体名称和状态，然后是会话或命令详情。活动条目是实心色块。选择 `Focus workspace` 只筛选当前窗口，或按 `Ctrl+Q`，再按 `w` 打开完整工作区树。
+- **由智能体启动的智能体。** 它们列在启动它们的智能体下方。你可以在标签页上方的框中查看它、给它发消息或回答它，也可以把它保留为标签页。
 - **智能体标签页。** 每个标签页显示自身焦点窗格中的智能体名称或目录名，并保留 `#n`。手动名称优先。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，类似 vim 的控制模式，标签栏会变红，按 `Esc` 退出，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
-- **本地和远程。** 按 `prefix+p` 并选择 `Connect to remote`，即可添加另一台机器、更改用户名或转到那台机器。它的智能体会显示在本机智能体旁边。Apollo 在窗口中显示 SSH 的问题，并且只有在你确认后才会在那里安装自己。`apollo --remote <host>` 连接一台机器，但不保存它。
+- **本地和远程。** 按 `prefix+p` 并选择 `Connect to remote`，即可添加另一台机器、更改用户名或转到那台机器。它的智能体会显示在本机智能体旁边。Apollo 在窗口中显示 SSH 的问题，并且只有在你确认后才会在那里安装 apollo-core。`apollo --remote <host>` 连接一台机器，但不保存它。
 
 ## 细节一览
 
-以下截图来自独立的 Apollo 演示会话。示例程序通过 OSC 7501 向本机配套服务器报告状态；`builder` 在工作，`reviewer` 等待批准。演示和 Apollo 的默认前缀键都是 `Ctrl+Q`。点击图片可放大。
+以下截图来自独立的 Apollo 演示会话。示例程序通过 OSC 7501 报告状态；`builder` 在工作，`reviewer` 等待批准。演示和 Apollo 的默认前缀键都是 `Ctrl+Q`。点击图片可放大。
 
-**40 列侧栏的七种状态：** [单个空闲智能体](assets/screenshots/focus-single.png) · [总览](assets/screenshots/ledger-overview.png) · [键盘预览](assets/screenshots/focus-preview.png) · [焦点智能体受阻](assets/screenshots/focus-blocked.png) · [折叠工作区](assets/screenshots/ledger-folded.png) · [长名称](assets/screenshots/ledger-long-names.png) · [机器重连](assets/screenshots/ledger-reconnecting.png).
+**40 列侧栏的八种状态：** [单个空闲智能体](assets/screenshots/focus-single.png) · [总览](assets/screenshots/ledger-overview.png) · [键盘预览](assets/screenshots/focus-preview.png) · [焦点智能体受阻](assets/screenshots/focus-blocked.png) · [折叠工作区](assets/screenshots/ledger-folded.png) · [长名称](assets/screenshots/ledger-long-names.png) · [机器重连](assets/screenshots/ledger-reconnecting.png) · [后台智能体](assets/screenshots/background-agents.png)。
 
 <table>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/agent-children.png"><img src="assets/screenshots/agent-children.png" alt="智能体 tests 和 docs 位于 builder 下方，向右缩进并带箭头；notes 是拥有自己标签页的智能体" width="100%"/></a><br/><sub><b>由智能体启动的智能体</b> — <code>builder</code> 启动了 <code>tests</code> 和 <code>docs</code>，因此它们带着 <code>↳</code> 列在其下方。它还启动了 <code>notes</code>，后者已保留为标签页。</sub></td>
+    <td width="50%"><a href="assets/screenshots/agent-message.png"><img src="assets/screenshots/agent-message.png" alt="标签页上方的框中是智能体 tests 的屏幕，下方是空的消息文本栏" width="100%"/></a><br/><sub><b>给它发消息</b> — 点击 <code>tests</code>，在标签页上方的框中打开它。输入消息后按 <code>Enter</code>。</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/agent-keys.png"><img src="assets/screenshots/agent-keys.png" alt="智能体 tests 在运行命令前提问；框中的程序获得按键" width="100%"/></a><br/><sub><b>回答它的问题</b> — <code>Tab</code> 把按键交给框中的程序，再按 <code>Tab</code> 收回。</sub></td>
+    <td width="50%"><a href="assets/screenshots/start-agent.png"><img src="assets/screenshots/start-agent.png" alt="列表中先是三个已安装的智能体，再以灰色显示其余的" width="100%"/></a><br/><sub><b>启动智能体</b> — 按 <code>Ctrl+Q</code>，再按 <code>C</code>，选择一个已安装的智能体。它会在新标签页或新工作区中启动。</sub></td>
+  </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="工作区树中的光标位于 builder；另一个工作区的 reviewer 标为 blocked" width="100%"/></a><br/><sub><b>工作区树</b> — 按 <code>Ctrl+Q</code>，再按 <code>w</code>，用方向键预览智能体。<code>&gt;</code> 标记预览，活动行使用背景高亮；按 <code>Enter</code> 才会切换焦点。</sub></td>
     <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="输入 rename 后，命令面板列出工作区、标签页、窗格和智能体的重命名操作" width="100%"/></a><br/><sub><b>命令面板</b> — 按 <code>Ctrl+Q</code>，再按 <code>p</code>，输入 <code>rename</code> 查找重命名操作。面板也会说明当前窗格为何不能执行某个命令。</sub></td>
@@ -86,8 +105,8 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
     <td width="50%"><a href="assets/screenshots/zoom.png"><img src="assets/screenshots/zoom.png" alt="拆分的标签页中一个窗格被放大，标签页上显示 ZOOM" width="100%"/></a><br/><sub><b>放大</b> — <code>Ctrl+Q</code>，再按 <code>z</code> 让一个窗格占满标签页，并标上 <code>ZOOM</code>。</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote 连接到远程主机，显示 web-api 标签页" width="100%"/></a><br/><sub><b>远程</b> — <code>apollo --remote demo-host</code> 在同一行标签栏里显示远程服务器的标签页。</sub></td>
-    <td width="50%"><a href="assets/screenshots/links-plain.png"><img src="assets/screenshots/links-plain.png" alt="终端实际绘制的链接标签页，没有下划线" width="100%"/></a><br/><sub><b>实际效果</b> — 终端实际绘制的链接标签页；Cmd+点击或 Ctrl+点击即可打开链接。</sub></td>
+    <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote 连接到远程主机，显示 web-api 标签页" width="100%"/></a><br/><sub><b>远程</b> — <code>apollo --remote demo-host</code> 在同一行标签栏里显示另一台机器的标签页。</sub></td>
+    <td width="50%"><a href="assets/screenshots/links-plain.png"><img src="assets/screenshots/links-plain.png" alt="终端实际绘制的链接标签页，没有下划线" width="100%"/></a><br/><sub><b>实际效果</b> — 终端实际绘制的链接标签页；Ctrl+点击即可打开链接。</sub></td>
   </tr>
 </table>
 
@@ -110,21 +129,20 @@ bold = true
 
 图标自带默认值。在 `[apollo.ui.tab_icons]` 或 `[apollo.ui.sidebar_icons]` 中只填写要覆盖的键；未填写的键保留默认值。详见[配置](https://github.com/ForYouzi/apollo-tui/wiki/Configuration-zh-CN)。
 
-截图以 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 为基础配置。截图脚本明确设置 `sidebar_width = 40`；Apollo 的内置默认宽度为 40 列。截图使用当前外观设置的安全图标副本和 Rec Mono St.Helens 字体。脚本不读取实时配置。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。
+截图以 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 为基础配置。截图脚本明确设置 `sidebar_width = 40`；Apollo 的内置默认宽度为 40 列。截图使用当前外观设置的安全图标副本和 Rec Mono St.Helens 字体。脚本不读取实时配置。脚本还用固定的 `apollo` 标签替代主机名。
 
 ## 须知
 
-- **打开链接：** macOS 上用 Cmd+点击，其他系统用 Ctrl+点击（例如在 SonicTerm 里）。
+- **打开链接：** 在 Apollo 中用 Ctrl+点击打开。终端也可以用自己的手势打开它收到的链接，例如 macOS 上的 Cmd+点击。
 - **检查配置：** 运行 `apollo config check`。
-- **路径链接**只在 Cmd/Ctrl+点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
+- **路径链接**只在这样点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
 - **`host_cwd = "osc7"`**（macOS 和 Linux）发送系统报告的聚焦窗格程序所在目录。窗格里运行 `ssh`、`mosh` 或 `et` 时、在 SSH 登录里或远程端点上都不发送。Windows 上不发送。
-- **与 herdr 并存。** Apollo 使用自己的目录、套接字、环境变量（`APOLLO_*`）和钩子文件，同一台机器上的 herdr 可照常使用。
 - **停止会话会结束其窗格。** `apollo --session NAME server stop` **会终止该会话的窗格和正在运行的进程**。请先保存工作。
-- **名称不等于对话。** 冷重启后，只有同一恢复窗格中有同类型智能体重新报告活动，服务器才会恢复非托管智能体的别名；若保存过原生会话引用，还须与之匹配。恢复名称不等于恢复对话。
+- **名称不等于对话。** 重启后，智能体的名称会保持隐藏，直到同类智能体再次在该窗格中运行；如果已知对话，还必须是同一个对话。名称回来并不表示对话在继续。
 
 ## 感谢 herdr
 
-Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。apollo 没有改动的部分，请阅读 [herdr 文档](https://herdr.dev/zh-cn/docs/)。它保留了 herdr 的 [LICENSE](LICENSE)；改动见 [NOTICE](NOTICE)。
+Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。它保留了 herdr 的 [LICENSE](LICENSE)；改动见 [NOTICE](NOTICE)。
 
 ## 许可证
 

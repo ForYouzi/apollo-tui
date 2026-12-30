@@ -4,13 +4,13 @@ const WS: &[u8] = b"\x02\x1b[18~";
 const TAB: &[u8] = b"\x02\x1b[19~";
 const PANE: &[u8] = b"\x02\x1b[20~";
 
-fn shell(apollo: bool, config: &str) -> ClientShellState {
+fn shell(config: &str) -> ClientShellState {
     let cfg = if config.is_empty() {
         legacy_shell_config()
     } else {
         toml::from_str(config).expect("test config")
     };
-    ClientShellState::new(ClientShellConfig::from_config_for(&cfg, apollo))
+    ClientShellState::new(ClientShellConfig::from_config(&cfg))
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn keyboard_context_uses_focused_ids_even_without_rendered_anchors() {
     snap.focused_workspace_id = Some("ws_2".into());
     snap.focused_tab_id = Some("tab_2".into());
     snap.focused_pane_id = Some("pane_2".into());
-    let mut state = shell(true, "");
+    let mut state = shell("");
     state.set_snapshot(Box::new(snap.clone()));
     for (keys, expected) in [(WS, "ws_2"), (TAB, "tab_2"), (PANE, "pane_2")] {
         let open = state.handle_input_bytes(keys);
@@ -55,6 +55,7 @@ fn keyboard_context_uses_focused_ids_even_without_rendered_anchors() {
             ClientContextMenuTarget::Tab { tab_id, .. } => tab_id,
             ClientContextMenuTarget::Pane { pane_id, .. } => pane_id,
             ClientContextMenuTarget::DetachedAgent { terminal_id, .. } => terminal_id,
+            ClientContextMenuTarget::Child { terminal_id, .. } => terminal_id,
             ClientContextMenuTarget::Machine(id) => panic!("menu of {id:?}"),
         };
         assert_eq!(id, expected);
@@ -85,25 +86,21 @@ fn keyboard_context_uses_focused_ids_even_without_rendered_anchors() {
 
 #[test]
 fn keyboard_context_unavailable_targets_and_existing_bindings_win() {
-    for (apollo, config, key, detach) in [
-        (false, "", WS, false),
-        (false, "", TAB, false),
-        (false, "", PANE, false),
-        (true, "", &b"\x02\x1b[20;2~"[..], false),
+    for (config, key, detach) in [
+        ("", &b"\x02\x1b[20;2~"[..], false),
         (
-            true,
             "[keys]\nprefix = 'ctrl+q'\ndetach = 'prefix+f9'",
             &b"\x11\x1b[20~"[..],
             true,
         ),
     ] {
-        let mut state = shell(apollo, config);
+        let mut state = shell(config);
         state.set_snapshot(Box::new(snapshot()));
         let outcome = state.handle_input_bytes(key);
         assert_eq!(outcome.detach, detach);
         assert!(outcome.requests.is_empty() && state.overlay.is_none());
     }
-    let mut state = shell(true, "");
+    let mut state = shell("");
     let mut stale = snapshot();
     stale.focused_workspace_id = None;
     stale.focused_tab_id = Some("missing".into());
@@ -129,7 +126,7 @@ fn keyboard_context_unavailable_targets_and_existing_bindings_win() {
 
 #[test]
 fn keyboard_context_anchors_to_the_visible_active_target_and_preserves_copy() {
-    let mut state = shell(true, "");
+    let mut state = shell("");
     state.set_snapshot(Box::new(snapshot()));
     let mut frame = surface();
     frame.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {

@@ -13,13 +13,12 @@ pub(super) fn command() -> Command {
         .arg(help_flag())
         .arg(option("session", "NAME").help("Use or create a named persistent session"))
         .arg(option("machine", "LABEL-OR-ID").help("Run an API command on a saved SSH machine"))
-        .arg(option("remote", "TARGET").help("Attach through SSH to a remote Apollo server"))
+        .arg(option("remote", "TARGET").help("Open the apollo-core of another machine through SSH"))
         .arg(
             option("remote-keybindings", "MODE")
                 .value_parser(["local", "server"])
                 .help("Choose local or server keybindings for remote attach"),
         )
-        .arg(flag("handoff").help("Legacy remote option; Apollo does not replace a listener"))
         .arg(flag("default-config").help("Print default configuration and exit"))
         .arg(flag("skill").help("Print the agent skill file and exit"))
         .arg(
@@ -51,6 +50,15 @@ pub(super) fn command() -> Command {
         .subcommand(pane_command())
         .subcommand(terminal_command())
         .subcommand(session_command())
+        .subcommand(
+            Command::new("import")
+                .about("Make the workspaces of the old Apollo server again on apollo-core")
+                .arg(
+                    option("from", "OLD-SESSION")
+                        .help("The old session, if it has another name than this one"),
+                )
+                .arg(flag("check").help("Only say what would be made")),
+        )
         .subcommand(integration_command())
         .subcommand(plugin_command());
     configure_help(command, 0)
@@ -120,9 +128,7 @@ fn write_requested_help(
 }
 
 fn update_command() -> Command {
-    Command::new("update")
-        .about("Print the installer command; Apollo does not update itself")
-        .arg(flag("handoff").hide(true))
+    Command::new("update").about("Print the installer command; Apollo does not update itself")
 }
 
 fn status_command() -> Command {
@@ -164,10 +170,15 @@ fn channel_command() -> Command {
 
 fn server_command() -> Command {
     let command = Command::new("server")
-        .about("Control a running server; use `apollo-server server` to start one")
-        .subcommand(super::server::live_handoff_command())
-        .subcommand(Command::new("stop").about("Stop the running server"))
-        .subcommand(Command::new("reload-config").about("Reload config in the running server"))
+        .about("Start apollo-core, or control what Apollo runs in it")
+        .subcommand(
+            Command::new("stop")
+                .about("End what Apollo runs in apollo-core; its panes come back at the next start")
+                .arg(
+                    flag("all").help("Stop apollo-core itself, with what other programs run in it"),
+                ),
+        )
+        .subcommand(Command::new("reload-config").about("Read config.toml again in every window"))
         .subcommand(
             Command::new("agent-manifests")
                 .about("Show active agent detection manifests")
@@ -185,15 +196,34 @@ fn server_command() -> Command {
     #[cfg(windows)]
     let command = command.arg(
         flag("allow-unelevated-clients")
-            .help("Allow ordinary same-account clients to control this elevated server"),
+            .help("Start an elevated apollo-core that ordinary programs of this account can use"),
     );
     command
 }
 
 fn api_command() -> Command {
     Command::new("api")
-        .about("Inspect socket API metadata and live runtime state")
+        .about("Call the JSON API, or show its schema")
         .subcommand(Command::new("snapshot").about("Print the live session snapshot"))
+        .subcommand(
+            Command::new("call")
+                .about("Call any method of the API and print its answer")
+                .arg(required("method", "METHOD").value_parser(super::api::callable_methods()))
+                .arg(
+                    Arg::new("params")
+                        .value_name("JSON")
+                        .help("Parameters (default: {})"),
+                ),
+        )
+        .subcommand(
+            Command::new("subscribe")
+                .about("Print events as JSON lines until the output closes")
+                .arg(
+                    Arg::new("params")
+                        .value_name("JSON")
+                        .help("Subscriptions (default: every event that needs no pane)"),
+                ),
+        )
         .subcommand(
             Command::new("schema")
                 .about("Print or write the bundled API schema")
@@ -311,13 +341,11 @@ fn integration_target_arg() -> Arg {
         .value_parser(integration_target_values())
 }
 
+
 fn integration_target_values() -> Vec<&'static str> {
-    let mut values: Vec<&'static str> = crate::api::schema::IntegrationTarget::ALL
-        .into_iter()
-        .map(crate::integration::integration_target_label)
-        .collect();
-    values.extend_from_slice(crate::integration::EXPERIMENTAL_INTEGRATION_TARGET_LABELS);
-    values
+    use apollo_agents::hooks;
+
+    hooks::AGENTS.map(hooks::name).to_vec()
 }
 
 fn json_flag() -> Arg {
@@ -489,11 +517,8 @@ mod tests {
             .map(crate::integration::integration_target_label)
             .map(str::to_string)
             .to_vec();
-        expected.extend(
-            crate::integration::EXPERIMENTAL_INTEGRATION_TARGET_LABELS
-                .iter()
-                .map(|label| (*label).to_string()),
-        );
+        // The API has no Letta.
+        expected.push("letta".into());
         assert_eq!(
             argument(install, "target")
                 .get_value_parser()
@@ -503,6 +528,59 @@ mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
+    }
+
+    #[test]
+    fn method_checklist_names_every_method_and_only_commands_that_exist() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../schema/apollo-api.schema.json"
+        ))
+        .unwrap();
+        let methods: Vec<_> = schema["schemas"]["request"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                request["properties"]["method"]["const"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        let mut commands = Vec::new();
+        collect_subcommand_paths(&super::command(), &mut Vec::new(), &mut commands);
+        let commands: Vec<_> = commands.iter().map(|path| path.join(" ")).collect();
+
+        let mut listed = Vec::new();
+        for line in include_str!("../../../../schema/apollo-methods.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .skip(1)
+        {
+            let [method, command, fate, test] = line.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("not four columns: {line}");
+            };
+            assert!(methods.iter().any(|m| m == method), "no method: {line}");
+            assert!(
+                command == "-" || commands.iter().any(|c| c == command),
+                "no command: {line}"
+            );
+            assert!(
+                fate == "stays" || fate.starts_with("inner: "),
+                "neither stays nor inner: {line}"
+            );
+            if test != "-" {
+                let (file, name) = test.split_once("::").unwrap();
+                let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                assert!(text.contains(&format!("fn {name}(")), "no such test: {line}");
+            }
+            assert!(!listed.contains(&method), "listed twice: {line}");
+            listed.push(method);
+        }
+        for method in &methods {
+            assert!(listed.contains(&method.as_str()), "not listed: {method}");
+        }
     }
 
     #[test]
@@ -693,10 +771,9 @@ mod tests {
         assert!(!crate::DEFAULT_CONFIG.contains("channel used by background version checks"));
         let update = long_help(&["update"]);
         assert!(update.contains("Print the installer command"), "{update}");
-        assert!(!update.contains("Try live handoff after installing"));
         let set = long_help(&["channel", "set"]);
         assert!(set.contains("does not switch channels"), "{set}");
-        assert!(long_help(&["server"]).contains("apollo-server server"));
+        assert!(long_help(&["server"]).contains("Start apollo-core"));
     }
 
     #[test]

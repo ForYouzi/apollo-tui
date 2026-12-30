@@ -20,7 +20,8 @@ use std::time::Instant;
 use ratatui::layout::Rect;
 
 pub(crate) use cache::{Lookup, PathCache};
-use scan::{never_stat, scan_row, LinkSpan, SpanKind};
+pub(crate) use scan::{never_stat, path_in_word};
+use scan::{scan_row, LinkSpan, SpanKind};
 pub(crate) use worker::{loop_sender, spawn as spawn_worker};
 
 use crate::config::LinkDetectConfig;
@@ -296,7 +297,10 @@ impl HostLinker {
             .and_then(|events| match spawn_worker(loop_sender(events.clone())) {
                 Ok(paths) => Some(PathCache::new(paths)),
                 Err(error) => {
-                    tracing::warn!(%error, "apollo-link-stat did not start; linking URLs only");
+                    tracing::error!(
+                        "cannot look for the files of links, only URLs open: {}",
+                        crate::logging::known(&error)
+                    );
                     None
                 }
             });

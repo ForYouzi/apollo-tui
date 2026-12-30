@@ -75,6 +75,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Operation::Start(params) => agent_start(params),
         Operation::Attach(params) => agent_attach(params),
         Operation::Explain(params) => agent_explain(params),
+        Operation::Interrupt(params) => agent_interrupt(params),
         Operation::Detach(params) => agent_detach(params),
         Operation::Reattach(params) => agent_reattach(params),
         Operation::Stop(params) => agent_stop(params),
@@ -283,13 +284,12 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000));
     let retryable_timeout = timeout > crate::app::AGENT_START_SETTLE_DELAY
         && timeout <= crate::app::MAX_AGENT_START_TIMEOUT;
+    let retry_deadline = Instant::now() + PANE_SHELL_READINESS_RETRY_TIMEOUT;
     let pinned_terminal_id = pane_terminal_id(&pane_id)?;
-    let mut retry_deadline = None;
     let mut previous_busy_response = None;
     let mut response = loop {
         if let Some(previous_busy_response) = previous_busy_response.as_ref() {
-            let retry_expired = retry_deadline.is_some_and(|deadline| Instant::now() >= deadline);
-            if retry_expired
+            if Instant::now() >= retry_deadline
                 || pane_terminal_id(&pane_id)? != pinned_terminal_id
                 || !pane_shell_is_initializing(&pane_id)?
             {
@@ -319,10 +319,8 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
             return super::print_response(&response);
         }
 
-        let deadline = *retry_deadline
-            .get_or_insert_with(|| Instant::now() + PANE_SHELL_READINESS_RETRY_TIMEOUT);
         previous_busy_response = Some(response);
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = retry_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             if let Some(previous_busy_response) = previous_busy_response.as_ref() {
                 return super::print_response(previous_busy_response);
@@ -363,14 +361,19 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     }
 }
 
+/// `--current` where no pane can be the caller.
+pub(super) fn no_caller() -> std::io::Result<i32> {
+    super::print_response(&cli_agent_error("cli:agent:list", "caller_context_unavailable",
+        "--current requires a local Apollo pane without a session override; use --workspace instead"))
+}
+
 fn agent_list(json: bool, workspace: Option<String>, current: bool) -> std::io::Result<i32> {
     let caller_pane_id = if current {
         if super::target::is_remote()
             || crate::session::explicit_session_requested()
             || std::env::var("APOLLO_ENV").as_deref() != Ok("1")
         {
-            return super::print_response(&cli_agent_error("cli:agent:list", "caller_context_unavailable",
-                "--current requires a local Apollo pane without a session override; use --workspace instead"));
+            return no_caller();
         }
         let Some(pane) = super::target::caller_pane_id() else {
             return super::print_response(&cli_agent_error("cli:agent:list", "caller_context_unavailable",
@@ -420,6 +423,13 @@ fn agent_focus(params: AgentTarget) -> std::io::Result<i32> {
     super::print_response(&super::send_request(&Request {
         id: "cli:agent:focus".into(),
         method: Method::AgentFocus(params),
+    })?)
+}
+
+fn agent_interrupt(params: AgentTarget) -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:interrupt".into(),
+        method: Method::AgentInterrupt(params),
     })?)
 }
 
@@ -480,7 +490,7 @@ fn wait_for_named_agent(
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             // Let the server reconcile its matching startup deadline before
             // returning so the pending name is immediately reusable.
-            let _ = resolve_agent_target_unchecked(name, "cli:agent:start:timeout");
+            let _ = resolve_agent_target(name, "cli:agent:start:timeout");
             return Ok(Err(agent_wait_timeout()));
         }
         let poll_id = "cli:agent:start";
@@ -488,10 +498,10 @@ fn wait_for_named_agent(
             first_poll = false;
             resolve_agent_target(name, poll_id)?
         } else {
-            resolve_agent_target_unchecked(name, poll_id)?
+            resolve_agent_target(name, poll_id)?
         };
         if response.get("error").is_some() {
-            response = resolve_agent_target_unchecked(fallback_pane_id, poll_id)?;
+            response = resolve_agent_target(fallback_pane_id, poll_id)?;
             if response.get("error").is_some() {
                 std::thread::sleep(AGENT_START_POLL_INTERVAL);
                 continue;
@@ -509,15 +519,25 @@ fn wait_for_named_agent(
                 "agent_kind_mismatch",
                 format!("expected {expected_kind}, detected {actual}"),
             )))
+        } else if agent["agent_status"].as_str() == Some("blocked") {
+            // Its name is free again by now.
+            Some(Err(cli_agent_error(
+                "cli:agent:start",
+                "agent_not_ready",
+                format!("agent {name} is blocked during startup and is not ready for prompts"),
+            )))
         } else if agent["name"].as_str() != Some(name) {
-            Some(Err(agent_name_lost_error("cli:agent:start", name)))
+            // The start began a little before this wait, so its time is up a little earlier too.
+            let late = deadline.is_some_and(|deadline| {
+                Instant::now() + Duration::from_secs(1) >= deadline
+            });
+            Some(Err(if late {
+                agent_wait_timeout()
+            } else {
+                agent_name_lost_error("cli:agent:start", name)
+            }))
         } else {
             match agent["agent_status"].as_str() {
-                Some("blocked") => Some(Err(cli_agent_error(
-                    "cli:agent:start",
-                    "agent_not_ready",
-                    format!("agent {name} is blocked during startup and is not ready for prompts"),
-                ))),
                 Some("unknown")
                     if expected_kind == "codex"
                         && agent["interactive_ready"].as_bool() == Some(true) =>
@@ -614,16 +634,6 @@ fn print_agent_transport_error(
     request_id: &str,
     code: &str,
 ) -> std::io::Result<i32> {
-    if super::protocol_mismatch_was_reported(&err) {
-        return Ok(1);
-    }
-    // A dead-server marker reaches here from `send_request` in the agent
-    // startup path; surface its deferred response exactly once instead of
-    // printing a second, generic transport-error line.
-    if let Some(response) = super::server_not_running_reported_response(&err) {
-        let value = serde_json::to_value(response).map_err(std::io::Error::other)?;
-        return super::print_response(&value);
-    }
     super::print_response(&cli_agent_error(request_id, code, err.to_string()))
 }
 
@@ -644,13 +654,6 @@ fn cli_agent_error(id: &str, code: &str, message: impl Into<String>) -> serde_js
 
 fn resolve_agent_target(target: &str, request_id: &str) -> std::io::Result<serde_json::Value> {
     super::send_request(&agent_get_request(target, request_id))
-}
-
-fn resolve_agent_target_unchecked(
-    target: &str,
-    request_id: &str,
-) -> std::io::Result<serde_json::Value> {
-    super::send_request_unchecked(&agent_get_request(target, request_id))
 }
 
 fn agent_get_request(target: &str, request_id: &str) -> Request {

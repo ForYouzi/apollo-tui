@@ -8,14 +8,12 @@ use unicode_width::UnicodeWidthStr;
 use crate::api::schema::Method;
 
 pub(super) fn arguments(mut args: Vec<Arg>) -> Vec<Arg> {
-    if crate::brand::IS_APOLLO {
-        args.push(
-            Arg::new("json")
-                .long("json")
-                .action(ArgAction::SetTrue)
-                .help("Print the full JSON response (the default when stdout is piped)"),
-        );
-    }
+    args.push(
+        Arg::new("json")
+            .long("json")
+            .action(ArgAction::SetTrue)
+            .help("Print the full JSON response (the default when stdout is piped)"),
+    );
     args
 }
 
@@ -105,7 +103,11 @@ impl Table {
         } else {
             &[]
         };
-        if rows.is_empty() && detached_rows.is_empty() {
+        let children: &[Value] = match result.get("children") {
+            Some(value) if self.kind == "agent_list" => value.as_array().ok_or_else(invalid)?,
+            _ => &[],
+        };
+        if rows.is_empty() && detached_rows.is_empty() && children.is_empty() {
             return writeln!(out, "No {}.", self.rows);
         }
         // Validate and measure everything before printing; never present a partial malformed response as a list.
@@ -167,21 +169,40 @@ impl Table {
                 detached_lines.push([terminal_id, name, agent, format!("detached ({status})")]);
             }
         }
+        let mut child_lines = Vec::new();
+        if !children.is_empty() {
+            child_lines.push(["TERMINAL ID", "NAME", "FROM", "STATUS"].map(str::to_owned));
+        }
+        for child in children {
+            let agent = &child["agent"];
+            let names = [&agent["name"], &agent["display_agent"], &agent["agent"]];
+            let name = names.into_iter().find_map(Value::as_str).unwrap_or("-");
+            let mut cells = [&agent["terminal_id"], &child["starter"]["name"], &agent["agent_status"]]
+                .into_iter()
+                .map(|cell| cell.as_str().map(sanitize_cell).ok_or_else(invalid));
+            let mut next = || cells.next().unwrap_or_else(|| Err(invalid()));
+            child_lines.push([next()?, sanitize_cell(name), next()?, next()?]);
+        }
+        let titled = [
+            ("STARTED BY AGENTS", child_lines),
+            ("BACKGROUND AGENTS", detached_lines),
+        ];
+        let mut is_first = lines.is_empty();
         if !lines.is_empty() {
             write_table_lines(&lines, out)?;
         }
-        if !detached_lines.is_empty() {
-            if !lines.is_empty() {
+        for (title, lines) in titled.into_iter().filter(|(_, lines)| !lines.is_empty()) {
+            if !std::mem::take(&mut is_first) {
                 writeln!(out)?;
             }
-            writeln!(out, "BACKGROUND AGENTS")?;
-            write_table_lines(&detached_lines, out)?;
+            writeln!(out, "{title}")?;
+            write_table_lines(&lines, out)?;
         }
         Ok(())
     }
 }
 
-fn sanitize_cell(raw: &str) -> String {
+pub(super) fn sanitize_cell(raw: &str) -> String {
     raw.chars()
         .map(|ch| {
             if ch.is_control()
@@ -209,7 +230,7 @@ fn write_table_lines(lines: &[[String; 4]], out: &mut impl io::Write) -> io::Res
 }
 
 pub(super) fn print(method: &Method, json: bool, response: &Value) -> io::Result<i32> {
-    if crate::brand::IS_APOLLO && !json && response.get("error").is_none() {
+    if !json && response.get("error").is_none() {
         if let Some(table) = Table::for_method(method).filter(|_| io::stdout().is_terminal()) {
             crate::platform::begin_cli_output();
             table.write(&response["result"], &mut io::stdout().lock())?;
@@ -290,13 +311,9 @@ mod tests {
             let matches = group
                 .clone()
                 .try_get_matches_from(["apollo", "list", "--json"]);
-            if crate::brand::IS_APOLLO {
-                assert!(json_requested(
-                    matches.unwrap().subcommand_matches("list").unwrap()
-                ));
-            } else {
-                assert!(matches.is_err());
-            }
+            assert!(json_requested(
+                matches.unwrap().subcommand_matches("list").unwrap()
+            ));
             if ["pane", "tab"].contains(&group.get_name()) {
                 let m = group
                     .clone()
@@ -348,6 +365,25 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(!text.contains(['\u{1b}', '\u{202e}']));
+    }
+
+    #[test]
+    fn list_table_says_who_started_an_agent() {
+        let table = Table::for_method(&Method::AgentList(EmptyParams::default())).unwrap();
+        let mut out = Vec::new();
+        let list = json!({
+            "type": "agent_list",
+            "agents": [{"pane_id": "w1:p1", "agent_status": "idle", "name": "claude"}],
+            "children": [{
+                "agent": {"terminal_id": "t3", "name": "tests", "agent_status": "working"},
+                "starter": {"id": "w1:p1", "name": "claude"},
+            }],
+        });
+        table.write(&list, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let rows: Vec<_> = text.lines().skip(3).map(|row| row.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        let expected = ["STARTED BY AGENTS", "TERMINAL ID NAME FROM STATUS", "t3 tests claude working"];
+        assert_eq!(rows, expected);
     }
 
     #[test]

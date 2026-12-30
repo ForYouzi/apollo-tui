@@ -154,36 +154,31 @@ fn non_overlay_ctrl_v_is_forwarded_to_the_focused_pane() {
 
 #[test]
 fn desktop_composition_keeps_shell_outside_origin_relative_surface() {
-    for apollo in [false, true] {
-        let config = ClientShellConfig::from_config_for(&legacy_shell_config(), apollo);
-        let pane_x = if apollo { 0 } else { config.sidebar_width };
-        let mut state = ClientShellState::new(config);
-        state.set_snapshot(Box::new(snapshot()));
-        state.set_pane_surface(surface());
+    let config = ClientShellConfig::from_config(&legacy_shell_config());
+    let pane_x = 0;
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
 
-        let frame = state.compose(106, 20).expect("composed frame");
-        let text = frame
-            .cells
-            .chunks(frame.width as usize)
-            .map(|row| {
-                row.iter()
-                    .map(|cell| cell.symbol.as_str())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text.contains("spaces"));
-        assert!(text.contains("client-shell"), "apollo={apollo}\n{text}");
-        if !apollo {
-            assert!(text.contains("main"));
-        }
-        assert!(text.contains("LIVE"));
-        assert!(!text.contains("1 1"));
-        assert_eq!(
-            frame.cursor.as_ref().map(|cursor| (cursor.x, cursor.y)),
-            Some((pane_x + 1, 2))
-        );
-    }
+    let frame = state.compose(106, 20).expect("composed frame");
+    let text = frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("spaces"));
+    assert!(text.contains("client-shell"), "{text}");
+    assert!(text.contains("LIVE"));
+    assert!(!text.contains("1 1"));
+    assert_eq!(
+        frame.cursor.as_ref().map(|cursor| (cursor.x, cursor.y)),
+        Some((pane_x + 1, 2))
+    );
 }
 
 #[test]
@@ -606,6 +601,9 @@ fn popup_command_blocks_underlying_input_until_surface_or_error() {
     );
     assert!(repaint);
     assert!(!state.popup_pending);
+    // What was for the popup goes nowhere, and the rest of its line neither.
+    assert!(state.typed_ahead(std::time::Instant::now()).is_none());
+    assert!(state.handle_input_bytes(b"!\r").requests.is_empty());
     assert!(matches!(
         &state.handle_input_bytes(b"p").requests[..],
         [ClientMessage::ClientShellPaneInput { .. }]
@@ -964,13 +962,10 @@ fn sidebar_scrollbars_use_proportional_shared_geometry_and_drag() {
             focused: false,
         });
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
-    state.compose(106, 20).expect("overflowing sidebars");
+    compose_list(&mut state, 106, 20);
 
     for agent in [false, true] {
         let (track, metrics) = if agent {

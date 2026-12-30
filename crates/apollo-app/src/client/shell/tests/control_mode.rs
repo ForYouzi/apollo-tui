@@ -29,7 +29,7 @@ fn projected() -> ClientShellSnapshot {
 }
 
 fn state_with(config: &Config) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(config, true));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
     state.set_snapshot(Box::new(projected()));
     let mut surface = surface();
     surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
@@ -112,6 +112,8 @@ fn control_mode_runs_commands_until_escape_returns_to_typing() {
     assert!(matches!(methods(&split)[..], [Method::PaneSplit(_)]));
     assert_eq!(state.mode, ClientShellMode::Prefix);
 
+    // Until the pane is there every key would wait for it.
+    state.forget_opening();
     let escape = press(&mut state, ESC);
     assert!(!typed(&escape), "Esc belongs to Apollo here");
     assert_eq!(state.mode, ClientShellMode::Terminal);
@@ -183,6 +185,44 @@ fn control_mode_held_keys_repeat_movement_but_not_creation() {
     key(&mut state, PREFIX, KeyEventKind::Press);
     assert!(!typed(&key(&mut state, PREFIX, KeyEventKind::Repeat)));
     assert_eq!(state.mode, ClientShellMode::Prefix);
+}
+
+#[test]
+fn a_late_close_key_in_control_mode_asks_nothing_about_the_next_pane() {
+    for combo in [ch('x'), ch('&')] {
+        let mut state = state();
+        // The pane in front has two others beside it.
+        let mut before = (**state.snapshot.as_ref().unwrap()).clone();
+        let front = before.focused_pane_id.clone().unwrap();
+        let front = before.panes.iter().find(|pane| pane.pane_id == front);
+        let front = front.unwrap().clone();
+        for id in ["pane_next", "pane_last"] {
+            let mut pane = front.clone();
+            (pane.pane_id, pane.focused) = (id.into(), false);
+            before.panes.push(pane);
+        }
+        before.revision += 1;
+        state.set_snapshot(Box::new(before.clone()));
+        press(&mut state, PREFIX);
+        press(&mut state, ch('u'));
+
+        // Its program ends just before the person closes it.
+        let mut after = before;
+        after.panes.retain(|pane| pane.pane_id != front.pane_id);
+        after.focused_pane_id = Some("pane_next".into());
+        after.revision += 1;
+        state.set_snapshot(Box::new(after));
+        assert!(methods(&press(&mut state, combo)).is_empty());
+        assert!(state.overlay.is_none(), "it asks about the next pane");
+        assert_eq!(state.mode, ClientShellMode::Prefix);
+
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        press(&mut state, combo);
+        assert!(matches!(
+            state.overlay,
+            Some(ClientShellOverlay::ConfirmClose(_))
+        ));
+    }
 }
 
 #[test]

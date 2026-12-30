@@ -114,7 +114,8 @@ impl ClientShellState {
         event: SemanticNotification,
         now: std::time::Instant,
     ) -> (Vec<ClientShellNotificationEffect>, bool) {
-        let delay = if event.kind == SemanticNotificationKind::Custom {
+        // An agent without a pane waited already where its state is known.
+        let delay = if event.kind == SemanticNotificationKind::Custom || event.pane_id.is_none() {
             0
         } else {
             self.config.toast_delay_seconds
@@ -317,6 +318,9 @@ impl ClientShellState {
         if endpoint_id != &self.active_endpoint_id {
             return false;
         }
+        if event.pane_id.is_some() && event.pane_id == self.peeked_id() {
+            return true;
+        }
         let Some(snapshot) = self
             .endpoints
             .iter()
@@ -339,13 +343,8 @@ impl ClientShellState {
         event: &SemanticNotification,
     ) -> NotificationValidation {
         let Some(pane_id) = event.pane_id.as_deref() else {
-            // Finished notifications carry no independently trustworthy completion state. Without
-            // a projected pane to verify as Done, do not emit completion chrome or sound.
-            return if event.kind == SemanticNotificationKind::Finished {
-                NotificationValidation::Stale
-            } else {
-                NotificationValidation::Current
-            };
+            // An agent without a pane isn't in the projection: who sends this looked itself.
+            return NotificationValidation::Current;
         };
         let Some(agent) = self
             .endpoints

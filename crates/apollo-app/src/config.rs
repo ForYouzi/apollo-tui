@@ -16,13 +16,13 @@ pub(crate) use apollo::apollo_prefix_combo;
 pub use self::{
     apollo::{
         ApolloConfig, ApolloPillConfig, ApolloPillKind, ApolloTabStyle, ApolloUiConfig,
-        HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig, SidebarIconsConfig, SidebarSideConfig,
+        HostCwdConfig, HostHyperlinksConfig, LinkDetectConfig, SidebarIconsConfig,
+        SidebarSideConfig,
     },
     io::{
-        config_diagnostic_summary, config_dir, config_path, load_live_config, migrate_legacy_config,
-        load_live_config_with_apollo_banner, load_with_apollo_banner,
-        remove_keybinding_config_sections, remove_section_key, state_dir, upsert_section_bool,
-        upsert_section_value,
+        config_diagnostic_summary, config_dir, config_path, load_live_config,
+        platform_state_dir, remove_keybinding_config_sections, remove_section_key, state_dir,
+        upsert_section_bool, upsert_section_value,
     },
     keybinds::{
         format_prefix_combos, normalize_key_combo, terminal_key_matches_combo, ActionKeybinds,
@@ -33,8 +33,8 @@ pub use self::{
         validated_sidebar_bounds, AgentPanelSortConfig, Config, ConfigReloadReport,
         ConfigReloadStatus, HostCursorModeConfig, LoadedConfig, NewTerminalCwdConfig,
         PaneBordersConfig, ShellModeConfig, SidebarCollapsedModeConfig, StatusIndicatorStyle,
-        TabBarPositionConfig, ToastClipboardPosition, ToastConfig, ToastDelivery,
-        ToastApolloPosition, UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
+        TabBarPositionConfig, ToastApolloPosition, ToastClipboardPosition, ToastConfig,
+        ToastDelivery, UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
     },
     sidebar::{
         AgentSidebarToken, AgentsSidebarConfig, SidebarConfig, SidebarTokenStyle,
@@ -47,7 +47,8 @@ pub use self::{
 };
 
 #[cfg(test)]
-pub(crate) use self::io::config_with_apollo_for_test;
+pub(crate) use self::io::{config_with_apollo_for_test, mistakes_for_test};
+pub(crate) use self::io::{log_setting, text};
 #[cfg(test)]
 pub(crate) use self::io::CONFIG_READS;
 pub(crate) use self::keybinds::{format_key_combo, parse_key_combo};
@@ -63,7 +64,7 @@ pub(crate) use self::{
     window_title::{sanitize_window_title_text, window_title_diagnostics},
 };
 
-pub(crate) use self::{keybinds::CommandKeybindType, model::KeysConfig};
+pub(crate) use self::{io::for_machine, keybinds::CommandKeybindType, model::KeysConfig};
 
 pub const CONFIG_PATH_ENV_VAR: &str = "APOLLO_CONFIG_PATH";
 
@@ -91,7 +92,6 @@ pub const DEFAULT_MOBILE_WIDTH_THRESHOLD: u16 = 64;
 pub const DEFAULT_HEADLESS_COLS: u16 = 120;
 pub const DEFAULT_HEADLESS_ROWS: u16 = 40;
 
-#[cfg(test)]
 pub(crate) fn app_dir_name() -> &'static str {
     io::app_dir_name()
 }
@@ -135,7 +135,23 @@ impl Config {
             .chain(window_title_diagnostics(&self.ui.window_title))
             .chain(self.invalid_sidebar_bounds_diagnostic())
             .chain(self.invalid_headless_size_diagnostic())
+            .chain(self.log_diagnostic())
+            .chain(self.pane_history_diagnostic())
             .collect()
+    }
+
+    pub(crate) fn log_diagnostic(&self) -> Option<String> {
+        (!crate::logging::is_level(&self.log)).then(|| {
+            r#"invalid log level: use "error", "info" or "debug"; it counts as "info""#.to_owned()
+        })
+    }
+
+    /// Core has this setting now.
+    pub(crate) fn pane_history_diagnostic(&self) -> Option<String> {
+        self.experimental.pane_history.then(|| {
+            "experimental.pane_history is not used any more: set restore_screen = true in apollo-core/config.toml, next to Apollo's config folder, and remove it here"
+                .to_string()
+        })
     }
 
     pub(crate) fn headless_size(&self) -> (u16, u16) {
@@ -222,7 +238,7 @@ mod tests {
             .parse()
             .unwrap();
         let keys = profile["keys"].as_table().unwrap();
-        let client = crate::client::ClientShellConfig::from_config_for(&config, true);
+        let client = crate::client::ClientShellConfig::from_config(&config);
         let effective = config.keybinds();
         let mut rows = Vec::new();
         let mut declared = std::collections::HashSet::new();

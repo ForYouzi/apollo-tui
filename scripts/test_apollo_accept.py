@@ -152,38 +152,30 @@ sleep() { exit 88; }
     def test_persistence_fixture_resets_the_prior_remote_selection(self) -> None:
         text = ACCEPT.read_text(encoding="utf-8")
         helper = re.search(r"(?ms)^check_sidebar_restart_persistence\(\) \{\n.*?^\}", text).group()
-        reset = 'apollo_env_run "$APOLLO" machine disable 0123456789abcdef0123456789abcdef'
+        reset = 'apollo_env_run "$APOLLO" machine disable "$demo_machine"'
         self.assertIn(reset, helper)
         self.assertLess(helper.index(reset), helper.index('window persist "$APOLLO"'))
         self.assertIn('if runs remote; then', helper)
 
     @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
-    def test_explicit_companion_is_required_to_exist_before_startup(self) -> None:
+    def test_a_missing_core_is_rejected_before_startup(self) -> None:
         with tempfile.TemporaryDirectory() as root:
-            missing = str(Path(root) / "apollo-server")
-            result = subprocess.run(
-                [BASH, str(ACCEPT), "/usr/bin/true", "--apollo-server", missing],
-                env={"HOME": root, "PATH": "/usr/bin:/bin"},
-                capture_output=True, text=True, timeout=5,
-            )
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("companion is not executable", result.stderr)
-            self.assertEqual(result.stdout, "")
-
-    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
-    def test_missing_sibling_companion_is_rejected_before_startup(self) -> None:
-        with tempfile.TemporaryDirectory() as root:
-            apollo = Path(root) / "apollo"
-            apollo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            apollo.chmod(0o755)
-            result = subprocess.run(
-                [BASH, str(ACCEPT), str(apollo)],
-                env={"HOME": root, "PATH": "/usr/bin:/bin"},
-                capture_output=True, text=True, timeout=5,
-            )
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("companion is not executable", result.stderr)
-            self.assertEqual(result.stdout, "")
+            system = {"HOME": root, "PATH": "/usr/bin:/bin"}
+            cases = [
+                (["--core", root], system, root),
+                ([], {**system, "APOLLO_TEST_CORE": root}, root),
+                ([], system, "PATH"),
+            ]
+            for arguments, env, place in cases:
+                with self.subTest(place=place, arguments=arguments):
+                    result = subprocess.run(
+                        [BASH, str(ACCEPT), "/usr/bin/true", *arguments],
+                        env=env, capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("no apollo-core in ", result.stderr)
+                    self.assertIn("PATH" if place == "PATH" else "~", result.stderr)
+                    self.assertEqual(result.stdout, "")
 
     def test_every_tmux_call_uses_the_isolated_socket(self) -> None:
         offenders = []

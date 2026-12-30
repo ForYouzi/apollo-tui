@@ -17,9 +17,7 @@ impl ClientShellState {
         })
     }
     pub(super) fn tree_selecting(&self) -> bool {
-        self.config.apollo_ui
-            && self.mode == ClientShellMode::Navigate
-            && self.tree.selected.is_some()
+        self.mode == ClientShellMode::Navigate && self.tree.selected.is_some()
     }
     pub(super) fn tree_binding_origin(
         &self,
@@ -300,11 +298,6 @@ impl ClientShellState {
         match &id.target {
             _ if !id.current(self) => {
                 self.receive_endpoint_unavailable("Tree target is no longer available".into());
-            }
-            _ if id.detached => {
-                self.receive_endpoint_unavailable(
-                    "Reattach this agent before renaming it".into(),
-                );
             }
             ClientNavigatorTarget::Pane {
                 endpoint_id,

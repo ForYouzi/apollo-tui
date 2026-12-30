@@ -9,14 +9,28 @@ use crate::app::App;
 use super::responses::{encode_error, encode_success};
 
 mod deferred;
+mod lease;
 mod reads;
+
+pub(crate) use deferred::WorktreeSubject;
+pub(crate) use lease::RepositoryLease;
 
 struct ApiFailure {
     code: &'static str,
     message: String,
 }
 
+impl From<crate::shared::sync::ChangeError> for ApiFailure {
+    fn from(error: crate::shared::sync::ChangeError) -> Self {
+        Self::new("layout_not_changed", error.to_string())
+    }
+}
+
 impl ApiFailure {
+    fn answer(self, id: String) -> String {
+        encode_error(id, self.code, self.message)
+    }
+
     fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -25,9 +39,27 @@ impl ApiFailure {
     }
 }
 
+/// The repository of a folder, or that it doesn't answer.
+fn git_space(folder: &Path) -> Result<Option<crate::workspace::GitSpaceMetadata>, ApiFailure> {
+    crate::git_process::look(folder, crate::workspace::git_space_metadata).ok_or_else(|| {
+        ApiFailure::new(
+            "repository_not_answering",
+            format!("the repository at {} does not answer", folder.display()),
+        )
+    })
+}
+
+/// Asks git at once about what a request needs: `folder` has to answer, the others may.
+fn ask_git(folder: Option<PathBuf>, others: &[PathBuf]) -> Result<(), ApiFailure> {
+    let _ = crate::workspace::ask_git(others, crate::git_process::QUESTION);
+    let folder: Vec<_> = folder.into_iter().collect();
+    crate::workspace::ask_git(&folder, crate::git_process::PATIENCE)
+        .map_err(|error| ApiFailure::new("repository_not_answering", error.to_string()))
+}
+
 fn absolute_user_path(path: &str) -> Result<PathBuf, ApiFailure> {
-    let path = crate::worktree::expand_tilde_path(path);
-    if path.is_absolute() {
+    let path = crate::place::place().expand_home(path);
+    if crate::place::place().is_absolute(&path) {
         Ok(path)
     } else {
         Err(ApiFailure::new(
@@ -78,7 +110,7 @@ impl App {
         }
         let canonical_path = crate::worktree::canonical_or_original(&entry.path);
         let target_matches =
-            crate::workspace::git_space_metadata(&entry.path).is_some_and(|space| {
+            git_space(&entry.path).ok().flatten().is_some_and(|space| {
                 space.key == source.repo_key
                     && space.checkout_key == canonical_path.display().to_string()
             });
@@ -112,6 +144,13 @@ impl App {
             }
             (ws_idx, created_source_workspace)
         } else {
+            let is_linked =
+                canonical_path != crate::worktree::canonical_or_original(&source.source_repo_root);
+            let membership = worktree_membership(&source, entry.path.clone(), is_linked);
+            crate::engine::comes(|coming| {
+                coming.name.clone_from(&params.label);
+                coming.worktree = Some((&membership).into());
+            });
             match self.create_workspace_with_options(entry.path.clone(), params.focus) {
                 Ok(ws_idx) => (ws_idx, true),
                 Err(err) => return encode_error(id, "worktree_open_failed", err.to_string()),
@@ -128,7 +167,6 @@ impl App {
             let workspace_id = self.public_workspace_id(ws_idx);
             if let Some(ws) = self.state.workspaces.get_mut(ws_idx) {
                 ws.set_custom_name(label.clone());
-                crate::logging::workspace_renamed(&ws.id);
             }
             if !created_workspace {
                 self.emit_event(EventEnvelope {
@@ -164,6 +202,19 @@ impl App {
         )
     }
 
+    /// The folders of workspaces of which nobody knows the repository yet.
+    fn unknown_git_folders(&self) -> Vec<PathBuf> {
+        self.state
+            .workspaces
+            .iter()
+            .filter(|ws| ws.worktree_space().is_none() && ws.git_space().is_none())
+            .filter_map(|ws| {
+                ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
+            })
+            .filter(|folder| crate::workspace::is_git_unknown(folder))
+            .collect()
+    }
+
     fn resolve_worktree_source(
         &mut self,
         workspace_id: Option<String>,
@@ -188,7 +239,7 @@ impl App {
 
         if let Some(cwd) = cwd {
             let path = absolute_user_path(&cwd)?;
-            let space = crate::workspace::git_space_metadata(&path).ok_or_else(|| {
+            let space = git_space(&path)?.ok_or_else(|| {
                 ApiFailure::new(
                     "not_git_worktree",
                     "Apollo worktree actions require a path inside a Git work tree",
@@ -225,7 +276,6 @@ impl App {
     }
 
     fn worktree_source_from_workspace(&self, ws_idx: usize) -> Result<WorktreeSource, ApiFailure> {
-        self.require_restored_worktree_ready(ws_idx)?;
         let Some(ws) = self.state.workspaces.get(ws_idx) else {
             return Err(ApiFailure::new(
                 "workspace_not_found",
@@ -248,12 +298,12 @@ impl App {
             });
         }
 
-        let git_space = ws.git_space().cloned().or_else(|| {
-            ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
-                .as_deref()
-                .and_then(crate::workspace::git_space_metadata)
-        });
-        let Some(space) = git_space else {
+        let folder = || ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes);
+        let known = match ws.git_space().cloned() {
+            Some(space) => Some(space),
+            None => folder().map_or(Ok(None), |folder| git_space(&folder))?,
+        };
+        let Some(space) = known else {
             return Err(ApiFailure::new(
                 "not_git_worktree",
                 "Apollo worktree actions require a workspace inside a Git work tree",
@@ -272,38 +322,6 @@ impl App {
             repo_key: space.key,
             repo_name: space.repo_name,
         })
-    }
-
-    fn require_restored_worktree_ready(&self, ws_idx: usize) -> Result<(), ApiFailure> {
-        if self.state.workspaces.get(ws_idx).is_some_and(|workspace| {
-            self.pending_restored_worktree_spaces
-                .iter()
-                .any(|(id, expected)| {
-                    id == &workspace.id && workspace.worktree_space.as_ref() == Some(expected)
-                })
-        }) {
-            return Err(ApiFailure::new(
-                "worktree_operation_in_progress",
-                "Restored worktree is still loading. Try again shortly.",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn require_restored_group_close_ready(
-        &self,
-        request_id: &str,
-        close_indices: &[usize],
-    ) -> Result<(), String> {
-        // Closing one workspace does not trust saved group identity and must
-        // remain possible even when that checkout's metadata is unavailable.
-        if close_indices.len() >= 2 {
-            for &ws_idx in close_indices {
-                self.require_restored_worktree_ready(ws_idx)
-                    .map_err(|err| encode_error(request_id.to_owned(), err.code, err.message))?;
-            }
-        }
-        Ok(())
     }
 
     fn ensure_source_parent_membership(
@@ -425,7 +443,9 @@ impl App {
         membership: &crate::workspace::WorktreeSpaceMembership,
         open_workspace_id: Option<String>,
     ) -> WorktreeInfo {
-        let branch = crate::workspace::git_branch(&membership.checkout_path);
+        let branch =
+            crate::git_process::look(&membership.checkout_path, crate::workspace::git_branch)
+                .flatten();
         let is_detached = branch.is_none();
         WorktreeInfo {
             path: membership.checkout_path.display().to_string(),
@@ -451,8 +471,7 @@ impl App {
 
             let git_space = ws.git_space().cloned().or_else(|| {
                 ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
-                    .as_deref()
-                    .and_then(crate::workspace::git_space_metadata)
+                    .and_then(|folder| git_space(&folder).ok().flatten())
             });
             if git_space
                 .as_ref()
@@ -910,7 +929,7 @@ mod tests {
                 .map(|worktree| worktree.checkout_path.as_str()),
             Some(worktree.path.as_str())
         );
-        assert!(app.state.plugin_command_logs.iter().any(|log| {
+        assert!(app.plugin_runs.list(None, 200).iter().any(|log| {
             log.event.as_deref() == Some("worktree.created")
                 && log.status == crate::api::schema::PluginCommandStatus::Running
         }));
@@ -1150,6 +1169,7 @@ mod tests {
                 label: None,
                 focus: false,
                 respond_to,
+                lease: None,
             }),
             result: Ok(()),
         });
@@ -2052,6 +2072,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(repo);
     }
 
+    /// The programs in the checkout end before git looks there, so somebody has to look before.
+    #[test]
+    fn on_windows_changed_files_are_seen_before_a_program_ends() {
+        crate::place::work_as("windows");
+        let repo = create_committed_repo("api-worktree-remove-early-repo");
+        let checkout = unique_temp_path("api-worktree-remove-early-checkout");
+        let to = checkout.to_str().unwrap();
+        run_git(&repo, &["worktree", "add", "--quiet", "--detach", to, "HEAD"]);
+        std::fs::write(checkout.join("README.md"), "dirty\n").unwrap();
+        let mut app = app_with_parent(&repo);
+        let mut child = Workspace::test_new("child");
+        child.worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
+            key: crate::workspace::git_space_metadata(&repo).unwrap().key,
+            label: "early".into(),
+            repo_root: repo.clone(),
+            checkout_path: checkout.clone(),
+            is_linked_worktree: true,
+        });
+        let params = WorktreeRemoveParams {
+            workspace_id: child.id.clone(),
+            force: false,
+            trust_repository: false,
+        };
+        app.state.workspaces.push(child);
+        app.state.ensure_test_terminals();
+
+        let (respond_to, answers) = std::sync::mpsc::channel();
+        let method = crate::api::schema::Method::WorktreeRemove(params);
+        let request = Request { id: "req".into(), method };
+        assert!(app.handle_deferred_worktree_api_request(request, respond_to, false));
+        assert!(app.pending_api_worktree_removes.is_empty(), "the removal began");
+        let answer = answers.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let error: ErrorResponse = serde_json::from_str(&answer).unwrap();
+        assert_eq!(error.error.code, "dirty_worktree_requires_force");
+
+        run_git(&repo, &["worktree", "remove", "--force", to]);
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
     #[test]
     fn api_worktree_remove_requires_force_for_dirty_checkout() {
         let repo = create_committed_repo("api-worktree-remove-repo");
@@ -2276,7 +2335,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![EventKind::WorkspaceClosed, EventKind::WorktreeRemoved]
         );
-        assert!(app.state.plugin_command_logs.iter().any(|log| {
+        assert!(app.plugin_runs.list(None, 200).iter().any(|log| {
             log.event.as_deref() == Some("worktree.removed")
                 && log.status == crate::api::schema::PluginCommandStatus::Running
         }));
@@ -2567,7 +2626,9 @@ mod tests {
         let (runtime, _input_rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
         app.terminal_runtimes.insert(terminal_id.clone(), runtime);
 
-        let shutdown_panes = app.shutdown_workspace_terminal_runtimes_for_worktree_remove(0);
+        let programs = app.claim_panes_for_worktree_remove(0, None);
+        let (ended, _) = std::sync::mpsc::channel();
+        let shutdown_panes = app.end_programs_for_worktree_remove(&programs, &ended);
         assert_eq!(shutdown_panes, vec![pane_id]);
 
         let checkout_key = crate::worktree::canonical_or_original(&checkout);
@@ -2589,8 +2650,10 @@ mod tests {
                 id: "req".into(),
                 operation_id: 7,
                 checkout_key,
+                panes: shutdown_panes.clone(),
                 shutdown_panes,
                 respond_to,
+                lease: None,
             }),
             result: Err("simulated remove failure".into()),
         });
@@ -2607,10 +2670,8 @@ mod tests {
             .pending_worktree_remove_runtime_restores
             .contains_key(&pane_id));
 
-        let pane_updates = app.handle_internal_event_with_pane_updates(AppEvent::PaneDied {
-            pane_id,
-            exit_reason: crate::platform::ChildExitReason::Exited,
-        });
+        let pane_updates =
+            app.handle_internal_event_with_pane_updates(AppEvent::PaneDied { pane_id });
         assert!(matches!(
             pane_updates.as_slice(),
             [update] if update.agent_released && update.suppress_completion
@@ -2676,8 +2737,10 @@ mod tests {
                 id: "req".into(),
                 operation_id: 7,
                 checkout_key: crate::worktree::canonical_or_original(&checkout),
+                panes: vec![child_pane_id],
                 shutdown_panes: vec![child_pane_id],
                 respond_to,
+                lease: None,
             }),
             result: Ok(()),
         });
@@ -2746,8 +2809,10 @@ mod tests {
                 id: "req".into(),
                 operation_id: 7,
                 checkout_key: crate::worktree::canonical_or_original(&checkout),
+                panes: vec![child_pane_id],
                 shutdown_panes: vec![child_pane_id],
                 respond_to,
+                lease: None,
             }),
             result: Ok(()),
         });

@@ -374,7 +374,6 @@ fn write_osc52_bytes_with_match(
     clipboard_text_matches: impl FnOnce(&[u8]) -> Option<bool>,
 ) -> bool {
     if !prefer_osc52 && clipboard_text_matches(bytes) == Some(true) {
-        tracing::debug!(bytes = bytes.len(), "suppressed duplicate clipboard write");
         return true;
     }
 

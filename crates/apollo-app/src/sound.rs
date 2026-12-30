@@ -4,16 +4,15 @@
 //! Uses afplay (macOS), Windows MediaPlayer, or decoder-capable Linux audio
 //! players — no Rust audio dependencies.
 
+use crate::shared::sync::{Clock as _, SystemClock};
+use crate::start_program::StartProgram as _;
 use std::io::Write;
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::io::{Read, Result as IoResult};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::time::{Duration, Instant};
-
-use tracing::warn;
 
 const DISABLE_SOUND_ENV: &str = "APOLLO_DISABLE_SOUND";
 #[cfg(any(windows, test))]
@@ -23,7 +22,6 @@ const AUDIO_PLAYER_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(not(any(windows, target_os = "macos")))]
 const AUDIO_PLAYER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-static SOUND_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static SOUND_DONE: &[u8] = include_bytes!("../../../assets/sounds/done.mp3");
 static SOUND_REQUEST: &[u8] = include_bytes!("../../../assets/sounds/request.mp3");
 
@@ -47,10 +45,15 @@ pub fn play(sound: Sound, config: &crate::config::SoundConfig) {
     std::thread::spawn(move || {
         if let Some(path) = custom_path {
             match play_file(&path) {
-                Ok(()) => return,
-                Err(err) => {
-                    warn!(path = %path.display(), sound = ?sound, err = %err, "custom sound playback failed, falling back to built-in sound")
+                Ok(()) => {
+                    crate::logging::over("own sound");
+                    return;
                 }
+                Err(_) => crate::logging::failing!(
+                    "own sound",
+                    "cannot play {}: the built-in sound is played",
+                    path.display()
+                ),
             }
         }
 
@@ -59,14 +62,16 @@ pub fn play(sound: Sound, config: &crate::config::SoundConfig) {
             Sound::Request => SOUND_REQUEST,
         };
 
-        if let Err(err) = play_bytes(data) {
-            warn!(sound = ?sound, err = %err, "sound playback failed");
+        if play_bytes(data).is_err() {
+            crate::logging::failing!("sounds", "cannot play sounds");
+        } else if crate::logging::over("sounds") {
+            tracing::info!("sounds can be played again");
         }
     });
 }
 
 fn sound_playback_disabled_by_env() -> bool {
-    std::env::var_os(DISABLE_SOUND_ENV).is_some() || std::env::var_os("NEXTEST").is_some()
+    std::env::var_os(DISABLE_SOUND_ENV).is_some()
 }
 
 fn play_file(path: &Path) -> Result<(), String> {
@@ -80,9 +85,7 @@ fn play_file(path: &Path) -> Result<(), String> {
 fn play_bytes(data: &[u8]) -> Result<(), String> {
     // Write to a temp file because the supported audio players need a file path.
     let tmp = temp_sound_path();
-    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    file.write_all(data).map_err(|e| e.to_string())?;
-    drop(file);
+    write_new_file(&tmp, data).map_err(|e| e.to_string())?;
 
     let result = run_player(&tmp);
 
@@ -106,8 +109,17 @@ fn playback_error(output: &Output) -> String {
 }
 
 fn temp_sound_path() -> PathBuf {
-    let id = SOUND_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("apollo-sound-{}-{id}.mp3", std::process::id()))
+    let id = SystemClock.random();
+    std::env::temp_dir().join(format!("apollo-sound-{id:016x}.mp3"))
+}
+
+/// Writes a file for this user only, which must not be there yet.
+fn write_new_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(data)
 }
 
 #[cfg(windows)]
@@ -117,9 +129,11 @@ fn run_player(path: &Path) -> Result<Output, String> {
 
 #[cfg(target_os = "macos")]
 fn run_player(path: &Path) -> Result<Output, String> {
-    Command::new("afplay")
+    Command::new(crate::platform::desktop::program("afplay"))
         .arg(path)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .start_and_read()
         .map_err(|e| format!("no audio player available: {e}"))
 }
 
@@ -196,8 +210,13 @@ fn windows_player_command(path: &Path, script: &str) -> Command {
 
 #[cfg(windows)]
 fn run_windows_player(path: &Path) -> Result<Output, String> {
+    if crate::platform::desktop::noted("sound", path.as_os_str().as_encoded_bytes()) {
+        return Err("a test plays no sound".to_owned());
+    }
     windows_player_command(path, windows_media_player_script())
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .start_and_read()
         .map_err(|e| format!("Windows MediaPlayer playback failed: {e}"))
 }
 
@@ -215,13 +234,13 @@ impl AudioPlayer {
     }
 
     fn output_with_timeout(self, path: &Path, timeout: Duration) -> std::io::Result<Output> {
-        let mut child = Command::new(self.program)
+        let mut child = Command::new(crate::platform::desktop::program(self.program))
             .args(self.args)
             .arg(path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()?;
+            .start()?;
         let Some(stdout) = child.stdout.take() else {
             terminate_and_reap(&mut child)?;
             return Err(std::io::Error::other("audio player stdout was not piped"));
@@ -369,6 +388,24 @@ mod tests {
     #[test]
     fn temp_sound_paths_are_unique() {
         assert_ne!(temp_sound_path(), temp_sound_path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sound_file_is_new_and_for_this_user_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (path, link) = (temp_sound_path(), temp_sound_path());
+        write_new_file(&path, b"sound").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        for there in [&path, &link] {
+            assert!(write_new_file(there, b"other").is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"sound");
+        std::fs::remove_file(link).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]

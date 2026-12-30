@@ -1,0 +1,36 @@
+diff --git a/vendor/libghostty-vt/pkg/highway/build.zig b/vendor/libghostty-vt/pkg/highway/build.zig
+index af3300eb..826a3c2a 100644
+--- a/vendor/libghostty-vt/pkg/highway/build.zig
++++ b/vendor/libghostty-vt/pkg/highway/build.zig
+@@ -101,6 +101,7 @@ pub fn build(b: *std.Build) !void {
+         });
+     } else if (target.result.abi == .msvc) {
+         try flags.appendSlice(b.allocator, &.{
++            "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+             // -fno-autolink also drops UCRT's /alternatename fallback.
+             "-D_Avx2WmemEnabledWeakValue=_Avx2WmemEnabled",
+             "-fno-autolink",
+diff --git a/vendor/libghostty-vt/pkg/simdutf/build.zig b/vendor/libghostty-vt/pkg/simdutf/build.zig
+index 3efc0826..8ce6ff6c 100644
+--- a/vendor/libghostty-vt/pkg/simdutf/build.zig
++++ b/vendor/libghostty-vt/pkg/simdutf/build.zig
+@@ -69,6 +69,7 @@ pub fn build(b: *std.Build) !void {
+         // On MSVC we skip linkLibCpp (see above), so the C++ standard is
+         // not set implicitly. simdutf requires C++17, so set it explicitly.
+         try flags.append(b.allocator, "-std=c++17");
++        try flags.append(b.allocator, "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH");
+     }
+ 
+     if (target.result.os.tag == .freebsd or
+diff --git a/vendor/libghostty-vt/src/build/SharedDeps.zig b/vendor/libghostty-vt/src/build/SharedDeps.zig
+index 7f777faa..e30bbaf2 100644
+--- a/vendor/libghostty-vt/src/build/SharedDeps.zig
++++ b/vendor/libghostty-vt/src/build/SharedDeps.zig
+@@ -982,6 +982,7 @@ pub fn addSimd(
+             "-fno-sanitize-trap=undefined",
+         });
+         if (target.result.abi == .msvc) try flags.appendSlice(b.allocator, &.{
++            "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+             // -fno-autolink also drops UCRT's /alternatename fallback.
+             "-D_Avx2WmemEnabledWeakValue=_Avx2WmemEnabled",
+             "-fno-autolink",

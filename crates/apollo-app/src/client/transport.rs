@@ -92,7 +92,7 @@ pub(super) fn server_reader_thread(
                 std::thread::sleep(Duration::from_millis(1));
             }
             Err(err) => {
-                warn!(err = %err, "server read error");
+                debug!("a connection broke: {}", crate::logging::known(&err));
                 let _ = event_tx.blocking_send(ClientLoopEvent::ServerDisconnected {
                     endpoint_id: endpoint_id.clone(),
                     generation,

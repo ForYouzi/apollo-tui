@@ -1,7 +1,10 @@
+use super::machine_box::Ask;
 use super::*;
 
 #[path = "command_catalog.rs"]
 mod catalog;
+#[path = "command_lines.rs"]
+mod lines;
 use crate::api::schema::Method;
 use crate::input::{ApolloCommand, KeybindAction, KeybindMatch};
 use crossterm::event::KeyModifiers;
@@ -32,7 +35,17 @@ enum PaletteAction {
     Apollo(ApolloCommand),
     /// The list of machines, with this search.
     Remote(String),
-    RenameMachine,
+    /// The box with the form of a new machine.
+    AddMachine,
+    Machine(Ask),
+    /// Of an agent without a pane.
+    RenameAgent(String),
+    /// Sends the row's `projected` request as it is.
+    Send,
+    FoldWorktrees {
+        key: String,
+        fold: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,7 +115,8 @@ impl PaletteRow {
 
     fn recent_target(&self) -> Option<&str> {
         match &self.action {
-            PaletteAction::Custom { id, .. } => Some(id),
+            PaletteAction::Custom { id, .. } | PaletteAction::RenameAgent(id) => Some(id),
+            PaletteAction::Send => self.projected.as_deref().and_then(lines::target_of),
             PaletteAction::Focus(
                 ClientEndpointFocusTarget::Pane(id)
                 | ClientEndpointFocusTarget::Tab(id)
@@ -112,7 +126,14 @@ impl PaletteRow {
                 self.workspace.as_ref().map(|t| t.workspace_id.as_str())
             }
             _ if self.group == "Tabs" => self.tab.as_deref(),
-            PaletteAction::Apollo(ApolloCommand::RenameAgent) => self.pane.as_deref(),
+            PaletteAction::Apollo(
+                ApolloCommand::RenameAgent
+                | ApolloCommand::InterruptAgent
+                | ApolloCommand::KeepAgent
+                | ApolloCommand::EndAgent,
+            ) => {
+                self.pane.as_deref()
+            }
             _ if self.group == "Panes" => self.pane.as_deref(),
             _ => None,
         }
@@ -139,7 +160,6 @@ impl ClientShellState {
         }
         if let Err(e) = self.palette_recents.record(
             endpoint.storage_key(),
-            &stamp.boot_id,
             id,
             target,
             self.config.preferences_path.as_deref(),
@@ -197,7 +217,10 @@ impl ClientShellState {
     }
 
     pub(super) fn palette_target_current(&self, row: &PaletteRow) -> bool {
-        if matches!(row.action, PaletteAction::Remote(_) | PaletteAction::RenameMachine) {
+        if matches!(
+            row.action,
+            PaletteAction::Remote(_) | PaletteAction::AddMachine | PaletteAction::Machine(_)
+        ) {
             return true;
         }
         if row.stamp.is_none() || self.palette_stamp(&row.endpoint) != row.stamp {
@@ -369,12 +392,32 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
-            PaletteAction::RenameMachine => {
-                self.open_machine_rename(None);
+            PaletteAction::AddMachine => {
+                self.add_machine();
+                outcome.repaint = true;
+                return;
+            }
+            PaletteAction::Machine(ask) => {
+                self.ask_machine(*ask, None);
                 outcome.repaint = true;
                 return;
             }
             PaletteAction::About => self.open_about(),
+            PaletteAction::RenameAgent(id) => {
+                self.open_agent_rename_for(&shown.endpoint, id, outcome);
+            }
+            PaletteAction::Send => {
+                if let Some(Method::AgentStop(agent)) = shown.projected.as_deref() {
+                    self.request_stop_detached_agent(agent.target.clone(), outcome);
+                } else if let Some(method) = shown.projected.as_deref() {
+                    self.push_endpoint_method(method.clone(), outcome);
+                }
+            }
+            PaletteAction::FoldWorktrees { key, fold } => {
+                let endpoint = self.active_endpoint_id.clone();
+                self.set_collapsed_group(&endpoint, key.clone(), *fold);
+                self.persist_chrome_preferences(outcome);
+            }
             PaletteAction::TabDetachClose => {
                 if let Some(tab_id) = shown.tab.clone() {
                     self.request_tab_detach_close(tab_id, outcome);
@@ -407,6 +450,7 @@ impl ClientShellState {
                 PaletteAction::Binding(KeybindAction::ToggleSidebar)
                     | PaletteAction::WorkspaceScope(_)
                     | PaletteAction::TreeFold { .. }
+                    | PaletteAction::FoldWorktrees { .. }
                     | PaletteAction::Apollo(
                         ApolloCommand::Narrower
                             | ApolloCommand::Wider
@@ -433,6 +477,20 @@ impl ClientShellState {
                 self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette::default()));
             }
             RenameAgent => self.open_focused_agent_rename(out),
+            KeepAgent | EndAgent => {
+                let child = self.peeked_id();
+                match child {
+                    Some(child) if a == KeepAgent => self.keep_child(child, out),
+                    Some(child) => self.ask_to_end_agent(child, out),
+                    None => {}
+                }
+            }
+            StartAgent => self.open_start_agent(None, out),
+            InterruptAgent => {
+                if let Some(target) = self.working_agent() {
+                    self.interrupt_agent(target, out);
+                }
+            }
             InspectSidebar => self.inspect_sidebar_entry(out),
             WorkspaceMenu => self.open_focused_context_menu(7),
             TabMenu => self.open_focused_context_menu(8),

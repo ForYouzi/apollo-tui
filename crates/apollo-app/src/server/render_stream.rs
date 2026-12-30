@@ -210,7 +210,7 @@ impl ClientRenderState {
             .flatten()
             .and_then(|last| {
                 crate::protocol::surface_delta::message(last, &mut message)
-                    .map_err(|error| tracing::warn!(%error, "failed to encode surface delta"))
+                    .map_err(|_| tracing::debug!("changes of a pane could not be sent"))
                     .ok()
                     .flatten()
             });
@@ -227,7 +227,12 @@ impl ClientRenderState {
                 })
                 .and_then(|last| {
                     crate::protocol::surface_reuse::message(last.surface_revision, surface)
-                        .map_err(|error| tracing::warn!(%error, "failed to encode surface reuse"))
+                        .map_err(|error| {
+                            tracing::debug!(
+                                "changes of a pane could not be sent: {}",
+                                crate::logging::known(&error)
+                            )
+                        })
                         .ok()
                         .flatten()
                 })
@@ -633,6 +638,7 @@ mod tests {
                 sgr_pixel_mouse: false,
                 pixel_width: 0,
                 pixel_height: 0,
+                peek: None,
             })),
             graphics: crate::protocol::SurfaceGraphicsScene::default(),
         }

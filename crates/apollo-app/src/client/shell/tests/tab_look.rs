@@ -340,19 +340,11 @@ fn from_ui_reads_the_dot_configs_contract() {
 fn default_look_is_the_default_apollo_ui() {
     let look = TabLook::default();
     assert_eq!(look, TabLook::from_ui(&Config::default().apollo.ui));
-    if crate::brand::IS_APOLLO {
-        assert_eq!(look.separator, "");
-        assert_eq!(look, TabLook::from_ui(&dot_configs_config().apollo.ui));
-        assert_eq!(look.label.as_deref(), Some(" {icon} {name}{zoom} "));
-        assert_eq!(look.caps, Some(["\u{e0ba}".into(), "\u{e0bc}".into()]));
-        assert!(!look.new_tab_button);
-    } else {
-        assert_eq!(look.separator, " ");
-        assert_eq!(look.label, None);
-        assert_eq!(look.caps, None);
-        assert!(look.new_tab_button);
-        assert_eq!(look.active, TabLookStyle::default());
-    }
+    assert_eq!(look.separator, "");
+    assert_eq!(look, TabLook::from_ui(&dot_configs_config().apollo.ui));
+    assert_eq!(look.label.as_deref(), Some(" {icon} {name}{zoom} "));
+    assert_eq!(look.caps, Some(["\u{e0ba}".into(), "\u{e0bc}".into()]));
+    assert!(!look.new_tab_button);
 }
 
 #[test]
@@ -616,7 +608,7 @@ pub(super) fn local_at(hour: u8, minute: u8, second: u8) -> time::PrimitiveDateT
 }
 
 fn shell_with(config: &Config) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(config, true));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state
@@ -672,7 +664,7 @@ fn startup_and_reload_set_the_pills() {
         super::super::pills::PillBar::from_ui(&Config::default().apollo.ui)
     );
     let config = dot_configs_config();
-    let startup = ClientShellConfig::from_config_for(&config, true);
+    let startup = ClientShellConfig::from_config(&config);
     assert_eq!(
         startup.pills,
         super::super::pills::PillBar::from_ui(&config.apollo.ui)
@@ -680,7 +672,7 @@ fn startup_and_reload_set_the_pills() {
     assert_eq!(startup.pills.left.len(), 1);
     assert_eq!(startup.pills.right.as_ref().map(Vec::len), Some(1));
 
-    let mut shell = ClientShellConfig::from_config_for(&Config::default(), true);
+    let mut shell = ClientShellConfig::from_config(&Config::default());
     shell.apply_live_config(&config, &[], &[]);
     assert_eq!(shell.pills, startup.pills);
     shell.apply_live_config(&Config::default(), &[], &["apollo".to_owned()]);
@@ -712,7 +704,7 @@ fn numbered_snapshot(count: usize, focused: usize) -> ClientShellSnapshot {
 
 /// A shell on `config` at 106x24, session `apollo`, clock at 09:05.
 fn row_state(config: &Config, projected: ClientShellSnapshot) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(config, true));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(config));
     state.local_host = "apollo".into();
     state.pill_clock = Some(local_at(9, 5, 0));
     state.set_snapshot(Box::new(projected));
@@ -1731,35 +1723,6 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
 }
 
 // ---- Lane C QA cycle 1 ----
-
-#[test]
-fn qa1_apollo_bin_config_ignores_apollo_ui_at_startup_and_reload() {
-    use super::super::pills::PillBar;
-    let mut config = dot_configs_config();
-    // The shipped client look now matches dot-configs; use a distinct override.
-    config.apollo.ui.tab_label = Some("custom {number}".into());
-    config.apollo.ui.tab_bar_right = Some(vec![text_pill("custom")]);
-    let stock = ClientShellConfig::from_config_for(&config, false);
-    let default_pills = PillBar::from_ui(&Config::default().apollo.ui);
-    assert_eq!(stock.tab_look, TabLook::default());
-    assert_eq!(stock.pills, default_pills);
-    let mut reloaded = ClientShellConfig::from_config_for(&Config::default(), false);
-    reloaded.apply_live_config(&config, &[], &[]);
-    assert_eq!(
-        reloaded.tab_look,
-        TabLook::default(),
-        "a reload ignores client-only overrides"
-    );
-    assert_eq!(reloaded.pills, default_pills);
-    let apollo = ClientShellConfig::from_config_for(&config, true);
-    assert_ne!(apollo.tab_look, TabLook::default());
-    let built = ClientShellConfig::from_config(&config);
-    assert_eq!(
-        built.tab_look == apollo.tab_look,
-        crate::brand::IS_APOLLO,
-        "from_config follows the binary"
-    );
-}
 
 #[test]
 fn qa2_hash_number_is_the_position_prefix_n_selects() {

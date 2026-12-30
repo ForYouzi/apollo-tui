@@ -1,3 +1,6 @@
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 #[path = "../src/build_commit.rs"]
 mod build_commit;
 

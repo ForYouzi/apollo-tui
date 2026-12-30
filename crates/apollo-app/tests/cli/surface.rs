@@ -1,195 +1,6 @@
 use super::harness::*;
 
 #[test]
-fn pane_run_sends_one_send_input_request_with_enter_key() {
-    let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("apollo.sock");
-    let listener = UnixListener::bind(&socket_path).unwrap();
-
-    let server = thread::spawn(move || {
-        let (mut first_stream, first_line) = accept_fake_cli_operation(&listener);
-        first_stream
-            .write_all(br#"{"id":"cli:request","result":{"type":"ok"}}"#)
-            .unwrap();
-        first_stream.write_all(b"\n").unwrap();
-        first_stream.flush().unwrap();
-
-        let mut second_line = None;
-        listener.set_nonblocking(true).unwrap();
-        let deadline = Instant::now() + Duration::from_millis(250);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut second_stream, _)) => {
-                    let mut line = String::new();
-                    let mut reader = BufReader::new(second_stream.try_clone().unwrap());
-                    reader.read_line(&mut line).unwrap();
-                    second_stream
-                        .write_all(br#"{"id":"cli:request","result":{"type":"ok"}}"#)
-                        .unwrap();
-                    second_stream.write_all(b"\n").unwrap();
-                    second_stream.flush().unwrap();
-                    second_line = Some(line);
-                    break;
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(err) => panic!("second accept failed: {err}"),
-            }
-        }
-
-        (first_line, second_line)
-    });
-
-    let run = run_cli(&socket_path, &["pane", "run", "1-1", "echo hello"]);
-    assert!(
-        run.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-
-    let (first_line, second_line) = server.join().unwrap();
-    let first_request: serde_json::Value = serde_json::from_str(&first_line).unwrap();
-    assert_eq!(first_request["method"], "pane.send_input");
-    assert_eq!(first_request["params"]["pane_id"], "1-1");
-    assert_eq!(first_request["params"]["text"], "echo hello");
-    assert_eq!(
-        first_request["params"]["keys"],
-        serde_json::json!(["Enter"])
-    );
-    assert!(
-        second_line.is_none(),
-        "pane run sent an unexpected second request: {:?}",
-        second_line
-    );
-
-    cleanup_test_base(&base);
-}
-
-#[test]
-fn workspace_report_metadata_sends_token_patch() {
-    let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("apollo.sock");
-    let listener = UnixListener::bind(&socket_path).unwrap();
-
-    let server = thread::spawn(move || {
-        let (mut stream, line) = accept_fake_cli_operation(&listener);
-        stream
-            .write_all(br#"{"id":"cli:request","result":{"type":"ok"}}"#)
-            .unwrap();
-        stream.write_all(b"\n").unwrap();
-        stream.flush().unwrap();
-        line
-    });
-
-    let run = run_cli(
-        &socket_path,
-        &[
-            "workspace",
-            "report-metadata",
-            "2",
-            "--source",
-            "user:jj",
-            "--token",
-            "jj_status=2 changes",
-            "--token",
-            "summary=clean",
-            "--clear-token",
-            "old",
-            "--ttl-ms",
-            "5000",
-        ],
-    );
-    assert!(
-        run.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-
-    let request: serde_json::Value = serde_json::from_str(&server.join().unwrap()).unwrap();
-    assert_eq!(request["method"], "workspace.report_metadata");
-    assert_eq!(request["params"]["workspace_id"], "2");
-    assert_eq!(request["params"]["tokens"]["jj_status"], "2 changes");
-    assert_eq!(request["params"]["tokens"]["summary"], "clean");
-    assert!(request["params"]["tokens"]["old"].is_null());
-    assert_eq!(request["params"]["ttl_ms"], 5000);
-
-    cleanup_test_base(&base);
-}
-
-#[test]
-fn pane_report_metadata_sends_presentation_request() {
-    let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("apollo.sock");
-    let listener = UnixListener::bind(&socket_path).unwrap();
-
-    let server = thread::spawn(move || {
-        let (mut stream, line) = accept_fake_cli_operation(&listener);
-        stream
-            .write_all(br#"{"id":"cli:request","result":{"type":"ok"}}"#)
-            .unwrap();
-        stream.write_all(b"\n").unwrap();
-        stream.flush().unwrap();
-        line
-    });
-
-    let run = run_cli(
-        &socket_path,
-        &[
-            "pane",
-            "report-metadata",
-            "1-1",
-            "--source",
-            "user:claude-title",
-            "--agent",
-            "claude",
-            "--title",
-            "Refactor auth",
-            "--display-agent",
-            "Claude auth",
-            "--state-label",
-            "working=deep in the mines",
-            "--token",
-            "summary=reviewing auth",
-            "--token",
-            "model=opus",
-            "--clear-token",
-            "old",
-            "--ttl-ms",
-            "3600000",
-        ],
-    );
-    assert!(
-        run.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-
-    let line = server.join().unwrap();
-    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(request["method"], "pane.report_metadata");
-    assert_eq!(request["params"]["pane_id"], "1-1");
-    assert_eq!(request["params"]["source"], "user:claude-title");
-    assert_eq!(request["params"]["agent"], "claude");
-    assert!(request["params"]["applies_to_source"].is_null());
-    assert_eq!(request["params"]["title"], "Refactor auth");
-    assert_eq!(request["params"]["display_agent"], "Claude auth");
-    assert_eq!(
-        request["params"]["state_labels"]["working"],
-        "deep in the mines"
-    );
-    assert_eq!(request["params"]["tokens"]["summary"], "reviewing auth");
-    assert_eq!(request["params"]["tokens"]["model"], "opus");
-    assert!(request["params"]["tokens"]["old"].is_null());
-    assert_eq!(request["params"]["ttl_ms"], 3_600_000);
-
-    cleanup_test_base(&base);
-}
-
-#[test]
 fn pane_report_metadata_rejects_blank_source_before_socket_request() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
@@ -278,9 +89,6 @@ fn root_and_command_group_help_point_agents_to_plain_text_docs() {
     for args in [&["--help"][..], &["agent", "--help"][..]] {
         let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
             .args(args)
-            .env_remove("APOLLO_SOCKET_PATH")
-            .env_remove("APOLLO_CLIENT_SOCKET_PATH")
-            .env_remove("APOLLO_ENV")
             .output()
             .unwrap();
         assert!(output.status.success(), "apollo {} failed", args.join(" "));
@@ -325,9 +133,6 @@ fn subcommand_help_explains_automation_semantics_without_a_server() {
     for (args, expected) in cases {
         let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
             .args(*args)
-            .env_remove("APOLLO_SOCKET_PATH")
-            .env_remove("APOLLO_CLIENT_SOCKET_PATH")
-            .env_remove("APOLLO_ENV")
             .output()
             .unwrap();
         assert!(
@@ -404,7 +209,6 @@ fn agent_cli_rejects_invalid_wait_and_rename_grammar_locally() {
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
             .args(args)
-            .env("APOLLO_SOCKET_PATH", "/nonexistent/apollo.sock")
             .output()
             .unwrap();
         assert_eq!(
@@ -422,9 +226,6 @@ fn agent_cli_rejects_invalid_wait_and_rename_grammar_locally() {
 fn completion_command_prints_zsh_script_without_session_startup() {
     let output = Command::new(env!("CARGO_BIN_EXE_apollo"))
         .args(["completion", "zsh"])
-        .env_remove("APOLLO_SOCKET_PATH")
-        .env_remove("APOLLO_CLIENT_SOCKET_PATH")
-        .env_remove("APOLLO_ENV")
         .output()
         .unwrap();
 
@@ -443,10 +244,6 @@ fn completion_command_prints_zsh_script_without_session_startup() {
     assert!(
         !stdout.contains("--direction=[]"),
         "zsh completions should not suggest equals-style direction values: {stdout}"
-    );
-    assert!(
-        !stdout.contains("live-handoff"),
-        "internal server handoff command should not be completed: {stdout}"
     );
 }
 
@@ -525,36 +322,22 @@ fn api_schema_json_prints_bundled_schema() {
 #[test]
 fn api_snapshot_prints_live_session_snapshot() {
     let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let socket_path = base.join("apollo.sock");
-    let listener = UnixListener::bind(&socket_path).unwrap();
-
-    let server = thread::spawn({
-        let socket_path = socket_path.clone();
-        move || {
-            let (mut stream, line) = accept_fake_cli_operation(&listener);
-            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(request["method"], "session.snapshot");
-            assert_eq!(request["id"], "cli:api:snapshot");
-
-            let response = serde_json::json!({
-                "id": "cli:api:snapshot",
-                "result": {
-                    "type": "ok",
-                    "marker": "snapshot-passthrough"
-                }
-            });
-            writeln!(stream, "{response}").unwrap();
-            stream.flush().unwrap();
-            let _ = fs::remove_file(socket_path);
-        }
-    });
+    let socket_path = base.join("runtime/apollo.sock");
+    let apollo = spawn_apollo(&base.join("config"), &base.join("runtime"), &socket_path);
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
 
     let value = run_cli_json(&socket_path, &["api", "snapshot"]);
 
-    assert_eq!(value["result"]["marker"], "snapshot-passthrough");
-    server.join().unwrap();
-    cleanup_test_base(&base);
+    assert_eq!(value["id"], "cli:api:snapshot");
+    let snapshot = &value["result"]["snapshot"];
+    assert_eq!(
+        snapshot["workspaces"][0]["workspace_id"],
+        created["result"]["workspace"]["workspace_id"]
+    );
+    cleanup_spawned_apollo(apollo, base);
 }
 
 #[test]

@@ -1,25 +1,180 @@
-//! Synthetic, in-memory fixtures only: no runtime, PTY, I/O, or real messages.
+//! Teams on a store that has real versions, as core does it. Agents are only names, and no real
+//! message or credential is used.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
+use serde_json::json;
+
+use super::*;
 use crate::agent_resume::AgentSessionRefKind;
-use crate::api::schema::AgentIdentity;
-use sha2::{Digest, Sha256};
-
-use super::{
-    CurrentIdentity, EnrollRequest, MailboxError, MailboxState, MemberInfo, MessageReceipt,
-    MessageStatus, SendRequest,
-};
+use crate::shared::sync::Emit;
 
 const TEAM: &str = "fixture-team";
 const BODY: &str = "synthetic mailbox test payload";
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const DAY: u64 = 24 * 60 * 60;
+
+type Hook = Box<dyn FnMut(&Fake, &str, &str) + Send>;
+
+/// Core as far as the teams need it. Every method takes one lock, as core answers one call at a
+/// time.
+#[derive(Default)]
+struct Fake {
+    now: AtomicU64,
+    random: AtomicU64,
+    docs: Mutex<BTreeMap<String, (Value, u64)>>,
+    agents: Mutex<HashMap<String, CurrentIdentity>>,
+    /// Core doesn't answer.
+    away: Mutex<bool>,
+    /// Runs before each call, and stands for what others do meanwhile.
+    hook: Mutex<Option<Hook>>,
+}
+
+impl Fake {
+    fn new() -> Self {
+        let fake = Self::default();
+        fake.now.store(1_000_000, Ordering::Relaxed);
+        fake
+    }
+
+    fn teams(&self) -> Teams<'_> {
+        Teams {
+            store: self,
+            clock: self,
+            lookup: self,
+        }
+    }
+
+    fn pass(&self, secs: u64) {
+        self.sleep_ms(secs * 1000);
+    }
+
+    fn run(&self, index: usize) {
+        self.set_agent(index, current_identity(index));
+    }
+
+    fn agent(&self, index: usize) -> CurrentIdentity {
+        self.agents.lock().unwrap()[&terminal(index)].clone()
+    }
+
+    fn set_agent(&self, index: usize, agent: CurrentIdentity) {
+        self.agents.lock().unwrap().insert(terminal(index), agent);
+    }
+
+    fn end(&self, index: usize) -> CurrentIdentity {
+        self.agents
+            .lock()
+            .unwrap()
+            .remove(&terminal(index))
+            .unwrap()
+    }
+
+    fn rename(&self, index: usize, alias: Option<String>) {
+        let mut agent = self.agent(index);
+        agent.alias = alias;
+        self.set_agent(index, agent);
+    }
+
+    /// Another conversation in the same terminal, under the same name.
+    fn replace(&self, index: usize) -> AgentIdentity {
+        let mut agent = self.agent(index);
+        agent.identity.incarnation += 1;
+        agent.identity.session_value.push_str("-replacement");
+        self.set_agent(index, agent.clone());
+        agent.identity
+    }
+
+    fn on_call(&self, hook: impl FnMut(&Fake, &str, &str) + Send + 'static) {
+        *self.hook.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    fn call(&self, call: &str, name: &str) -> Result<(), String> {
+        // Out of its place while it runs, so that its own calls are plain.
+        let hook = self.hook.lock().unwrap().take();
+        if let Some(mut hook) = hook {
+            hook(self, call, name);
+            self.hook.lock().unwrap().get_or_insert(hook);
+        }
+        if *self.away.lock().unwrap() {
+            return Err("lost".into());
+        }
+        Ok(())
+    }
+
+    /// The names and values of all documents that weren't deleted.
+    fn stored(&self) -> Vec<(String, Value)> {
+        let docs = self.docs.lock().unwrap();
+        docs.iter()
+            .filter(|(_, (value, _))| !value.is_null())
+            .map(|(name, (value, _))| (name.clone(), value.clone()))
+            .collect()
+    }
+}
+
+impl Store for Fake {
+    fn get(&self, name: &str) -> Result<(Value, u64), String> {
+        self.call("get", name)?;
+        let docs = self.docs.lock().unwrap();
+        Ok(docs.get(name).cloned().unwrap_or_default())
+    }
+
+    fn set(&self, name: &str, value: Value, version: u64, _: &[Emit]) -> Result<u64, SetError> {
+        self.call("set", name).map_err(SetError::Failed)?;
+        assert!(name.len() <= 128, "{name}");
+        assert!(name.bytes().all(|byte| byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || b"-_.".contains(&byte)));
+        assert!(crate::shared::names::is_ephemeral(name));
+        assert!(value.to_string().len() <= 1 << 20);
+        let mut docs = self.docs.lock().unwrap();
+        let entry = docs.entry(name.to_owned()).or_default();
+        if entry.1 != version {
+            return Err(SetError::Conflict);
+        }
+        *entry = (value, version + 1);
+        Ok(version + 1)
+    }
+}
+
+impl Clock for Fake {
+    fn now_ms(&self) -> u64 {
+        self.now.load(Ordering::Relaxed)
+    }
+
+    fn random(&self) -> u64 {
+        self.random.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        self.now.fetch_add(ms, Ordering::Relaxed);
+        std::thread::yield_now();
+    }
+}
+
+impl Lookup for Fake {
+    fn documents(&self, prefix: &str) -> Result<Vec<String>, String> {
+        self.call("list", prefix)?;
+        let mut names: Vec<_> = self.stored().into_iter().map(|(name, _)| name).collect();
+        names.retain(|name| name.starts_with(prefix));
+        Ok(names)
+    }
+
+    fn agent(&self, terminal: &str) -> Result<Option<CurrentIdentity>, String> {
+        self.call("agent", terminal)?;
+        Ok(self.agents.lock().unwrap().get(terminal).cloned())
+    }
+}
+
+fn terminal(index: usize) -> String {
+    format!("t{index}")
+}
 
 fn identity(index: usize) -> AgentIdentity {
     AgentIdentity {
         server_id: "fixture-server".into(),
-        terminal_id: format!("fixture-terminal-{index}"),
+        terminal_id: terminal(index),
         incarnation: 1,
         agent: "fixture-agent".into(),
         session_kind: AgentSessionRefKind::Id,
@@ -39,7 +194,7 @@ fn alias(index: usize) -> String {
 }
 
 fn credential(index: usize) -> String {
-    // Deliberately deterministic test data, never an actual agent credential.
+    // Always the same test data, never a real credential.
     format!("{index:064x}")
 }
 
@@ -63,62 +218,68 @@ fn request(sender: usize, recipient: usize, key: &str) -> SendRequest {
     }
 }
 
+#[track_caller]
 fn assert_error<T: Debug>(result: Result<T, MailboxError>, expected: MailboxError) {
     assert_eq!(result.unwrap_err(), expected);
 }
 
 struct Fixture {
-    now: Instant,
-    mailbox: MailboxState,
-    current: Vec<CurrentIdentity>,
+    fake: Fake,
     members: Vec<MemberInfo>,
 }
 
 impl Fixture {
     fn new(count: usize) -> Self {
-        let now = Instant::now();
-        let current = (0..count).map(current_identity).collect::<Vec<_>>();
-        let mut mailbox = MailboxState::default();
-        mailbox.team_create(now, &current, TEAM).unwrap();
+        let fake = Fake::new();
+        fake.teams().create(TEAM).unwrap();
         let members = (0..count)
             .map(|index| {
-                mailbox
-                    .member_enroll(now, &current, enrollment(TEAM, index))
-                    .unwrap()
+                fake.run(index);
+                fake.teams().enroll(&enrollment(TEAM, index)).unwrap()
             })
             .collect();
-        Self {
-            now,
-            mailbox,
-            current,
-            members,
-        }
+        Self { fake, members }
     }
 
-    fn send(&mut self, sender: usize, recipient: usize, key: &str) -> MessageReceipt {
-        self.mailbox
-            .send(self.now, &self.current, request(sender, recipient, key))
+    fn teams(&self) -> Teams<'_> {
+        self.fake.teams()
+    }
+
+    fn send(&self, sender: usize, recipient: usize, key: &str) -> MessageReceipt {
+        let request = request(sender, recipient, key);
+        self.teams().send(&request).unwrap()
+    }
+
+    fn lookup(&self, sender: usize, key: &str) -> MessageReceipt {
+        self.teams().send_lookup(&credential(sender), key).unwrap()
+    }
+
+    fn ack(&self, recipient: usize, message_id: &str) -> MessageReceipt {
+        self.teams()
+            .ack(&credential(recipient), message_id)
             .unwrap()
     }
 
-    fn lookup(&mut self, sender: usize, key: &str) -> MessageReceipt {
-        self.mailbox
-            .send_lookup(self.now, &self.current, &credential(sender), key)
-            .unwrap()
+    fn poll(&self, recipient: usize) -> Vec<PolledMessage> {
+        self.teams().poll(&credential(recipient), Some(32)).unwrap()
     }
 
-    fn ack(&mut self, recipient: usize, message_id: &str) -> MessageReceipt {
-        self.mailbox
-            .ack(self.now, &self.current, &credential(recipient), message_id)
-            .unwrap()
+    fn members(&self) -> Vec<MemberInfo> {
+        self.teams().members(TEAM).unwrap()
+    }
+
+    /// The document with the mail of a member.
+    fn mail(&self, member: usize) -> Value {
+        let name = mail_document(&document(TEAM), &self.members[member].member_id);
+        self.fake.docs.lock().unwrap()[&name].0.clone()
     }
 }
 
 #[test]
-fn teams_start_empty_validate_names_reject_duplicates_and_enforce_eight_team_limit() {
-    let now = Instant::now();
-    let mut mailbox = MailboxState::default();
-    assert_error(mailbox.team_members(now, &[], TEAM), MailboxError::NotFound);
+fn a_team_has_a_name_of_its_own_and_there_are_eight_at_most() {
+    let fake = Fake::new();
+    let teams = fake.teams();
+    assert_error(teams.members(TEAM), MailboxError::NotFound);
     for invalid in [
         "",
         "contains space",
@@ -126,96 +287,64 @@ fn teams_start_empty_validate_names_reject_duplicates_and_enforce_eight_team_lim
         "dot.name",
         "slash/name",
         "line\n",
+        &"a".repeat(65),
     ] {
-        assert_error(
-            mailbox.team_create(now, &[], invalid),
-            MailboxError::InvalidParams,
-        );
+        assert_error(teams.create(invalid), MailboxError::InvalidParams);
     }
-    assert_error(
-        mailbox.team_create(now, &[], &"a".repeat(65)),
-        MailboxError::InvalidParams,
-    );
     let longest = "A_0-".repeat(16);
-    mailbox.team_create(now, &[], &longest).unwrap();
-    assert_error(
-        mailbox.team_create(now, &[], &longest),
-        MailboxError::AlreadyExists,
-    );
-    assert!(mailbox.team_members(now, &[], &longest).unwrap().is_empty());
-    for index in 1..8 {
-        mailbox
-            .team_create(now, &[], &format!("team-{index}"))
-            .unwrap();
+    teams.create(&longest).unwrap();
+    assert_error(teams.create(&longest), MailboxError::AlreadyExists);
+    assert!(teams.members(&longest).unwrap().is_empty());
+    // Each of them has a document of its own.
+    for name in ["demo", "Demo", &"A".repeat(30)] {
+        teams.create(name).unwrap();
     }
-    assert_error(
-        mailbox.team_create(now, &[], "ninth"),
-        MailboxError::CapacityExceeded,
-    );
-    mailbox.team_delete(now, &[], &longest).unwrap();
-    mailbox.team_delete(now, &[], &longest).unwrap();
-    mailbox.team_create(now, &[], "ninth").unwrap();
-    assert_error(
-        MailboxState::default().team_members(now, &[], "ninth"),
-        MailboxError::NotFound,
-    );
+    for index in 4..8 {
+        teams.create(&format!("team-{index}")).unwrap();
+    }
+    assert_error(teams.create("ninth"), MailboxError::CapacityExceeded);
+    teams.delete(&longest).unwrap();
+    teams.delete(&longest).unwrap();
+    teams.create("ninth").unwrap();
 }
 
 #[test]
-fn maintenance_is_disabled_only_when_no_teams_remain() {
-    let now = Instant::now();
-    let mut mailbox = MailboxState::default();
-    assert!(mailbox.is_empty());
-    mailbox.team_create(now, &[], TEAM).unwrap();
-    assert!(!mailbox.is_empty());
-    mailbox.team_create(now, &[], "second").unwrap();
-    mailbox.team_delete(now, &[], TEAM).unwrap();
-    assert!(!mailbox.is_empty());
-    mailbox.team_delete(now, &[], "second").unwrap();
-    assert!(mailbox.is_empty());
-
-    let mut f = Fixture::new(2);
-    f.send(0, 1, "maintenance");
-    assert!(!f.mailbox.is_empty());
-    f.mailbox
-        .reconcile_current_identities(f.now + DAY, &f.current);
-    assert!(f
-        .mailbox
-        .team_members(f.now + DAY, &f.current, TEAM)
-        .unwrap()
-        .is_empty());
-    assert!(!f.mailbox.is_empty());
-    f.mailbox
-        .team_delete(f.now + DAY, &f.current, TEAM)
-        .unwrap();
-    assert!(f.mailbox.is_empty());
+fn two_processes_that_make_the_last_team_at_once_make_one() {
+    let fake = Fake::new();
+    for index in 0..7 {
+        fake.teams().create(&format!("team-{index}")).unwrap();
+    }
+    let mut done = false;
+    fake.on_call(move |fake, call, name| {
+        if call == "set" && name == "tui.team.mine" && !std::mem::replace(&mut done, true) {
+            fake.teams().create("theirs").unwrap();
+        }
+    });
+    assert_error(fake.teams().create("mine"), MailboxError::CapacityExceeded);
+    let names: Vec<_> = fake.stored().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names.len(), 8);
+    assert!(names.contains(&"tui.team.theirs".to_owned()));
 }
 
 #[test]
 fn enrollment_requires_exact_current_identity_and_alias_and_caps_each_team_at_sixteen() {
     let mut f = Fixture::new(1);
     assert_error(
-        f.mailbox
-            .member_enroll(f.now, &f.current, enrollment("missing", 0)),
+        f.teams().enroll(&enrollment("missing", 0)),
         MailboxError::NotFound,
     );
     assert_error(
-        f.mailbox
-            .member_enroll(f.now, &f.current, enrollment(TEAM, 0)),
+        f.teams().enroll(&enrollment(TEAM, 0)),
         MailboxError::AlreadyExists,
     );
     assert_error(
-        f.mailbox
-            .member_enroll(f.now, &f.current, enrollment(TEAM, 1)),
+        f.teams().enroll(&enrollment(TEAM, 1)),
         MailboxError::StaleIdentity,
     );
-    f.current.push(current_identity(1));
+    f.fake.run(1);
     let mut wrong_alias = enrollment(TEAM, 1);
     wrong_alias.alias = alias(0);
-    assert_error(
-        f.mailbox.member_enroll(f.now, &f.current, wrong_alias),
-        MailboxError::StaleIdentity,
-    );
+    assert_error(f.teams().enroll(&wrong_alias), MailboxError::StaleIdentity);
     // Every identity component is a fence, not just terminal or session ID.
     for field in 0..6 {
         let mut stale = enrollment(TEAM, 1);
@@ -227,17 +356,11 @@ fn enrollment_requires_exact_current_identity_and_alias_and_caps_each_team_at_si
             4 => stale.expected_identity.session_kind = AgentSessionRefKind::Path,
             _ => stale.expected_identity.session_value.push_str("-other"),
         }
-        assert_error(
-            f.mailbox.member_enroll(f.now, &f.current, stale),
-            MailboxError::StaleIdentity,
-        );
+        assert_error(f.teams().enroll(&stale), MailboxError::StaleIdentity);
     }
-    f.current = (0..17).map(current_identity).collect();
+    (1..17).for_each(|index| f.fake.run(index));
     for index in 1..16 {
-        let member = f
-            .mailbox
-            .member_enroll(f.now, &f.current, enrollment(TEAM, index))
-            .unwrap();
+        let member = f.teams().enroll(&enrollment(TEAM, index)).unwrap();
         assert_eq!(member.identity, identity(index));
         assert_eq!(member.current_alias, Some(alias(index)));
         assert!(!member.member_id.is_empty());
@@ -248,236 +371,82 @@ fn enrollment_requires_exact_current_identity_and_alias_and_caps_each_team_at_si
         f.members.push(member);
     }
     assert_error(
-        f.mailbox
-            .member_enroll(f.now, &f.current, enrollment(TEAM, 16)),
+        f.teams().enroll(&enrollment(TEAM, 16)),
         MailboxError::CapacityExceeded,
     );
-    assert_eq!(
-        f.mailbox
-            .team_members(f.now, &f.current, TEAM)
-            .unwrap()
-            .len(),
-        16
-    );
-    f.mailbox
-        .team_create(f.now, &f.current, "independent")
-        .unwrap();
+    assert_eq!(f.teams().members(TEAM).unwrap().len(), 16);
+    f.teams().create("independent").unwrap();
     let mut other_request = enrollment("independent", 0);
     other_request.credential = credential(100);
-    let independent = f
-        .mailbox
-        .member_enroll(f.now, &f.current, other_request)
-        .unwrap();
+    let independent = f.teams().enroll(&other_request).unwrap();
     assert_ne!(independent.member_id, f.members[0].member_id);
     assert_eq!(independent.identity, f.members[0].identity);
-    f.mailbox
-        .member_revoke(f.now, &f.current, TEAM, &f.members[0].member_id)
-        .unwrap();
-    f.mailbox
-        .member_revoke(f.now, &f.current, TEAM, &f.members[0].member_id)
-        .unwrap();
-    let replacement = f
-        .mailbox
-        .member_enroll(f.now, &f.current, enrollment(TEAM, 0))
-        .unwrap();
+    f.teams().revoke(TEAM, &f.members[0].member_id).unwrap();
+    f.teams().revoke(TEAM, &f.members[0].member_id).unwrap();
+    let replacement = f.teams().enroll(&enrollment(TEAM, 0)).unwrap();
     assert!(f
         .members
         .iter()
         .all(|old| old.member_id != replacement.member_id));
     assert_ne!(replacement.member_id, independent.member_id);
-    assert_eq!(
-        f.mailbox
-            .team_members(f.now, &f.current, "independent")
-            .unwrap(),
-        vec![independent]
-    );
-}
-
-#[test]
-fn enrollment_rejects_ambiguous_current_alias_even_with_exact_identity_pin() {
-    let now = Instant::now();
-    let mut mailbox = MailboxState::default();
-    let mut current = vec![current_identity(0), current_identity(1)];
-    current[1].alias = current[0].alias.clone();
-    mailbox.team_create(now, &current, TEAM).unwrap();
-    for index in 0..2 {
-        let mut enroll = enrollment(TEAM, index);
-        enroll.alias = alias(0);
-        assert_error(
-            mailbox.member_enroll(now, &current, enroll),
-            MailboxError::StaleIdentity,
-        );
-        assert!(mailbox
-            .team_members(now, &current, TEAM)
-            .unwrap()
-            .is_empty());
-        current.reverse();
-    }
-    current = vec![current_identity(0), current_identity(1)];
-    let accepted = mailbox
-        .member_enroll(now, &current, enrollment(TEAM, 0))
-        .unwrap();
-    assert_eq!(accepted.identity, identity(0));
-}
-
-#[test]
-fn enrollment_rejects_non_64_hex_credentials_without_creating_membership() {
-    let mut f = Fixture::new(1);
-    f.current.push(current_identity(1));
-    for invalid in [
-        String::new(),
-        "a".repeat(63),
-        "a".repeat(65),
-        "g".repeat(64),
-        "é".repeat(32),
-        format!("{} ", "a".repeat(63)),
-        format!("{}\n", "a".repeat(63)),
-    ] {
-        let mut enroll = enrollment(TEAM, 1);
-        enroll.credential = invalid.clone();
-        assert_error(
-            f.mailbox.member_enroll(f.now, &f.current, enroll),
-            MailboxError::InvalidParams,
-        );
-        assert_eq!(
-            f.mailbox.team_members(f.now, &f.current, TEAM).unwrap(),
-            f.members
-        );
-        assert_error(
-            f.mailbox.poll(f.now, &f.current, &invalid, None),
-            MailboxError::Unauthorized,
-        );
-    }
-    let mut valid = enrollment(TEAM, 1);
-    valid.credential = "aB09".repeat(16);
-    f.mailbox.member_enroll(f.now, &f.current, valid).unwrap();
-    assert!(f
-        .mailbox
-        .poll(f.now, &f.current, &"aB09".repeat(16), None)
-        .unwrap()
-        .is_empty());
-}
-
-#[test]
-fn enrollment_rejects_reused_credentials_across_members_and_independent_teams() {
-    for (team, index) in [(TEAM, 1), ("other-team", 1), ("other-team", 0)] {
-        let mut f = Fixture::new(1);
-        f.current.push(current_identity(1));
-        f.mailbox
-            .team_create(f.now, &f.current, "other-team")
-            .unwrap();
-        let mut enroll = enrollment(team, index);
-        enroll.credential = credential(0);
-        assert_error(
-            f.mailbox.member_enroll(f.now, &f.current, enroll),
-            MailboxError::AlreadyExists,
-        );
-        assert_eq!(
-            f.mailbox.team_members(f.now, &f.current, TEAM).unwrap(),
-            f.members
-        );
-        assert!(f
-            .mailbox
-            .team_members(f.now, &f.current, "other-team")
-            .unwrap()
-            .is_empty());
-        assert!(f
-            .mailbox
-            .poll(f.now, &f.current, &credential(0), None)
-            .unwrap()
-            .is_empty());
-        let mut fresh = enrollment(team, index);
-        fresh.credential = credential(100);
-        f.mailbox.member_enroll(f.now, &f.current, fresh).unwrap();
-    }
+    assert_eq!(f.teams().members("independent").unwrap(), vec![independent]);
 }
 
 #[test]
 fn forged_credentials_cross_team_sends_and_foreign_ack_are_rejected() {
-    let mut f = Fixture::new(3);
+    let f = Fixture::new(3);
     let receipt = f.send(0, 1, "owned");
     let forged = credential(999);
     let mut forged_send = request(0, 1, "forged");
     forged_send.credential = forged.clone();
+    assert_error(f.teams().send(&forged_send), MailboxError::Unauthorized);
     assert_error(
-        f.mailbox.send(f.now, &f.current, forged_send),
+        f.teams().send_lookup(&forged, "owned"),
         MailboxError::Unauthorized,
     );
+    assert_error(f.teams().poll(&forged, None), MailboxError::Unauthorized);
     assert_error(
-        f.mailbox.send_lookup(f.now, &f.current, &forged, "owned"),
-        MailboxError::Unauthorized,
-    );
-    assert_error(
-        f.mailbox.poll(f.now, &f.current, &forged, None),
-        MailboxError::Unauthorized,
-    );
-    assert_error(
-        f.mailbox
-            .ack(f.now, &f.current, &forged, &receipt.message_id),
+        f.teams().ack(&forged, &receipt.message_id),
         MailboxError::Unauthorized,
     );
     for non_recipient in [0, 2] {
         assert_error(
-            f.mailbox.ack(
-                f.now,
-                &f.current,
-                &credential(non_recipient),
-                &receipt.message_id,
-            ),
+            f.teams()
+                .ack(&credential(non_recipient), &receipt.message_id),
             MailboxError::NotFound,
         );
         assert!(f
-            .mailbox
-            .poll(f.now, &f.current, &credential(non_recipient), None)
+            .teams()
+            .poll(&credential(non_recipient), None)
             .unwrap()
             .is_empty());
     }
     assert_error(
-        f.mailbox
-            .send_lookup(f.now, &f.current, &credential(2), "owned"),
+        f.teams().send_lookup(&credential(2), "owned"),
         MailboxError::NotFound,
     );
-    f.mailbox
-        .team_create(f.now, &f.current, "other-team")
-        .unwrap();
+    f.teams().create("other-team").unwrap();
     let mut other_enrollment = enrollment("other-team", 0);
     other_enrollment.credential = credential(100);
-    let other = f
-        .mailbox
-        .member_enroll(f.now, &f.current, other_enrollment)
-        .unwrap();
+    let other = f.teams().enroll(&other_enrollment).unwrap();
     let mut cross_team = request(0, 1, "owned");
     cross_team.credential = credential(100);
     assert_error(
-        f.mailbox.send(f.now, &f.current, cross_team),
+        f.teams().send(&cross_team),
         MailboxError::RecipientUnavailable,
     );
     assert_error(
-        f.mailbox
-            .send_lookup(f.now, &f.current, &credential(100), "owned"),
+        f.teams().send_lookup(&credential(100), "owned"),
         MailboxError::NotFound,
     );
-    f.mailbox
-        .member_revoke(f.now, &f.current, TEAM, &other.member_id)
-        .unwrap();
-    assert_eq!(
-        f.mailbox
-            .team_members(f.now, &f.current, "other-team")
-            .unwrap(),
-        vec![other]
-    );
-    assert_eq!(
-        f.mailbox
-            .poll(f.now, &f.current, &credential(1), None)
-            .unwrap()
-            .len(),
-        1
-    );
+    f.teams().revoke(TEAM, &other.member_id).unwrap();
+    assert_eq!(f.teams().members("other-team").unwrap(), vec![other]);
+    assert_eq!(f.teams().poll(&credential(1), None).unwrap().len(), 1);
 }
 
 #[test]
 fn send_validates_key_utf8_byte_length_ttl_and_exact_canonical_recipient() {
-    let mut f = Fixture::new(2);
+    let f = Fixture::new(2);
     for invalid in [
         "".to_owned(),
         "bad key".into(),
@@ -486,78 +455,56 @@ fn send_validates_key_utf8_byte_length_ttl_and_exact_canonical_recipient() {
         "k".repeat(65),
     ] {
         let mut send = request(0, 1, &invalid);
+        assert_error(f.teams().send(&send), MailboxError::InvalidParams);
         assert_error(
-            f.mailbox.send(f.now, &f.current, send.clone()),
-            MailboxError::InvalidParams,
-        );
-        assert_error(
-            f.mailbox
-                .send_lookup(f.now, &f.current, &credential(0), &invalid),
+            f.teams().send_lookup(&credential(0), &invalid),
             MailboxError::InvalidParams,
         );
         send.to = None;
-        assert_error(
-            f.mailbox.send(f.now, &f.current, send),
-            MailboxError::InvalidParams,
-        );
+        assert_error(f.teams().send(&send), MailboxError::InvalidParams);
     }
     for ttl in [0, 3601, u64::MAX] {
         let mut send = request(0, 1, "invalid-ttl");
         send.ttl_secs = Some(ttl);
-        assert_error(
-            f.mailbox.send(f.now, &f.current, send),
-            MailboxError::InvalidParams,
-        );
+        assert_error(f.teams().send(&send), MailboxError::InvalidParams);
     }
     let mut too_large = request(0, 1, "too-large");
     too_large.body = "é".repeat(2049);
-    assert_error(
-        f.mailbox.send(f.now, &f.current, too_large),
-        MailboxError::InvalidParams,
-    );
+    assert_error(f.teams().send(&too_large), MailboxError::InvalidParams);
     for alias in ["missing", "FIXTURE-AGENT-1", "fixture-agent-1 ", ""] {
         let mut send = request(0, 1, "unavailable");
         send.to = Some(alias.into());
-        assert_error(
-            f.mailbox.send(f.now, &f.current, send),
-            MailboxError::RecipientUnavailable,
-        );
+        assert_error(f.teams().send(&send), MailboxError::RecipientUnavailable);
     }
     let mut wrong_identity = request(0, 1, "wrong-identity");
     wrong_identity.expected_recipient.incarnation += 1;
     assert_error(
-        f.mailbox.send(f.now, &f.current, wrong_identity),
+        f.teams().send(&wrong_identity),
         MailboxError::RecipientUnavailable,
     );
     let mut valid = request(0, 1, &"A_9-".repeat(16));
     valid.body = "é".repeat(2048);
     valid.ttl_secs = Some(3600);
-    let receipt = f.mailbox.send(f.now, &f.current, valid).unwrap();
+    let receipt = f.teams().send(&valid).unwrap();
     assert_eq!(receipt.recipient_identity, identity(1));
     assert_eq!(receipt.recipient_member_id, f.members[1].member_id);
     assert_eq!(receipt.status, MessageStatus::Queued);
-    let polled = f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap();
+    let polled = f.teams().poll(&credential(1), None).unwrap();
     assert_eq!(polled[0].body.len(), 4096);
     assert_eq!(polled[0].remaining_ttl_secs, 3600);
     let mut minimum = request(0, 1, "minimum-ttl");
     minimum.ttl_secs = Some(1);
-    f.mailbox.send(f.now, &f.current, minimum).unwrap();
+    f.teams().send(&minimum).unwrap();
 }
 
 #[test]
 fn polling_is_fifo_nondestructive_bounded_and_contains_only_recipient_messages() {
-    let mut f = Fixture::new(3);
+    let f = Fixture::new(3);
     let receipts = (0..33)
         .map(|index| f.send(0, 1, &format!("fifo-{index}")))
         .collect::<Vec<_>>();
     f.send(0, 2, "someone-else");
-    let first = f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap();
+    let first = f.teams().poll(&credential(1), None).unwrap();
     assert_eq!(first.len(), 16);
     for (message, receipt) in first.iter().zip(&receipts) {
         assert_eq!(message.message_id, receipt.message_id);
@@ -566,56 +513,29 @@ fn polling_is_fifo_nondestructive_bounded_and_contains_only_recipient_messages()
         assert_eq!(message.body, BODY);
         assert_eq!(message.remaining_ttl_secs, 300);
     }
-    assert_eq!(
-        f.mailbox
-            .poll(f.now, &f.current, &credential(1), None)
-            .unwrap(),
-        first
-    );
-    assert_eq!(
-        f.mailbox
-            .poll(f.now, &f.current, &credential(1), Some(1))
-            .unwrap(),
-        first[..1]
-    );
-    let maximum = f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), Some(32))
-        .unwrap();
+    assert_eq!(f.teams().poll(&credential(1), None).unwrap(), first);
+    assert_eq!(f.teams().poll(&credential(1), Some(1)).unwrap(), first[..1]);
+    let maximum = f.teams().poll(&credential(1), Some(32)).unwrap();
     assert_eq!(maximum.len(), 32);
     assert_eq!(maximum.last().unwrap().message_id, receipts[31].message_id);
     for invalid in [0, 33, usize::MAX] {
         assert_error(
-            f.mailbox
-                .poll(f.now, &f.current, &credential(1), Some(invalid)),
+            f.teams().poll(&credential(1), Some(invalid)),
             MailboxError::InvalidParams,
         );
     }
-    assert_eq!(
-        f.mailbox
-            .poll(f.now, &f.current, &credential(2), None)
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(f
-        .mailbox
-        .poll(f.now, &f.current, &credential(0), None)
-        .unwrap()
-        .is_empty());
+    assert_eq!(f.teams().poll(&credential(2), None).unwrap().len(), 1);
+    assert!(f.teams().poll(&credential(0), None).unwrap().is_empty());
     f.ack(1, &receipts[0].message_id);
     assert_eq!(
-        f.mailbox
-            .poll(f.now, &f.current, &credential(1), Some(1))
-            .unwrap()[0]
-            .message_id,
+        f.teams().poll(&credential(1), Some(1)).unwrap()[0].message_id,
         receipts[1].message_id
     );
 }
 
 #[test]
 fn ack_is_recipient_only_idempotent_and_retains_receipt_without_redelivery() {
-    let mut f = Fixture::new(3);
+    let f = Fixture::new(3);
     let receipt = f.send(0, 1, "ack-once");
     let acked = f.ack(1, &receipt.message_id);
     assert_eq!(acked.status, MessageStatus::Acked);
@@ -624,19 +544,13 @@ fn ack_is_recipient_only_idempotent_and_retains_receipt_without_redelivery() {
     assert_eq!(f.ack(1, &receipt.message_id), acked);
     assert_eq!(f.lookup(0, "ack-once"), acked);
     assert_eq!(f.send(0, 1, "ack-once"), acked);
-    assert!(f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap()
-        .is_empty());
+    assert!(f.teams().poll(&credential(1), None).unwrap().is_empty());
     assert_error(
-        f.mailbox
-            .ack(f.now, &f.current, &credential(2), &receipt.message_id),
+        f.teams().ack(&credential(2), &receipt.message_id),
         MailboxError::NotFound,
     );
     assert_error(
-        f.mailbox
-            .ack(f.now, &f.current, &credential(1), "unknown-message"),
+        f.teams().ack(&credential(1), "unknown-message"),
         MailboxError::NotFound,
     );
     let second = f.send(0, 1, "ack-next");
@@ -645,35 +559,21 @@ fn ack_is_recipient_only_idempotent_and_retains_receipt_without_redelivery() {
 
 #[test]
 fn unrelated_ack_is_indistinguishable_from_unknown_message_and_does_not_mutate_queue() {
-    let mut f = Fixture::new(3);
+    let f = Fixture::new(3);
     let receipt = f.send(0, 1, "private-receipt");
-    let unknown = f
-        .mailbox
-        .ack(f.now, &f.current, &credential(2), "unknown-message");
+    let unknown = f.teams().ack(&credential(2), "unknown-message");
     assert_error(unknown.clone(), MailboxError::NotFound);
-    assert_eq!(
-        f.mailbox
-            .ack(f.now, &f.current, &credential(2), &receipt.message_id),
-        unknown,
-    );
-    f.mailbox
-        .team_create(f.now, &f.current, "other-team")
-        .unwrap();
+    assert_eq!(f.teams().ack(&credential(2), &receipt.message_id), unknown,);
+    f.teams().create("other-team").unwrap();
     let mut other_enrollment = enrollment("other-team", 1);
     other_enrollment.credential = credential(100);
-    f.mailbox
-        .member_enroll(f.now, &f.current, other_enrollment)
-        .unwrap();
+    f.teams().enroll(&other_enrollment).unwrap();
     assert_error(
-        f.mailbox
-            .ack(f.now, &f.current, &credential(100), &receipt.message_id),
+        f.teams().ack(&credential(100), &receipt.message_id),
         MailboxError::NotFound,
     );
     assert_eq!(f.lookup(0, "private-receipt"), receipt);
-    let queued = f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap();
+    let queued = f.teams().poll(&credential(1), None).unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].message_id, receipt.message_id);
     assert_eq!(f.ack(1, &receipt.message_id).status, MessageStatus::Acked);
@@ -681,26 +581,17 @@ fn unrelated_ack_is_indistinguishable_from_unknown_message_and_does_not_mutate_q
 
 #[test]
 fn dedupe_precedes_alias_lookup_normalizes_default_ttl_and_rejects_changed_payload() {
-    let mut f = Fixture::new(3);
+    let f = Fixture::new(3);
     let original = f.send(0, 1, "stable-key");
-    f.now += Duration::from_secs(10);
+    f.fake.pass(10);
     let mut retry = request(0, 1, "stable-key");
     retry.to = Some("no-longer-resolves".into());
     retry.ttl_secs = Some(300);
-    assert_eq!(
-        f.mailbox.send(f.now, &f.current, retry.clone()).unwrap(),
-        original
-    );
+    assert_eq!(f.teams().send(&retry).unwrap(), original);
     retry.to = None;
-    assert_eq!(
-        f.mailbox.send(f.now, &f.current, retry.clone()).unwrap(),
-        original
-    );
+    assert_eq!(f.teams().send(&retry).unwrap(), original);
     assert_eq!(f.lookup(0, "stable-key"), original);
-    let queued = f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap();
+    let queued = f.teams().poll(&credential(1), None).unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].remaining_ttl_secs, 290);
     for change in 0..3 {
@@ -710,10 +601,7 @@ fn dedupe_precedes_alias_lookup_normalizes_default_ttl_and_rejects_changed_paylo
             1 => conflict.ttl_secs = Some(301),
             _ => conflict.expected_recipient = identity(2),
         }
-        assert_error(
-            f.mailbox.send(f.now, &f.current, conflict),
-            MailboxError::IdempotencyConflict,
-        );
+        assert_error(f.teams().send(&conflict), MailboxError::IdempotencyConflict);
     }
     assert_eq!(f.lookup(0, "stable-key"), original);
     let independent = f.send(2, 1, "stable-key");
@@ -722,177 +610,86 @@ fn dedupe_precedes_alias_lookup_normalizes_default_ttl_and_rejects_changed_paylo
 
 #[test]
 fn retry_only_send_never_creates_a_message_when_receipt_is_missing() {
-    let mut f = Fixture::new(2);
+    let f = Fixture::new(2);
     assert_error(
-        f.mailbox
-            .send_lookup(f.now, &f.current, &credential(0), "absent"),
+        f.teams().send_lookup(&credential(0), "absent"),
         MailboxError::NotFound,
     );
     let mut retry = request(0, 1, "absent");
     retry.to = None;
-    assert_error(
-        f.mailbox.send(f.now, &f.current, retry.clone()),
-        MailboxError::NotFound,
-    );
-    assert!(f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap()
-        .is_empty());
+    assert_error(f.teams().send(&retry), MailboxError::NotFound);
+    assert!(f.teams().poll(&credential(1), None).unwrap().is_empty());
     let receipt = f.send(0, 1, "absent");
     assert_eq!(f.lookup(0, "absent"), receipt);
     // A lookup is not permission to insert if its receipt has since vanished.
     // Retire and re-enroll the sender using the same synthetic token, so auth
     // succeeds but the old sender-member's dedupe namespace no longer exists.
-    f.mailbox
-        .member_revoke(f.now, &f.current, TEAM, &f.members[0].member_id)
-        .unwrap();
-    let fresh = f
-        .mailbox
-        .member_enroll(f.now, &f.current, enrollment(TEAM, 0))
-        .unwrap();
+    f.teams().revoke(TEAM, &f.members[0].member_id).unwrap();
+    let fresh = f.teams().enroll(&enrollment(TEAM, 0)).unwrap();
     assert_ne!(fresh.member_id, f.members[0].member_id);
-    assert_error(
-        f.mailbox.send(f.now, &f.current, retry),
-        MailboxError::NotFound,
-    );
-    assert!(f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap()
-        .is_empty());
+    assert_error(f.teams().send(&retry), MailboxError::NotFound);
+    assert!(f.teams().poll(&credential(1), None).unwrap().is_empty());
 }
 
 #[test]
 fn renames_and_cleared_aliases_preserve_pinned_queues_and_freeze_sender_alias() {
-    let mut f = Fixture::new(2);
+    let f = Fixture::new(2);
     let old = f.send(0, 1, "before-rename");
-    f.current[0].alias = Some("renamed-sender".into());
-    f.current[1].alias = Some("renamed-recipient".into());
-    f.mailbox.reconcile_current_identities(f.now, &f.current);
-    let members = f.mailbox.team_members(f.now, &f.current, TEAM).unwrap();
+    f.fake.rename(0, Some("renamed-sender".into()));
+    f.fake.rename(1, Some("renamed-recipient".into()));
+    let members = f.teams().members(TEAM).unwrap();
     for (index, original) in f.members.iter().enumerate() {
         let member = members
             .iter()
             .find(|member| member.member_id == original.member_id)
             .unwrap();
         assert_eq!(member.identity, original.identity);
-        assert_eq!(member.current_alias, f.current[index].alias);
+        assert_eq!(member.current_alias, f.fake.agent(index).alias);
     }
     let mut renamed = request(0, 1, "after-rename");
-    renamed.to = f.current[1].alias.clone();
-    let new = f.mailbox.send(f.now, &f.current, renamed).unwrap();
+    renamed.to = f.fake.agent(1).alias;
+    let new = f.teams().send(&renamed).unwrap();
     assert_eq!(new.recipient_member_id, old.recipient_member_id);
-    f.current[0].alias = None;
-    f.current[1].alias = None;
+    f.fake.rename(0, None);
+    f.fake.rename(1, None);
     // Each operation must use the supplied live aliases without depending on
     // the maintenance reconcile having run first.
-    let queued = f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap();
+    let queued = f.teams().poll(&credential(1), None).unwrap();
     assert_eq!(queued.len(), 2);
     assert_eq!(queued[0].sender_alias, Some(alias(0)));
     assert_eq!(queued[1].sender_alias.as_deref(), Some("renamed-sender"));
     assert_eq!(queued[0].message_id, old.message_id);
     assert_eq!(queued[1].message_id, new.message_id);
     assert_error(
-        f.mailbox
-            .send(f.now, &f.current, request(0, 1, "old-alias")),
+        f.teams().send(&request(0, 1, "old-alias")),
         MailboxError::RecipientUnavailable,
     );
     assert_eq!(f.send(0, 1, "before-rename"), old);
     assert_eq!(f.lookup(0, "before-rename"), old);
-    let members = f.mailbox.team_members(f.now, &f.current, TEAM).unwrap();
+    let members = f.teams().members(TEAM).unwrap();
     assert!(members.iter().all(|member| member.current_alias.is_none()));
-    f.current[1].alias = Some(alias(1));
+    f.fake.rename(1, Some(alias(1)));
     f.send(0, 1, "unnamed-sender");
-    let queued = f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap();
+    let queued = f.teams().poll(&credential(1), None).unwrap();
     assert_eq!(queued[2].sender_alias, None);
 }
 
 #[test]
-fn same_alias_session_replacement_never_redirects_old_messages_or_credentials() {
-    let mut f = Fixture::new(2);
-    let old = f.send(0, 1, "pinned");
-    f.current[1].identity.incarnation += 1;
-    f.current[1].identity.session_value.push_str("-replacement");
-    let replacement_identity = f.current[1].identity.clone();
-    let mut replacement_request = enrollment(TEAM, 1);
-    replacement_request.expected_identity = replacement_identity.clone();
-    replacement_request.credential = credential(101);
-    let replacement = f
-        .mailbox
-        .member_enroll(f.now, &f.current, replacement_request)
-        .unwrap();
-    assert_ne!(replacement.member_id, old.recipient_member_id);
-    assert_error(
-        f.mailbox.poll(f.now, &f.current, &credential(1), None),
-        MailboxError::Unauthorized,
-    );
-    assert_error(
-        f.mailbox
-            .ack(f.now, &f.current, &credential(101), &old.message_id),
-        MailboxError::NotFound,
-    );
-    assert!(f
-        .mailbox
-        .poll(f.now, &f.current, &credential(101), None)
-        .unwrap()
-        .is_empty());
-    let retired = f.lookup(0, "pinned");
-    assert_eq!(retired.status, MessageStatus::Revoked);
-    assert_eq!(retired.recipient_identity, identity(1));
-    assert_eq!(retired.recipient_member_id, old.recipient_member_id);
-    assert_eq!(f.send(0, 1, "pinned"), retired);
-    assert_error(
-        f.mailbox
-            .send(f.now, &f.current, request(0, 1, "new-key-stale-id")),
-        MailboxError::RecipientUnavailable,
-    );
-    let mut changed_retry = request(0, 1, "pinned");
-    changed_retry.expected_recipient = replacement_identity.clone();
-    assert_error(
-        f.mailbox.send(f.now, &f.current, changed_retry),
-        MailboxError::IdempotencyConflict,
-    );
-    let mut new_send = request(0, 1, "replacement");
-    new_send.expected_recipient = replacement_identity.clone();
-    let new = f.mailbox.send(f.now, &f.current, new_send).unwrap();
-    assert_eq!(new.recipient_identity, replacement_identity);
-    assert_eq!(new.recipient_member_id, replacement.member_id);
-    let queued = f
-        .mailbox
-        .poll(f.now, &f.current, &credential(101), None)
-        .unwrap();
-    assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].message_id, new.message_id);
-    assert_ne!(new.message_id, old.message_id);
-}
-
-#[test]
 fn message_expiry_removes_payload_without_extending_or_requeueing_receipts() {
-    let mut f = Fixture::new(2);
+    let f = Fixture::new(2);
     let mut send = request(0, 1, "short-lived");
     send.ttl_secs = Some(1);
-    let first = f.mailbox.send(f.now, &f.current, send.clone()).unwrap();
-    f.now += Duration::from_secs(1);
+    let first = f.teams().send(&send).unwrap();
+    f.fake.pass(1);
     let expired = f.lookup(0, "short-lived");
     assert_eq!(expired.status, MessageStatus::Expired);
     assert_eq!(expired.message_id, first.message_id);
-    assert_eq!(f.mailbox.send(f.now, &f.current, send).unwrap(), expired);
+    assert_eq!(f.teams().send(&send).unwrap(), expired);
     assert_eq!(f.ack(1, &first.message_id), expired);
-    assert!(f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap()
-        .is_empty());
+    assert!(f.teams().poll(&credential(1), None).unwrap().is_empty());
     let acked_id = f.send(0, 1, "acked-before-expiry").message_id;
     f.ack(1, &acked_id);
-    f.now += Duration::from_secs(300);
+    f.fake.pass(300);
     assert_eq!(
         f.lookup(0, "acked-before-expiry").status,
         MessageStatus::Acked
@@ -901,33 +698,26 @@ fn message_expiry_removes_payload_without_extending_or_requeueing_receipts() {
     for index in 0..64 {
         let mut send = request(0, 1, &format!("expire-{index}"));
         send.ttl_secs = Some(1);
-        f.mailbox.send(f.now, &f.current, send).unwrap();
+        f.teams().send(&send).unwrap();
     }
-    f.now += Duration::from_secs(1);
+    f.fake.pass(1);
     f.send(0, 1, "after-expiry");
-    assert_eq!(
-        f.mailbox
-            .poll(f.now, &f.current, &credential(1), None)
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(f.teams().poll(&credential(1), None).unwrap().len(), 1);
     assert_eq!(f.lookup(0, "expire-0").status, MessageStatus::Expired);
 }
 
 #[test]
 fn recipient_capacity_rejects_atomically_and_ack_releases_exactly_one_slot() {
-    let mut f = Fixture::new(3);
+    let f = Fixture::new(3);
     let receipts = (0..64)
         .map(|index| f.send(0, 1, &format!("slot-{index}")))
         .collect::<Vec<_>>();
     assert_error(
-        f.mailbox.send(f.now, &f.current, request(0, 1, "overflow")),
+        f.teams().send(&request(0, 1, "overflow")),
         MailboxError::CapacityExceeded,
     );
     assert_error(
-        f.mailbox
-            .send_lookup(f.now, &f.current, &credential(0), "overflow"),
+        f.teams().send_lookup(&credential(0), "overflow"),
         MailboxError::NotFound,
     );
     assert_eq!(f.send(0, 1, "slot-0"), receipts[0]);
@@ -936,346 +726,24 @@ fn recipient_capacity_rejects_atomically_and_ack_releases_exactly_one_slot() {
     f.ack(1, &receipts[0].message_id);
     f.send(0, 1, "overflow");
     assert_error(
-        f.mailbox
-            .send(f.now, &f.current, request(0, 1, "overflow-again")),
+        f.teams().send(&request(0, 1, "overflow-again")),
         MailboxError::CapacityExceeded,
     );
     assert_eq!(f.lookup(0, "slot-0").status, MessageStatus::Acked);
     assert_eq!(
-        f.mailbox
-            .poll(f.now, &f.current, &credential(1), Some(1))
-            .unwrap()[0]
-            .message_id,
+        f.teams().poll(&credential(1), Some(1)).unwrap()[0].message_id,
         receipts[1].message_id
     );
 }
 
 #[test]
-fn global_capacity_spans_teams_and_failed_send_consumes_neither_slot_nor_key() {
-    let now = Instant::now();
-    let current = (0..18).map(current_identity).collect::<Vec<_>>();
-    let mut mailbox = MailboxState::default();
-    mailbox.team_create(now, &current, "first").unwrap();
-    mailbox.team_create(now, &current, "second").unwrap();
-    for index in 0..16 {
-        mailbox
-            .member_enroll(now, &current, enrollment("first", index))
-            .unwrap();
-    }
-    let mut second_sender = enrollment("second", 0);
-    second_sender.credential = credential(100);
-    mailbox.member_enroll(now, &current, second_sender).unwrap();
-    for index in 16..18 {
-        mailbox
-            .member_enroll(now, &current, enrollment("second", index))
-            .unwrap();
-    }
-    let mut first_receipt = None;
-    for recipient in 1..=16 {
-        for index in 0..64 {
-            let mut send = request(0, recipient, &format!("global-{recipient}-{index}"));
-            if recipient == 16 {
-                send.credential = credential(100);
-            }
-            let receipt = mailbox.send(now, &current, send).unwrap();
-            if first_receipt.is_none() {
-                first_receipt = Some(receipt);
-            }
-        }
-    }
-    let mut overflow = request(0, 17, "global-overflow");
-    overflow.credential = credential(100);
-    assert_error(
-        mailbox.send(now, &current, overflow.clone()),
-        MailboxError::CapacityExceeded,
-    );
-    assert_error(
-        mailbox.send_lookup(now, &current, &credential(100), "global-overflow"),
-        MailboxError::NotFound,
-    );
-    assert!(mailbox
-        .poll(now, &current, &credential(17), None)
-        .unwrap()
-        .is_empty());
-    let first = first_receipt.unwrap();
-    assert_eq!(
-        mailbox
-            .send_lookup(now, &current, &credential(0), "global-1-0")
-            .unwrap(),
-        first
-    );
-    mailbox
-        .ack(now, &current, &credential(1), &first.message_id)
-        .unwrap();
-    let accepted = mailbox.send(now, &current, overflow).unwrap();
-    assert_eq!(accepted.recipient_identity, identity(17));
-    let mut another = request(0, 17, "still-full");
-    another.credential = credential(100);
-    assert_error(
-        mailbox.send(now, &current, another),
-        MailboxError::CapacityExceeded,
-    );
-}
-
-#[test]
-fn dedupe_capacity_is_global_retains_live_receipts_and_reclaims_retired_sender_records() {
-    let mut f = Fixture::new(3);
-    let live = f.send(0, 1, "retained-live");
-    for index in 1..4096 {
-        let receipt = f.send(0, 1, &format!("receipt-{index}"));
-        f.ack(1, &receipt.message_id);
-    }
-    for sender in [0, 2] {
-        assert_error(
-            f.mailbox
-                .send(f.now, &f.current, request(sender, 1, "dedupe-full")),
-            MailboxError::CapacityExceeded,
-        );
-        assert_error(
-            f.mailbox
-                .send_lookup(f.now, &f.current, &credential(sender), "dedupe-full"),
-            MailboxError::NotFound,
-        );
-    }
-    assert_eq!(f.send(0, 1, "retained-live"), live);
-    assert_eq!(f.lookup(0, "receipt-1").status, MessageStatus::Acked);
-    assert_eq!(f.lookup(0, "receipt-4095").status, MessageStatus::Acked);
-    assert_eq!(
-        f.mailbox
-            .poll(f.now, &f.current, &credential(1), None)
-            .unwrap()
-            .len(),
-        1
-    );
-    // Message expiry must not evict an active sender's 24-hour dedupe receipt.
-    f.now += DAY - Duration::from_secs(1);
-    assert_eq!(f.lookup(0, "retained-live").status, MessageStatus::Expired);
-    assert_eq!(f.lookup(0, "receipt-1").status, MessageStatus::Acked);
-    assert_error(
-        f.mailbox
-            .send(f.now, &f.current, request(2, 1, "still-retained")),
-        MailboxError::CapacityExceeded,
-    );
-    f.mailbox
-        .member_revoke(f.now, &f.current, TEAM, &f.members[0].member_id)
-        .unwrap();
-    f.send(2, 1, "after-retirement");
-    f.now += Duration::from_secs(1);
-    assert!(f
-        .mailbox
-        .team_members(f.now, &f.current, TEAM)
-        .unwrap()
-        .is_empty());
-    for index in 0..3 {
-        f.mailbox
-            .member_enroll(f.now, &f.current, enrollment(TEAM, index))
-            .unwrap();
-    }
-    assert_error(
-        f.mailbox
-            .send_lookup(f.now, &f.current, &credential(0), "receipt-1"),
-        MailboxError::NotFound,
-    );
-    f.send(0, 1, "receipt-1");
-}
-
-#[test]
-fn retirement_membership_expiry_delete_and_restart_revoke_credentials_and_involved_payloads() {
-    for cause in 0..3 {
-        let mut f = Fixture::new(3);
-        let incoming = f.send(0, 1, "incoming");
-        f.send(1, 0, "outgoing");
-        let unaffected = f.send(0, 2, "unaffected");
-        match cause {
-            0 => {
-                f.current.remove(1);
-                f.mailbox.reconcile_current_identities(f.now, &f.current);
-            }
-            1 => {
-                f.mailbox
-                    .member_revoke(f.now, &f.current, TEAM, &f.members[1].member_id)
-                    .unwrap();
-                f.mailbox
-                    .member_revoke(f.now, &f.current, TEAM, &f.members[1].member_id)
-                    .unwrap();
-            }
-            _ => {
-                // Supply changed current identities directly to an ordinary
-                // request, without first invoking maintenance reconciliation.
-                f.current[1].identity.incarnation += 1;
-            }
-        }
-        let mut stale_send = request(1, 0, "outgoing");
-        stale_send.to = None;
-        assert_error(
-            f.mailbox.send(f.now, &f.current, stale_send),
-            MailboxError::Unauthorized,
-        );
-        assert_error(
-            f.mailbox
-                .send_lookup(f.now, &f.current, &credential(1), "outgoing"),
-            MailboxError::Unauthorized,
-        );
-        assert_error(
-            f.mailbox.poll(f.now, &f.current, &credential(1), None),
-            MailboxError::Unauthorized,
-        );
-        assert_error(
-            f.mailbox
-                .ack(f.now, &f.current, &credential(1), &incoming.message_id),
-            MailboxError::Unauthorized,
-        );
-        assert!(f
-            .mailbox
-            .poll(f.now, &f.current, &credential(0), None)
-            .unwrap()
-            .is_empty());
-        let revoked = f.lookup(0, "incoming");
-        assert_eq!(revoked.status, MessageStatus::Revoked);
-        assert_eq!(revoked.message_id, incoming.message_id);
-        assert_eq!(revoked.recipient_identity, identity(1));
-        assert_eq!(f.lookup(0, "unaffected"), unaffected);
-        assert_eq!(
-            f.mailbox
-                .team_members(f.now, &f.current, TEAM)
-                .unwrap()
-                .len(),
-            2
-        );
-    }
-    let mut f = Fixture::new(2);
-    f.send(0, 1, "membership-expiry");
-    f.now += DAY - Duration::from_secs(1);
-    assert_eq!(
-        f.mailbox
-            .team_members(f.now, &f.current, TEAM)
-            .unwrap()
-            .len(),
-        2
-    );
-    f.now += Duration::from_secs(1);
-    assert_error(
-        f.mailbox.poll(f.now, &f.current, &credential(0), None),
-        MailboxError::Unauthorized,
-    );
-    assert!(f
-        .mailbox
-        .team_members(f.now, &f.current, TEAM)
-        .unwrap()
-        .is_empty());
-    let fresh = f
-        .mailbox
-        .member_enroll(f.now, &f.current, enrollment(TEAM, 0))
-        .unwrap();
-    assert!(f.members.iter().all(|old| old.member_id != fresh.member_id));
-    f.mailbox.team_delete(f.now, &f.current, TEAM).unwrap();
-    f.mailbox.team_delete(f.now, &f.current, TEAM).unwrap();
-    assert_error(
-        f.mailbox.poll(f.now, &f.current, &credential(0), None),
-        MailboxError::Unauthorized,
-    );
-    f.mailbox.team_create(f.now, &f.current, TEAM).unwrap();
-    let recreated = f
-        .mailbox
-        .member_enroll(f.now, &f.current, enrollment(TEAM, 0))
-        .unwrap();
-    assert_ne!(recreated.member_id, fresh.member_id);
-    let mut restarted = MailboxState::default();
-    assert_error(
-        restarted.poll(f.now, &f.current, &credential(0), None),
-        MailboxError::Unauthorized,
-    );
-    assert_error(
-        restarted.team_members(f.now, &f.current, TEAM),
-        MailboxError::NotFound,
-    );
-}
-
-#[test]
-fn every_operation_sweeps_retired_identities_even_if_later_current_input_restores_them() {
-    for operation in 0..10 {
-        let mut f = Fixture::new(3);
-        f.send(0, 1, "retired-recipient");
-        f.send(1, 0, "retired-sender");
-        let unaffected = f.send(0, 2, "unaffected");
-        let retired = f.current.remove(1);
-        match operation {
-            0 => f.mailbox.team_create(f.now, &f.current, "sweep").unwrap(),
-            1 => {
-                f.mailbox.team_members(f.now, &f.current, TEAM).unwrap();
-            }
-            2 => assert_error(
-                f.mailbox
-                    .member_enroll(f.now, &f.current, enrollment(TEAM, 2)),
-                MailboxError::AlreadyExists,
-            ),
-            3 => f
-                .mailbox
-                .member_revoke(f.now, &f.current, TEAM, "missing-member")
-                .unwrap(),
-            4 => f
-                .mailbox
-                .team_delete(f.now, &f.current, "missing-team")
-                .unwrap(),
-            5 => {
-                f.mailbox
-                    .send_lookup(f.now, &f.current, &credential(0), "retired-recipient")
-                    .unwrap();
-            }
-            6 => {
-                f.mailbox
-                    .send(f.now, &f.current, request(0, 2, "sweep-send"))
-                    .unwrap();
-            }
-            7 => {
-                f.mailbox
-                    .poll(f.now, &f.current, &credential(0), None)
-                    .unwrap();
-            }
-            8 => {
-                f.mailbox
-                    .ack(f.now, &f.current, &credential(2), &unaffected.message_id)
-                    .unwrap();
-            }
-            _ => f.mailbox.reconcile_current_identities(f.now, &f.current),
-        }
-        f.current.insert(1, retired);
-        assert_error(
-            f.mailbox.poll(f.now, &f.current, &credential(1), None),
-            MailboxError::Unauthorized,
-        );
-        assert_eq!(
-            f.lookup(0, "retired-recipient").status,
-            MessageStatus::Revoked
-        );
-        assert!(f
-            .mailbox
-            .poll(f.now, &f.current, &credential(0), None)
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            f.mailbox
-                .team_members(f.now, &f.current, TEAM)
-                .unwrap()
-                .len(),
-            2
-        );
-    }
-}
-
-#[test]
 fn public_results_serialize_without_credentials_and_debug_redacts_credentials_hashes_and_bodies() {
-    let mut f = Fixture::new(2);
+    let f = Fixture::new(2);
     let receipt = f.send(0, 1, "redaction");
-    let queued = f
-        .mailbox
-        .poll(f.now, &f.current, &credential(1), None)
-        .unwrap();
-    let members = f.mailbox.team_members(f.now, &f.current, TEAM).unwrap();
-    let credential_hash: [u8; 32] = Sha256::digest(credential(0).as_bytes()).into();
+    let queued = f.teams().poll(&credential(1), None).unwrap();
+    let members = f.teams().members(TEAM).unwrap();
     let diagnostics = format!(
-        "{:?} {:?} {:?} {:?}",
-        f.mailbox,
+        "{:?} {:?} {:?}",
         enrollment(TEAM, 0),
         request(0, 1, "redaction"),
         queued,
@@ -1284,7 +752,7 @@ fn public_results_serialize_without_credentials_and_debug_redacts_credentials_ha
         credential(0),
         credential(1),
         BODY.into(),
-        format!("{credential_hash:?}"),
+        sha256(credential(0).as_bytes()),
     ] {
         assert!(
             !diagnostics.contains(&secret),
@@ -1345,8 +813,519 @@ fn public_results_serialize_without_credentials_and_debug_redacts_credentials_ha
         (MailboxError::RecipientUnavailable, "recipient_unavailable"),
         (MailboxError::CapacityExceeded, "capacity_exceeded"),
         (MailboxError::IdempotencyConflict, "idempotency_conflict"),
+        (MailboxError::Busy, "busy"),
+        (MailboxError::Unavailable, "unavailable"),
     ] {
         let static_code: &'static str = error.code();
         assert_eq!(static_code, code);
     }
+}
+
+#[test]
+fn the_documents_are_as_the_specification_says_and_keep_what_others_put_there() {
+    let f = Fixture::new(2);
+    let now = f.fake.now_ms();
+    f.send(0, 1, "first");
+    let team = f.fake.docs.lock().unwrap()["tui.team.fixture-team"]
+        .0
+        .clone();
+    assert_eq!(team["name"], TEAM);
+    assert_eq!(
+        team["members"][0],
+        json!({
+            "id": f.members[0].member_id, "identity": identity(0),
+            "token_sha256": sha256(credential(0).as_bytes()),
+            "enrolled_ms": now, "expires_ms": now + DAY * 1000,
+        })
+    );
+    let mail = f.mail(1);
+    let digest = &mail["receipts"][0]["body_sha256"];
+    assert_eq!(digest.as_str().unwrap().len(), 64);
+    let id = &mail["messages"][0]["id"];
+    assert_eq!(
+        mail,
+        json!({
+            "member": f.members[1].member_id, "identity": identity(1),
+            "messages": [{"id": id, "from": f.members[0].member_id, "alias": alias(0),
+                          "body": BODY, "created_ms": now, "expires_ms": now + 300_000}],
+            "receipts": [{"from": f.members[0].member_id, "key": "first", "message": id,
+                          "body_sha256": digest, "state": "queued",
+                          "expires_ms": now + DAY * 1000}],
+        })
+    );
+    // Only the hash of a credential is stored.
+    let everything = json!(f.fake.stored()).to_string();
+    assert!(!everything.contains(&credential(0)) && !everything.contains(&credential(1)));
+
+    for (value, _) in f.fake.docs.lock().unwrap().values_mut() {
+        value["later"] = json!(1);
+        for list in ["members", "messages", "receipts"] {
+            for one in value[list].as_array_mut().into_iter().flatten() {
+                one["later"] = json!(2);
+            }
+        }
+    }
+    f.send(0, 1, "second");
+    f.fake.run(2);
+    f.teams().enroll(&enrollment(TEAM, 2)).unwrap();
+    for (name, value) in f.fake.stored() {
+        assert_eq!(value["later"], 1, "{name}");
+        for list in ["members", "messages", "receipts"] {
+            if let Some(first) = value[list].get(0) {
+                assert_eq!(first["later"], 2, "{name} {list}");
+            }
+        }
+    }
+}
+
+#[test]
+fn another_conversation_under_the_same_name_gets_neither_the_mail_nor_the_credential() {
+    let f = Fixture::new(2);
+    let old = f.send(0, 1, "pinned");
+    let new_identity = f.fake.replace(1);
+    let mut enroll = enrollment(TEAM, 1);
+    enroll.expected_identity = new_identity.clone();
+    enroll.credential = credential(101);
+    let replacement = f.teams().enroll(&enroll).unwrap();
+    assert_ne!(replacement.member_id, old.recipient_member_id);
+    assert_error(
+        f.teams().poll(&credential(1), None),
+        MailboxError::Unauthorized,
+    );
+    assert_error(
+        f.teams().ack(&credential(101), &old.message_id),
+        MailboxError::NotFound,
+    );
+    assert!(f.poll(101).is_empty());
+    let retired = f.lookup(0, "pinned");
+    assert_eq!(retired.status, MessageStatus::Revoked);
+    assert_eq!(retired.recipient_identity, identity(1));
+    assert_eq!(retired.recipient_member_id, old.recipient_member_id);
+    assert_eq!(f.send(0, 1, "pinned"), retired);
+    assert_error(
+        f.teams().send(&request(0, 1, "new-key-stale-id")),
+        MailboxError::RecipientUnavailable,
+    );
+    let mut changed_retry = request(0, 1, "pinned");
+    changed_retry.expected_recipient = new_identity.clone();
+    assert_error(
+        f.teams().send(&changed_retry),
+        MailboxError::IdempotencyConflict,
+    );
+    let mut new_send = request(0, 1, "replacement");
+    new_send.expected_recipient = new_identity.clone();
+    let new = f.teams().send(&new_send).unwrap();
+    assert_eq!(new.recipient_identity, new_identity);
+    assert_eq!(new.recipient_member_id, replacement.member_id);
+    let queued = f.poll(101);
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].message_id, new.message_id);
+    assert_ne!(new.message_id, old.message_id);
+}
+
+#[test]
+fn an_agent_that_is_not_the_same_any_more_is_out_whoever_notices() {
+    for notices in 0..6 {
+        let f = Fixture::new(3);
+        let incoming = f.send(0, 1, "incoming");
+        f.send(1, 0, "outgoing");
+        let unaffected = f.send(0, 2, "unaffected");
+        let before = f.fake.end(1);
+        match notices {
+            0 => assert_eq!(f.members().len(), 2),
+            1 => assert_error(
+                f.teams().poll(&credential(1), None),
+                MailboxError::Unauthorized,
+            ),
+            2 => assert_eq!(f.lookup(0, "incoming").status, MessageStatus::Revoked),
+            3 => assert!(f.poll(0).is_empty()),
+            4 => assert_error(
+                f.teams().send(&request(0, 1, "too-late")),
+                MailboxError::RecipientUnavailable,
+            ),
+            _ => assert_error(
+                f.teams().enroll(&enrollment(TEAM, 2)),
+                MailboxError::AlreadyExists,
+            ),
+        }
+        // Also when something looks like it again.
+        f.fake.set_agent(1, before);
+        for result in [
+            f.teams().send(&request(1, 0, "outgoing")),
+            f.teams().send_lookup(&credential(1), "outgoing"),
+            f.teams().ack(&credential(1), &incoming.message_id),
+        ] {
+            assert_error(result, MailboxError::Unauthorized);
+        }
+        assert!(f.poll(0).is_empty());
+        let revoked = f.lookup(0, "incoming");
+        assert_eq!(revoked.status, MessageStatus::Revoked);
+        assert_eq!(revoked.message_id, incoming.message_id);
+        assert_eq!(f.lookup(0, "unaffected"), unaffected);
+        assert_eq!(f.members().len(), 2);
+        // No body of a message that nobody gets is kept.
+        for member in [0, 1] {
+            assert_eq!(f.mail(member)["messages"], json!([]), "{notices}");
+        }
+    }
+}
+
+#[test]
+fn a_member_is_out_when_it_is_revoked_when_its_day_is_over_and_when_its_team_ends() {
+    let f = Fixture::new(3);
+    let incoming = f.send(0, 1, "incoming");
+    f.send(1, 0, "outgoing");
+    for _ in 0..2 {
+        f.teams().revoke(TEAM, &f.members[1].member_id).unwrap();
+    }
+    f.teams().revoke("no-such-team", "member-1").unwrap();
+    assert_error(
+        f.teams().poll(&credential(1), None),
+        MailboxError::Unauthorized,
+    );
+    assert!(f.poll(0).is_empty());
+    let revoked = f.lookup(0, "incoming");
+    assert_eq!(revoked.status, MessageStatus::Revoked);
+    assert_eq!(revoked.message_id, incoming.message_id);
+    assert_eq!(f.members().len(), 2);
+
+    f.fake.pass(DAY - 1);
+    assert_eq!(f.members().len(), 2);
+    f.fake.pass(1);
+    assert_error(
+        f.teams().poll(&credential(0), None),
+        MailboxError::Unauthorized,
+    );
+    assert!(f.members().is_empty());
+    let fresh = f.teams().enroll(&enrollment(TEAM, 0)).unwrap();
+    assert!(f.members.iter().all(|old| old.member_id != fresh.member_id));
+
+    f.teams().enroll(&enrollment(TEAM, 1)).unwrap();
+    f.send(0, 1, "last");
+    for _ in 0..2 {
+        f.teams().delete(TEAM).unwrap();
+    }
+    assert_error(
+        f.teams().poll(&credential(0), None),
+        MailboxError::Unauthorized,
+    );
+    assert!(f.fake.stored().is_empty(), "nothing is left of a team");
+    f.teams().create(TEAM).unwrap();
+    let again = f.teams().enroll(&enrollment(TEAM, 0)).unwrap();
+    assert_ne!(again.member_id, fresh.member_id);
+}
+
+#[test]
+fn a_member_has_512_receipts_at_most_until_their_sender_or_their_day_is_over() {
+    let f = Fixture::new(3);
+    let live = f.send(0, 1, "waits");
+    let acked = f.send(0, 1, "receipt-1");
+    f.ack(1, &acked.message_id);
+    let name = mail_document(&document(TEAM), &f.members[1].member_id);
+    if let Some((mail, _)) = f.fake.docs.lock().unwrap().get_mut(&name) {
+        let receipts = mail["receipts"].as_array_mut().unwrap();
+        for index in 2..512 {
+            let mut receipt = receipts[1].clone();
+            receipt["key"] = json!(format!("receipt-{index}"));
+            receipts.push(receipt);
+        }
+    }
+    for sender in [0, 2] {
+        assert_error(
+            f.teams().send(&request(sender, 1, "full")),
+            MailboxError::CapacityExceeded,
+        );
+        assert_error(
+            f.teams().send_lookup(&credential(sender), "full"),
+            MailboxError::NotFound,
+        );
+    }
+    // Another member has room, and the same key still finds its first answer.
+    f.send(0, 2, "elsewhere");
+    assert_eq!(f.send(0, 1, "waits"), live);
+    f.fake.pass(DAY - 1);
+    assert_eq!(f.lookup(0, "waits").status, MessageStatus::Expired);
+    assert_eq!(f.lookup(0, "receipt-1").status, MessageStatus::Acked);
+    f.teams().revoke(TEAM, &f.members[0].member_id).unwrap();
+    f.send(2, 1, "after-the-sender-left");
+}
+
+#[test]
+fn a_full_mailbox_fits_into_one_document_of_core() {
+    let f = Fixture::new(2);
+    for index in 0..64 {
+        let mut send = request(0, 1, &format!("large-{index}"));
+        send.body = "\n".repeat(4096);
+        f.teams().send(&send).unwrap();
+    }
+    assert_eq!(f.poll(1).len(), 32);
+
+    // JSON needs six bytes for each of these.
+    let f = Fixture::new(2);
+    let send = |index: usize| {
+        let mut send = request(0, 1, &format!("control-{index}"));
+        send.body = "\u{1}".repeat(4096);
+        f.teams().send(&send)
+    };
+    let sent = (0..64).take_while(|index| send(*index).is_ok()).count();
+    assert_eq!(sent, 39);
+    assert_error(send(sent), MailboxError::CapacityExceeded);
+    let first = f.poll(1).swap_remove(0);
+    f.ack(1, &first.message_id);
+    send(sent).unwrap();
+}
+
+#[test]
+fn messages_that_many_send_at_once_all_arrive_and_one_key_gives_one() {
+    let f = Fixture::new(5);
+    std::thread::scope(|scope| {
+        for sender in 1..5 {
+            let f = &f;
+            scope.spawn(move || {
+                for index in 0..12 {
+                    // Every second one has a key that this sender used before.
+                    let key = format!("key-{}", index / 2);
+                    while let Err(error) = f.teams().send(&request(sender, 0, &key)) {
+                        assert_eq!(error, MailboxError::Busy);
+                    }
+                }
+            });
+        }
+    });
+    let mail = f.mail(0);
+    assert_eq!(mail["messages"].as_array().unwrap().len(), 24);
+    assert_eq!(mail["receipts"].as_array().unwrap().len(), 24);
+}
+
+#[test]
+fn a_send_that_somebody_overtakes_runs_again_on_what_they_wrote() {
+    let f = Fixture::new(2);
+    let mut done = false;
+    f.fake.on_call(move |fake, call, name| {
+        if call == "set" && name.contains(".member-") && !std::mem::replace(&mut done, true) {
+            fake.teams().send(&request(0, 1, "same")).unwrap();
+            fake.teams().send(&request(1, 1, "other")).unwrap();
+        }
+    });
+    let receipt = f.send(0, 1, "same");
+    let queued = f.poll(1);
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[0].message_id, receipt.message_id);
+
+    let mut busy = 0;
+    f.fake.on_call(move |fake, call, name| {
+        if call == "set" && name.contains(".member-") {
+            busy += 1;
+            fake.teams()
+                .send(&request(1, 1, &format!("busy-{busy}")))
+                .unwrap();
+        }
+    });
+    assert_error(f.teams().send(&request(0, 1, "late")), MailboxError::Busy);
+    f.fake.on_call(|_, _, _| {});
+    // One before each write: the key once, and the message eight times.
+    assert_eq!(f.poll(1).len(), 11);
+    assert_error(
+        f.teams().send_lookup(&credential(0), "late"),
+        MailboxError::NotFound,
+    );
+}
+
+/// Sends `first`, and `second` as another process before the call `at` of it. None when `first`
+/// makes fewer calls.
+fn sends_at_once(
+    f: &Fixture,
+    at: usize,
+    first: &SendRequest,
+    second: &SendRequest,
+) -> Option<[Result<MessageReceipt, MailboxError>; 2]> {
+    let (tell, told) = std::sync::mpsc::channel();
+    let (second, mut calls) = (second.clone(), 0);
+    f.fake.on_call(move |fake, _, _| {
+        if calls == at {
+            tell.send(fake.teams().send(&second)).unwrap();
+        }
+        calls += 1;
+    });
+    let first = f.teams().send(first);
+    f.fake.on_call(|_, _, _| {});
+    Some([first, told.try_recv().ok()?])
+}
+
+#[test]
+fn the_first_message_to_a_member_is_there_once_however_two_sends_of_it_meet() {
+    for at in 0.. {
+        let f = Fixture::new(2);
+        let send = request(0, 1, "same");
+        let Some([first, second]) = sends_at_once(&f, at, &send, &send) else {
+            assert!(at > 6, "only {at} calls");
+            break;
+        };
+        assert_eq!(first.unwrap(), second.unwrap(), "at {at}");
+        assert_eq!(f.poll(1).len(), 1, "at {at}");
+    }
+}
+
+#[test]
+fn a_key_belongs_to_one_recipient_however_two_sends_of_it_meet() {
+    // The members have messages already, or none yet.
+    for used in [false, true] {
+        for at in 0.. {
+            let f = Fixture::new(3);
+            if used {
+                (0..3).for_each(|to| drop(f.send(1, to, &format!("before-{to}"))));
+            }
+            let before = f.poll(1).len() + f.poll(2).len();
+            let both = [request(0, 1, "same"), request(0, 2, "same")];
+            let Some(sent) = sends_at_once(&f, at, &both[0], &both[1]) else {
+                assert!(at > 6, "only {at} calls");
+                break;
+            };
+            let refused = sent.iter().filter_map(|sent| sent.as_ref().err());
+            let refused: Vec<_> = refused.collect();
+            assert_eq!(refused, [&MailboxError::IdempotencyConflict], "at {at}");
+            assert_eq!(f.poll(1).len() + f.poll(2).len(), before + 1, "at {at}");
+        }
+    }
+}
+
+#[test]
+fn one_key_gives_one_message_when_many_processes_use_it() {
+    let f = Fixture::new(4);
+    std::thread::scope(|scope| {
+        for to in 1..4 {
+            let f = &f;
+            scope.spawn(move || {
+                for key in 0..40 {
+                    let send = request(0, to, &format!("key-{key}"));
+                    while f.teams().send(&send) == Err(MailboxError::Busy) {}
+                }
+            });
+        }
+    });
+    let mut keys = Vec::new();
+    for member in 1..4 {
+        if let Some(mail) = f.fake.docs.lock().unwrap().get(&mail_document(
+            &document(TEAM),
+            &f.members[member].member_id,
+        )) {
+            let receipts = mail.0["receipts"].as_array().unwrap();
+            keys.extend(receipts.iter().map(|one| one["key"].to_string()));
+        }
+    }
+    let all = keys.len();
+    keys.sort();
+    keys.dedup();
+    assert_eq!((keys.len(), all), (40, 40));
+}
+
+#[test]
+fn a_send_that_died_half_way_is_finished_by_its_retry() {
+    let f = Fixture::new(3);
+    let mut writes = 0;
+    f.fake.on_call(move |fake, call, _| {
+        writes += usize::from(call == "set");
+        *fake.away.lock().unwrap() = writes > 1;
+    });
+    let send = request(0, 1, "half");
+    assert_error(f.teams().send(&send), MailboxError::Unavailable);
+    f.fake.on_call(|_, _, _| {});
+    *f.fake.away.lock().unwrap() = false;
+    assert!(f.poll(1).is_empty());
+    assert_error(
+        f.teams().send(&request(0, 2, "half")),
+        MailboxError::IdempotencyConflict,
+    );
+    let receipt = f.teams().send(&send).unwrap();
+    assert_eq!(f.poll(1)[0].message_id, receipt.message_id);
+    // What was promised is forgotten once it is sent.
+    f.send(0, 2, "next");
+    assert_eq!(f.mail(0)["sending"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_message_never_reaches_a_member_that_left_while_it_was_sent() {
+    // Whatever call of the send it is that the other process comes before.
+    for at in 0..30 {
+        for delete in [false, true] {
+            let f = Fixture::new(2);
+            let member = f.members[1].member_id.clone();
+            let mut calls = 0;
+            f.fake.on_call(move |fake, _, _| {
+                if calls == at {
+                    if delete {
+                        fake.teams().delete(TEAM).unwrap();
+                    } else {
+                        fake.teams().revoke(TEAM, &member).unwrap();
+                    }
+                }
+                calls += 1;
+            });
+            let sent = f.teams().send(&request(0, 1, "late"));
+            f.fake.on_call(|_, _, _| {});
+            if delete && sent.is_err() {
+                assert!(f.fake.stored().is_empty(), "left over at {at}");
+            } else if !delete && sent.is_err() {
+                assert_error(sent, MailboxError::RecipientUnavailable);
+                let stored = json!(f.fake.stored()).to_string();
+                assert!(!stored.contains(BODY), "left over at {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_member_that_is_new_to_a_slower_process_keeps_its_mail() {
+    for at in 0.. {
+        let f = Fixture::new(1);
+        f.fake.run(1);
+        let mut calls = 0;
+        f.fake.on_call(move |fake, _, _| {
+            if calls == at {
+                fake.teams().enroll(&enrollment(TEAM, 1)).unwrap();
+                fake.teams()
+                    .send(&request(0, 1, "for-the-new-one"))
+                    .unwrap();
+                fake.teams()
+                    .send(&request(1, 0, "from-the-new-one"))
+                    .unwrap();
+            }
+            calls += 1;
+        });
+        // It reads all mail of the team, with the members that it saw first.
+        let _ = f.teams().revoke(TEAM, "member-of-nobody");
+        let _ = f.teams().send_lookup(&credential(0), "unknown");
+        f.fake.on_call(|_, _, _| {});
+        if f.members().len() == 1 {
+            assert!(at > 4, "only {at} calls");
+            break;
+        }
+        assert_eq!((f.poll(0).len(), f.poll(1).len()), (1, 1), "at {at}");
+    }
+}
+
+#[test]
+fn nothing_is_dropped_while_core_does_not_answer() {
+    let f = Fixture::new(2);
+    f.send(0, 1, "waits");
+    *f.fake.away.lock().unwrap() = true;
+    assert_error(f.teams().members(TEAM), MailboxError::Unavailable);
+    assert_error(f.teams().create("other"), MailboxError::Unavailable);
+    assert_error(f.teams().delete(TEAM), MailboxError::Unavailable);
+    assert_error(
+        f.teams().poll(&credential(1), None),
+        MailboxError::Unavailable,
+    );
+    *f.fake.away.lock().unwrap() = false;
+    assert_eq!(f.poll(1).len(), 1);
+    // A document that isn't readable is left as it is.
+    let broken = (json!({"members": 5}), 9);
+    f.fake
+        .docs
+        .lock()
+        .unwrap()
+        .insert(document(TEAM), broken.clone());
+    assert_error(f.teams().members(TEAM), MailboxError::Unavailable);
+    assert_error(f.teams().create(TEAM), MailboxError::Unavailable);
+    assert_eq!(f.fake.docs.lock().unwrap()[&document(TEAM)], broken);
 }

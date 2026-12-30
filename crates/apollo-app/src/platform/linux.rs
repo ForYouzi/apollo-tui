@@ -7,19 +7,17 @@ use std::{
     sync::OnceLock,
 };
 
-pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
-
-use super::{ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal};
+use super::{desktop, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess};
 
 mod clipboard;
 
 pub(crate) use super::unix_common::{
-    configure_status_command, create_remote_ssh_config_dir,
+    create_remote_ssh_config_dir,
     create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
     remote_reattach_argument, remote_reattach_program,
-    remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
+    set_default_plugin_pane_pwd, shutdown_client_stream,
     status_commands_supported, wait_client_stream_readable, write_client_stream,
-    ClientStreamReader, PinnedSshControlSocket, StatusCommandGuard,
+    ClientStreamReader,
 };
 
 #[cfg(test)]
@@ -27,8 +25,6 @@ mod clipboard_tests;
 #[cfg(test)]
 mod config_file_tests;
 
-mod shutdown;
-pub(crate) use shutdown::monitor_host_shutdown;
 mod power;
 pub(crate) use power::monitor_host_power;
 
@@ -241,8 +237,6 @@ fn copy_config_xattrs(source: RawFd, destination: RawFd) -> std::io::Result<()> 
     Ok(())
 }
 
-pub fn raise_server_nofile_limit() {}
-
 pub(crate) fn should_draw_host_cursor_by_default() -> bool {
     running_inside_wsl()
 }
@@ -288,12 +282,8 @@ fn process_detection_mode() -> ProcessDetectionMode {
     static MODE: OnceLock<ProcessDetectionMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let value = std::env::var(PROCESS_DETECTION_ENV_VAR).ok();
-        parse_process_detection_mode(value.as_deref()).unwrap_or_else(|value| {
-            tracing::warn!(
-                variable = PROCESS_DETECTION_ENV_VAR,
-                %value,
-                "unknown process detection mode; using native detection"
-            );
+        parse_process_detection_mode(value.as_deref()).unwrap_or_else(|_| {
+            tracing::error!("{PROCESS_DETECTION_ENV_VAR} has a value that isn't known: it is left out");
             ProcessDetectionMode::Native
         })
     })
@@ -308,40 +298,6 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     let mut command = std::process::Command::new(&argv[0]);
     command.args(&argv[1..]);
     command
-}
-
-pub(crate) fn pane_custom_command_pty_builder_platform(
-    command: &str,
-) -> portable_pty::CommandBuilder {
-    portable_pty::CommandBuilder::from_argv(raw_command_argv(command, "-c"))
-}
-
-pub(crate) fn scrollback_editor_argv(path: &std::path::Path) -> std::io::Result<Vec<String>> {
-    let quoted_path = shell_quote(&path.display().to_string());
-    let command = format!(
-        r#"scrollback_file={quoted_path}; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
-    );
-    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), command])
-}
-
-pub(crate) fn interactive_shell_command(argv: &[String], shell_name: &str) -> Option<String> {
-    super::interactive_unix_shell_command(argv, shell_name, shell_quote)
-}
-
-fn shell_quote(value: &str) -> String {
-    if !value.is_empty()
-        && value.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
-                || matches!(
-                    ch,
-                    '@' | '%' | '_' | '+' | '=' | ':' | ',' | '.' | '/' | '-'
-                )
-        })
-    {
-        return value.to_string();
-    }
-
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Collect the foreground terminal job for a given child PID.
@@ -630,62 +586,6 @@ fn live_process_group_member(process_group_id: u32, pid: u32) -> Option<ProcGrou
     (pgrp > 0 && pgrp as u32 == process_group_id).then_some(ProcGroupMember { pid, comm, state })
 }
 
-pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJob> {
-    let (pgrp, name, state) = process_pgrp_comm_and_state(process_group_id)?;
-    if pgrp as u32 != process_group_id {
-        return None;
-    }
-
-    let argv = process_allows_remote_memory_read(state, &name, running_inside_wsl())
-        .then(|| process_argv(process_group_id))
-        .flatten();
-    Some(ForegroundJob {
-        process_group_id,
-        processes: vec![ForegroundProcess {
-            pid: process_group_id,
-            name,
-            argv0: None,
-            cmdline: argv.as_ref().map(|parts| parts.join(" ")),
-            argv,
-        }],
-    })
-}
-
-/// Collect live background terminal jobs in the same terminal session as
-/// `child_pid` (excluding the shell's own process group and the foreground job).
-pub fn background_jobs(child_pid: u32) -> Vec<ForegroundJob> {
-    if child_pid == 0 {
-        return Vec::new();
-    }
-    let fg_pgid = foreground_process_group_id(child_pid);
-    let mut by_pgid: std::collections::BTreeMap<u32, Vec<ProcGroupMember>> =
-        std::collections::BTreeMap::new();
-    for pid in session_processes(child_pid) {
-        if pid == child_pid {
-            continue;
-        }
-        let Some((pgrp, comm, state)) = process_pgrp_comm_and_state(pid) else {
-            continue;
-        };
-        if matches!(state, 'Z' | 'X' | 'x') || pgrp <= 0 {
-            continue;
-        }
-        let pgrp = pgrp as u32;
-        if pgrp == child_pid || Some(pgrp) == fg_pgid {
-            continue;
-        }
-        by_pgid
-            .entry(pgrp)
-            .or_default()
-            .push(ProcGroupMember { pid, comm, state });
-    }
-    let wsl = running_inside_wsl();
-    by_pgid
-        .into_iter()
-        .filter_map(|(pgrp, members)| foreground_job_from_members(pgrp, members, wsl, process_argv))
-        .collect()
-}
-
 pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
     // /proc/<pid>/stat format: "pid (comm) state ppid pgrp session tty_nr tpgid ..."
     // The (comm) field can contain spaces and parens, so we find the last ')' first.
@@ -697,28 +597,10 @@ pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
     (tpgid > 0).then_some(tpgid as u32)
 }
 
-pub fn foreground_process_group_id_for_tty_fd(fd: RawFd) -> Option<u32> {
-    let pgid = unsafe { libc::tcgetpgrp(fd) };
-    (pgid > 0).then_some(pgid as u32)
-}
-
 /// Start time of `pid` in clock ticks since boot. It tells a process apart
 /// from a later one that reuses its pid.
 pub fn process_start_token(pid: u32) -> Option<u64> {
     process_job_stat(pid).map(|stat| stat.start_time)
-}
-
-/// Process group of `pid` while that same process, matched by its start
-/// token, is alive in the terminal session of the pane shell `shell_pid`.
-/// A stopped or backgrounded job still counts.
-pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
-    let stat = process_job_stat(pid)?;
-    let shell_session = process_job_stat(shell_pid)?.session;
-    (!matches!(stat.state, 'Z' | 'X')
-        && stat.start_time == start_token
-        && stat.session == shell_session
-        && stat.pgrp > 0)
-        .then_some(stat.pgrp as u32)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -795,7 +677,7 @@ fn process_state_allows_remote_memory_read(state: char) -> bool {
 
 fn process_allows_remote_memory_read(state: char, comm: &str, running_inside_wsl: bool) -> bool {
     process_state_allows_remote_memory_read(state)
-        && (!running_inside_wsl || crate::detect::identify_agent(comm).is_none())
+        && (!running_inside_wsl || crate::detect::parse_agent_label(comm).is_none())
 }
 
 fn process_argv(pid: u32) -> Option<Vec<String>> {
@@ -820,6 +702,12 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
+/// A variable that a process was started with, empty without one. `None`: it can't be read.
+pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    (!environ.is_empty()).then(|| super::variable_in(&environ, name))
+}
+
 /// Read a Apollo agent identity hint from a process environment.
 pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     if pid == 0 {
@@ -831,48 +719,6 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     }
     let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
     super::parse_agent_env_hint(&environ)
-}
-
-pub fn session_processes(child_pid: u32) -> Vec<u32> {
-    let Some(session_id) = process_session_id(child_pid) else {
-        return Vec::new();
-    };
-
-    let mut pids = Vec::new();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let file_name = entry.file_name();
-        let Some(pid_str) = file_name.to_str() else {
-            continue;
-        };
-        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-
-        let Ok(pid) = pid_str.parse::<u32>() else {
-            continue;
-        };
-        if process_session_id(pid) == Some(session_id) {
-            pids.push(pid);
-        }
-    }
-    pids
-}
-
-pub fn signal_processes(pids: &[u32], signal: Signal) {
-    let sig = match signal {
-        Signal::Hangup => libc::SIGHUP,
-        Signal::Terminate => libc::SIGTERM,
-        Signal::Kill => libc::SIGKILL,
-    };
-
-    for &pid in pids {
-        if pid == 0 {
-            continue;
-        }
-        unsafe {
-            libc::kill(pid as i32, sig);
-        }
-    }
 }
 
 pub fn process_exists(pid: u32) -> bool {
@@ -912,7 +758,7 @@ pub fn clipboard_text_matches(_bytes: &[u8]) -> Option<bool> {
 }
 
 pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
-    Command::new("xdg-open")
+    Command::new(desktop::program("xdg-open"))
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -925,7 +771,10 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
     let deadline = std::time::Instant::now() + clipboard::TIMEOUT;
     if running_inside_wsl() {
         if let Some(image) =
-            read_wsl_clipboard_image_with_command_until(|program| Command::new(program), deadline)
+            read_wsl_clipboard_image_with_command_until(
+                |program| Command::new(desktop::program(program)),
+                deadline,
+            )
         {
             return Some(image);
         }
@@ -994,7 +843,7 @@ fn read_validated_clipboard_image_until(
     extension: &'static str,
     deadline: std::time::Instant,
 ) -> Option<ClipboardImage> {
-    let mut command = Command::new(program);
+    let mut command = Command::new(desktop::program(program));
     command.args(args);
     let bytes = read_clipboard_image_until(
         command,
@@ -1026,7 +875,9 @@ fn bytes_match_image_signature(extension: &str, bytes: &[u8]) -> bool {
 
 /// Show a native desktop notification through libnotify's command-line helper.
 pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
-    show_desktop_notification_with_command(title, body, |program| Command::new(program))
+    show_desktop_notification_with_command(title, body, |program| {
+        Command::new(desktop::program(program))
+    })
 }
 
 fn show_desktop_notification_with_command(
@@ -1139,7 +990,7 @@ fn read_clipboard_text_with_command_until(
     deadline: std::time::Instant,
 ) -> Option<String> {
     const MAX_CLIPBOARD_TEXT_BYTES: usize = 1024 * 1024;
-    let mut process = Command::new(command.program);
+    let mut process = Command::new(desktop::program(command.program));
     process.args(command.args);
     let bytes = clipboard::run(process, None, MAX_CLIPBOARD_TEXT_BYTES, deadline).ok()?;
     if bytes.is_empty() {
@@ -1153,7 +1004,7 @@ fn run_clipboard_command_until(
     bytes: &[u8],
     deadline: std::time::Instant,
 ) -> bool {
-    let mut process = Command::new(command.program);
+    let mut process = Command::new(desktop::program(command.program));
     process.args(command.args);
     clipboard::run(process, Some(bytes), 0, deadline).is_ok()
 }
@@ -1194,13 +1045,6 @@ fn read_wsl_clipboard_image_with_command(
         command,
         std::time::Instant::now() + clipboard::TIMEOUT,
     )
-}
-
-fn process_session_id(pid: u32) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = stat.get(stat.rfind(')')? + 2..)?;
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    fields.get(3)?.parse().ok()
 }
 
 #[cfg(test)]
@@ -2255,16 +2099,5 @@ mod tests {
         let args = std::fs::read_to_string(&path).expect("args file");
         let _ = std::fs::remove_file(&path);
         assert_eq!(args, "--app-name\nApollo\n--\n-danger\nbody\n");
-    }
-
-    #[test]
-    fn scrollback_editor_argv_preserves_unix_editor_shell_semantics() {
-        let path = std::path::Path::new("/tmp/apollo scrollback.txt");
-        let argv = scrollback_editor_argv(path).unwrap();
-
-        assert_eq!(argv[0], "/bin/sh");
-        assert_eq!(argv[1], "-c");
-        assert!(argv[2].contains("EDITOR:-vi"));
-        assert!(argv[2].contains("/tmp/apollo scrollback.txt"));
     }
 }

@@ -1,5 +1,6 @@
 //! Runs this program's own machine commands beside the window, so setup never
 //! draws over it and one dropped handle stops everything the setup started.
+use crate::start_program::StartProgram as _;
 use super::events::{ClientEndpointEvents, ClientLoopEvent};
 use crate::remote::{SetupInput, SetupStep, SshDefaults};
 use std::io::{BufRead as _, BufReader, Read as _};
@@ -279,7 +280,7 @@ fn output(arguments: &[&str]) -> Result<String, String> {
     let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
     command.args(arguments).stdin(Stdio::null());
     crate::platform::configure_background_command(&mut command);
-    let output = command.output().map_err(|error| error.to_string())?;
+    let output = command.stderr(Stdio::piped()).start_and_read().map_err(|error| error.to_string())?;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
     if output.status.success() {
         return Ok(text(&output.stdout));

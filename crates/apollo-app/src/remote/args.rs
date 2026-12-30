@@ -29,7 +29,6 @@ impl RemoteKeybindings {
 pub(crate) struct RemoteLaunch {
     pub(crate) target: String,
     pub(crate) keybindings: RemoteKeybindings,
-    pub(crate) live_handoff: bool,
 }
 
 pub(crate) fn extract_remote_args(
@@ -43,18 +42,13 @@ pub(crate) fn extract_remote_args(
     let mut remote_target = None;
     let mut keybindings = RemoteKeybindings::Local;
     let mut keybindings_seen = false;
-    let mut live_handoff = false;
+    let mut handoff = false;
     let mut index = 1;
     while index < args.len() {
         let arg = &args[index];
         if arg == "--" {
             cleaned.extend_from_slice(&args[index..]);
             break;
-        }
-        if arg == "--handoff" {
-            live_handoff = true;
-            index += 1;
-            continue;
         }
         if arg == "--remote" {
             if remote_target.is_some() {
@@ -97,6 +91,7 @@ pub(crate) fn extract_remote_args(
             continue;
         }
 
+        handoff |= arg == "--handoff";
         cleaned.push(arg.clone());
         index += 1;
     }
@@ -104,13 +99,16 @@ pub(crate) fn extract_remote_args(
     let remote = remote_target.map(|target| RemoteLaunch {
         target,
         keybindings,
-        live_handoff,
     });
     if remote.is_none() && keybindings_seen {
         return Err("--remote-keybindings requires --remote".to_string());
     }
-    if remote.is_none() && live_handoff {
-        cleaned.push("--handoff".to_string());
+
+    if remote.is_some() && handoff {
+        return Err(
+            "--handoff is gone: programs run in apollo-core, which keeps them when Apollo changes"
+                .to_string(),
+        );
     }
 
     Ok((cleaned, remote))
@@ -124,4 +122,18 @@ pub(crate) fn validate_remote_target(target: &str) -> Result<&str, String> {
         return Err("--remote target must not start with '-'".to_string());
     }
     Ok(target)
+}
+
+/// Setting this asked upstream to copy its own program to the other machine.
+const UPLOAD_VARIABLE: &str = "APOLLO_REMOTE_BINARY";
+
+/// Nothing of Apollo runs on another machine, so it uploads nothing.
+pub(crate) fn refuse_upload() -> std::io::Result<()> {
+    match std::env::var_os(UPLOAD_VARIABLE) {
+        Some(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{UPLOAD_VARIABLE} is not supported: Apollo does not upload itself, and the other machine needs only apollo-core"),
+        )),
+        None => Ok(()),
+    }
 }

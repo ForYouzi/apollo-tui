@@ -410,7 +410,6 @@ fn mobile_background_workspace_uses_its_own_active_tab_status() {
 #[test]
 fn mobile_switcher_create_and_menu_rows_reuse_client_actions() {
     let mut config = ClientShellConfig::from_config(&Config::default());
-    config.prompt_new_workspace_name = true;
     config.prompt_new_tab_name = true;
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(snapshot()));
@@ -495,8 +494,7 @@ fn mobile_switcher_create_and_menu_rows_reuse_client_actions() {
 
 #[test]
 fn mobile_menu_keeps_inert_notes_open_and_cancel_without_workspace_in_navigate() {
-    let mut source_config = Config::default();
-    source_config.ui.prompt_new_workspace_name = true;
+    let source_config = Config::default();
     let config = ClientShellConfig::from_config(&source_config);
     let mut projected = snapshot();
     projected.latest_release_notes_available = true;

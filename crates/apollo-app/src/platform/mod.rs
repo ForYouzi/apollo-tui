@@ -3,9 +3,13 @@
 //! Centralizes OS-dependent behavior behind a clean boundary so core
 //! modules don't scatter `#[cfg]` branches through product logic.
 
+use crate::start_program::StartProgram as _;
+
+mod typed_command;
+pub(crate) use typed_command::interactive_shell_command;
+
+pub(crate) mod desktop;
 pub(crate) mod mailbox_credentials;
-#[cfg(unix)]
-pub(crate) mod ssh_agent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // Native adapters construct only the event classifications their OS can report.
@@ -60,206 +64,37 @@ fn monitor_host_power(
     None
 }
 
-pub(crate) struct HostShutdownMonitor {
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl HostShutdownMonitor {
-    pub(crate) fn start(
-        requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        intent: HostShutdownIntentCell,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
-        let task = monitor_host_shutdown(requested, intent, wake);
-        Self { task }
-    }
-}
-
-impl Drop for HostShutdownMonitor {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
-}
-
-/// A restart or shutdown the host announced but has not committed to yet.
-///
-/// Live handoff carries it so a replacement server still recognizes the
-/// commit point. The value is captured when the old server builds its handoff
-/// manifest; announcements or cancellations that arrive after that and before
-/// the replacement starts its monitor reach only the old server. Each handoff
-/// phase may take up to 30 seconds, so that window can last tens of seconds.
-/// Only macOS reports an intent; the timestamp is in its boot-wide monotonic
-/// clock, which is shared by the old and new server processes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct HostShutdownIntent {
-    announced_at_ns: u64,
-}
-
-/// The pending host shutdown intent shared by the server and its monitor.
-// Windows has no live handoff and no announcement to record, so nothing reads it there.
-#[cfg_attr(windows, allow(dead_code))]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct HostShutdownIntentCell(
-    std::sync::Arc<std::sync::Mutex<Option<HostShutdownIntent>>>,
-);
-
-// Windows has no live handoff and no announcement to record, so nothing reads it there.
-#[cfg_attr(windows, allow(dead_code))]
-impl HostShutdownIntentCell {
-    pub(crate) fn get(&self) -> Option<HostShutdownIntent> {
-        *self.lock()
-    }
-
-    pub(crate) fn set(&self, intent: Option<HostShutdownIntent>) {
-        *self.lock() = intent;
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<HostShutdownIntent>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn monitor_host_shutdown(
-    _requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    _intent: HostShutdownIntentCell,
-    _wake: impl Fn() + Send + Sync + 'static,
-) -> Option<tokio::task::JoinHandle<()>> {
-    None
-}
-
-#[cfg(not(windows))]
-pub(crate) fn host_shutdown_in_progress() -> bool {
-    false
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForegroundProcess {
-    pub pid: u32,
-    pub name: String,
-    pub argv0: Option<String>,
-    pub argv: Option<Vec<String>>,
-    pub cmdline: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForegroundJob {
-    pub process_group_id: u32,
-    pub processes: Vec<ForegroundProcess>,
-}
-
-/// A request from outside the process to stop the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ServerQuitSignal {
-    #[cfg(unix)]
-    Interrupt,
-    #[cfg(unix)]
-    Terminate,
-    #[cfg(not(unix))]
-    ConsoleControl,
-}
-
-impl std::fmt::Display for ServerQuitSignal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            #[cfg(unix)]
-            Self::Interrupt => "SIGINT",
-            #[cfg(unix)]
-            Self::Terminate => "SIGTERM",
-            #[cfg(not(unix))]
-            Self::ConsoleControl => "console control event",
-        })
-    }
-}
-
-#[cfg(not(unix))]
-pub(crate) fn spawn_server_signal_monitor(
-    on_quit: impl Fn(ServerQuitSignal) + Send + Sync + 'static,
-) {
-    if let Err(err) = ctrlc::set_handler(move || on_quit(ServerQuitSignal::ConsoleControl)) {
-        tracing::warn!(%err, "failed to install server stop handler");
-    }
-}
-
-#[cfg(not(unix))]
-pub(crate) fn ignore_server_hangup() {}
-
-/// Kernel peer credentials plus process creation time, never a PID from a message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LocalPeer {
-    pub pid: u32,
-    pub start: u64,
-}
-
-#[cfg(not(unix))]
-pub(crate) fn live_local_peer(_stream: &crate::ipc::LocalStream) -> Option<LocalPeer> {
-    None
-}
-
-#[cfg(not(unix))]
-pub(crate) fn local_stream_peer_description(_stream: &crate::ipc::LocalStream) -> Option<String> {
-    None
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Signal {
-    Hangup,
-    Terminate,
-    Kill,
-}
-
-/// Why a pane runtime ended, before application persistence policy is applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChildExitReason {
-    Exited,
-    Interrupted,
-    /// Imported runtimes have no child wait handle in the replacement server.
-    #[cfg(unix)]
-    Handoff,
-    WaitFailed,
-}
-
-impl ChildExitReason {
-    pub(crate) fn requires_session_checkpoint(self) -> bool {
-        match self {
-            Self::Interrupted => true,
-            #[cfg(unix)]
-            Self::Handoff => true,
-            _ => false,
-        }
-    }
-}
+pub use apollo_agents::{ForegroundJob, ForegroundProcess};
 
 #[cfg(unix)]
-pub(crate) use unix_common::{
-    classify_child_exit, poll_fd_readable, read_fd, shared_ssh_control_path,
-};
-
-// Tests inject their own probe because the recorded hangup is process-global.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) fn server_hangup_is_recent() -> bool {
-    #[cfg(unix)]
-    {
-        unix_common::server_hangup_is_recent()
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn classify_child_exit(_status: &portable_pty::ExitStatus) -> ChildExitReason {
-    ChildExitReason::Exited
-}
+pub(crate) use unix_common::{poll_fd_readable, read_fd};
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn launch_executable() -> std::io::Result<std::path::PathBuf> {
     std::env::current_exe()
+}
+
+/// Windows looks for the program of a bare name in the current folder too, which can be a project of
+/// somebody else. With this variable `cmd` and what it starts look only in `PATH`.
+pub(crate) const ONLY_IN_PATH: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "1");
+
+/// `PATH` without folders like `.` or an empty one, which mean the current folder. `None`: it
+/// has none of them.
+#[cfg(any(windows, test))]
+fn without_current_folder(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let folders: Vec<_> = std::env::split_paths(path).collect();
+    let kept = folders.iter().filter(|folder| folder.is_absolute());
+    let whole = kept.clone().count() == folders.len();
+    (!whole).then(|| std::env::join_paths(kept).ok()).flatten()
+}
+
+/// Starts of programs by a bare name must not find one in the current folder. It comes before all
+/// other threads.
+#[cfg(windows)]
+pub(crate) fn look_only_in_path() {
+    if let Some(path) = std::env::var_os("PATH").and_then(|path| without_current_folder(&path)) {
+        std::env::set_var("PATH", path);
+    }
 }
 
 pub(crate) fn detached_custom_command_process(command: &str) -> std::process::Command {
@@ -268,16 +103,36 @@ pub(crate) fn detached_custom_command_process(command: &str) -> std::process::Co
     process
 }
 
-pub(crate) fn pane_custom_command_pty_builder(command: &str) -> portable_pty::CommandBuilder {
-    pane_custom_command_pty_builder_platform(command)
-}
-
 pub(crate) fn apply_pane_runtime_marker(command: &mut portable_pty::CommandBuilder) {
     apply_pane_runtime_marker_platform(command);
 }
 
-pub(crate) fn prepare_paste_text_for_pty(text: String) -> String {
-    prepare_paste_text_for_pty_platform(text)
+/// The editor that a person set where the file is, and `vi` without one. On Unix the command removes
+/// the file at its end.
+pub(crate) fn scrollback_editor_argv(
+    path: &std::path::Path,
+    windows: bool,
+) -> std::io::Result<Vec<String>> {
+    if windows {
+        #[cfg(windows)]
+        return scrollback_editor_here(path);
+        #[cfg(not(windows))]
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    let quoted_path = format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
+    let command = format!(
+        r#"scrollback_file={quoted_path}; trap 'rm -f "$scrollback_file"; exit 129' HUP TERM; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
+    );
+    Ok(vec!["/bin/sh".to_owned(), "-c".to_owned(), command])
+}
+
+/// A paste with the line ends of the system that the program runs on.
+pub(crate) fn paste_text(text: String, windows: bool) -> String {
+    if windows {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text
+    }
 }
 
 pub(crate) fn plugin_runtime_path(path: &std::path::Path) -> std::path::PathBuf {
@@ -299,11 +154,6 @@ fn plugin_runtime_path_platform(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[cfg(not(windows))]
-fn prepare_paste_text_for_pty_platform(text: String) -> String {
-    text
-}
-
-#[cfg(not(windows))]
 pub(crate) fn terminal_title_for_presentation(title: &str) -> &str {
     title
 }
@@ -320,14 +170,12 @@ fn configure_background_command_platform(_command: &mut std::process::Command) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlatformCapabilities {
-    pub(crate) live_handoff: bool,
     pub(crate) direct_terminal_attach: bool,
     pub(crate) preserve_legacy_doubled_escape_input: bool,
 }
 
 pub(crate) const fn capabilities() -> PlatformCapabilities {
     PlatformCapabilities {
-        live_handoff: cfg!(unix),
         direct_terminal_attach: cfg!(unix),
         preserve_legacy_doubled_escape_input: cfg!(target_os = "macos"),
     }
@@ -383,72 +231,6 @@ pub(crate) fn terminal_grid_size() -> std::io::Result<(u16, u16)> {
     Ok((cols, rows))
 }
 
-/// Ends processes this client started, such as a server that never became
-/// ready (SIGKILL). Windows stops its own spawn through `OwnedProcess`.
-#[cfg(not(windows))]
-pub(crate) fn force_stop_processes(pids: &[u32]) {
-    signal_processes(pids, Signal::Kill);
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
-    command.spawn().map(|child| child.id())
-}
-
-/// Starts the daemon through launchd, so quitting the terminal app that
-/// started it does not take the server down (apollo#4920). Over SSH, or when
-/// launchd cannot carry the command exactly, it spawns a detached child.
-/// Returns the child's pid, or 0 when launchd started it.
-#[cfg(target_os = "macos")]
-pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
-    match macos::spawn_launchd_job(command) {
-        Ok(_label) => Ok(0),
-        Err(err) => {
-            tracing::info!(%err, "starting the server directly instead of through launchd");
-            command.spawn().map(|child| child.id())
-        }
-    }
-}
-
-/// First step of a server process; see `launch_server_daemon_command`.
-/// Returns a warning to log once logging is initialized.
-#[cfg(target_os = "macos")]
-pub(crate) fn leave_launcher_job() -> Option<String> {
-    macos::leave_launchd_job()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn leave_launcher_job() -> Option<String> {
-    None
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn prepare_server_process(_handoff_import: bool) -> std::io::Result<bool> {
-    Ok(false)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn detach_server_daemon_command(command: &mut std::process::Command) {
-    use std::os::unix::process::CommandExt;
-
-    #[cfg(target_os = "macos")]
-    macos::configure_server_daemon_context(command);
-
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn current_process_is_detached_server_daemon() -> bool {
-    unsafe { libc::getsid(0) == libc::getpid() }
-}
-
 /// Everything a [`spawn_separate_session`] child starts, to be ended as a whole.
 pub(crate) struct SeparateSession {
     /// Closing the job ends every process in it.
@@ -473,12 +255,12 @@ pub(crate) fn spawn_separate_session(
                 Ok(())
             });
         }
-        Ok((command.spawn()?, SeparateSession {}))
+        Ok((command.start()?, SeparateSession {}))
     }
     #[cfg(windows)]
     {
         configure_status_command(command);
-        let mut child = command.spawn()?;
+        let mut child = command.start()?;
         match StatusCommandGuard::for_child(&child) {
             Ok(job) => Ok((child, SeparateSession { job })),
             Err(error) => {
@@ -601,45 +383,15 @@ pub(crate) fn read_limited_reader(
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct RemoteSshConfigPaths {
-    pub(crate) user_config: Option<std::path::PathBuf>,
-    pub(crate) system_config: Option<std::path::PathBuf>,
-    pub(crate) multiplexing: bool,
-}
-
-pub(crate) const REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED: bool =
-    cfg!(any(target_os = "linux", target_os = "macos"));
-
-#[cfg(unix)]
-mod remote_bridge;
-#[cfg(all(test, unix))]
-mod remote_bridge_tests;
 #[cfg(unix)]
 mod unix_common;
-/// Other Unix platforms keep their existing input admission policy.
-/// Their _PC_MAX_CANON values need not describe the actual queue capacity.
-#[cfg(all(unix, not(target_os = "macos")))]
-#[derive(Clone, Default)]
-pub(crate) struct PtyInputGuard;
 
-#[cfg(all(unix, not(target_os = "macos")))]
-impl PtyInputGuard {
-    pub(crate) fn new(_master: &std::sync::Arc<std::fs::File>) -> Self {
-        Self
-    }
-
-    pub(crate) fn validate(&self, _bytes: &[u8]) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 #[cfg(unix)]
 pub(crate) mod unix_image_files;
 #[cfg(unix)]
 pub(crate) use unix_common::{
-    begin_cli_output, end_cli_output, forward_remote_bridge_stdio, ignore_server_hangup, is_descendant,
-    live_local_peer, local_stream_peer_description, spawn_server_signal_monitor, ChildPipe,
-    RemoteBridgeWake,
+    begin_cli_output, exit_when_output_closes, forward_remote_bridge_stdio, is_descendant,
+    live_local_peer, ChildPipe, RemoteBridgeWake,
 };
 
 mod client_state;
@@ -648,8 +400,11 @@ pub(crate) use client_state::{create_private_state_file, replace_file, sync_pare
 #[cfg(not(unix))]
 pub(crate) fn begin_cli_output() {}
 
+/// Here a closed output shows only at the next line.
 #[cfg(not(unix))]
-pub(crate) fn end_cli_output() {}
+pub(crate) fn exit_when_output_closes() -> std::io::Result<()> {
+    Ok(())
+}
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -697,32 +452,11 @@ fn normalized_process_name(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn is_powershell_process_name(name: &str) -> bool {
     matches!(
         normalized_process_name(name).as_str(),
         "pwsh" | "powershell"
     )
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn interactive_unix_shell_command(
-    argv: &[String],
-    shell_name: &str,
-    quote_posix_arg: fn(&str) -> String,
-) -> Option<String> {
-    let quote = if is_powershell_process_name(shell_name) {
-        quote_powershell_arg
-    } else {
-        quote_posix_arg
-    };
-    let mut parts = argv.iter();
-    let mut command = quote(parts.next()?);
-    for part in parts {
-        command.push(' ');
-        command.push_str(&quote(part));
-    }
-    Some(command)
 }
 
 pub(crate) fn quote_powershell_arg(value: &str) -> String {
@@ -735,62 +469,33 @@ pub(crate) fn quote_powershell_arg(value: &str) -> String {
     {
         return value.to_string();
     }
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-pub(crate) fn quote_windows_command_line_arg(value: &str) -> String {
-    if !value.is_empty()
-        && !value
-            .chars()
-            .any(|ch| matches!(ch, ' ' | '\t' | '\n' | '\x0b' | '"'))
-    {
-        return value.to_string();
-    }
-
-    let mut quoted = String::from("\"");
-    let mut backslashes = 0;
-    for ch in value.chars() {
-        if ch == '\\' {
-            backslashes += 1;
-            continue;
+    // PowerShell has five signs for a quote.
+    let mut quoted = String::from("'");
+    for letter in value.chars() {
+        if matches!(letter, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(letter);
         }
-        if ch == '"' {
-            quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
-        } else {
-            quoted.push_str(&"\\".repeat(backslashes));
-        }
-        backslashes = 0;
-        quoted.push(ch);
+        quoted.push(letter);
     }
-    quoted.push_str(&"\\".repeat(backslashes * 2));
-    quoted.push('"');
+    quoted.push('\'');
     quoted
 }
 
-pub(crate) fn is_pane_shell_process_name(name: &str) -> bool {
-    let normalized = normalized_process_name(name);
-    matches!(
-        normalized.as_str(),
-        "sh" | "bash"
-            | "dash"
-            | "zsh"
-            | "fish"
-            | "ksh"
-            | "mksh"
-            | "csh"
-            | "tcsh"
-            | "elvish"
-            | "xonsh"
-            | "nu"
-            | "pwsh"
-            | "powershell"
-            | "cmd"
-    )
-}
+pub(crate) use apollo_agents::is_shell as is_pane_shell_process_name;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn process_agent_hint(_pid: u32) -> Option<crate::detect::Agent> {
     None
+}
+
+/// The value of a variable in `NAME=value` strings with a zero after each, empty without one.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn variable_in(environ: &[u8], name: &str) -> String {
+    environ
+        .split(|&byte| byte == 0)
+        .find_map(|record| record.strip_prefix(name.as_bytes())?.strip_prefix(b"="))
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+        .unwrap_or_default()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -853,124 +558,9 @@ impl PrefixInputSource for RealPrefixInputSource {
     }
 }
 
-#[cfg(all(test, any(unix, windows)))]
-#[test]
-fn child_exit_classification_only_checkpoints_interruptions() {
-    for code in [0, 1, 130, 255, 0xC0000005] {
-        let reason = classify_child_exit(&portable_pty::ExitStatus::with_exit_code(code));
-        assert_eq!(reason, ChildExitReason::Exited, "exit code {code:#x}");
-        assert!(!reason.requires_session_checkpoint());
-    }
-    #[cfg(windows)]
-    let status = portable_pty::ExitStatus::with_exit_code(0xC000013A);
-    #[cfg(not(windows))]
-    let status = portable_pty::ExitStatus::with_signal("Terminated: 15");
-    assert_eq!(classify_child_exit(&status), ChildExitReason::Interrupted);
-    assert!(classify_child_exit(&status).requires_session_checkpoint());
-    #[cfg(unix)]
-    assert!(ChildExitReason::Handoff.requires_session_checkpoint());
-    assert!(!ChildExitReason::WaitFailed.requires_session_checkpoint());
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn live_pane_process_group_rejects_processes_outside_the_pane_session() {
-        use std::os::unix::process::CommandExt;
-
-        let mut detached = std::process::Command::new("sleep");
-        detached.arg("30");
-        // SAFETY: setsid is async-signal-safe and touches only the child.
-        unsafe {
-            detached.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-        let mut detached = detached.spawn().expect("spawn detached");
-        let token = process_start_token(detached.id()).expect("start token");
-        let mut gone = std::process::Command::new("true").spawn().expect("spawn");
-        let gone_pid = gone.id();
-        gone.wait().expect("reap");
-
-        assert_eq!(
-            live_pane_process_group(std::process::id(), detached.id(), token),
-            None,
-            "a live process in another terminal session"
-        );
-        assert_eq!(
-            live_pane_process_group(gone_pid, detached.id(), token),
-            None,
-            "a pane shell that is gone"
-        );
-        let _ = detached.kill();
-        let _ = detached.wait();
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn live_pane_process_group_follows_the_agent_process_not_its_job() {
-        use std::os::unix::process::CommandExt;
-
-        let shell_pid = std::process::id();
-        let mut wrapper = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .expect("spawn wrapper");
-        let job = wrapper.id();
-        let mut agent = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(job as i32)
-            .spawn()
-            .expect("spawn agent");
-        let agent_pid = agent.id();
-        let token = process_start_token(agent_pid).expect("agent start token");
-        let wrapper_token = process_start_token(job).expect("wrapper start token");
-
-        assert_eq!(
-            live_pane_process_group(shell_pid, agent_pid, token),
-            Some(job)
-        );
-        assert_eq!(
-            live_pane_process_group(shell_pid, agent_pid, token + 1),
-            None,
-            "a reused pid has a different start token"
-        );
-        unsafe {
-            libc::kill(agent_pid as libc::pid_t, libc::SIGSTOP);
-        }
-        assert_eq!(
-            live_pane_process_group(shell_pid, agent_pid, token),
-            Some(job)
-        );
-
-        unsafe {
-            libc::kill(agent_pid as libc::pid_t, libc::SIGKILL);
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while live_pane_process_group(shell_pid, agent_pid, token).is_some()
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(
-            live_pane_process_group(shell_pid, agent_pid, token),
-            None,
-            "an unreaped agent must not count as alive while its wrapper lives"
-        );
-        assert_eq!(
-            live_pane_process_group(shell_pid, job, wrapper_token),
-            Some(job)
-        );
-        agent.wait().expect("reap agent");
-        assert_eq!(live_pane_process_group(shell_pid, agent_pid, token), None);
-        let _ = wrapper.kill();
-        let _ = wrapper.wait();
-    }
 
     #[test]
     fn terminal_resize_signal_is_recorded_once_per_delivery() {
@@ -1009,13 +599,32 @@ mod tests {
     }
 
     #[test]
-    fn pane_custom_command_builder_preserves_unix_shell_flag() {
-        let expected: Vec<std::ffi::OsString> =
-            vec!["/bin/sh".into(), "-c".into(), "echo hello".into()];
-        assert_eq!(
-            pane_custom_command_pty_builder("echo hello").get_argv(),
-            &expected
-        );
+    fn a_paste_has_the_line_ends_of_the_system_it_goes_to() {
+        let text = "one\ntwo\r\nthree\rfour";
+        assert_eq!(paste_text(text.into(), true), "one\r\ntwo\r\nthree\rfour");
+        assert_eq!(paste_text(text.into(), false), text);
+    }
+
+    #[test]
+    fn the_scrollback_opens_in_an_editor_of_the_system_it_is_on() {
+        let path = std::path::Path::new("/tmp/apollo scrollback.txt");
+        let argv = scrollback_editor_argv(path, false).unwrap();
+        assert_eq!(argv[..2], ["/bin/sh", "-c"]);
+        assert!(argv[2].contains("EDITOR:-vi") && argv[2].contains("rm -f"));
+        assert!(argv[2].contains("'/tmp/apollo scrollback.txt'"));
+        #[cfg(not(windows))]
+        assert!(scrollback_editor_argv(path, true).is_err());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_process_tells_its_variables() {
+        let environ = b"PATHS=x\0PATH=/bin:/a=b\0EMPTY=\0";
+        assert_eq!(variable_in(environ, "PATH"), "/bin:/a=b");
+        assert_eq!(variable_in(environ, "EMPTY"), "");
+        assert_eq!(variable_in(environ, "OTHER"), "");
+        let path = std::env::var("PATH").ok();
+        assert_eq!(process_variable(std::process::id(), "PATH"), path);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1040,6 +649,23 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn the_current_folder_is_no_part_of_the_path() {
+        let folders = if cfg!(windows) { [r"C:\a", r"D:\b c"] } else { ["/a", "/b c"] };
+        let list = |folders: &[&str]| std::env::join_paths(folders).unwrap();
+        let clean = list(&folders);
+        assert_eq!(super::without_current_folder(&clean), None);
+        let mut others = vec!["", ".", "bin", "../bin"];
+        if cfg!(windows) {
+            others.extend(["C:", r"C:bin", r"\bin"]);
+        }
+        for other in others {
+            let path = list(&[other, folders[0], other, folders[1]]);
+            let found = super::without_current_folder(&path);
+            assert_eq!(found.as_ref(), Some(&clean), "{other:?}");
+        }
+    }
+
+    #[test]
     fn interactive_shell_command_quotes_for_posix_and_powershell() {
         let argv = vec![
             "pi".into(),
@@ -1058,6 +684,20 @@ mod tests {
             interactive_shell_command(&argv, "pwsh").as_deref(),
             Some("pi '' 'two words' 'a''b' '$HOME' 'semi;colon' '@options'")
         );
+    }
+
+    #[test]
+    fn an_agent_is_started_as_the_shell_of_another_system_reads_it() {
+        let argv = ["pi".to_owned(), "two words".to_owned()];
+        let other = if cfg!(windows) { "linux" } else { "windows" };
+        crate::place::work_as(other);
+        let bash = interactive_shell_command(&argv, "bash").unwrap();
+        let cmd = interactive_shell_command(&argv, "cmd.exe").unwrap();
+        if other == "linux" {
+            assert_eq!(bash, "pi 'two words'");
+        } else {
+            assert!(cmd.starts_with(r"%SystemRoot%\System32\WindowsPowerShell"), "{cmd}");
+        }
     }
 
     #[test]
@@ -1122,15 +762,4 @@ mod tests {
             LimitedRead::Complete(b"image".to_vec())
         );
     }
-}
-
-#[cfg(not(unix))]
-pub(crate) fn shared_ssh_control_path(
-    _namespace: &std::path::Path,
-    _target: &str,
-) -> std::io::Result<std::path::PathBuf> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "interactive SSH recovery requires Unix OpenSSH multiplexing",
-    ))
 }

@@ -35,11 +35,8 @@ fn present(client: &mut ClientState, cols: u16) {
     assert!(client.try_present_frame_to(&mut Vec::new(), frame));
 }
 
-fn two_panes(apollo: bool) -> ClientState {
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        apollo,
-    ));
+fn two_panes() -> ClientState {
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let mut projected = snapshot();
     let mut second = projected.panes[0].clone();
     second.pane_id = "pane_2".into();
@@ -73,36 +70,29 @@ fn pane_focus(outcome: ClientShellInput, expected: &str) {
 
 #[test]
 fn batched_enter_waits_for_the_displayed_pane_only_in_apollo() {
-    for apollo in [false, true] {
-        let mut client = two_panes(apollo);
-        let outcome = client
-            .shell
-            .as_mut()
-            .unwrap()
-            .handle_input_bytes(b"\x1b[B\r");
-        if !apollo {
-            pane_focus(outcome, "pane_2");
-            continue;
-        }
-        assert!(outcome.repaint);
-        no_intent(outcome);
-        assert!(matches!(
-            client.shell.as_ref().unwrap().overlay,
-            Some(ClientShellOverlay::Navigator(_))
-        ));
-        present(&mut client, 106);
-        pane_focus(
-            client.shell.as_mut().unwrap().handle_input_bytes(b"\r"),
-            "pane_2",
-        );
-    }
+    let mut client = two_panes();
+    let outcome = client
+        .shell
+        .as_mut()
+        .unwrap()
+        .handle_input_bytes(b"\x1b[B\r");
+    assert!(outcome.repaint);
+    no_intent(outcome);
+    assert!(matches!(
+        client.shell.as_ref().unwrap().overlay,
+        Some(ClientShellOverlay::Navigator(_))
+    ));
+    present(&mut client, 106);
+    pane_focus(
+        client.shell.as_mut().unwrap().handle_input_bytes(b"\r"),
+        "pane_2",
+    );
 }
 
 #[test]
 fn inactive_pane_requires_the_original_connection_until_reselected() {
     for replacement in ["revision", "boot", "connection"] {
         let (mut shell, id) = state_with_remote();
-        shell.config.apollo_ui = true;
         let mut remote = snapshot();
         remote.boot_id = "first-boot".into();
         shell.cache_endpoint_snapshot_inactive_for_generation(&id, 7, Box::new(remote.clone()));
@@ -161,7 +151,7 @@ fn enter_needs_a_full_current_navigator_presentation() {
         "resize",
         "failed flush",
     ] {
-        let mut client = two_panes(true);
+        let mut client = two_panes();
         let shell = client.shell.as_mut().unwrap();
         match event {
             "frozen" => {
@@ -227,7 +217,7 @@ fn enter_needs_a_full_current_navigator_presentation() {
 
 #[test]
 fn mouse_uses_presented_coordinates_but_not_an_unpainted_hover_selection() {
-    let mut client = two_panes(true);
+    let mut client = two_panes();
     let second = |client: &ClientState| {
         client
             .shell
@@ -278,7 +268,7 @@ fn mouse_uses_presented_coordinates_but_not_an_unpainted_hover_selection() {
 
 #[test]
 fn navigator_does_not_upgrade_a_presented_unsupported_target_without_a_repaint() {
-    let mut client = two_panes(true);
+    let mut client = two_panes();
     client
         .shell
         .as_mut()
@@ -332,7 +322,6 @@ fn navigator_activation_revalidates_its_presented_lease_before_source_off() {
         "unsupported",
     ] {
         let (mut shell, id) = state_with_remote();
-        shell.config.apollo_ui = true;
         let mut remote = snapshot();
         remote.boot_id = "server-a".into();
         shell.set_endpoint_snapshot_for_generation(
@@ -484,7 +473,6 @@ fn navigator_activation_revalidates_its_presented_lease_before_source_off() {
 #[test]
 fn a_disabled_machine_header_does_not_silently_become_an_activation() {
     let (mut shell, id) = state_with_remote();
-    shell.config.apollo_ui = true;
     shell.set_endpoint_snapshot_for_generation(&id, 7, Box::new(snapshot()));
     shell.set_endpoint_status(&id, ClientEndpointStatus::Reconnecting);
     shell.open_navigator_overlay();
@@ -512,7 +500,6 @@ fn a_disabled_machine_header_does_not_silently_become_an_activation() {
 #[test]
 fn a_presented_offline_pane_needs_online_reselection_before_keyboard_or_mouse_focus() {
     let (mut shell, id) = state_with_remote();
-    shell.config.apollo_ui = true;
     shell.cache_endpoint_snapshot_inactive_for_generation(&id, 7, Box::new(snapshot()));
     shell.set_endpoint_status(&id, ClientEndpointStatus::Reconnecting);
     shell.handle_input_bytes(b"\x02g\x1b[F");
@@ -565,7 +552,7 @@ fn local_navigator_request_is_not_recaptured_by_a_replacement_connection() {
         } else {
             1
         };
-        let mut client = two_panes(true);
+        let mut client = two_panes();
         let shell = client.shell.as_mut().unwrap();
         let actions = shell.handle_input_bytes(b"\r").actions;
         let [ClientShellAction::Endpoint {
@@ -634,7 +621,7 @@ fn active_navigator_selection_survives_reorder_but_not_removed_or_restarted_rows
         "new generation",
         "new boot",
     ] {
-        let mut client = two_panes(true);
+        let mut client = two_panes();
         let shell = client.shell.as_mut().unwrap();
         shell.handle_input_bytes(b"\x1b[B");
         present(&mut client, 106);
@@ -691,7 +678,6 @@ fn active_navigator_selection_survives_reorder_but_not_removed_or_restarted_rows
 fn navigator_catalog_removal_or_retirement_cannot_rebind_the_selected_pane() {
     for retire in [false, true] {
         let (mut shell, id) = state_with_remote();
-        shell.config.apollo_ui = true;
         let remote = snapshot();
         shell.cache_endpoint_snapshot_inactive_for_generation(&id, 7, Box::new(remote.clone()));
         shell.handle_input_bytes(b"\x02g\x1b[F");
@@ -729,7 +715,7 @@ fn palette_rename_revalidates_prompt_and_final_enqueue_without_retargeting() {
         ("enqueue", "boot"),
         ("enqueue", "revision"),
     ] {
-        let mut client = two_panes(true);
+        let mut client = two_panes();
         let shell = client.shell.as_mut().unwrap();
         shell.overlay = None;
         shell.handle_input_bytes(b"\x02pWoRkSpAcE ReNaMe");
@@ -788,7 +774,7 @@ fn palette_rename_revalidates_prompt_and_final_enqueue_without_retargeting() {
 
 #[test]
 fn palette_uses_only_flushed_visible_hits_after_query_navigation_and_resize() {
-    let mut client = two_panes(true);
+    let mut client = two_panes();
     let shell = client.shell.as_mut().unwrap();
     shell.overlay = None;
     shell.handle_input_bytes(b"\x02pReNaMe");
@@ -851,7 +837,6 @@ fn palette_uses_only_flushed_visible_hits_after_query_navigation_and_resize() {
 #[test]
 fn palette_relative_workspace_handoff_is_qualified_by_the_destination_not_the_source() {
     let (mut shell, id) = state_with_remote();
-    shell.config.apollo_ui = true;
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     let mut other = snapshot();
     other.boot_id = "remote-boot".into();
@@ -871,7 +856,7 @@ fn palette_relative_workspace_handoff_is_qualified_by_the_destination_not_the_so
 
 #[test]
 fn palette_worktree_preparation_does_not_authorize_submission_on_a_replacement_connection() {
-    let mut client = two_panes(true);
+    let mut client = two_panes();
     let shell = client.shell.as_mut().unwrap();
     shell.overlay = None;
     shell.handle_input_bytes(b"\x02pnew worktree");
@@ -893,8 +878,7 @@ fn palette_worktree_preparation_does_not_authorize_submission_on_a_replacement_c
 
 #[test]
 fn palette_enter_does_not_retarget_after_a_selected_tab_is_removed_and_repainted() {
-    let mut shell =
-        ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     let mut s = snapshot();
     for name in ["orchid", "cedar"] {
         let mut t = s.tabs[0].clone();
@@ -927,7 +911,7 @@ fn palette_enter_does_not_retarget_after_a_selected_tab_is_removed_and_repainted
 fn palette_custom_command_rechecks_manifest_type_and_binding_at_final_enqueue() {
     for change in ["binding", "type", "unchanged"] {
         let mut shell =
-            ClientShellState::new(ClientShellConfig::from_config_for(&legacy_shell_config(), true));
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
         let mut snap = snapshot();
         snap.commands.push(crate::protocol::ClientShellCommand {
             command_id: "cmd_same".into(),
@@ -974,7 +958,6 @@ fn palette_custom_command_rechecks_manifest_type_and_binding_at_final_enqueue() 
 #[test]
 fn palette_indexed_activation_of_current_local_endpoint_waits_for_focus_success_for_recents() {
     let (mut shell, _) = state_with_remote();
-    shell.config.apollo_ui = true;
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     shell.set_pane_surface(surface());
     shell.handle_input_bytes(b"\x02pswitch workspace client-shell");
@@ -1051,7 +1034,7 @@ fn palette_enter_after_frozen_or_failed_flush_explains_why_it_cannot_run() {
         }
     }
     for frozen in [false, true] {
-        let mut client = two_panes(true);
+        let mut client = two_panes();
         let shell = client.shell.as_mut().unwrap();
         shell.overlay = None;
         shell.handle_input_bytes(b"\x02prename workspace");
@@ -1075,7 +1058,6 @@ fn palette_enter_after_frozen_or_failed_flush_explains_why_it_cannot_run() {
 #[test]
 fn rejected_palette_activation_notifies_without_capturing_input_or_sending_to_replacement() {
     let (mut shell, id) = state_with_remote();
-    shell.config.apollo_ui = true;
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     let mut other = snapshot();
     other.boot_id = "remote-boot".into();
@@ -1144,7 +1126,6 @@ fn rejected_palette_activation_notifies_without_capturing_input_or_sending_to_re
         .palette_recents
         .position(
             &id.storage_key(),
-            "remote-boot",
             "next_workspace",
             Some("ws_1")
         )
@@ -1153,7 +1134,7 @@ fn rejected_palette_activation_notifies_without_capturing_input_or_sending_to_re
 
 #[test]
 fn palette_rename_prompt_recovers_when_method_is_revoked_before_submit() {
-    let mut client = two_panes(true);
+    let mut client = two_panes();
     let shell = client.shell.as_mut().unwrap();
     shell.overlay = None;
     shell.handle_input_bytes(b"\x02prename workspace");

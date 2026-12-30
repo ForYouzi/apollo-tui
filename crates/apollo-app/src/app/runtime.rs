@@ -16,7 +16,7 @@ fn retain_detached_process_after_wait(
         Ok(Some(_)) => false,
         Err(err) if err.kind() == std::io::ErrorKind::Interrupted => true,
         Err(err) => {
-            tracing::warn!(pid, err = %err, "failed to reap detached process");
+            tracing::debug!("cannot wait for process {pid}: {}", crate::logging::known(&err));
             false
         }
     }
@@ -34,11 +34,65 @@ impl App {
         }
     }
 
+    /// Gives a pane whose program is over a new one. Its terminal keeps its state under the id of
+    /// the new runtime, which is returned.
+    pub(crate) fn replace_terminal_runtime(
+        &mut self,
+        terminal_id: &crate::terminal::TerminalId,
+        runtime: crate::terminal::TerminalRuntime,
+    ) -> crate::terminal::TerminalId {
+        let new_id = runtime
+            .core_terminal_id()
+            .unwrap_or_else(|| terminal_id.clone());
+        if new_id != *terminal_id {
+            self.terminal_runtimes.remove(terminal_id);
+            if let Some(mut terminal) = self.state.terminals.remove(terminal_id) {
+                terminal.id = new_id.clone();
+                self.state.terminals.insert(new_id.clone(), terminal);
+            }
+            for pane in self
+                .state
+                .workspaces
+                .iter_mut()
+                .flat_map(|workspace| &mut workspace.tabs)
+                .flat_map(|tab| tab.panes.values_mut())
+            {
+                if pane.attached_terminal_id == *terminal_id {
+                    pane.attached_terminal_id = new_id.clone();
+                }
+            }
+            for detached in &mut self.state.detached_terminals {
+                if detached.terminal_id == *terminal_id {
+                    detached.terminal_id = new_id.clone();
+                }
+            }
+        }
+        self.terminal_runtimes.insert(new_id.clone(), runtime);
+        new_id
+    }
+
     pub(crate) fn shutdown_detached_terminal_runtimes(&mut self) {
         let terminal_ids = std::mem::take(&mut self.state.terminal_runtime_shutdowns);
         for terminal_id in terminal_ids {
             self.shutdown_terminal_runtime(terminal_id);
         }
+        self.forget_closed_overlays();
+    }
+
+    /// Forgets overlays that a person or somebody else closed, and removes their files.
+    pub(crate) fn forget_closed_overlays(&mut self) {
+        let workspaces = &self.state.workspaces;
+        self.overlay_panes.retain(|pane_id, overlay| {
+            let open = workspaces
+                .iter()
+                .any(|workspace| workspace.pane_state(*pane_id).is_some());
+            if !open {
+                for file in &overlay.temp_files {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+            open
+        });
     }
 
     pub(crate) fn sync_agent_metadata_deadline(&mut self) {
@@ -56,7 +110,12 @@ impl App {
         true
     }
 
+    /// Every process sees by itself that a time is over, and tells only its own subscribers.
     pub(crate) fn expire_metadata_at(&mut self, deadline: Instant, now: Instant) {
+        self.telling_only_here(|app| app.expire_metadata_here(deadline, now));
+    }
+
+    fn expire_metadata_here(&mut self, deadline: Instant, now: Instant) {
         let previous_toast = self.state.toast.clone();
         for update in self.state.expire_agent_metadata_at(deadline, now) {
             self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
@@ -73,6 +132,9 @@ impl App {
     }
 
     pub(crate) fn reconcile_due_managed_agents(&mut self, now: Instant) -> bool {
+        if self.on_core.is_some() {
+            return self.settle_due_launches();
+        }
         if self
             .state
             .next_managed_agent_deadline()
@@ -136,7 +198,7 @@ impl App {
         if let Err(err) = crate::thread_spawn::spawn_named("apollo-update-check", move || {
             crate::update::auto_update(update_tx)
         }) {
-            tracing::warn!(err = %err, "failed to spawn update check thread");
+            tracing::error!("cannot look for updates: {}", crate::logging::known(&err));
         }
     }
 
@@ -156,7 +218,10 @@ impl App {
         if let Err(err) = crate::thread_spawn::spawn_named("apollo-manifest-check", move || {
             crate::detect::manifest_update::auto_update(manifest_update_tx)
         }) {
-            tracing::warn!(err = %err, "failed to spawn agent manifest check thread");
+            tracing::error!(
+                "cannot look for newer rules that find agents: {}",
+                crate::logging::known(&err)
+            );
         }
     }
 
@@ -182,15 +247,15 @@ impl App {
             include_git_refresh
                 .then(|| self.git_refresh_deadline())
                 .flatten(),
-            self.restored_worktree_validation_retry_at,
             self.next_auto_update_check,
             self.next_agent_manifest_update_check,
             self.agent_metadata_deadline,
             self.pending_agent_resume_deadline,
             self.pending_host_appearance_deadline,
-            self.session_save_deadline,
             self.next_tab_bar_status_deadline(),
-            self.mailbox_deadline,
+            self.silent_writer_deadline(),
+            self.write_deadline(),
+            self.back_deadline(),
             render_deadline,
         ]
         .into_iter()

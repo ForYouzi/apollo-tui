@@ -5,6 +5,8 @@ pub(in crate::client) type ClientEndpointEvents = tokio::sync::mpsc::Sender<Clie
 
 /// Internal events for the client event loop.
 pub(super) enum ClientLoopEvent {
+    /// Keys that waited for what they are for.
+    TypedAhead(Vec<crate::raw_input::RawInputEvent>),
     #[cfg(unix)]
     StdinInput(Vec<u8>),
     #[cfg(unix)]
@@ -28,6 +30,8 @@ pub(super) enum ClientLoopEvent {
     },
     EndpointSupervisor(endpoint::EndpointSupervisorEvent),
     EndpointCatalog(Result<Vec<endpoint::SavedSshEndpoint>, String>),
+    /// Core has a line to this machine again.
+    MachineConnected(endpoint::ProfileId),
     HostPower(crate::platform::HostPowerEvent),
     ActivateEndpoint {
         expected: Option<shell::NavigatorStamp>,
@@ -43,6 +47,5 @@ pub(super) enum ClientLoopEvent {
     HostCwd(super::host_cwd::HostCwdAnswer),
     /// Adding, signing in to or removing a machine from the command palette.
     Machine(super::machine_setup::MachineEvent),
-    AgentRenamed(u64, Result<(), String>),
     Timer,
 }

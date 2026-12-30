@@ -91,28 +91,22 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::NewWorkspace {
-                    if self.config.apollo_ui || self.config.prompt_new_workspace_name {
-                        self.open_new_workspace_overlay();
-                    } else {
-                        self.push_endpoint_method(
-                            crate::api::schema::Method::WorkspaceCreate(
-                                crate::api::schema::WorkspaceCreateParams {
-                                    source_workspace_id: self.workspace_action_id(),
-                                    cwd: None,
-                                    focus: true,
-                                    label: None,
-                                    env: Default::default(),
-                                },
-                            ),
-                            outcome,
-                        );
-                    }
+                    self.open_new_workspace_overlay();
                     outcome.repaint = true;
                     return;
                 }
                 if action == crate::input::KeybindAction::RenameWorkspace {
                     self.open_rename_workspace_overlay();
                     outcome.repaint = true;
+                    return;
+                }
+                if matches!(
+                    action,
+                    crate::input::KeybindAction::ClosePane
+                        | crate::input::KeybindAction::CloseTab
+                        | crate::input::KeybindAction::CloseWorkspace
+                ) && self.close_is_late()
+                {
                     return;
                 }
                 if action == crate::input::KeybindAction::CloseWorkspace {
@@ -123,6 +117,11 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::ClosePane {
+                    if self.peeked().is_some() {
+                        // The box is in front, and its agent goes on.
+                        self.run_peek_command(peek::PeekCommand::Close, outcome);
+                        return;
+                    }
                     if let Some(pane_id) = self
                         .snapshot
                         .as_deref()
@@ -164,11 +163,23 @@ impl ClientShellState {
                     self.reveal_mobile_workspace = false;
                     self.mode = ClientShellMode::Navigate;
                     self.navigate_workspace_id = self.focused_navigation_target();
-                    if self.config.apollo_ui {
-                        self.start_tree_selector();
-                    }
+                    self.start_tree_selector();
                     self.reveal_navigation_workspace = true;
                     outcome.repaint = true;
+                    return;
+                }
+                let on_panes = matches!(
+                    action,
+                    crate::input::KeybindAction::EnterResizeMode
+                        | crate::input::KeybindAction::CopyMode
+                );
+                if on_panes && self.peeked().is_some() {
+                    outcome.repaint |= self.push_endpoint_notice(
+                        ClientEndpointNoticeKind::Unavailable,
+                        "covered_pane",
+                        "Not for the box over the tab",
+                        "Close it first, or keep its agent as a tab.",
+                    );
                     return;
                 }
                 if action == crate::input::KeybindAction::EnterResizeMode {
@@ -288,15 +299,11 @@ impl ClientShellState {
                 candidates.next().is_none().then_some(first)
             })?;
         // Both lookup paths eventually send only an opaque ID. Duplicate IDs cannot
-        // identify which definition Apollo displayed. Stock keeps its original rule.
-        (!self.config.apollo_ui
-            || manifest
-                .iter()
-                .filter(|c| c.command_id == candidate.command_id)
-                .take(2)
-                .count()
-                == 1)
-            .then_some(candidate)
+        // identify which definition Apollo displayed.
+        let same = manifest
+            .iter()
+            .filter(|c| c.command_id == candidate.command_id);
+        (same.take(2).count() == 1).then_some(candidate)
     }
 
     pub(super) fn request_selection_copy(&mut self, outcome: &mut ClientShellInput, live: bool) {
@@ -366,7 +373,9 @@ impl ClientShellState {
             {
                 return false;
             }
-        } else if !self.endpoint_notice_seen.insert(key.clone()) {
+        } else if kind != ClientEndpointNoticeKind::Failed
+            && !self.endpoint_notice_seen.insert(key.clone())
+        {
             return false;
         }
         let duration_seconds = if kind == ClientEndpointNoticeKind::Rejected {
@@ -389,15 +398,23 @@ impl ClientShellState {
         kind: PendingEndpointKind,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        self.note_own_close(&method);
         let changes_focus = match &method {
             crate::api::schema::Method::WorkspaceFocus(_)
             | crate::api::schema::Method::TabFocus(_)
-            | crate::api::schema::Method::PaneFocus(_)
             | crate::api::schema::Method::PaneFocusDirection(_) => true,
+            // An agent without a pane is only looked at.
+            crate::api::schema::Method::PaneFocus(target) => {
+                let endpoints = &mut self.endpoints.iter();
+                let endpoint = endpoints.find(|e| e.endpoint_id == self.active_endpoint_id);
+                let facts = endpoint.and_then(|endpoint| endpoint.facts.as_deref());
+                !facts.is_some_and(|facts| facts.children.contains_key(&target.pane_id))
+            }
             crate::api::schema::Method::WorkspaceCreate(params) => params.focus,
             crate::api::schema::Method::TabCreate(params) => params.focus,
             crate::api::schema::Method::PaneSplit(params) => params.focus,
             crate::api::schema::Method::AgentReattach(params) => params.focus,
+            crate::api::schema::Method::PaneMove(params) => params.focus,
             _ => false,
         };
         if let Some(pin) = self.tree.pin.as_ref() {
@@ -415,6 +432,20 @@ impl ClientShellState {
                 Method::WorkspaceCreate(t) => !t.focus,
                 Method::WorktreeOpen(t) => !t.focus,
                 Method::WorktreeCreate(t) => !t.focus,
+                Method::PaneMove(params) => {
+                    use crate::api::schema::PaneMoveDestination::{NewTab, NewWorkspace, Tab};
+                    !params.focus
+                        || match &params.destination {
+                            Tab { tab_id, .. } => self.pin_allows_target(
+                                &self.active_endpoint_id,
+                                &ClientEndpointFocusTarget::Tab(tab_id.clone()),
+                            ),
+                            NewTab { workspace_id, .. } => workspace_id
+                                .as_deref()
+                                .is_none_or(|id| pin.matches(&self.active_endpoint_id, id)),
+                            NewWorkspace { .. } => false,
+                        }
+                }
                 Method::AgentReattach(params) => {
                     !params.focus
                         || params
@@ -490,11 +521,15 @@ impl ClientShellState {
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let request_id = format!("client-shell:{request_id}");
+        let boot_id = snapshot.boot_id.clone();
+        if changes_focus {
+            self.note_focus_request(&method, &request_id);
+        }
         self.pending_requests.insert(
             request_id.clone(),
             PendingEndpointRequest {
                 origin: None,
-                boot_id: snapshot.boot_id.clone(),
+                boot_id: boot_id.clone(),
                 method_name,
                 confirmation_workspace_id,
                 confirmation_detach_tab,
@@ -504,7 +539,7 @@ impl ClientShellState {
         outcome.actions.push(ClientShellAction::Endpoint {
             expected_generation: None,
             endpoint_id: self.active_endpoint_id.clone(),
-            boot_id: snapshot.boot_id.clone(),
+            boot_id,
             request: Box::new(crate::api::schema::Request {
                 id: request_id,
                 method,
@@ -513,11 +548,31 @@ impl ClientShellState {
         true
     }
 
-    pub(crate) fn receive_endpoint_error(&mut self, message: String) -> bool {
+    /// Names the machine when it is not the one in front.
+    pub(super) fn title_from(&self, endpoint_id: &ClientEndpointId, title: &str) -> String {
+        if self.endpoint_is_active(endpoint_id) {
+            title.to_owned()
+        } else {
+            format!("{}: {title}", self.endpoint_label(endpoint_id))
+        }
+    }
+
+    /// Shows an error whatever the notifications are set to. When the message has a first line of
+    /// its own, that says what failed.
+    pub(crate) fn receive_endpoint_error(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        message: String,
+    ) -> bool {
+        if let Some((title, body)) = message.split_once('\n') {
+            let title = self.title_from(endpoint_id, title);
+            return self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, "failed", title, body);
+        }
+        let title = self.title_from(endpoint_id, "Paste rejected");
         self.push_endpoint_notice(
             ClientEndpointNoticeKind::Rejected,
             "paste_rejected",
-            "Paste rejected",
+            title,
             message,
         )
     }
@@ -611,6 +666,7 @@ impl ClientShellState {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };
+        self.note_opening_answer(request_id, result.as_ref().map_err(|_| ()));
         let owns_dialog = self
             .command_dialog_request
             .take_if(|id| id == request_id)
@@ -643,7 +699,13 @@ impl ClientShellState {
                 self.record_palette_success(row);
             }
         }
-        if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
+        if matches!(pending.kind, PendingEndpointKind::AgentRename) {
+            let repaint = self.finish_agent_rename(request_id, result.map(|_| ()));
+            return (repaint, Vec::new());
+        }
+        if let PendingEndpointKind::PaneLinkResolve { target }
+        | PendingEndpointKind::PanePathAt { target, click: None } = pending.kind
+        {
             return self.complete_link_hover(target, result);
         }
         if result.is_ok() {
@@ -701,6 +763,15 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
+            PendingEndpointKind::PlaceForAgent { kind } => {
+                return (false, self.launch_in(kind, result.ok()));
+            }
+            PendingEndpointKind::AgentMessage { to, text } => {
+                if result.is_err() {
+                    self.give_message_back(to, text);
+                    return (true, Vec::new());
+                }
+            }
             PendingEndpointKind::PinWorkspace => {
                 if result.is_err()
                     && self
@@ -712,7 +783,15 @@ impl ClientShellState {
                     self.tree.pending_pin = None;
                 }
             }
-            PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
+            PendingEndpointKind::PanePathAt {
+                target,
+                click: Some(click),
+            } => return self.complete_path_click(&target, click, result),
+            PendingEndpointKind::PaneLinkResolve { .. }
+            | PendingEndpointKind::PanePathAt { click: None, .. }
+            | PendingEndpointKind::AgentRename => {
+                unreachable!("handled above")
+            }
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {
                     Ok(_) => (false, Vec::new()),
@@ -862,7 +941,13 @@ impl ClientShellState {
                         self.url_click_consumes_until_up = completed_before_release;
                         (false, vec![ClientShellAction::OpenSafeWebUrl(url)])
                     }
-                    Ok(crate::api::schema::ResponseResult::PaneLinkActivated { .. }) => {
+                    Ok(crate::api::schema::ResponseResult::PaneLinkActivated { url, .. }) => {
+                        if let (None, Some(click)) = (url, &replay) {
+                            let mut outcome = ClientShellInput::default();
+                            if self.click_path(&pane_id, click, &mut outcome) {
+                                return (outcome.repaint, outcome.actions);
+                            }
+                        }
                         (false, replay_action(replay))
                     }
                     Ok(_) => {
@@ -1115,18 +1200,8 @@ impl ClientShellState {
                 | crate::input::KeybindAction::PreviousAgentOnly
         ) {
             if let crate::api::schema::Method::PaneFocus(t) = &method {
-                if self.config.apollo_ui {
-                    let active = self.active_endpoint_id.clone();
-                    self.reveal_endpoint_agent(&active, &t.pane_id, self.hits.agent_body.height);
-                } else if !self.hits.agents.iter().any(|(_, id)| id == &t.pane_id) {
-                    if let Some(pos) = self.snapshot.as_ref().and_then(|s| {
-                        self.scoped_agent_pane_ids(s)
-                            .iter()
-                            .position(|id| id == &t.pane_id)
-                    }) {
-                        self.agent_scroll = pos.min(self.hits.agent_max_scroll);
-                    }
-                }
+                let active = self.active_endpoint_id.clone();
+                self.reveal_endpoint_agent(&active, &t.pane_id, self.hits.agent_body.height);
             }
         }
         Some(method)
@@ -1174,17 +1249,16 @@ impl ClientShellState {
             | KeybindAction::NextAgent
             | KeybindAction::PreviousAgentOnly
             | KeybindAction::NextAgentOnly => {
+                let here = self.looked_at_id();
                 let include_terminals = matches!(
                     action,
                     KeybindAction::PreviousAgent | KeybindAction::NextAgent
                 );
-                let targets = self.single_endpoint_cycle_pane_ids(snapshot, include_terminals);
+                let targets = self.single_endpoint_cycle_pane_ids(include_terminals);
                 if targets.is_empty() {
                     return None;
                 }
-                let current = targets.iter().position(|pane_id| {
-                    Some(pane_id.as_str()) == snapshot.focused_pane_id.as_deref()
-                });
+                let current = targets.iter().position(|pane_id| Some(pane_id) == here.as_ref());
                 let previous = matches!(
                     action,
                     KeybindAction::PreviousAgent | KeybindAction::PreviousAgentOnly

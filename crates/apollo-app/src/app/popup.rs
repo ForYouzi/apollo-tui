@@ -1,10 +1,13 @@
 use std::path::PathBuf;
 
+use crate::app::children::pane_showing;
 use crate::app::{App, Mode};
 use crate::layout::PaneId;
 use crate::pane::PaneLaunchEnv;
 use crate::popup_size::{resolve_popup_geometry, PopupSize};
-use crate::terminal::{TerminalId, TerminalRuntime, TerminalState};
+#[cfg(test)]
+use crate::terminal::TerminalId;
+use crate::terminal::{TerminalRuntime, TerminalState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PopupGeometry {
@@ -20,8 +23,14 @@ impl App {
         self.state
             .direct_attach_resize_locks
             .remove(&popup.terminal_id);
-        self.state.terminals.remove(&popup.terminal_id);
-        self.shutdown_terminal_runtime(popup.terminal_id);
+        if popup.peek.is_none() {
+            self.state.terminals.remove(&popup.terminal_id);
+            self.shutdown_terminal_runtime(popup.terminal_id);
+        } else if pane_showing(&self.state, &popup.terminal_id).is_none() {
+            // Its program ended, and only the box still showed it.
+            self.state.terminals.remove(&popup.terminal_id);
+            self.terminal_runtimes.remove(&popup.terminal_id);
+        }
         self.state.mode = if self.state.active.is_some() {
             Mode::Terminal
         } else {
@@ -113,6 +122,8 @@ impl App {
             &mut App,
         ) -> std::io::Result<(TerminalRuntime, Option<Vec<String>>)>,
     {
+        super::custom_commands::needs_open_window()?;
+        self.close_peek();
         if self.state.popup_pane.is_some() {
             return Err(std::io::Error::other("popup already open"));
         }
@@ -133,9 +144,8 @@ impl App {
         let cwd = cwd.or_else(|| {
             active_tab.cwd_for_pane(focused_pane, &self.state.terminals, &self.terminal_runtimes)
         });
-        let cwd = cwd.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+        let cwd = cwd.unwrap_or_else(|| crate::place::place().start_folder());
         let pane_id = PaneId::alloc();
-        let terminal_id = TerminalId::alloc();
         let launch_env = PaneLaunchEnv::from_extra(extra_env).without_pane_identity();
         let terminal_area = if self.state.view.terminal_area.width >= 4
             && self.state.view.terminal_area.height >= 4
@@ -153,6 +163,7 @@ impl App {
         let rows = resolved_geometry.inner.height;
         let cols = resolved_geometry.inner.width;
         let (runtime, launch_argv) = spawn(pane_id, rows, cols, cwd.clone(), &launch_env, self)?;
+        let terminal_id = runtime.terminal_id();
         let terminal = match launch_argv {
             Some(argv) => TerminalState::new(terminal_id.clone(), cwd).with_launch_argv(argv),
             None => TerminalState::new(terminal_id.clone(), cwd),
@@ -164,6 +175,7 @@ impl App {
             terminal_id,
             width: geometry.width,
             height: geometry.height,
+            peek: None,
         });
         self.state.mode = Mode::Terminal;
         Ok(())
@@ -188,6 +200,7 @@ impl App {
             terminal_id: terminal_id.clone(),
             width: None,
             height: None,
+            peek: None,
         });
         (pane_id, terminal_id)
     }
@@ -219,6 +232,7 @@ mod tests {
             terminal_id,
             width: None,
             height: None,
+            peek: None,
         });
         app
     }

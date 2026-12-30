@@ -4,13 +4,16 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
-    branches: [master, windows]
+    # Every other branch is checked by its pull request.
+    branches: [master]
 
 permissions:
   contents: read
 
 env:
-  RUST_TOOLCHAIN_VERSION: 1.96.1
+  RUST_TOOLCHAIN_VERSION: 1.101.0
+  # The apollo-core that the tests run on, until it has a release with everything they need.
+  APOLLO_CORE_COMMIT: a0be5d9507fb91f21e80b49de06573e1b713fa21
   # Keep file/line backtraces without generating type and variable debug information.
   CARGO_PROFILE_DEV_DEBUG: "1"
   CARGO_PROFILE_TEST_DEBUG: "1"
@@ -22,9 +25,10 @@ env:
   # restore from. Only branch pushes save.
   SAVE_CACHES: ${{ github.event_name == 'push' }}
 
+# A new push makes the runs before it useless. A tag has no run after it.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   conventional-commits:
@@ -68,8 +72,7 @@ jobs:
       - name: Wiki publisher
         run: bash scripts/test-publish-wiki.sh
 
-  # Linting needs no Apple tools, so it does not use a scarce macOS runner.
-  # The tests run on Apple silicon; this also covers the Intel release target.
+  # Linting needs no Apple tools, so it needs no Mac.
   macos-lint:
     name: macos lint
     runs-on: ubuntu-latest
@@ -85,7 +88,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: clippy
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
@@ -97,29 +100,29 @@ jobs:
         with:
           cache-bin: false
           key: macos-lint
+          # GitHub moves "latest" to a new system without a word to the cache.
+          env-vars: ImageOS
           save-if: ${{ env.SAVE_CACHES }}
 
       - name: Lint macOS code
-        run: cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin --target x86_64-apple-darwin -- -D warnings
+        run: cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin -- -D warnings
 
   check:
     name: check (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         include:
-          - os: ubuntu-latest
-            kind: unix
-          - os: macos-15
-            kind: unix
-          - os: windows-2022
+          - kind: unix
+          - os: windows-latest
             kind: windows
     runs-on: ${{ matrix.os }}
-    # macOS builds and Windows checks + smoke + cache uploads need more than 20 minutes.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 20 || 45 }}
+    # Windows checks + smoke + cache uploads need more than 20 minutes.
+    timeout-minutes: 45
     env:
       APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
-    steps:
+    steps: &checks
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
@@ -253,6 +256,8 @@ jobs:
         with:
           cache-bin: false
           key: ${{ matrix.os }}
+          # GitHub moves "latest" to a new system without a word to the cache.
+          env-vars: ImageOS
           save-if: ${{ env.SAVE_CACHES }}
 
       # Cargo still rebuilds workspace targets; only rustc's validated query state is retained.
@@ -264,7 +269,33 @@ jobs:
           restore-keys: |
             ci-incremental-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN_VERSION }}-${{ env.CARGO_PROFILE_DEV_DEBUG }}-${{ env.CARGO_PROFILE_TEST_DEBUG }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'build.rs', 'crates/*/Cargo.toml', 'crates/*/build.rs') }}-
 
-      # rust-cache turns this off. One setting for every step, or Cargo rebuilds the pair.
+      # Small, and the same for every run on this commit of core: a pull request saves it too.
+      - name: Restore apollo-core
+        id: core
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apollo-core
+          key: apollo-core-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.APOLLO_CORE_COMMIT }}
+
+      - name: Build apollo-core
+        if: steps.core.outputs.cache-hit != 'true'
+        shell: bash
+        run: sh scripts/build-test-core.sh "$APOLLO_CORE_COMMIT" "$RUNNER_TEMP/apollo-core-source" "$RUNNER_TEMP/apollo-core"
+
+      - name: Save apollo-core
+        if: steps.core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apollo-core
+          key: apollo-core-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.APOLLO_CORE_COMMIT }}
+
+      - name: Use apollo-core in the tests
+        shell: bash
+        run: |
+          echo "APOLLO_TEST_CORE=$RUNNER_TEMP/apollo-core" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/apollo-core" >> "$GITHUB_PATH"
+
+      # rust-cache turns this off. One setting for every step, or Cargo builds it all again.
       - name: Keep incremental compilation on
         shell: bash
         run: echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
@@ -274,9 +305,17 @@ jobs:
         if: runner.os == 'Linux'
         run: just lint
 
+      - name: Check that the license texts fit Cargo.lock
+        if: runner.os == 'Linux' && !cancelled()
+        run: just notices --check
+
       - name: Run Unix tests
         if: matrix.kind == 'unix'
         run: just ci-tests
+
+      - name: Compare the screens with v0.5.8
+        if: matrix.kind == 'unix'
+        run: just frames
 
       - name: Run Windows checks
         if: matrix.kind == 'windows'
@@ -284,8 +323,8 @@ jobs:
         run: just check
 
       # Each check below still reports when an earlier one failed.
-      - name: Check both program versions
-        id: pair
+      - name: Check the program version
+        id: program
         if: ${{ !cancelled() }}
         shell: bash
         run: |
@@ -294,20 +333,18 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           test -n "$version"
-          for role in apollo apollo-server; do
-            "target/debug/$role$ext" --version | cmp - <(printf '%s\n' "$role $version (${GITHUB_SHA:0:12})")
-          done
+          "target/debug/apollo$ext" --version | cmp - <(printf '%s\n' "apollo $version (${GITHUB_SHA:0:12})")
 
       # Windows runs this in its own job: it includes a full release build there.
       - name: Test local Apollo installer
-        if: ${{ !cancelled() && matrix.kind == 'unix' && steps.pair.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.kind == 'unix' && steps.program.outcome == 'success' }}
         env:
           APOLLO_TEST_BIN_DIR: ${{ github.workspace }}/target/debug
         run: python3 -m unittest scripts.test_apollo_install
 
       - name: Install pinned tmux
         id: tmux
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.pair.outcome == 'success' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.program.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -364,7 +401,7 @@ jobs:
 
       - name: Standalone apollo acceptance
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.tmux.outcome == 'success' }}
-        run: scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"
+        run: scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$APOLLO_TEST_CORE"
 
       - name: Clean up pinned tmux
         if: ${{ always() && runner.os == 'macOS' }}
@@ -380,7 +417,7 @@ jobs:
           rm -rf "$prefix"
 
       - name: Smoke ConPTY pane
-        if: ${{ !cancelled() && matrix.kind == 'windows' && steps.pair.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.kind == 'windows' && steps.program.outcome == 'success' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -411,9 +448,24 @@ jobs:
           key: ${{ steps.zig-build.outputs.cache-primary-key }}
 
   # Includes a full release build, so it runs beside the Windows checks.
+  # The same steps on a Mac. GitHub often has none free, so nothing waits for this job and it
+  # fails no run. `just mac-proof` is the proof for a pull request (AGENTS.md).
+  mac-tests:
+    name: mac-tests
+    continue-on-error: true
+    strategy:
+      matrix:
+        os: [macos-latest]
+        kind: [unix]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
+    steps: *checks
+
   windows-installer:
     name: windows installer
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 45
     env:
       APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
@@ -452,9 +504,11 @@ jobs:
         with:
           cache-bin: false
           key: windows-installer
+          # GitHub moves "latest" to a new system without a word to the cache.
+          env-vars: ImageOS
           save-if: ${{ env.SAVE_CACHES }}
 
-      - name: Build both programs
+      - name: Build Apollo
         run: cargo build --locked --features apollo --bins
 
       - name: Test local Apollo installer

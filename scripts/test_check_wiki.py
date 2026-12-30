@@ -222,27 +222,26 @@ class RepositoryWikiTest(unittest.TestCase):
         self.assertEqual([f"{s}{z}.md" for s in REQUIRED_PAGES for z in ("", ZH)
                           if not (PROJECT_ROOT / "wiki" / f"{s}{z}.md").is_file()], [])
 
-    def test_both_install_guides_verify_pair_and_address_the_named_listener(self) -> None:
+    def test_both_install_guides_verify_the_program_and_address_the_named_session(self) -> None:
         for page in ("Install.md", "Install-zh-CN.md"):
             text = self.read(page)
-            for token in ("apollo-server --version", "apollo-server --session NAME server", "apollo --session NAME server stop",
-                          "apollo --session NAME server", "apollo session list --json", "session.json", "session-history.json", "v3"):
+            for token in ("apollo --version", "run `apollo --session NAME`" if page == "Install.md" else "运行 `apollo --session NAME`",
+                          "apollo --session NAME server stop", "session.json", "session-history.json", "--version 0.5.8"):
                 self.assertIn(token, text, page)
             self.assertLess(text.index("shasum -a 256 -c SHA256SUMS"), text.index("unzip "), page)
-        for page in ("Usage.md", "Usage-zh-CN.md", "Remote.md", "Remote-zh-CN.md"):
-            self.assertIn("apollo-server", self.read(page), page)
+        for page in ("Usage.md", "Usage-zh-CN.md"):
+            self.assertNotIn("apollo-server", self.read(page), page)
+        for page in ("Remote.md", "Remote-zh-CN.md"):
+            self.assertIn("releases/latest/download/install.sh", self.read(page), page)
 
     def test_deleting_install_safety_guidance_in_either_locale_fails(self) -> None:
         # Remove just the operative clause, leaving the commands and headings intact.
         clauses = (
-            ("attaches to a compatible listener first", "已有服务兼容，就会优先连接"),
-            ("A missing sibling is an error", "缺少该文件时会报错"),
-            ("installs itself there](Remote#add-a-machine) only after you confirm", "只有在你确认它显示的命令后，才会[在那里安装自己]"),
+            ("a program of its own that you install once", "它是一个独立的程序，只需安装一次"),
+            ("installs it there](Remote#add-a-machine) only after you confirm", "只有在你确认它显示的命令后，才会[在那里安装它]"),
             ("ends the named session’s panes and live processes", "终止指定会话的窗格及其活动进程"),
-            ("don’t remove sockets or overwrite running executables", "不要删除套接字或覆盖运行中的程序"),
-            ("Back up `session.json`", "备份到会话外的私有目录"),
-            ("previous matching pair", "切回上一对匹配的程序"),
-            ("restore the matching backed-up snapshot and history while the listener is stopped", "在服务停止时还原配套的快照和历史备份"),
+            ("Don’t overwrite running executables", "不要覆盖运行中的程序"),
+            ("If the core you have is too new for it", "如果现有的 core 对它来说太新"),
         )
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -290,8 +289,7 @@ class RepositoryWikiTest(unittest.TestCase):
             names |= {snake(v) for v in re.findall(r"^\s+([A-Z]\w*),", block("enum", enum), re.M)}
         keys = {}
         body = re.search(r"impl Default for ApolloUiConfig \{(.*?)\n\}", source, re.S).group(1)
-        # Only the Self fields, not the nested default pills. Conditional values
-        # describe the Apollo client, not the server's unused client settings.
+        # Only the Self fields, not the nested default pills.
         for key, expr in re.findall(r"^ {12}(\w+): (.+)$", body, re.M):
             expr = expr.rstrip(",")
             if key == "sidebar_icons":
@@ -304,16 +302,14 @@ class RepositoryWikiTest(unittest.TestCase):
                 keys[key] = f'`"{m.group(1)}"`'
             elif m := re.fullmatch(r'"(.*)"\.to_string\(\)', expr):
                 keys[key] = f'`"{m.group(1)}"`'
-            elif m := re.fullmatch(r'apollo\.then\(\|\| "([^"]*)"\.into\(\)\)', expr):
-                keys[key] = f'`"{m.group(1)}"`'
-            elif m := re.fullmatch(r'apollo\.then\(\|\| (\[.*\])\)', expr):
+            elif m := re.fullmatch(r"Some\((\[.*\])\)", expr):
                 keys[key] = f'`{m.group(1).replace(".into()", "")}`'
-            elif m := re.search(rf"{key}: if apollo \{{\s*\w+Config::(\w+)", body):
+            elif m := re.fullmatch(r"\w+Config::(\w+)", expr):
                 keys[key] = '`"%s"`' % snake(m.group(1))
-            elif m := re.fullmatch(r'if apollo \{ "([^"]*)" \} else \{ "[^"]*" \}\.to_string\(\)', expr):
-                keys[key] = f'`"{m.group(1)}"`'
-            elif expr == "!apollo":
-                keys[key] = "`false`"
+            elif expr == "String::new()":
+                keys[key] = '`""`'
+            elif expr in ("true", "false"):
+                keys[key] = f"`{expr}`"
             elif key not in ("tab_icons", "tab_style", "tab_bar_left", "tab_bar_right"):
                 self.fail(f"unhandled Apollo default: {key} = {expr}")
         style_body = re.search(r"impl Default for ApolloTabStyles \{(.*?)\n\}", source, re.S).group(1)

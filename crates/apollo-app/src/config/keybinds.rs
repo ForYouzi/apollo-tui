@@ -2,7 +2,6 @@
 use crossterm::event::KeyEvent;
 use crossterm::event::{KeyCode, KeyModifiers};
 use serde::{Deserialize, Serialize};
-use tracing::warn;
 
 use super::Config;
 use crate::input::TerminalKey;
@@ -502,13 +501,6 @@ impl Config {
         &self,
     ) -> (Option<String>, Vec<KeyCombo>, Vec<String>, Keybinds) {
         let (prefix_keys, prefix_diag, mut diagnostics) = parse_prefix_keys(&self.keys.prefix);
-        if let Some(diag) = &prefix_diag {
-            warn!(message = %diag, "config diagnostic");
-        }
-        for diag in &diagnostics {
-            warn!(message = %diag, "config diagnostic");
-        }
-
         let prefix_source = if self.keys.key_field_is_user_configured("prefix") {
             BindingSource::User
         } else {
@@ -820,7 +812,6 @@ fn append_custom_command_bindings(
 
         if command.command.trim().is_empty() {
             let diag = format!("empty custom command: {command_field}; disabling custom command");
-            warn!(message = %diag, "config diagnostic");
             diagnostics.push(diag);
             continue;
         }
@@ -849,7 +840,6 @@ fn append_custom_command_bindings(
                 let diag = format!(
                     "popup size on non-popup custom command: keys.command[{index}]; ignoring width and height"
                 );
-                warn!(message = %diag, "config diagnostic");
                 diagnostics.push(diag);
             }
             (None, None)
@@ -890,12 +880,10 @@ fn parse_action_bindings(
             }
             Some(ParsedBinding::Range(_)) => {
                 let diag = format!("range keybinding is only valid for indexed actions: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
                 diagnostics.push(diag);
             }
             None => {
                 let diag = format!("invalid keybinding: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
                 diagnostics.push(diag);
             }
         }
@@ -926,12 +914,10 @@ fn parse_navigate_bindings(
             }
             Some(ParsedBinding::Range(_)) => {
                 let diag = format!("range keybinding is only valid for indexed actions: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
                 diagnostics.push(diag);
             }
             None => {
                 let diag = format!("invalid keybinding: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
                 diagnostics.push(diag);
             }
         }
@@ -970,7 +956,6 @@ fn parse_indexed_bindings(
             }
             None => {
                 let diag = format!("invalid keybinding: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
                 diagnostics.push(diag);
             }
         }
@@ -991,7 +976,6 @@ fn push_indexed_binding(
             "indexed keybinding must use 1..9: {field} = {:?}; disabling binding",
             binding.label
         );
-        warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return;
     }
@@ -1020,7 +1004,6 @@ fn append_legacy_indexed_bindings(
         let diag = format!(
             "invalid indexed keybinding: {field} = {configured_label:?}; disabling binding"
         );
-        warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return;
     };
@@ -1057,7 +1040,6 @@ fn reject_navigate_binding(
             "navigate keybinding must not include prefix: {field} = {:?}; disabling binding",
             binding.label
         );
-        warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return true;
     }
@@ -1067,7 +1049,6 @@ fn reject_navigate_binding(
             "navigate keybinding cannot use esc: {field} = {:?}; disabling binding",
             binding.label
         );
-        warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return true;
     }
@@ -1078,7 +1059,6 @@ fn reject_navigate_binding(
         }
         let first_field = &first_binding.field;
         let diag = format!("{}: kept {first_field}, disabled {field}", binding.label);
-        warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return true;
     }
@@ -1101,7 +1081,6 @@ fn reject_binding(
             "reserved keybinding: {field} = {:?} uses keys.prefix as the prefix-mode key; pressing the prefix twice sends a literal prefix key, so this binding is disabled",
             binding.label
         );
-        warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return true;
     }
@@ -1112,7 +1091,6 @@ fn reject_binding(
         }
         let first_field = &first_binding.field;
         let diag = format!("{}: kept {first_field}, disabled {field}", binding.label);
-        warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return true;
     }
@@ -1123,7 +1101,6 @@ fn reject_binding(
             "unsafe direct keybinding: {field} = {:?} would intercept typing; use {:?} to require the prefix; disabling binding",
             binding.label, suggestion
         );
-        warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return true;
     }

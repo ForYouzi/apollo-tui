@@ -26,8 +26,10 @@ def step(name):
 class WiringTest(unittest.TestCase):
     def test_setup_is_pinned_and_preserves_every_acceptance_gate(self):
         text = WORKFLOW.read_text(encoding="utf-8")
-        check = text.split("  check:\n", 1)[1].split("\n  windows-installer:\n", 1)[0]
-        self.assertIn("- os: macos-15\n", check)
+        check, mac = text.split("  check:\n", 1)[1].split("\n  windows-installer:\n", 1)[0].split("\n  mac-tests:\n", 1)
+        self.assertIn("    steps: &checks\n", check)
+        self.assertIn("os: [macos-latest]\n", mac)
+        self.assertIn("    steps: *checks\n", mac)
         self.assertNotIn("brew install tmux", check)
         self.assertIn("scripts.test_ci_tmux", (ROOT / "justfile").read_text())
         setup = step("Install pinned tmux")
@@ -42,7 +44,7 @@ class WiringTest(unittest.TestCase):
         self.assertLess(check.index("- name: Install pinned tmux"), check.index("- name: Standalone apollo acceptance"))
         acceptance = check.split("- name: Standalone apollo acceptance\n", 1)[1].split("\n      - name:", 1)[0]
         self.assertIn("steps.tmux.outcome == 'success'", acceptance)
-        self.assertIn('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"', acceptance)
+        self.assertIn('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$APOLLO_TEST_CORE"', acceptance)
         cleanup = check.split("- name: Standalone apollo acceptance\n", 1)[1].split("- name: Clean up pinned tmux\n", 1)[1]
         self.assertTrue(cleanup.lstrip().startswith("if: ${{ always() && runner.os == 'macOS' }}"))
 

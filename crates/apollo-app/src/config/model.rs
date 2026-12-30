@@ -63,8 +63,6 @@ fn default_update_channel_for_build(is_windows: bool, is_preview: bool) -> Updat
 pub enum ToastDelivery {
     #[default]
     Off,
-    /// A config copied from herdr on first start may still say `"herdr"`.
-    #[serde(alias = "herdr")]
     Apollo,
     Terminal,
     System,
@@ -270,15 +268,12 @@ pub struct SessionConfig {
     /// Resume supported AI-agent panes into their native conversation sessions
     /// when restoring a Apollo session. Default: true.
     pub resume_agents_on_restore: bool,
-    /// Milliseconds between automatic agent restores. Zero disables spacing.
-    pub startup_per_agent_delay_ms: u32,
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             resume_agents_on_restore: true,
-            startup_per_agent_delay_ms: 100,
         }
     }
 }
@@ -314,6 +309,9 @@ pub fn validated_sidebar_bounds(min: u16, max: u16) -> Option<(u16, u16)> {
 #[serde(default)]
 pub struct Config {
     pub onboarding: Option<bool>,
+    /// What goes into the log: `error`, `info` or `debug`.
+    #[serde(deserialize_with = "text_or_nothing")]
+    pub log: String,
     pub theme: ThemeConfig,
     pub terminal: TerminalConfig,
     pub session: SessionConfig,
@@ -336,6 +334,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             onboarding: Some(false),
+            log: "info".to_owned(),
             theme: ThemeConfig::default(),
             terminal: TerminalConfig::default(),
             session: SessionConfig::default(),
@@ -350,6 +349,12 @@ impl Default for Config {
             apollo: ApolloConfig::default(),
         }
     }
+}
+
+/// A value that is no text must not make the rest of the file count for nothing.
+fn text_or_nothing<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.as_str().unwrap_or_default().to_owned())
 }
 
 #[derive(Debug)]
@@ -396,7 +401,7 @@ pub struct KeysConfig {
     pub navigate_pane_up: BindingConfig,
     /// Focus the pane to the right in navigate mode. Default: "l". Right arrow is always an alias.
     pub navigate_pane_right: BindingConfig,
-    /// Detach the current client from its Apollo server. Default: "prefix+d".
+    /// Close this window; its programs go on in apollo-core. Default: "prefix+d".
     pub detach: BindingConfig,
     /// Reload config.toml in the running app/server. Default: "prefix+r".
     pub reload_config: BindingConfig,
@@ -1078,9 +1083,6 @@ impl ImeCursorShape {
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
-    /// Windows: allow ordinary same-account clients to control an elevated server. Default: false.
-    #[cfg(windows)]
-    pub allow_unelevated_clients: bool,
     /// Virtual terminal width used when no client is attached. Default: 120.
     pub headless_cols: u16,
     /// Virtual terminal height used when no client is attached. Default: 40.
@@ -1098,8 +1100,8 @@ pub struct AdvancedConfig {
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct RemoteConfig {
-    /// Add keepalive fallbacks and private connection reuse for `apollo --remote`.
-    /// Set false to run plain ssh unchanged. Default: true.
+    /// Of v0.5.8, and without effect: apollo-core runs `ssh`, with its own keepalive and one login
+    /// for all connections.
     pub manage_ssh_config: bool,
 }
 
@@ -1118,7 +1120,7 @@ pub struct ExperimentalConfig {
     pub allow_nested: bool,
     /// Deprecated compatibility key for `terminal.kitty_graphics`.
     pub kitty_graphics: Option<bool>,
-    /// Persist pane screen history to session-history.json. Default: false.
+    /// Not used any more: `restore_screen` in the config of apollo-core does this.
     pub pane_history: bool,
     /// Expose the focused pane's cursor anchor to the outer terminal even when
     /// the pane requested `?25l`, so macOS native input methods keep tracking
@@ -1239,9 +1241,9 @@ impl Default for WorktreesConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            sidebar_width: if crate::brand::IS_APOLLO { 40 } else { 26 },
+            sidebar_width: 40,
             sidebar_min_width: 18,
-            sidebar_max_width: if crate::brand::IS_APOLLO { 64 } else { 36 },
+            sidebar_max_width: 64,
             sidebar_start_collapsed: true,
             sidebar_collapsed_mode: SidebarCollapsedModeConfig::Hidden,
             mobile_width_threshold: DEFAULT_MOBILE_WIDTH_THRESHOLD,
@@ -1331,8 +1333,6 @@ impl<'de> Deserialize<'de> for ToastConfig {
             delivery: Option<ToastDelivery>,
             enabled: Option<bool>,
             delay_seconds: Option<u64>,
-            // A config copied from herdr on first start may use `[ui.toast.herdr]`.
-            #[serde(alias = "herdr")]
             apollo: ApolloToastConfig,
             clipboard: ClipboardToastConfig,
         }
@@ -1362,8 +1362,6 @@ impl<'de> Deserialize<'de> for ToastConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            #[cfg(windows)]
-            allow_unelevated_clients: false,
             headless_cols: crate::config::DEFAULT_HEADLESS_COLS,
             headless_rows: crate::config::DEFAULT_HEADLESS_ROWS,
         }
@@ -1482,16 +1480,13 @@ new_cwd = "~/Projects"
     fn resume_agents_on_restore_defaults_on_and_parses() {
         let default_config = Config::default();
         assert!(default_config.session.resume_agents_on_restore);
-        assert_eq!(default_config.session.startup_per_agent_delay_ms, 100);
 
         let toml = r#"
 [session]
 resume_agents_on_restore = false
-startup_per_agent_delay_ms = 0
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert!(!config.session.resume_agents_on_restore);
-        assert_eq!(config.session.startup_per_agent_delay_ms, 0);
     }
 
     #[test]
@@ -1731,11 +1726,7 @@ cjk_ime_agents = ["claude", "codex"]
     fn sidebar_bounds_default_and_parse() {
         let default_config = Config::default();
         assert_eq!(default_config.ui.sidebar_min_width, 18);
-        let (width, max) = if crate::brand::IS_APOLLO {
-            (40, 64)
-        } else {
-            (26, 36)
-        };
+        let (width, max) = (40, 64);
         assert_eq!(
             (
                 default_config.ui.sidebar_width,
@@ -1977,23 +1968,6 @@ position = "top-center"
     }
 
     #[test]
-    fn toast_config_accepts_a_legacy_copied_config() {
-        let toml = r#"
-[ui.toast]
-delivery = "herdr"
-
-[ui.toast.herdr]
-position = "top-left"
-"#;
-        let config: Config = toml::from_str(toml).unwrap();
-        assert_eq!(config.ui.toast.delivery, ToastDelivery::Apollo);
-        assert_eq!(
-            config.ui.toast.apollo.position,
-            ToastApolloPosition::TopLeft
-        );
-    }
-
-    #[test]
     fn toast_config_defaults_to_the_top_left_corner_with_delay() {
         let config = Config::default();
         assert_eq!(config.ui.toast.delivery, ToastDelivery::Off);
@@ -2126,8 +2100,8 @@ headless_rows = 50
     }
 
     #[test]
-    fn pane_history_persistence_is_opt_in() {
-        assert!(!Config::default().experimental.pane_history);
+    fn pane_history_points_to_the_setting_of_core() {
+        assert_eq!(Config::default().pane_history_diagnostic(), None);
 
         let toml = r#"
 [experimental]
@@ -2135,7 +2109,10 @@ pane_history = true
 "#;
         let config: Config = toml::from_str(toml).unwrap();
 
-        assert!(config.experimental.pane_history);
+        let diagnostics = config.collect_diagnostics();
+        assert!(diagnostics
+            .iter()
+            .any(|told| told.contains("restore_screen = true")));
     }
 
     #[test]

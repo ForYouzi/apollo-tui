@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::traits::Stream as _;
-use tracing::info;
+use tracing::debug;
 
 use crate::ipc::LocalStream;
 use crate::protocol::endpoint::{
@@ -129,33 +129,6 @@ pub(super) struct HandshakeResult {
     pub(super) endpoint_capabilities: Option<Vec<String>>,
 }
 
-pub(crate) fn probe_endpoint_negotiation(
-    stream: &mut LocalStream,
-) -> io::Result<super::endpoint::EndpointNegotiation> {
-    let handshake = do_handshake(
-        stream,
-        80,
-        24,
-        0,
-        0,
-        HandshakePixelCapabilities {
-            exact_geometry: false,
-            sgr_mouse: false,
-        },
-        Some(crate::protocol::ClientSurfaceSize { cols: 80, rows: 24 }),
-        false,
-        false,
-        false,
-        false, // This probe uses an SSH bridge, not a shared filesystem.
-        &AtomicBool::new(false),
-    )
-    .map_err(io::Error::other)?;
-    Ok(super::endpoint::EndpointNegotiation::new(
-        handshake.endpoint_methods.unwrap_or_default(),
-        handshake.endpoint_capabilities.unwrap_or_default(),
-    ))
-}
-
 pub(super) struct HandshakePixelCapabilities {
     pub(super) exact_geometry: bool,
     pub(super) sgr_mouse: bool,
@@ -196,14 +169,9 @@ pub(super) fn do_handshake(
             (cell_width_px, cell_height_px),
             direct_graphics_profile_allowed(),
         );
-        info!(
-            direct_graphics,
-            local_transport,
-            exact_geometry = pixel_capabilities.exact_geometry,
-            cell_width_px,
-            cell_height_px,
-            "host image transfer: {}",
-            if direct_graphics { "files (t=f)" } else { "inline data (t=d)" }
+        debug!(
+            "images go as {}",
+            if direct_graphics { "files" } else { "data" }
         );
         let hello = EndpointClientHello {
             generation: ENDPOINT_PROTOCOL_GENERATION,
@@ -286,11 +254,6 @@ pub(super) fn do_handshake(
                 error: "server has no compatible endpoint core; update this machine".into(),
             });
         }
-        info!(
-            generation = welcome.generation,
-            server_version = %welcome.server_version,
-            "endpoint handshake succeeded"
-        );
         return Ok(HandshakeResult {
             server_version: Some(welcome.server_version),
             encoding: RenderEncoding::SemanticFrame,
@@ -308,7 +271,6 @@ pub(super) fn do_handshake(
             if let Some(error) = error {
                 return Err(ClientError::HandshakeRejected { version, error });
             }
-            info!(version, ?encoding, "handshake succeeded");
             Ok(HandshakeResult {
                 server_version: None,
                 encoding,

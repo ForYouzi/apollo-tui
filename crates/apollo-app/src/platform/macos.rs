@@ -1,3 +1,4 @@
+use crate::start_program::StartProgram as _;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::fd::RawFd;
@@ -7,41 +8,25 @@ use std::process::{Command, Stdio};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 
-pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
-
 use super::{
-    read_limited_reader, ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess,
-    LimitedRead, Signal,
+    desktop, read_limited_reader, ClipboardCommand, ClipboardImage, ForegroundJob,
+    ForegroundProcess, LimitedRead,
 };
 
 pub(crate) use super::unix_common::{
-    configure_status_command, create_remote_ssh_config_dir,
+    create_remote_ssh_config_dir,
     create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
     remote_reattach_argument, remote_reattach_program,
-    remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
+    set_default_plugin_pane_pwd, shutdown_client_stream,
     status_commands_supported, wait_client_stream_readable, write_client_stream,
-    ClientStreamReader, PinnedSshControlSocket, StatusCommandGuard,
+    ClientStreamReader,
 };
 
-mod bootstrap;
-pub(crate) use bootstrap::{configure_server_daemon_context, prepare_server_process};
-
-mod shutdown;
-pub(crate) use shutdown::monitor_host_shutdown;
 mod power;
 pub(crate) use power::monitor_host_power;
 
-mod launchd_spawn;
-pub(crate) use launchd_spawn::{leave_launchd_job, spawn_launchd_job};
-
 #[cfg(test)]
 mod config_file_tests;
-
-#[cfg(test)]
-mod input_tests;
-
-mod input;
-pub(crate) use input::PtyInputGuard;
 
 pub(crate) fn config_file_link_count(path: &Path) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
@@ -184,7 +169,6 @@ pub(crate) fn write_config_temporary(
 }
 
 const PROC_PGRP_ONLY: u32 = 2;
-const SERVER_NOFILE_LIMIT_TARGET: libc::rlim_t = 8192;
 
 pub(crate) fn should_draw_host_cursor_by_default() -> bool {
     false
@@ -203,40 +187,6 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     let mut command = std::process::Command::new(&argv[0]);
     command.args(&argv[1..]);
     command
-}
-
-pub(crate) fn pane_custom_command_pty_builder_platform(
-    command: &str,
-) -> portable_pty::CommandBuilder {
-    portable_pty::CommandBuilder::from_argv(raw_command_argv(command, "-c"))
-}
-
-pub(crate) fn scrollback_editor_argv(path: &Path) -> std::io::Result<Vec<String>> {
-    let quoted_path = shell_quote(&path.display().to_string());
-    let command = format!(
-        r#"scrollback_file={quoted_path}; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
-    );
-    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), command])
-}
-
-pub(crate) fn interactive_shell_command(argv: &[String], shell_name: &str) -> Option<String> {
-    super::interactive_unix_shell_command(argv, shell_name, shell_quote)
-}
-
-fn shell_quote(value: &str) -> String {
-    if !value.is_empty()
-        && value.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
-                || matches!(
-                    ch,
-                    '@' | '%' | '_' | '+' | '=' | ':' | ',' | '.' | '/' | '-'
-                )
-        })
-    {
-        return value.to_string();
-    }
-
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 #[repr(C)]
@@ -350,10 +300,7 @@ impl Drop for InputSourceRestore {
     fn drop(&mut self) {
         let status = self.previous.select();
         if status != 0 {
-            tracing::debug!(
-                status,
-                "failed to restore host input source after prefix mode"
-            );
+            tracing::debug!("cannot set the input source back: status {status}");
         }
     }
 }
@@ -374,57 +321,11 @@ pub(crate) fn switch_to_ascii_input_source() -> Option<InputSourceRestore> {
 
     let status = ascii.select();
     if status != 0 {
-        tracing::debug!(status, "failed to switch host input source for prefix mode");
+        tracing::debug!("cannot set an ASCII input source: status {status}");
         return None;
     }
 
     Some(InputSourceRestore { previous: current })
-}
-
-pub fn raise_server_nofile_limit() {
-    match raise_nofile_limit(SERVER_NOFILE_LIMIT_TARGET) {
-        Ok(None) => {}
-        Ok(Some((previous, target))) => {
-            tracing::info!(previous, target, "raised server file descriptor soft limit")
-        }
-        Err(err) => tracing::warn!(err = %err, "failed to raise server file descriptor limit"),
-    }
-}
-
-fn raise_nofile_limit(
-    target: libc::rlim_t,
-) -> std::io::Result<Option<(libc::rlim_t, libc::rlim_t)>> {
-    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-
-    let mut limit = unsafe { limit.assume_init() };
-    let Some(target) = target_nofile_soft_limit(limit.rlim_cur, limit.rlim_max, target) else {
-        return Ok(None);
-    };
-
-    let previous = limit.rlim_cur;
-    limit.rlim_cur = target;
-    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-
-    Ok(Some((previous, target)))
-}
-
-fn target_nofile_soft_limit(
-    current: libc::rlim_t,
-    hard: libc::rlim_t,
-    target: libc::rlim_t,
-) -> Option<libc::rlim_t> {
-    let target = if hard == libc::RLIM_INFINITY {
-        target
-    } else {
-        target.min(hard)
-    };
-
-    (current < target).then_some(target)
 }
 
 pub(crate) fn available_pane_shell(child_pid: u32) -> Option<String> {
@@ -468,77 +369,6 @@ pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
     Some(ForegroundJob {
         process_group_id: fg_pgid,
         processes,
-    })
-}
-
-/// Collect live background terminal jobs in the same controlling terminal as
-/// `child_pid` (excluding the shell's own process group and the foreground job).
-pub fn background_jobs(child_pid: u32) -> Vec<ForegroundJob> {
-    if child_pid == 0 {
-        return Vec::new();
-    }
-    let Some(shell) = process_bsdinfo(child_pid) else {
-        return Vec::new();
-    };
-    let fg_pgid = foreground_process_group_id(child_pid);
-    let mut by_pgid: std::collections::BTreeMap<u32, Vec<ForegroundProcess>> =
-        std::collections::BTreeMap::new();
-    for pid in session_processes(child_pid) {
-        if pid == child_pid {
-            continue;
-        }
-        let Some(info) = process_bsdinfo(pid) else {
-            continue;
-        };
-        if info.pbi_status == libc::SZOMB
-            || info.e_tdev != shell.e_tdev
-            || info.pbi_pgid == 0
-            || info.pbi_pgid == child_pid
-            || Some(info.pbi_pgid) == fg_pgid
-        {
-            continue;
-        }
-        let Some(name) = comm_from_bsdinfo(&info) else {
-            continue;
-        };
-        let argv = process_argv(pid);
-        by_pgid
-            .entry(info.pbi_pgid)
-            .or_default()
-            .push(ForegroundProcess {
-                pid,
-                name,
-                argv0: process_argv0_name(pid),
-                cmdline: argv.as_ref().map(|parts| parts.join(" ")),
-                argv,
-            });
-    }
-    by_pgid
-        .into_iter()
-        .map(|(process_group_id, processes)| ForegroundJob {
-            process_group_id,
-            processes,
-        })
-        .collect()
-}
-
-pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJob> {
-    let info = process_bsdinfo(process_group_id)?;
-    if info.pbi_pgid != process_group_id {
-        return None;
-    }
-
-    let name = comm_from_bsdinfo(&info)?;
-    let argv = process_argv(process_group_id);
-    Some(ForegroundJob {
-        process_group_id,
-        processes: vec![ForegroundProcess {
-            pid: process_group_id,
-            name,
-            argv0: process_argv0_name(process_group_id),
-            cmdline: argv.as_ref().map(|parts| parts.join(" ")),
-            argv,
-        }],
     })
 }
 
@@ -598,11 +428,6 @@ pub fn foreground_process_group_id(pid: u32) -> Option<u32> {
     } else {
         None
     }
-}
-
-pub fn foreground_process_group_id_for_tty_fd(fd: RawFd) -> Option<u32> {
-    let pgid = unsafe { libc::tcgetpgrp(fd) };
-    (pgid > 0).then_some(pgid as u32)
 }
 
 /// Get the effective process name from `argv[0]` via `sysctl(KERN_PROCARGS2)`.
@@ -706,11 +531,11 @@ pub fn write_clipboard(bytes: &[u8]) -> bool {
 pub fn read_clipboard_text() -> Option<String> {
     const MAX_CLIPBOARD_TEXT_BYTES: usize = 1024 * 1024;
 
-    let mut child = Command::new("pbpaste")
+    let mut child = Command::new(desktop::program("pbpaste"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .start()
         .ok()?;
     let stdout = child.stdout.take()?;
     let read = match read_limited_reader(stdout, MAX_CLIPBOARD_TEXT_BYTES) {
@@ -742,12 +567,12 @@ pub fn clipboard_text_matches(_bytes: &[u8]) -> Option<bool> {
 }
 
 pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
-    Command::new("open")
+    Command::new(desktop::program("open"))
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .start()
         .map(Some)
 }
 
@@ -762,13 +587,13 @@ pub fn read_clipboard_image() -> Option<ClipboardImage> {
         path.display()
     );
 
-    let status = Command::new("osascript")
+    let status = Command::new(desktop::program("osascript"))
         .arg("-e")
         .arg(script)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .start_and_wait()
         .ok()?;
 
     if !status.success() {
@@ -805,7 +630,9 @@ fn unique_timestamp_nanos() -> u128 {
 /// hosting terminal on click. Fall back to built-in AppleScript notifications
 /// when it is not available.
 pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
-    show_desktop_notification_with_command(title, body, |program| Command::new(program))
+    show_desktop_notification_with_command(title, body, |program| {
+        Command::new(desktop::program(program))
+    })
 }
 
 fn show_desktop_notification_with_command(
@@ -893,7 +720,7 @@ fn bundle_identifier_available(bundle_id: &str, command: &mut impl FnMut(&str) -
         .arg(query)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output();
+        .start_and_read();
 
     match output {
         Ok(output) if output.status.success() => !output.stdout.is_empty(),
@@ -939,7 +766,7 @@ fn run_notification_command(mut command: Command) -> std::io::Result<bool> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .start_and_wait()
     {
         Ok(status) => status,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -950,12 +777,12 @@ fn run_notification_command(mut command: Command) -> std::io::Result<bool> {
 }
 
 fn run_clipboard_command(command: &ClipboardCommand, bytes: &[u8]) -> bool {
-    let mut child = match Command::new(command.program)
+    let mut child = match Command::new(desktop::program(command.program))
         .args(command.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .start()
     {
         Ok(child) => child,
         Err(_) => return false,
@@ -981,18 +808,6 @@ fn run_clipboard_command(command: &ClipboardCommand, bytes: &[u8]) -> bool {
 /// one that reuses its pid.
 pub fn process_start_token(pid: u32) -> Option<u64> {
     process_bsdinfo(pid).map(|info| bsdinfo_start_token(&info))
-}
-
-/// Process group of `pid` while that same process, matched by its start
-/// token, is alive on the terminal of the pane shell `shell_pid`. A stopped or
-/// backgrounded job still counts.
-pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
-    let process = process_bsdinfo(pid)?;
-    let shell = process_bsdinfo(shell_pid)?;
-    (process.pbi_status != libc::SZOMB
-        && bsdinfo_start_token(&process) == start_token
-        && process.e_tdev == shell.e_tdev)
-        .then_some(process.pbi_pgid)
 }
 
 fn bsdinfo_start_token(info: &libc::proc_bsdinfo) -> u64 {
@@ -1064,6 +879,14 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
     }
     let buf = kern_procargs2(pid)?;
     super::parse_agent_env_hint(procargs2_env(&buf)?)
+}
+
+/// A variable that a process was started with, empty without one. `None`: it can't be read, as
+/// with the programs of macOS itself, which show no variables at all.
+pub(crate) fn process_variable(pid: u32, name: &str) -> Option<String> {
+    let buf = kern_procargs2(pid)?;
+    let environ = procargs2_env(&buf).filter(|environ| environ.iter().any(|&byte| byte != 0))?;
+    Some(super::variable_in(environ, name))
 }
 
 fn procargs2_argv_start(rest: &[u8]) -> Option<usize> {
@@ -1174,75 +997,12 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(&vip_path[..nul])))
 }
 
-pub fn session_processes(child_pid: u32) -> Vec<u32> {
-    if child_pid == 0 {
-        return Vec::new();
-    }
-
-    let target_session = unsafe { libc::getsid(child_pid as libc::c_int) };
-    if target_session <= 0 {
-        return Vec::new();
-    }
-
-    all_pids()
-        .into_iter()
-        .filter(|pid| unsafe { libc::getsid(*pid as libc::pid_t) } == target_session)
-        .collect()
-}
-
-fn all_pids() -> Vec<u32> {
-    let initial_count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    let mut capacity = if initial_count > 0 {
-        initial_count as usize + 128
-    } else {
-        4096
-    };
-
-    for _ in 0..8 {
-        let mut pids = vec![0 as libc::pid_t; capacity];
-        let count = unsafe {
-            libc::proc_listallpids(
-                pids.as_mut_ptr() as *mut libc::c_void,
-                (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
-            )
-        };
-        if count <= 0 {
-            return Vec::new();
-        }
-
-        let count = count as usize;
-        if count < capacity {
-            return collect_positive_pids(pids, count);
-        }
-        capacity = capacity.saturating_mul(2);
-    }
-
-    Vec::new()
-}
-
 fn collect_positive_pids(pids: Vec<libc::pid_t>, count: usize) -> Vec<u32> {
     pids.into_iter()
         .take(count)
         .filter(|pid| *pid > 0)
         .map(|pid| pid as u32)
         .collect()
-}
-
-pub fn signal_processes(pids: &[u32], signal: Signal) {
-    let sig = match signal {
-        Signal::Hangup => libc::SIGHUP,
-        Signal::Terminate => libc::SIGTERM,
-        Signal::Kill => libc::SIGKILL,
-    };
-
-    for &pid in pids {
-        if pid == 0 {
-            continue;
-        }
-        unsafe {
-            libc::kill(pid as libc::c_int, sig);
-        }
-    }
 }
 
 pub fn process_exists(pid: u32) -> bool {
@@ -1260,27 +1020,6 @@ pub fn process_exists(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn nofile_target_raises_low_soft_limit_to_cap_when_hard_is_unlimited() {
-        assert_eq!(
-            target_nofile_soft_limit(256, libc::RLIM_INFINITY, 8192),
-            Some(8192)
-        );
-    }
-
-    #[test]
-    fn nofile_target_respects_finite_hard_limit() {
-        assert_eq!(target_nofile_soft_limit(256, 4096, 8192), Some(4096));
-    }
-
-    #[test]
-    fn nofile_target_does_not_lower_existing_soft_limit() {
-        assert_eq!(
-            target_nofile_soft_limit(16_384, libc::RLIM_INFINITY, 8192),
-            None
-        );
-    }
 
     fn build_procargs2(exec_path: &str, argv: &[&str], env: &[&str]) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -1465,16 +1204,5 @@ printf '%s\n' "$@" > "$APOLLO_NOTIFY_ARGS"
             args,
             "-e\non run argv\n-e\ndisplay notification (item 2 of argv) with title (item 1 of argv)\n-e\nend run\ntitle\nbody\n"
         );
-    }
-
-    #[test]
-    fn scrollback_editor_argv_preserves_unix_editor_shell_semantics() {
-        let path = std::path::Path::new("/tmp/apollo scrollback.txt");
-        let argv = scrollback_editor_argv(path).unwrap();
-
-        assert_eq!(argv[0], "/bin/sh");
-        assert_eq!(argv[1], "-c");
-        assert!(argv[2].contains("EDITOR:-vi"));
-        assert!(argv[2].contains("/tmp/apollo scrollback.txt"));
     }
 }

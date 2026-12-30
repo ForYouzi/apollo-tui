@@ -2,18 +2,18 @@ use super::*;
 
 #[test]
 fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
-    let config = ClientShellConfig::from_config_for(&legacy_shell_config(), false);
+    let config = ClientShellConfig::from_config(&legacy_shell_config());
     let mut state = ClientShellState::new(config);
-    state.set_snapshot(Box::new(snapshot()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot()));
     state.set_pane_surface(surface());
-    state.compose(106, 20).expect("composed frame");
+    compose_shown(&mut state, 106, 20);
 
     let row = state.hits.workspaces[0].rect;
     let content = state.hits.panes[0].inner_rect;
     let workspace_down =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: row.x + 2,
+            column: row.x + 7,
             row: row.y,
             modifiers: KeyModifiers::empty(),
         })]);
@@ -21,7 +21,7 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
     let workspace =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Up(MouseButton::Left),
-            column: row.x + 2,
+            column: row.x + 7,
             row: row.y,
             modifiers: KeyModifiers::empty(),
         })]);
@@ -93,7 +93,7 @@ fn collapsed_workspace_jitter_remains_a_click() {
 
 #[test]
 fn grouped_worktrees_render_parent_branch_and_indented_child() {
-    let config = ClientShellConfig::from_config_for(&legacy_shell_config(), false);
+    let config = ClientShellConfig::from_config(&legacy_shell_config());
     let mut state = ClientShellState::new(config);
     let mut snapshot = snapshot();
     snapshot.workspaces[0].worktree = Some(ClientShellWorktree {
@@ -121,7 +121,7 @@ fn grouped_worktrees_render_parent_branch_and_indented_child() {
     });
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
-    let frame = state.compose(106, 20).expect("composed frame");
+    let frame = compose_list(&mut state, 106, 20);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -147,11 +147,11 @@ fn grouped_worktrees_render_parent_branch_and_indented_child() {
     state.collapsed_groups.insert("repo".into());
     state.set_snapshot(Box::new(replacement));
     state.set_pane_surface(replacement_surface);
-    let collapsed = state.compose(106, 20).expect("collapsed worktree group");
+    let collapsed = compose_list(&mut state, 106, 20);
     let parent = state.hits.workspaces[0].rect;
-    // The parent's folder toggle shifts its first token right by one cell.
+    // The space stands under its machine; its folder toggle takes one cell more.
     let status_cell = usize::from(parent.y) * usize::from(collapsed.width)
-        + usize::from(parent.x.saturating_add(2));
+        + usize::from(parent.x.saturating_add(4));
     assert_eq!(
         collapsed.cells[status_cell].fg,
         crate::protocol::color_to_u32(state.config.palette.red)
@@ -197,19 +197,17 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
             projected.workspaces.push(child);
         }
 
-        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-            &legacy_shell_config(),
-            false,
-        ));
-        state.set_snapshot(Box::new(projected));
+        let mut state =
+            ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+        state.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            1,
+            Box::new(projected),
+        );
         state.set_pane_surface(surface());
         for collapsed in [false, true] {
-            if collapsed {
-                state.collapsed_groups.insert("repo".into());
-            }
-            let frame = state
-                .compose(106, 24)
-                .expect("duplicate repository parents");
+            state.set_collapsed_group(&ClientEndpointId::Local, "repo".into(), collapsed);
+            let frame = compose_tree(&mut state, 106, 24);
             for workspace_id in ["ws_1", "ws_duplicate"] {
                 let hit = state
                     .hits
@@ -221,12 +219,12 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
                 assert_eq!(hit.group_toggle.is_some(), linked_child);
             }
             let parent = state.hits.workspaces[0].rect;
-            // A grouped parent's folder toggle shifts its first token right by one cell.
-            let status_cell = usize::from(parent.y) * usize::from(frame.width)
-                + usize::from(parent.x + 1 + u16::from(linked_child));
-            assert_ne!(
-                frame.cells[status_cell].fg,
-                crate::protocol::color_to_u32(state.config.palette.red)
+            let red = crate::protocol::color_to_u32(state.config.palette.red);
+            let row = usize::from(parent.y) * usize::from(frame.width);
+            assert!(
+                frame.cells[row + usize::from(parent.x)..row + usize::from(parent.right())]
+                    .iter()
+                    .all(|cell| cell.fg != red)
             );
             assert_eq!(
                 state
@@ -239,13 +237,13 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
             let duplicate = state.hits.workspaces[1].rect;
             state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
-                column: duplicate.x + 2,
+                column: duplicate.x + 7,
                 row: duplicate.y,
                 modifiers: KeyModifiers::empty(),
             })]);
             let click = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Up(MouseButton::Left),
-                column: duplicate.x + 2,
+                column: duplicate.x + 7,
                 row: duplicate.y,
                 modifiers: KeyModifiers::empty(),
             })]);
@@ -258,7 +256,11 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
         for confirm_close in [false, true] {
             let mut restored = original.clone();
             restored.revision = state.snapshot.as_deref().unwrap().revision + 1;
-            state.set_snapshot(Box::new(restored));
+            state.set_endpoint_snapshot_for_generation(
+                &ClientEndpointId::Local,
+                1,
+                Box::new(restored),
+            );
             state.config.confirm_close = confirm_close;
             state.open_workspace_context_menu("ws_duplicate".into(), 0, 0);
             let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
@@ -277,7 +279,11 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
                 replacement
                     .workspaces
                     .retain(|workspace| workspace.workspace_id != "ws_1");
-                state.set_snapshot(Box::new(replacement));
+                state.set_endpoint_snapshot_for_generation(
+                    &ClientEndpointId::Local,
+                    1,
+                    Box::new(replacement),
+                );
             }
             let mut close = ClientShellInput::default();
             state.activate_context_menu_item(1, &mut close);
@@ -307,26 +313,23 @@ fn workspace_click_waits_for_release_and_drag_reorders_by_stable_id() {
         workspace.focused = false;
         projected.workspaces.push(workspace);
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
-    state.set_snapshot(Box::new(projected));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     state.set_pane_surface(surface());
-    state.compose(106, 24).expect("three workspaces");
+    compose_tree(&mut state, 106, 24);
     let first = state.hits.workspaces[0].rect;
     let third = state.hits.workspaces[2].rect;
 
     let down = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: first.x + 2,
+        column: first.x + 7,
         row: first.y,
         modifiers: KeyModifiers::empty(),
     })]);
     assert!(down.actions.is_empty());
     let drag = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
-        column: third.x + 2,
+        column: third.x + 7,
         row: third.bottom(),
         modifiers: KeyModifiers::empty(),
     })]);
@@ -338,7 +341,7 @@ fn workspace_click_waits_for_release_and_drag_reorders_by_stable_id() {
             target: Some((None, _)),
         }) if source_workspace_id == "ws_1"
     ));
-    let frame = state.compose(106, 24).expect("workspace drop indicator");
+    let frame = compose_tree(&mut state, 106, 24);
     let preview = state.hits.workspace_body;
     assert!(frame
         .cells
@@ -354,7 +357,7 @@ fn workspace_click_waits_for_release_and_drag_reorders_by_stable_id() {
     let release =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Up(MouseButton::Left),
-            column: third.x + 2,
+            column: third.x + 7,
             row: third.bottom(),
             modifiers: KeyModifiers::empty(),
         })]);
@@ -368,17 +371,17 @@ fn workspace_click_waits_for_release_and_drag_reorders_by_stable_id() {
             )
     ));
 
-    state.compose(106, 24).expect("workspaces after drag");
+    compose_tree(&mut state, 106, 24);
     let second = state.hits.workspaces[1].rect;
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: second.x + 2,
+        column: second.x + 7,
         row: second.y,
         modifiers: KeyModifiers::empty(),
     })]);
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
-        column: second.x + 2,
+        column: second.x + 7,
         row: second.y,
         modifiers: KeyModifiers::empty(),
     })]);
@@ -409,15 +412,10 @@ fn duplicate_repo_parent_drag_does_not_target_its_own_move_block() {
     duplicate.workspace_id = "ws_duplicate".into();
     duplicate.focused = false;
     projected.workspaces.extend([other, duplicate]);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
-    state.set_snapshot(Box::new(projected));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     state.set_pane_surface(surface());
-    state
-        .compose(106, 24)
-        .expect("separated repository parents");
+    compose_tree(&mut state, 106, 24);
     let source = state.hits.workspaces[0].rect;
     let target = state.hits.workspaces[2].rect;
     for (kind, rect, row) in [
@@ -430,7 +428,7 @@ fn duplicate_repo_parent_drag_does_not_target_its_own_move_block() {
     ] {
         state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
             kind,
-            column: rect.x + 2,
+            column: rect.x + 7,
             row,
             modifiers: KeyModifiers::empty(),
         })]);
@@ -442,7 +440,7 @@ fn duplicate_repo_parent_drag_does_not_target_its_own_move_block() {
     );
     let drop = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
-        column: target.x + 2,
+        column: target.x + 7,
         row: target.y.saturating_sub(1),
         modifiers: KeyModifiers::empty(),
     })]);
@@ -475,13 +473,10 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     other.worktree = None;
     projected.workspaces.extend([child, other]);
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
-    state.set_snapshot(Box::new(projected));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     state.set_pane_surface(surface());
-    state.compose(106, 24).expect("worktree workspaces");
+    compose_tree(&mut state, 106, 24);
     assert!(state.hits.workspaces[1].indented);
     let parent = state.hits.workspaces[0].rect;
     let child = state.hits.workspaces[1].rect;
@@ -489,19 +484,19 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
 
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: parent.x + 2,
+        column: parent.x + 7,
         row: parent.y,
         modifiers: KeyModifiers::empty(),
     })]);
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
-        column: other.x + 2,
+        column: other.x + 7,
         row: other.bottom(),
         modifiers: KeyModifiers::empty(),
     })]);
     let moved = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
-        column: other.x + 2,
+        column: other.x + 7,
         row: other.bottom(),
         modifiers: KeyModifiers::empty(),
     })]);
@@ -516,17 +511,17 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
             )
     ));
 
-    state.compose(106, 24).expect("worktree child");
+    compose_tree(&mut state, 106, 24);
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: child.x + 2,
+        column: child.x + 7,
         row: child.y,
         modifiers: KeyModifiers::empty(),
     })]);
     let dragging_child =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Drag(MouseButton::Left),
-            column: other.x + 2,
+            column: other.x + 7,
             row: other.bottom(),
             modifiers: KeyModifiers::empty(),
         })]);
@@ -538,36 +533,33 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     duplicate.workspace_id = "ws_duplicate".into();
     duplicate.focused = false;
     projected.workspaces.push(duplicate);
-    state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
-    state.set_snapshot(Box::new(projected));
+    state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     state.set_pane_surface(surface());
-    state
-        .compose(106, 24)
-        .expect("repository block with duplicate root");
+    compose_tree(&mut state, 106, 24);
+    let first = state.hits.workspaces[0].rect;
     let duplicate = state.hits.workspaces[1].rect;
     let other = state.hits.workspaces[3].rect;
     for (source, target_row, moving_duplicate) in [
-        (other, duplicate.y.saturating_sub(1), false),
+        // Below the first row of the block is not between its parents.
+        (other, first.bottom(), false),
         (duplicate, other.bottom(), true),
     ] {
         state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: source.x + 2,
+            column: source.x + 7,
             row: source.y,
             modifiers: KeyModifiers::empty(),
         })]);
         state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Drag(MouseButton::Left),
-            column: source.x + 2,
+            column: source.x + 7,
             row: target_row,
             modifiers: KeyModifiers::empty(),
         })]);
         let moved = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Up(MouseButton::Left),
-            column: source.x + 2,
+            column: source.x + 7,
             row: target_row,
             modifiers: KeyModifiers::empty(),
         })]);
@@ -733,11 +725,11 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
             ],
         ],
     );
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
 
-    let frame = state.compose(106, 30).expect("agent sidebar frame");
+    let frame = compose_list(&mut state, 106, 30);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -754,13 +746,13 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
     assert_eq!(
         state
             .hits
-            .agents
+            .endpoint_agents
             .first()
-            .map(|(_, pane_id)| pane_id.as_str()),
+            .map(|(_, _, pane_id)| pane_id.as_str()),
         Some("pane_2")
     );
 
-    let first = state.hits.agents[0].0;
+    let first = state.hits.endpoint_agents[0].0;
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: first.x,
@@ -775,13 +767,13 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
         crate::api::schema::Method::PaneFocus(target) if target.pane_id == "pane_2"
     ));
 
-    state.compose(106, 10).expect("short agent sidebar frame");
+    compose_list(&mut state, 106, 12);
     assert_eq!(
         state
             .hits
-            .agents
+            .endpoint_agents
             .first()
-            .map(|(_, pane_id)| pane_id.as_str()),
+            .map(|(_, _, pane_id)| pane_id.as_str()),
         Some("pane_2")
     );
     let body = state.hits.agent_body;
@@ -791,20 +783,19 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
         row: body.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    state
-        .compose(106, 10)
-        .expect("scrolled agent sidebar frame");
+    compose_list(&mut state, 106, 12);
     assert_eq!(
         state
             .hits
-            .agents
+            .endpoint_agents
             .first()
-            .map(|(_, pane_id)| pane_id.as_str()),
+            .map(|(_, _, pane_id)| pane_id.as_str()),
         Some("pane_1")
     );
 
-    state.sidebar_collapsed = true;
-    let compact = state.compose(106, 30).expect("compact agent sidebar frame");
+    state.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Compact;
+    state.set_pane_surface(surface());
+    let compact = state.compose(106, 30).expect("compact sidebar");
     let blocked = state
         .hits
         .agents
@@ -838,14 +829,11 @@ fn muted_agent_sidebar_rows_do_not_stack_terminal_faint() {
         tokens: Vec::new(),
         focused: true,
     }];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
-    let frame = state.compose(106, 30).expect("agent sidebar frame");
-    let row = state.hits.agents.first().expect("agent row hit").0;
+    let frame = compose_list(&mut state, 106, 30);
+    let row = state.hits.endpoint_agents.first().expect("agent row hit").0;
     let buffer = frame.to_ratatui_buffer().expect("agent sidebar buffer");
 
     for (label, needle) in [("tab", "second"), ("agent", "reviewer"), ("separator", "·")] {
@@ -867,10 +855,10 @@ fn workspace_state_text_does_not_stack_terminal_faint() {
         vec![SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace],
         vec![SpaceSidebarToken::StateText],
     ];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(&config, false));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
-    let frame = state.compose(106, 30).expect("workspace sidebar frame");
+    let frame = compose_list(&mut state, 106, 30);
     let rect = state.hits.workspaces.first().expect("workspace hit").rect;
     let buffer = frame.to_ratatui_buffer().expect("workspace sidebar buffer");
     let (x, y) = cell_symbol_position(&frame, rect, "idle");
@@ -943,19 +931,16 @@ fn active_agent_view_controls_sidebar_order_and_focus_indices() {
     ];
     projected.agent_view_label = Some("review".into());
     projected.agent_order = vec!["pane_2".into(), "pane_3".into()];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
-    state.compose(106, 30).expect("filtered agent sidebar");
+    compose_list(&mut state, 106, 30);
     assert_eq!(
         state
             .hits
-            .agents
+            .endpoint_agents
             .iter()
-            .map(|(_, pane_id)| pane_id.as_str())
+            .map(|(_, _, pane_id)| pane_id.as_str())
             .collect::<Vec<_>>(),
         vec!["pane_2", "pane_3"]
     );
@@ -1122,50 +1107,45 @@ fn desktop_workspace_navigation_reveals_overflowing_selection() {
         workspace.focused = false;
         projected.workspaces.push(workspace);
     }
-    for apollo in [false, true] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-            &legacy_shell_config(),
-            apollo,
-        ));
-        state.set_endpoint_snapshot_for_generation(
-            &ClientEndpointId::Local,
-            1,
-            Box::new(projected.clone()),
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    state.set_endpoint_snapshot_for_generation(
+        &ClientEndpointId::Local,
+        1,
+        Box::new(projected.clone()),
+    );
+    state.set_pane_surface(surface());
+    let f = state.compose(106, 12).unwrap();
+    present_shell_test_frame(&mut state, f);
+    state.handle_input_bytes(b"\x02w");
+    let f = state.compose(106, 12).unwrap();
+    present_shell_test_frame(&mut state, f);
+    let preview = state.handle_input_bytes(b"\x1b[B");
+    assert!(preview.actions.is_empty() && preview.requests.is_empty());
+    let frame = state.compose(106, 12).unwrap();
+    present_shell_test_frame(&mut state, frame);
+    assert!(matches!(state.tree.selected.as_ref().map(|id| &id.target),
+        Some(ClientNavigatorTarget::Pane { pane_id, .. }) if pane_id == "pane_1"));
+    assert_eq!(
+        state.workspace_action_id(),
+        None,
+        "the plain terminal is selectable but is not a workspace action target"
+    );
+    for n in 2..=7 {
+        state.handle_input_bytes(b"\x1b[B");
+        let f = state.compose(106, 12).unwrap();
+        present_shell_test_frame(&mut state, f);
+        let id = format!("ws_{n}");
+        assert_eq!(state.workspace_action_id().as_deref(), Some(id.as_str()));
+        assert!(
+            state.hits.workspaces.iter().any(|w| w.workspace_id == id),
+            "{id} should remain visible"
         );
-        state.set_pane_surface(surface());
-        let f = state.compose(106, 12).unwrap();
-        present_shell_test_frame(&mut state, f);
-        state.handle_input_bytes(b"\x02w");
-        let f = state.compose(106, 12).unwrap();
-        present_shell_test_frame(&mut state, f);
-        if apollo {
-            let preview = state.handle_input_bytes(b"\x1b[B");
-            assert!(preview.actions.is_empty() && preview.requests.is_empty());
-            let frame = state.compose(106, 12).unwrap();
-            present_shell_test_frame(&mut state, frame);
-            assert!(matches!(state.tree.selected.as_ref().map(|id| &id.target),
-                Some(ClientNavigatorTarget::Pane { pane_id, .. }) if pane_id == "pane_1"));
-            assert_eq!(state.workspace_action_id(), None,
-                "the plain terminal is selectable but is not a workspace action target");
-        }
-        for n in 2..=7 {
-            state.handle_input_bytes(b"\x1b[B");
-            let f = state.compose(106, 12).unwrap();
-            present_shell_test_frame(&mut state, f);
-            let id = format!("ws_{n}");
-            assert_eq!(state.workspace_action_id().as_deref(), Some(id.as_str()));
-            assert!(
-                state.hits.workspaces.iter().any(|w| w.workspace_id == id),
-                "{id} should remain visible"
-            );
-        }
     }
 }
 
 #[test]
 fn named_workspace_overlay_targets_projected_source_workspace() {
-    let mut config = legacy_shell_config();
-    config.ui.prompt_new_workspace_name = true;
+    let config = legacy_shell_config();
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
     let mut open = ClientShellInput::default();
@@ -1193,7 +1173,7 @@ fn named_workspace_overlay_targets_projected_source_workspace() {
         crate::api::schema::Method::WorkspaceCreate(params)
             if params.source_workspace_id.as_deref() == Some("ws_1")
                 && params.cwd.as_deref() == Some("/repo")
-                && params.label.as_deref() == state.config.apollo_ui.then_some("repo")
+                && params.label.as_deref() == Some("repo")
     ));
 }
 
@@ -1206,37 +1186,30 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config_for(
-        &legacy_shell_config(),
-        false,
-    ));
-    state.set_snapshot(Box::new(snapshot));
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(snapshot));
     state.set_pane_surface(surface());
 
     assert!(state.handle_input_bytes(&[0x02]).actions.is_empty());
     let enter_navigate = state.handle_input_bytes(b"w");
     assert!(enter_navigate.repaint);
     assert_eq!(state.mode, ClientShellMode::Navigate);
-    assert_eq!(
-        state.navigate_workspace_id,
-        state.navigation_target(&ClientEndpointId::Local, "ws_1")
-    );
+    compose_shown(&mut state, 106, 20);
+    assert_eq!(state.workspace_action_id().as_deref(), Some("ws_1"));
 
     let invalid = state.handle_input_bytes(b"9");
     assert!(invalid.actions.is_empty());
     assert_eq!(state.mode, ClientShellMode::Navigate);
-    assert_eq!(
-        state.navigate_workspace_id,
-        state.navigation_target(&ClientEndpointId::Local, "ws_1")
-    );
+    assert_eq!(state.workspace_action_id().as_deref(), Some("ws_1"));
 
-    let move_selection = state.handle_input_bytes(b"\x1b[B");
-    assert!(move_selection.actions.is_empty());
-    assert_eq!(
-        state.navigate_workspace_id,
-        state.navigation_target(&ClientEndpointId::Local, "ws_2")
-    );
-    let frame = state.compose(106, 20).expect("navigate frame");
+    // The terminal of the first workspace stands between them.
+    for _ in 0..2 {
+        let move_selection = state.handle_input_bytes(b"\x1b[B");
+        assert!(move_selection.actions.is_empty());
+        compose_shown(&mut state, 106, 20);
+    }
+    assert_eq!(state.workspace_action_id().as_deref(), Some("ws_2"));
+    let frame = compose_shown(&mut state, 106, 20);
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -1248,7 +1221,7 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(text.contains("second"));
-    assert!(text.contains("NAVIGATE"));
+    assert!(text.contains(" TREE "));
 
     let focus = state.handle_input_bytes(b"\r");
     let [ClientShellAction::Endpoint { request, .. }] = &focus.actions[..] else {

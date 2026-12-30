@@ -4,6 +4,7 @@ use super::machine_form::{Edited, Filled, Form, Mistake, HOST};
 use super::machine_list::{selected_row, Choice, ListRow, THIS_COMPUTER};
 use super::*;
 use crate::client::machine_setup::{self as lane, MachineEvent, Setup};
+use crate::detect::Agent;
 use crate::remote::{QuestionKind, SetupInput, SetupStep, TypedMachine};
 use crate::secret::Secret;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -31,6 +32,38 @@ enum Job {
     TurnOn(ClientEndpointId),
     TurnOff(ClientEndpointId),
     Remove(ClientEndpointId),
+    /// Installs the newest apollo-core, also on this computer. What runs there runs on.
+    Update(ClientEndpointId),
+}
+
+/// What a line of the palette does with one machine. The list only picks one then, and the box
+/// closes after that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Ask {
+    Rename,
+    TurnOff,
+    Remove,
+    Update,
+}
+
+impl Ask {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Rename => "Rename machine",
+            Self::TurnOff => "Disconnect machine",
+            Self::Remove => "Remove machine",
+            Self::Update => "Update apollo-core",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Rename => "rename",
+            Self::TurnOff => "disconnect",
+            Self::Remove => "remove",
+            Self::Update => "update",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -57,6 +90,7 @@ pub(super) enum Stage {
         selected: usize,
     },
     ConfirmRemove(ClientEndpointId),
+    ConfirmUpdate(ClientEndpointId),
     Failed {
         message: String,
         hint: Option<String>,
@@ -105,12 +139,8 @@ impl Progress {
     }
 }
 
-/// Choices once a new machine is connected: label and agent kind.
-pub(super) const LAUNCHES: [(&str, Option<&str>); 3] = [
-    ("Claude Code", Some("claude")),
-    ("Codex", Some("codex")),
-    ("Just a terminal", None),
-];
+/// Choices once a new machine is connected. `None` is just a terminal.
+pub(super) const LAUNCHES: [Option<Agent>; 3] = [Some(Agent::Claude), Some(Agent::Codex), None];
 
 /// What the keys at the bottom of the box do. A click on one does the same.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,6 +150,7 @@ pub(super) enum BoxKey {
     NextField,
     TurnOff,
     Remove,
+    Update,
     Copy,
     Back,
 }
@@ -131,6 +162,8 @@ pub(crate) enum BoxHit {
     Row(Choice),
     Field(usize),
     Launch(usize),
+    /// In the list of agents to start, which looks the same.
+    Start(super::start_agent::StartHit),
 }
 
 /// What the box shows from the window's state, made for every frame.
@@ -155,8 +188,8 @@ pub(super) struct MachineBox {
     /// Kept during a setup, to come back to it.
     pub(super) form: Option<Form>,
     pub(super) progress: Option<Progress>,
-    /// Opened to rename a machine: the list only picks one, and it closes after that.
-    pub(super) renames: bool,
+    /// Opened for one thing.
+    pub(super) asks: Option<Ask>,
 }
 
 impl MachineBox {
@@ -172,7 +205,7 @@ impl MachineBox {
             chosen: None,
             form: None,
             progress: None,
-            renames: false,
+            asks: None,
         }
     }
 
@@ -190,15 +223,16 @@ impl MachineBox {
     pub(super) fn title(&self) -> String {
         let name = &self.name;
         match (&self.stage, &self.job) {
-            (Stage::List, _) if self.renames => "Rename machine".into(),
-            (Stage::List, _) => "Connect to remote".into(),
+            (Stage::List, _) => self.asks.map_or("Connect to remote", Ask::title).into(),
             (Stage::Form, _) => match self.form.as_ref().and_then(|form| form.edited.as_ref()) {
                 Some(edited) => format!("Edit {}", edited.label),
                 None => "Add new remote machine".into(),
             },
             (Stage::Ready { .. }, _) => format!("{name} is connected"),
             (Stage::ConfirmRemove(_), _) => format!("Remove {name}?"),
+            (Stage::ConfirmUpdate(_), _) => format!("Update apollo-core on {name}?"),
             (Stage::Failed { .. }, Some(Job::Remove(_))) => format!("Could not remove {name}"),
+            (Stage::Failed { .. }, Some(Job::Update(_))) => format!("Could not update {name}"),
             (Stage::Failed { .. }, Some(Job::Rename(..) | Job::TurnOn(_) | Job::TurnOff(_))) => {
                 format!("Could not change {name}")
             }
@@ -206,6 +240,7 @@ impl MachineBox {
             (_, Some(Job::Remove(_))) => format!("Remove {name}"),
             (_, Some(Job::Rename(..))) => format!("Rename {name}"),
             (_, Some(Job::TurnOff(_))) => format!("Turn off {name}"),
+            (_, Some(Job::Update(_))) => format!("Update {name}"),
             _ => format!("Connecting to {name}"),
         }
     }
@@ -219,18 +254,23 @@ impl MachineBox {
             Stage::List => {
                 if let Some(row) = shown.rows.get(shown.selected) {
                     match row.choice {
+                        Choice::Local | Choice::Saved(_) if self.asks.is_some() => {
+                            keys.extend(self.asks.map(|ask| accept(ask.verb())));
+                        }
                         Choice::Refused => {}
                         Choice::Add | Choice::Local => keys.push(accept(row.enter)),
                         Choice::Typed(_) | Choice::Host(_) => {
                             keys.extend([accept(row.enter), edit]);
                         }
-                        Choice::Saved(_) if self.renames => keys.push(accept("rename")),
                         Choice::Saved(_) => {
                             keys.extend([accept(row.enter), edit]);
                             if row.on {
                                 keys.push((BoxKey::TurnOff, "^T", "turn off"));
                             }
                             keys.push((BoxKey::Remove, "^D", "remove"));
+                            if row.on {
+                                keys.push((BoxKey::Update, "^R", "update"));
+                            }
                         }
                     }
                 }
@@ -251,7 +291,11 @@ impl MachineBox {
                     },
                 };
                 keys.extend([accept(label), (BoxKey::NextField, "tab", "next field")]);
-                if self.renames { "close" } else { "back" }
+                if self.asks.is_some() {
+                    "close"
+                } else {
+                    "back"
+                }
             }
             Stage::Question { kind, .. } => {
                 match kind {
@@ -266,6 +310,8 @@ impl MachineBox {
                 keys.extend([accept("install it there"), (BoxKey::Copy, "c", copy)]);
                 "cancel"
             }
+            // It goes on without the box.
+            Stage::Working(_) if matches!(self.job, Some(Job::Update(_))) => "close",
             Stage::Working(_) => "cancel",
             Stage::Connecting(_) => "close",
             Stage::Ready { .. } => {
@@ -276,9 +322,13 @@ impl MachineBox {
                 keys.push(accept("remove"));
                 "back"
             }
+            Stage::ConfirmUpdate(_) => {
+                keys.push(accept("update"));
+                "back"
+            }
             Stage::Failed { .. } => {
                 keys.push(accept("try again"));
-                if !matches!(self.job, Some(Job::Remove(_)) | None) {
+                if !matches!(self.job, Some(Job::Remove(_) | Job::Update(_)) | None) {
                     keys.push(edit);
                 }
                 "back"
@@ -361,21 +411,58 @@ impl ClientShellState {
         self.overlay = Some(ClientShellOverlay::Machine(Box::new(MachineBox::new(query))));
     }
 
-    /// Opens the form of a saved machine on its name. Without an `id` that is the
-    /// machine on screen, or the only one; else a list asks which one.
-    pub(super) fn open_machine_rename(&mut self, id: Option<ClientEndpointId>) {
+    /// Opens the form for a new machine.
+    pub(super) fn add_machine(&mut self) {
+        self.open_machine_box("");
+        self.open_machine_form(Form::default());
+    }
+
+    /// Does one thing with a machine. Without an `id` that is the machine on screen, or the only
+    /// one; else a list asks which one.
+    pub(super) fn ask_machine(&mut self, ask: Ask, id: Option<ClientEndpointId>) {
         let id = id.or_else(|| {
-            let saved: Vec<_> = self.saved_machines().collect();
-            let here = saved.iter().find(|id| **id == &self.active_endpoint_id);
-            let only = saved.first().filter(|_| saved.len() == 1);
-            here.or(only).map(|id| (*id).clone())
+            let could = self.machines_for(ask);
+            let here = could.iter().find(|id| **id == self.active_endpoint_id);
+            // This computer has a core of its own, so a machine is never the only one to update.
+            here.filter(|_| ask != Ask::Update)
+                .or(could.first().filter(|_| could.len() == 1))
+                .cloned()
         });
         self.open_machine_box("");
         if let Some(view) = self.open_box() {
-            view.renames = true;
+            view.asks = Some(ask);
         }
         if let Some(id) = id {
-            self.open_machine_form(self.edit_form(&id));
+            self.do_with_machine(ask, id);
+        }
+    }
+
+    /// The machines that `ask` can work on.
+    pub(super) fn machines_for(&self, ask: Ask) -> Vec<ClientEndpointId> {
+        let local = (ask == Ask::Update).then_some(ClientEndpointId::Local);
+        let is_on = |id: &&ClientEndpointId| {
+            self.endpoint_status(id) != Some(ClientEndpointStatus::Disabled)
+        };
+        let saved = self
+            .saved_machines()
+            .filter(|id| !matches!(ask, Ask::TurnOff | Ask::Update) || is_on(id));
+        local.into_iter().chain(saved.cloned()).collect()
+    }
+
+    fn do_with_machine(&mut self, ask: Ask, id: ClientEndpointId) {
+        match ask {
+            Ask::Rename => self.open_machine_form(self.edit_form(&id)),
+            Ask::TurnOff => self.start_machine_job(Job::TurnOff(id)),
+            Ask::Update => self.confirm(id, Stage::ConfirmUpdate),
+            Ask::Remove => self.confirm(id, Stage::ConfirmRemove),
+        }
+    }
+
+    fn confirm(&mut self, id: ClientEndpointId, question: fn(ClientEndpointId) -> Stage) {
+        let name = self.endpoint_label(&id).to_owned();
+        if let Some(view) = self.open_box() {
+            view.name = name;
+            view.show(question(id));
         }
     }
 
@@ -443,7 +530,7 @@ impl ClientShellState {
 
     fn open_machine_form(&mut self, mut form: Form) {
         if let Some(view) = self.open_box() {
-            if view.renames {
+            if view.asks == Some(Ask::Rename) {
                 form.on = super::machine_form::NAME;
             }
             view.form = Some(form);
@@ -497,10 +584,12 @@ impl ClientShellState {
             | Job::Rename(id, _)
             | Job::TurnOn(id)
             | Job::TurnOff(id)
-            | Job::Remove(id) => Some(id),
+            | Job::Remove(id)
+            | Job::Update(id) => Some(id),
         };
         let profile = match machine {
             Some(ClientEndpointId::Ssh(profile)) => profile.as_str(),
+            Some(ClientEndpointId::Local) if matches!(job, Job::Update(_)) => "local",
             Some(ClientEndpointId::Local) => return,
             None => "",
         };
@@ -513,6 +602,9 @@ impl ClientShellState {
         };
         self.next_machine_box += 1;
         let id = self.next_machine_box;
+        if matches!(job, Job::Update(_)) {
+            self.core_updates.insert(id, name.clone());
+        }
         // One argument, so a name that looks like an option stays a name.
         let label = match &job {
             Job::Add { label, .. } | Job::Edit { label, .. } => label.as_ref(),
@@ -526,6 +618,7 @@ impl ClientShellState {
             Job::Rename(..) => Some((vec!["rename", profile], "Saving…")),
             Job::TurnOn(_) => Some((vec!["enable", profile], "Turning it on…")),
             Job::TurnOff(_) => Some((vec!["disable", profile], "Turning it off…")),
+            Job::Update(_) => Some((vec!["update", profile], "Updating apollo-core…")),
             _ => None,
         };
         let (stage, setup, progress) = if let Some((mut arguments, text)) = quick {
@@ -610,8 +703,25 @@ impl ClientShellState {
     }
 
     fn finish_machine_change(&mut self, id: u64, result: Result<(), String>) -> bool {
+        let updated = self.core_updates.remove(&id);
+        if let (Some(name), Ok(())) = (&updated, &result) {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            self.show_done(format!("apollo-core updated on {name}"), until);
+        }
         let Some(view) = self.working_box(id) else {
-            return false;
+            // The person closed the box of an update, which went on.
+            let Some(name) = updated else {
+                return false;
+            };
+            let Err(message) = result else {
+                return true;
+            };
+            return self.push_endpoint_notice(
+                ClientEndpointNoticeKind::Unavailable,
+                format!("update-{id}"),
+                format!("apollo-core not updated on {name}"),
+                crate::remote::shown_text(&message),
+            );
         };
         if let Err(message) = result {
             let message = crate::remote::shown_text(&message);
@@ -633,10 +743,15 @@ impl ClientShellState {
             Some(Job::Remove(machine)) => {
                 view.chosen = None;
                 view.show(Stage::List);
+                let done = view.asks.is_some();
                 self.machine_targets.remove(&machine);
+                if done {
+                    self.overlay = None;
+                }
             }
+            Some(Job::Update(_)) if view.asks.is_some() => self.overlay = None,
             Some(Job::Rename(machine, label)) => {
-                let done = view.renames;
+                let done = view.asks.is_some();
                 view.chosen = Some(Choice::Saved(machine.clone()));
                 view.show(Stage::List);
                 let endpoint = self
@@ -772,6 +887,9 @@ impl ClientShellState {
                 view.job = None;
                 view.chosen = Some(Choice::Saved(machine));
                 view.show(Stage::List);
+                if view.asks.is_some() {
+                    self.overlay = None;
+                }
             }
             return (true, None);
         }
@@ -861,9 +979,12 @@ impl ClientShellState {
             (KeyCode::Enter, _) if key.modifiers.is_empty() => Some(BoxKey::Accept),
             (KeyCode::Tab, Stage::List | Stage::Failed { .. }) => Some(BoxKey::Edit),
             // A list that only picks a machine has no other keys, and shows none.
-            (KeyCode::Char('d' | 't'), Stage::List) if control && view.renames => return,
+            (KeyCode::Char('d' | 't' | 'r'), Stage::List) if control && view.asks.is_some() => {
+                return;
+            }
             (KeyCode::Char('d'), Stage::List) if control => Some(BoxKey::Remove),
             (KeyCode::Char('t'), Stage::List) if control => Some(BoxKey::TurnOff),
+            (KeyCode::Char('r'), Stage::List) if control => Some(BoxKey::Update),
             (KeyCode::Char('c'), Stage::Missing { .. }) => Some(BoxKey::Copy),
             _ => None,
         };
@@ -968,10 +1089,13 @@ impl ClientShellState {
             BoxKey::Back => self.leave_box_screen(outcome),
             BoxKey::Remove => {
                 if let Some(Choice::Saved(id)) = self.selected_choice() {
-                    let name = self.endpoint_label(&id).to_owned();
-                    if let Some(view) = self.open_box() {
-                        view.name = name;
-                        view.show(Stage::ConfirmRemove(id));
+                    self.confirm(id, Stage::ConfirmRemove);
+                }
+            }
+            BoxKey::Update => {
+                if let Some(Choice::Saved(id)) = self.selected_choice() {
+                    if self.endpoint_status(&id) != Some(ClientEndpointStatus::Disabled) {
+                        self.confirm(id, Stage::ConfirmUpdate);
                     }
                 }
             }
@@ -1058,7 +1182,8 @@ impl ClientShellState {
                 view.chosen = None;
             }
             Stage::Connecting(_) | Stage::Ready { .. } => self.overlay = None,
-            Stage::Form if view.renames => self.overlay = None,
+            Stage::Form if view.asks.is_some() => self.overlay = None,
+            Stage::Working(_) if matches!(view.job, Some(Job::Update(_))) => self.overlay = None,
             Stage::Form => {
                 view.form = None;
                 view.show(Stage::List);
@@ -1107,13 +1232,17 @@ impl ClientShellState {
                 let job = Job::Remove(id.clone());
                 self.start_machine_job(job);
             }
+            Stage::ConfirmUpdate(id) if !early => {
+                let job = Job::Update(id.clone());
+                self.start_machine_job(job);
+            }
             Stage::Failed { .. } => {
                 if let Some(job) = view.job.clone() {
                     self.start_machine_job(job);
                 }
             }
             Stage::Ready { machine, selected } => {
-                let (machine, kind) = (machine.clone(), LAUNCHES[*selected].1);
+                let (machine, kind) = (machine.clone(), LAUNCHES[*selected].map(Agent::label));
                 let label = view.name.clone();
                 self.overlay = None;
                 if let Some(kind) = kind {
@@ -1126,7 +1255,7 @@ impl ClientShellState {
     }
 
     fn accept_machine_row(&mut self, outcome: &mut ClientShellInput) {
-        let renames = self.open_box().is_some_and(|view| view.renames);
+        let asks = self.open_box().and_then(|view| view.asks);
         let id = match self.selected_choice() {
             Some(Choice::Typed(target)) => {
                 return self.start_machine_job(Job::Add {
@@ -1134,11 +1263,13 @@ impl ClientShellState {
                     label: None,
                 });
             }
-            Some(Choice::Saved(_)) if renames => return self.edit_in_box(),
             Some(Choice::Saved(id)) => id,
             Some(Choice::Local) => ClientEndpointId::Local,
             _ => return self.edit_in_box(),
         };
+        if let Some(ask) = asks {
+            return self.do_with_machine(ask, id);
+        }
         match self.endpoint_status(&id) {
             Some(ClientEndpointStatus::Disabled) => self.start_machine_job(Job::TurnOn(id)),
             _ if self.endpoint_is_online(&id) => {
@@ -1181,7 +1312,7 @@ impl ClientShellState {
         match checked {
             Ok(Some(job)) => self.start_machine_job(job),
             // Nothing was changed.
-            Ok(None) if view.renames => self.overlay = None,
+            Ok(None) if view.asks.is_some() => self.overlay = None,
             Ok(None) => {
                 view.form = None;
                 view.show(Stage::List);
@@ -1253,7 +1384,7 @@ impl ClientShellState {
                             self.accept_machine_box(outcome);
                         }
                     }
-                    None => {}
+                    Some(BoxHit::Start(_)) | None => {}
                 }
             }
             _ => return,

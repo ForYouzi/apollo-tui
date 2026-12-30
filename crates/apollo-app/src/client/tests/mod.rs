@@ -340,86 +340,42 @@ fn clipboard_image_paste_bridge_triggers_on_configured_key_and_empty_paste() {
 }
 
 #[cfg(unix)]
-struct TempImageFile {
-    path: std::path::PathBuf,
-}
-
-#[cfg(unix)]
-impl TempImageFile {
-    fn new(extension: &str, bytes: &[u8]) -> Self {
-        Self::with_name_fragment("test", extension, bytes)
+#[test]
+fn only_a_paste_that_is_nothing_but_full_paths_can_be_a_drop() {
+    let paths = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+    let both = paths(&["/w/notes.txt", "/w/it's a plan.pdf"]);
+    for (typed, readings) in [
+        ("/w/notes.txt", vec![paths(&["/w/notes.txt"])]),
+        // It is one name with a space, or two names.
+        (
+            "/w/a b.png",
+            vec![paths(&["/w/a b.png"])],
+        ),
+        (
+            "/w/notes.txt /w/it\\'s\\ a\\ plan.pdf ",
+            vec![paths(&["/w/notes.txt /w/it\\'s\\ a\\ plan.pdf"]), both.clone()],
+        ),
+        ("'/w/notes.txt' \"/w/it's a plan.pdf\"", vec![both]),
+        ("cat /w/notes.txt", vec![]),
+        ("/w/notes.txt\nmore", vec![]),
+        ("'/w/notes.txt", vec![]),
+        ("notes.txt", vec![]),
+        ("/home/me/.ssh/id_ed25519", vec![]),
+        ("/w/.env", vec![]),
+        ("/etc/hosts", vec![]),
+        ("//server/share/x", vec![]),
+        ("", vec![]),
+    ] {
+        assert_eq!(named_paths(typed), readings, "{typed:?}");
+        let pasted = format!("\x1b[200~{typed}\x1b[201~");
+        let drop = (!readings.is_empty()).then(|| typed.to_owned());
+        assert_eq!(dropped_text(pasted.as_bytes(), true), drop, "{typed:?}");
+        assert_eq!(dropped_text(typed.as_bytes(), true), None, "{typed:?}");
+        assert_eq!(dropped_text(pasted.as_bytes(), false), None, "{typed:?}");
     }
-
-    fn with_name_fragment(name_fragment: &str, extension: &str, bytes: &[u8]) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "apollo-client-drop-{name_fragment}-{}-{nanos}.{extension}",
-            std::process::id()
-        ));
-        std::fs::write(&path, bytes).unwrap();
-        Self { path }
+    for keys in ["/", "/compact", "/w/notes.txt\r"] {
+        assert_eq!(dropped_text(keys.as_bytes(), true), None, "{keys:?}");
     }
-}
-
-#[cfg(unix)]
-impl Drop for TempImageFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-#[cfg(unix)]
-#[test]
-fn remote_image_file_drop_bridge_reads_bracketed_absolute_image_path() {
-    let file = TempImageFile::new("PNG", b"image-bytes");
-    let input = format!("\x1b[200~{}\x1b[201~", file.path.display());
-
-    let image = read_image_file_from_terminal_drop(input.as_bytes(), true).unwrap();
-
-    assert_eq!(image.extension, "png");
-    assert_eq!(image.bytes, b"image-bytes");
-}
-
-#[cfg(unix)]
-#[test]
-fn remote_image_file_drop_bridge_reads_plain_quoted_path_with_newline() {
-    let file = TempImageFile::new("jpeg", b"jpeg-bytes");
-    let input = format!("'{}'\n", file.path.display());
-
-    let image = read_image_file_from_terminal_drop(input.as_bytes(), true).unwrap();
-
-    assert_eq!(image.extension, "jpg");
-    assert_eq!(image.bytes, b"jpeg-bytes");
-}
-
-#[cfg(unix)]
-#[test]
-fn remote_image_file_drop_bridge_unescapes_spaces_in_paths() {
-    let file = TempImageFile::with_name_fragment("space test", "png", b"image-bytes");
-    let escaped_path = file.path.display().to_string().replace(' ', "\\ ");
-
-    let image = read_image_file_from_terminal_drop(escaped_path.as_bytes(), true).unwrap();
-
-    assert_eq!(image.extension, "png");
-    assert_eq!(image.bytes, b"image-bytes");
-}
-
-#[cfg(unix)]
-#[test]
-fn remote_image_file_drop_bridge_ignores_non_remote_and_non_image_input() {
-    let file = TempImageFile::new("png", b"image-bytes");
-    let path = file.path.display().to_string();
-
-    assert!(read_image_file_from_terminal_drop(path.as_bytes(), false).is_none());
-    assert!(read_image_file_from_terminal_drop(b"relative.png\n", true).is_none());
-    assert!(read_image_file_from_terminal_drop(b"/tmp/file.txt\n", true).is_none());
-    assert!(read_image_file_from_terminal_drop(
-        format!("{}\nextra", file.path.display()).as_bytes(),
-        true
-    )
-    .is_none());
 }
 
 #[test]
@@ -868,17 +824,17 @@ fn apply_apollo_ui_switches_link_detect_live() {
         link_detect: crate::config::LinkDetectConfig::Urls,
         ..Default::default()
     };
-    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
     assert_eq!(
         state.host_linker.as_ref().map(|linker| linker.mode()),
         Some(crate::config::LinkDetectConfig::Urls)
     );
     assert!(state.repaint_pending);
     state.repaint_pending = false;
-    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
     assert!(!state.repaint_pending, "an unchanged mode keeps the linker");
     ui.link_detect = crate::config::LinkDetectConfig::Off;
-    crate::client::config_reload::apply_apollo_ui_for(&mut state, &ui, true);
+    crate::client::config_reload::apply_apollo_ui(&mut state, &ui);
     assert!(
         state.host_linker.is_none(),
         "off drops the linker and its worker"
@@ -911,11 +867,7 @@ fn reload_local_client_config_returns_host_hyperlinks_policy() {
 
     // Only the apollo bin parses `[apollo]`; the apollo bin keeps stock
     // parsing, so it sees the default.
-    let expected = if crate::brand::IS_APOLLO {
-        crate::config::HostHyperlinksConfig::Always
-    } else {
-        crate::config::HostHyperlinksConfig::default()
-    };
+    let expected = crate::config::HostHyperlinksConfig::Always;
     assert_eq!(apollo_ui.map(|ui| ui.host_hyperlinks), Some(expected));
     let _ = std::fs::remove_file(path);
 }

@@ -13,6 +13,25 @@ pub(super) struct Note<'a> {
     pub(super) age: Option<tree_age::Age>,
     pub(super) terminal: Option<&'a tree::TerminalDetail>,
 }
+/// Draws the sign of an agent that another one started, and gives the column of its text.
+pub(super) fn draw_below(
+    buffer: &mut Buffer,
+    (x, y, right): (u16, u16, u16),
+    below: u8,
+    colors: TreeHighlight,
+) -> u16 {
+    if below == 0 {
+        return x;
+    }
+    let at = x + 2 * (u16::from(below) - 1);
+    let ink = match colors.solid {
+        Some(ink) => colors.row.fg(ink),
+        None => colors.row.add_modifier(Modifier::DIM),
+    };
+    put_cells(buffer, at, y, right, families::SIGN, ink);
+    (at + 2).min(right)
+}
+
 impl Note<'_> {
     pub(super) fn draw(
         &self,
@@ -68,20 +87,20 @@ impl Note<'_> {
                 end = right.saturating_sub(2);
             }
             let (icon, ink) = if self.terminal.is_some() {
-                (config.sidebar_icons.terminal.as_str(), config.palette.blue)
+                (config.sidebar_icons.terminal.clone(), config.palette.blue)
             } else {
                 let (icon, ink) = cli_icon(self.cli, &config.tab_look);
                 (icon, ink.unwrap_or(config.palette.text))
             };
             if !icon.is_empty()
-                && tab_look::cell_width(icon).saturating_add(2) <= end.saturating_sub(x)
+                && tab_look::cell_width(&icon).saturating_add(2) <= end.saturating_sub(x)
             {
                 // Lightened or darkened only where the row's background needs it.
                 let ink = match colors.solid {
                     Some(_) => colors.identity,
                     None => signal_color(ink, style.bg.unwrap_or(config.palette.sidebar_bg)),
                 };
-                x = put_cells(buffer, x, rect.y, end, icon, style.fg(ink)) + 1;
+                x = put_cells(buffer, x, rect.y, end, &icon, style.fg(ink)) + 1;
             }
         }
         ledger_label(
@@ -263,6 +282,7 @@ impl TreeView<'_> {
             colors.row.fg(colors.identity),
         );
         let x = (rect.x + 4).min(right);
+        let x = draw_below(buffer, (x, rect.y, right), pane.below, colors);
         match row {
             RosterEntry::Agent(_, cli, status, task, age) => Note {
                 cli: *cli,
@@ -322,53 +342,17 @@ pub(super) fn brand_color(cli: crate::detect::Agent) -> Option<Color> {
 /// or suppress any known mark through the existing per-agent icon table.
 /// The color is the product's own; `None` is for logos in black or white, which
 /// follow the text color, and for products without a known color.
-fn cli_icon(
+pub(in crate::client::shell) fn cli_icon(
     cli: Option<crate::detect::Agent>,
     look: &tab_look::TabLook,
-) -> (&str, Option<Color>) {
-    use crate::detect::Agent::*;
-    let Some(cli) = cli else {
-        return (
-            look.icons
-                .get("default")
-                .map_or("\u{f120}", String::as_str)
-                .trim(),
-            None,
-        );
+) -> (String, Option<Color>) {
+    let name = cli.map_or("default", crate::detect::agent_label);
+    let icon = match (look.icons.get(name), cli) {
+        (Some(icon), _) => icon.trim().to_owned(),
+        (None, Some(cli)) => cli.icon().to_string(),
+        (None, None) => "\u{f120}".to_owned(),
     };
-    let (glyph, brand) = match cli {
-        Claude => ("\u{ec82}", Some(0xd97757)),
-        Codex => ("\u{ec81}", Some(0x7a9dff)),
-        Gemini => ("\u{f0ae2}", Some(0x3186ff)),
-        Pi => ("\u{f03ff}", None),
-        GithubCopilot => ("\u{ec1e}", Some(0x8534f3)),
-        Cursor => ("\u{ec5c}", None),
-        Devin => ("\u{ec20}", Some(0x3969ca)),
-        Antigravity => ("\u{f0018}", Some(0x3186ff)),
-        Cline => ("\u{f07b7}", None),
-        Omp => ("\u{ebd2}", None),
-        Mastracode => ("\u{f0628}", None),
-        OpenCode => ("\u{f1cb}", None),
-        Kimi => ("\u{f0b12}", Some(0x1783ff)),
-        Kiro => ("\u{ebcf}", Some(0x9046ff)),
-        Droid => ("\u{f0032}", None),
-        Amp => ("\u{f0241}", Some(0xf34e3f)),
-        Grok => ("\u{ea61}", None),
-        Hermes => ("\u{f06d3}", None),
-        Kilo => ("\u{f029a}", Some(0xf8f676)),
-        Qodercli => ("\u{f0432}", Some(0x2adb5c)),
-        Qwen => ("\u{f1b3}", Some(0x082dff)),
-        Letta => ("\u{f01a7}", None),
-        Maki => ("\u{ebd5}", None),
-        Muse => ("\u{ec1b}", None),
-    };
-    (
-        look.icons
-            .get(crate::detect::agent_label(cli))
-            .map_or(glyph, String::as_str)
-            .trim(),
-        brand.map(Color::from_u32),
-    )
+    (icon, cli.and_then(|cli| cli.color()).map(Color::from_u32))
 }
 
 #[cfg(test)]

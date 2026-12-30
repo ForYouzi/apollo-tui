@@ -1,25 +1,41 @@
 use std::time::{Duration, Instant};
 
 mod agent_view;
+pub(super) use agent_view::AGENT_VIEW;
 mod agents;
 mod env;
 mod integrations;
 mod layouts;
 mod mailbox;
 mod panes;
+mod paths;
 pub(crate) mod plugins;
 pub(super) mod responses;
+mod scrolled;
+pub(crate) use scrolled::ScrolledRead;
 mod session;
 mod tabs;
 mod workspaces;
 mod worktrees;
 
+pub(crate) use worktrees::{RepositoryLease, WorktreeSubject};
+
 use super::{api_helpers::pane_agent_status, App, Mode, OverlayPaneState, ToastKind};
 use crate::events::AppEvent;
 
 const API_NOTIFICATION_RATE_LIMIT: Duration = Duration::from_secs(1);
-#[cfg(windows)]
 const WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE: Duration = Duration::from_secs(2);
+
+/// The end of a program that the removal of its worktree caused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorktreeRuntimeExit {
+    /// `git` still works, or the pane is taken care of.
+    Expected,
+    /// The checkout stays, so the pane gets a shell.
+    Restore,
+    /// The pane should have got a shell and didn't.
+    NotRestored,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RuntimeExitAction {
@@ -46,10 +62,6 @@ impl App {
                 );
                 self.handle_api_worktree_read_finished(*result);
                 changes_workspace
-            }
-            ev @ AppEvent::TerminalBell { .. } => {
-                self.handle_internal_event(ev);
-                false
             }
             ev => {
                 self.handle_internal_event(ev);
@@ -91,8 +103,41 @@ impl App {
         &mut self,
         ev: AppEvent,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
-        let mut worktree_restore_failed = false;
-        let ev = match ev {
+        if self.on_core.is_some() {
+            // What a pane sees goes to core, and comes back to all processes from there.
+            match ev {
+                AppEvent::StateChanged {
+                    pane_id,
+                    agent,
+                    state,
+                    ..
+                } => {
+                    self.screen_changed(pane_id, agent, state);
+                    return Vec::new();
+                }
+                AppEvent::CodexPromptObserved { pane_id, ready } => {
+                    self.prompt_seen(pane_id, ready);
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
+        match ev {
+            AppEvent::Core(news) => {
+                self.handle_core_news(news);
+                Vec::new()
+            }
+            AppEvent::PaneDied { pane_id } => {
+                // A popup or an overlay is not in the layout.
+                let popup = self.state.popup_pane.as_ref();
+                if self.overlay_panes.contains_key(&pane_id)
+                    || popup.is_some_and(|popup| popup.pane_id == pane_id)
+                {
+                    return self.handle_internal_event_now(AppEvent::PaneDied { pane_id });
+                }
+                let exit = self.note_worktree_runtime_exit(pane_id);
+                self.handle_pane_died(pane_id, exit)
+            }
             AppEvent::WorktreeRuntimeRestoreFailed {
                 pane_id,
                 operation_id,
@@ -100,21 +145,109 @@ impl App {
                 if !self.claim_worktree_runtime_restore_failure(pane_id, operation_id) {
                     return Vec::new();
                 }
-                worktree_restore_failed = true;
-                AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Exited,
-                }
+                let exit = Some(WorktreeRuntimeExit::NotRestored);
+                self.handle_pane_died(pane_id, exit)
             }
-            ev => ev,
-        };
-        if matches!(
-            &ev,
-            AppEvent::TerminalBell { .. } | AppEvent::ClipboardWrite { .. }
-        ) {
+            // These change the layout and answer a request, each once.
+            AppEvent::WorktreeReadFinished(result) => {
+                self.handle_api_worktree_read_finished(*result);
+                Vec::new()
+            }
+            AppEvent::WorktreeAddFinished(result) => {
+                self.handle_api_worktree_add_finished(*result);
+                Vec::new()
+            }
+            AppEvent::WorktreeRemoveFinished(result) => {
+                self.handle_api_worktree_remove_finished(*result)
+            }
+            AppEvent::WorktreeAsked(request) => {
+                let (request, respond_to) = *request;
+                self.wait_for_worktree_turn(request, respond_to);
+                Vec::new()
+            }
+            AppEvent::WorktreeTurn(turn) => {
+                self.handle_worktree_turn(*turn);
+                Vec::new()
+            }
+            ev => self.handle_internal_event_now(ev),
+        }
+    }
+
+    /// A program ended. What this does to the layout can run again on a newer one.
+    fn handle_pane_died(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+        exit: Option<WorktreeRuntimeExit>,
+    ) -> Vec<crate::app::actions::PaneStateUpdate> {
+        if exit == Some(WorktreeRuntimeExit::Expected) {
             return Vec::new();
         }
+        let mut released = Vec::new();
+        let updates = self
+            .change_layout(|app| {
+                match exit {
+                    Some(exit) => {
+                        app.publish_worktree_runtime_agent_release(pane_id, &mut released);
+                        if exit == WorktreeRuntimeExit::Restore
+                            && app.respawn_shell_for_launch_pane(pane_id, false)
+                        {
+                            return Vec::new();
+                        }
+                    }
+                    // Another process gave the pane a new program already, or is about to.
+                    None if !app.still_ended(pane_id) => return Vec::new(),
+                    None if app.is_pane_held(pane_id) => {
+                        app.look_away(pane_id);
+                        return Vec::new();
+                    }
+                    None => {}
+                }
+                let ended = AppEvent::PaneDied { pane_id };
+                // Its shell could not start a moment ago.
+                let may_respawn = exit != Some(WorktreeRuntimeExit::NotRestored);
+                app.handle_internal_event_as(ended, may_respawn)
+            })
+            .unwrap_or_default();
+        updates.into_iter().chain(released).collect()
+    }
 
+    /// Whether a removal of a worktree ended this program. A program counts once.
+    fn note_worktree_runtime_exit(
+        &mut self,
+        pane_id: crate::layout::PaneId,
+    ) -> Option<WorktreeRuntimeExit> {
+        let left = self
+            .pending_worktree_remove_runtime_exits
+            .get_mut(&pane_id)?;
+        *left -= 1;
+        if *left > 0 {
+            return Some(WorktreeRuntimeExit::Expected);
+        }
+        self.pending_worktree_remove_runtime_exits.remove(&pane_id);
+        let restore = self
+            .pending_worktree_remove_runtime_restores
+            .remove(&pane_id)
+            .is_some();
+        Some(if restore {
+            WorktreeRuntimeExit::Restore
+        } else {
+            WorktreeRuntimeExit::Expected
+        })
+    }
+
+    fn handle_internal_event_now(
+        &mut self,
+        ev: AppEvent,
+    ) -> Vec<crate::app::actions::PaneStateUpdate> {
+        self.handle_internal_event_as(ev, true)
+    }
+
+    /// `may_respawn`: a pane that keeps a shell gets a new one when its program ended.
+    fn handle_internal_event_as(
+        &mut self,
+        ev: AppEvent,
+        may_respawn: bool,
+    ) -> Vec<crate::app::actions::PaneStateUpdate> {
         if let AppEvent::GitStatusRefreshed {
             results,
             cache_updates,
@@ -123,34 +256,21 @@ impl App {
             self.handle_git_status_refreshed(results, cache_updates);
             return Vec::new();
         }
-
-        if let AppEvent::RestoredWorktreeSpaceChecked {
-            workspace_id,
-            expected,
-            valid,
-        } = ev
-        {
-            self.pending_restored_worktree_spaces
-                .retain(|(id, space)| id != &workspace_id || space != &expected);
-            let changed_workspace = (!valid)
-                .then(|| {
-                    self.state.workspaces.iter().position(|workspace| {
-                        workspace.id == workspace_id
-                            && workspace.worktree_space.as_ref() == Some(&expected)
-                    })
-                })
-                .flatten();
-            self.state
-                .handle_app_event(AppEvent::RestoredWorktreeSpaceChecked {
-                    workspace_id,
-                    expected,
-                    valid,
-                });
-            if let Some(ws_idx) = changed_workspace {
-                self.emit_workspace_updated(ws_idx);
+        let ev = match ev {
+            AppEvent::InstalledAgentsFound(found) => {
+                self.installed_agents_found(found);
+                return Vec::new();
             }
-            return Vec::new();
-        }
+            AppEvent::MessageAnswered(answer) => {
+                self.message_answered(answer);
+                return Vec::new();
+            }
+            AppEvent::NotDone { title, why } => {
+                self.tell_own_person(title, why);
+                return Vec::new();
+            }
+            ev => ev,
+        };
 
         if let AppEvent::TabBarCommandFinished {
             generation,
@@ -162,77 +282,6 @@ impl App {
             return Vec::new();
         }
 
-        if let AppEvent::PluginCommandFinished {
-            log_id,
-            finished_unix_ms,
-            exit_code,
-            stdout,
-            stderr,
-            error,
-        } = ev
-        {
-            self.state.plugin_commands_in_flight =
-                self.state.plugin_commands_in_flight.saturating_sub(1);
-            if let Some(log) = self
-                .state
-                .plugin_command_logs
-                .iter_mut()
-                .find(|log| log.log_id == log_id)
-            {
-                log.finished_unix_ms = Some(finished_unix_ms);
-                log.exit_code = exit_code;
-                log.stdout = Some(stdout);
-                log.stderr = Some(stderr);
-                log.error = error;
-                log.status = if log.error.is_none() && log.exit_code == Some(0) {
-                    crate::api::schema::PluginCommandStatus::Succeeded
-                } else {
-                    crate::api::schema::PluginCommandStatus::Failed
-                };
-            }
-            return Vec::new();
-        }
-
-        if let AppEvent::WorktreeReadFinished(result) = ev {
-            self.handle_api_worktree_read_finished(*result);
-            return Vec::new();
-        }
-
-        if let AppEvent::WorktreeAddFinished(result) = ev {
-            self.handle_api_worktree_add_finished(*result);
-            return Vec::new();
-        }
-
-        if let AppEvent::WorktreeRemoveFinished(result) = ev {
-            return self.handle_api_worktree_remove_finished(*result);
-        }
-
-        if let AppEvent::ReportedAgentShellReturned {
-            pane_id,
-            observed_at,
-            ..
-        } = &ev
-        {
-            let terminal_id = self
-                .find_pane(*pane_id)
-                .map(|(_, pane)| pane.attached_terminal_id.clone())
-                .or_else(|| {
-                    self.state
-                        .detached_terminals
-                        .iter()
-                        .find(|detached| detached.pane_id == *pane_id)
-                        .map(|detached| detached.terminal_id.clone())
-                });
-            if terminal_id
-                .and_then(|terminal_id| self.terminal_runtimes.get(&terminal_id))
-                .is_some_and(|runtime| !runtime.accept_reported_shell_return(*observed_at))
-            {
-                self.sync_pane_detection_authority_with_ack(*pane_id, Some(*observed_at));
-                return Vec::new();
-            }
-        }
-
-        let mut worktree_restore_updates = Vec::new();
         if let AppEvent::PaneDied { pane_id, .. } = &ev {
             if self
                 .state
@@ -240,98 +289,50 @@ impl App {
                 .as_ref()
                 .is_some_and(|popup| popup.pane_id == *pane_id)
             {
-                self.close_popup_pane();
+                // A box with an agent stays until a person closes it.
+                if self.peeked().is_none() {
+                    self.close_popup_pane();
+                }
                 return Vec::new();
             }
-            if worktree_restore_failed {
-                worktree_restore_updates
-                    .extend(self.publish_worktree_runtime_agent_release(*pane_id));
-            } else {
-                let expected_exit = self
-                    .pending_worktree_remove_runtime_exits
-                    .get_mut(pane_id)
-                    .map(|remaining| {
-                        *remaining -= 1;
-                        *remaining == 0
-                    });
-                if let Some(remove_entry) = expected_exit {
-                    let restore_failed = if remove_entry {
-                        self.pending_worktree_remove_runtime_exits.remove(pane_id);
-                        let restore_requested = self
-                            .pending_worktree_remove_runtime_restores
-                            .remove(pane_id)
-                            .is_some();
-                        if restore_requested {
-                            worktree_restore_updates
-                                .extend(self.publish_worktree_runtime_agent_release(*pane_id));
-                        }
-                        restore_requested && !self.respawn_shell_for_launch_pane(*pane_id, false)
-                    } else {
-                        false
-                    };
-                    if !restore_failed {
-                        return worktree_restore_updates;
-                    }
-                }
+            if may_respawn {
                 let previous_toast = self.state.toast.clone();
                 if let Some(update) = self
                     .state
                     .publish_pane_process_exit_if_agent(*pane_id, false)
                 {
-                    self.sync_pane_detection_authority(*pane_id);
                     self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
                     self.emit_pane_state_update(&update);
                 }
-                if self.runtime_exit_action(*pane_id) == RuntimeExitAction::RespawnShell
-                    && self.respawn_shell_for_launch_pane(*pane_id, true)
-                {
-                    self.overlay_panes.remove(pane_id);
-                    self.render_dirty.request_generic();
-                    self.render_notify.notify_one();
-                    return worktree_restore_updates;
-                }
+            }
+            if may_respawn
+                && self.runtime_exit_action(*pane_id) == RuntimeExitAction::RespawnShell
+                && self.respawn_shell_for_launch_pane(*pane_id, true)
+            {
+                self.overlay_panes.remove(pane_id);
+                self.render_dirty.request_generic();
+                self.render_notify.notify_one();
+                return Vec::new();
             }
         }
 
-        let checkpointed_pane_exit = matches!(
-            &ev,
-            AppEvent::PaneDied {
-                pane_id,
-                exit_reason,
-            } if (exit_reason.requires_session_checkpoint()
-                || (*exit_reason == crate::platform::ChildExitReason::Exited
-                    && (self.server_hangup_probe)()))
-                && (self.find_pane(*pane_id).is_some()
-                    || self
-                        .state
-                        .detached_terminals
-                        .iter()
-                        .any(|detached| detached.pane_id == *pane_id))
-                && !self.overlay_panes.contains_key(pane_id)
-        );
-        if checkpointed_pane_exit {
-            self.checkpoint_session_before_pane_exit();
-        }
-
         let overlay_state = if let AppEvent::PaneDied { pane_id, .. } = &ev {
-            self.overlay_panes.remove(pane_id).map(|overlay| {
-                let was_overlay_active =
-                    self.state
-                        .is_active_pane(overlay.ws_idx, overlay.tab_idx, *pane_id);
-                let tab_before_exit = self
-                    .state
-                    .workspaces
-                    .get(overlay.ws_idx)
-                    .and_then(|ws| ws.tabs.get(overlay.tab_idx));
-                let was_overlay_focused_in_tab =
-                    tab_before_exit.is_some_and(|tab| tab.layout.focused() == *pane_id);
-                let tab_zoomed_before_exit = tab_before_exit.map(|tab| tab.zoomed);
-                (
+            self.overlay_panes.remove(pane_id).and_then(|overlay| {
+                for temp_file in &overlay.temp_files {
+                    let _ = std::fs::remove_file(temp_file);
+                }
+                // Another window may have moved its tab since it opened.
+                let (ws_idx, _) = self.find_pane(*pane_id)?;
+                let ws = &self.state.workspaces[ws_idx];
+                let tab_idx = ws.find_tab_index_for_pane(*pane_id)?;
+                let tab = &ws.tabs[tab_idx];
+                Some((
                     overlay,
-                    was_overlay_active,
-                    was_overlay_focused_in_tab,
-                    tab_zoomed_before_exit,
-                )
+                    (ws_idx, tab_idx),
+                    self.state.is_active_pane(ws_idx, tab_idx, *pane_id),
+                    tab.layout.focused() == *pane_id,
+                    tab.zoomed,
+                ))
             })
         } else {
             None
@@ -358,17 +359,6 @@ impl App {
             None
         };
 
-        let released_agent = if let AppEvent::HookAgentReleased {
-            pane_id,
-            known_agent,
-            ..
-        } = &ev
-        {
-            known_agent.map(|agent| (*pane_id, agent))
-        } else {
-            None
-        };
-
         let update_ready = if let AppEvent::UpdateReady {
             version,
             install_command,
@@ -384,63 +374,14 @@ impl App {
             } else {
                 None
             };
-        let detection_handled_at = match &ev {
-            AppEvent::ProgramStatusChanged { observed_at, .. }
-            | AppEvent::ReportedAgentShellReturned { observed_at, .. } => Some(*observed_at),
-            _ => None,
-        };
-        let detection_pane = match &ev {
-            AppEvent::ProgramStatusChanged { pane_id, .. }
-            | AppEvent::ReportedAgentShellReturned { pane_id, .. }
-            | AppEvent::AgentProcessDetected { pane_id, .. }
-            | AppEvent::StateChanged { pane_id, .. }
-            | AppEvent::HookStateReported { pane_id, .. }
-            | AppEvent::AgentSessionReported { pane_id, .. }
-            | AppEvent::HookAuthorityCleared { pane_id, .. }
-            | AppEvent::HookAgentReleased { pane_id, .. } => Some(*pane_id),
-            _ => None,
-        };
-        let terminal_command_reported = matches!(ev, AppEvent::TerminalCommandObserved { .. });
         let terminal_cwd_reported = matches!(ev, AppEvent::TerminalCwdReported { .. });
         let previous_toast = self.state.toast.clone();
-        let mut pane_updates = self.handle_terminal_alias_event(ev);
+        let pane_updates = self.state.handle_app_event(ev);
         if update_ready.is_some() {
             self.state.latest_release_notes = crate::release_notes::load_latest();
         }
-        if checkpointed_pane_exit {
-            self.finish_checkpointed_pane_exit();
-        }
         if let Some(agents) = manifest_update_agents {
             self.reset_agent_detection_for_agents(&agents);
-        }
-        if let Some((pane_id, agent)) = released_agent {
-            if pane_updates.iter().any(|update| update.pane_id == pane_id) {
-                if let Some((ws_idx, _)) = self.find_pane(pane_id) {
-                    if let Some(runtime) = self.state.runtime_for_pane_in_workspace(
-                        &self.terminal_runtimes,
-                        ws_idx,
-                        pane_id,
-                    ) {
-                        runtime.begin_graceful_release(agent);
-                    }
-                }
-            } else if let Some(detached) = self
-                .state
-                .detached_terminals
-                .iter()
-                .find(|detached| detached.pane_id == pane_id)
-            {
-                if let Some(runtime) = self.terminal_runtimes.get(&detached.terminal_id) {
-                    runtime.begin_graceful_release(agent);
-                }
-            }
-        }
-        if let Some(pane_id) = detection_pane {
-            self.sync_pane_detection_authority_with_ack(pane_id, detection_handled_at);
-        }
-        if terminal_command_reported {
-            self.render_dirty.request_generic();
-            self.render_notify.notify_one();
         }
         if terminal_cwd_reported {
             self.request_git_identity_refresh(Instant::now());
@@ -454,13 +395,15 @@ impl App {
         self.sync_agent_metadata_deadline();
         if let Some((
             overlay,
+            place,
             was_overlay_active,
             was_overlay_focused_in_tab,
             tab_zoomed_before_exit,
         )) = overlay_state
         {
             self.restore_overlay_after_exit(
-                overlay,
+                &overlay,
+                place,
                 was_overlay_active,
                 was_overlay_focused_in_tab,
                 tab_zoomed_before_exit,
@@ -472,10 +415,6 @@ impl App {
 
         self.sync_toast_deadline(previous_toast);
         self.shutdown_detached_terminal_runtimes();
-        if !self.mailbox.is_empty() {
-            self.sweep_mailbox(Instant::now());
-        }
-        pane_updates.extend(worktree_restore_updates);
         pane_updates
     }
 
@@ -545,71 +484,36 @@ impl App {
         }
     }
 
-    fn sync_pane_detection_authority(&self, pane_id: crate::layout::PaneId) {
-        self.sync_pane_detection_authority_with_ack(pane_id, None);
-    }
-
-    fn sync_pane_detection_authority_with_ack(
-        &self,
-        pane_id: crate::layout::PaneId,
-        handled_at: Option<std::time::Instant>,
-    ) {
-        let terminal_id = self
-            .find_pane(pane_id)
-            .map(|(_, pane)| pane.attached_terminal_id.clone())
-            .or_else(|| {
-                self.state
-                    .detached_terminals
-                    .iter()
-                    .find(|detached| detached.pane_id == pane_id)
-                    .map(|detached| detached.terminal_id.clone())
-            });
-        let Some(terminal_id) = terminal_id else {
-            return;
-        };
-        if let (Some(terminal), Some(runtime)) = (
-            self.state.terminals.get(&terminal_id),
-            self.terminal_runtimes.get(&terminal_id),
-        ) {
-            runtime.sync_detection_authority_with_ack(terminal, handled_at);
-        }
-    }
-
     fn restore_overlay_after_exit(
         &mut self,
-        overlay: OverlayPaneState,
+        overlay: &OverlayPaneState,
+        (ws_idx, tab_idx): (usize, usize),
         was_overlay_active: bool,
         was_overlay_focused_in_tab: bool,
-        tab_zoomed_before_exit: Option<bool>,
+        tab_zoomed_before_exit: bool,
     ) {
-        for temp_file in &overlay.temp_files {
-            let _ = std::fs::remove_file(temp_file);
-        }
-
-        let Some(ws) = self.state.workspaces.get_mut(overlay.ws_idx) else {
+        let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return;
         };
-        if overlay.tab_idx >= ws.tabs.len() {
+        if tab_idx >= ws.tabs.len() {
             return;
         }
 
         if !was_overlay_focused_in_tab {
-            if let Some(tab_zoomed_before_exit) = tab_zoomed_before_exit {
-                ws.tabs[overlay.tab_idx].zoomed = tab_zoomed_before_exit;
-            }
+            ws.tabs[tab_idx].zoomed = tab_zoomed_before_exit;
             return;
         }
 
         if was_overlay_active {
-            ws.active_tab = overlay.tab_idx;
+            ws.active_tab = tab_idx;
         }
-        let tab = &mut ws.tabs[overlay.tab_idx];
+        let tab = &mut ws.tabs[tab_idx];
         if tab.panes.contains_key(&overlay.previous_focus) {
             tab.layout.focus_pane(overlay.previous_focus);
         }
         tab.zoomed = overlay.previous_zoomed;
 
-        if was_overlay_active && self.state.active == Some(overlay.ws_idx) {
+        if was_overlay_active && self.state.active == Some(ws_idx) {
             self.state.mode = Mode::Terminal;
         }
     }
@@ -633,26 +537,14 @@ impl App {
         &self,
         terminal: &crate::terminal::TerminalState,
     ) -> bool {
-        #[cfg(not(windows))]
-        {
-            let _ = terminal;
-            false
-        }
-
-        #[cfg(windows)]
-        {
-            if !terminal.agent_process_exited_within(
-                Instant::now(),
-                WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE,
-            ) {
-                return false;
-            }
-
-            crate::pane::uses_windows_powershell_pane_shell(crate::pane::PaneShellConfig::new(
-                &self.state.default_shell,
-                self.state.shell_mode,
-            ))
-        }
+        // False for a shell of another system.
+        terminal.agent_process_exited_within(
+            Instant::now(),
+            WINDOWS_POWERSHELL_AGENT_EXIT_RESPAWN_GRACE,
+        ) && crate::pane::uses_windows_powershell_pane_shell(crate::pane::PaneShellConfig::new(
+            &self.state.default_shell,
+            self.state.shell_mode,
+        ))
     }
 
     fn respawn_shell_for_launch_pane(
@@ -699,17 +591,16 @@ impl App {
         ) {
             Ok(runtime) => runtime,
             Err(err) => {
-                tracing::warn!(
-                    pane = pane_id.raw(),
-                    terminal = %terminal_id,
-                    err = %err,
-                    "failed to respawn shell after launch command exited"
+                tracing::error!(
+                    "cannot start a shell again in {}: {}",
+                    crate::logging::terminal(terminal_id.as_str()),
+                    crate::logging::known(&err)
                 );
                 return false;
             }
         };
 
-        self.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        let terminal_id = self.replace_terminal_runtime(&terminal_id, runtime);
         if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
             terminal.clear_agent_runtime_identity_after_respawn();
         }
@@ -734,19 +625,26 @@ impl App {
         true
     }
 
+    /// The agent of a pane ended with its worktree. The change of the layout around this can run
+    /// again, so `released` keeps what was found out the first time.
     pub(crate) fn publish_worktree_runtime_agent_release(
         &mut self,
         pane_id: crate::layout::PaneId,
-    ) -> Option<crate::app::actions::PaneStateUpdate> {
+        released: &mut Vec<crate::app::actions::PaneStateUpdate>,
+    ) {
         self.state.pending_agent_notifications.remove(&pane_id);
         let previous_toast = self.state.toast.clone();
-        let update = self
-            .state
-            .publish_pane_process_exit_if_agent(pane_id, true)?;
-        self.sync_pane_detection_authority(pane_id);
-        self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
-        self.emit_pane_state_update(&update);
-        Some(update)
+        if let Some(update) = self.state.publish_pane_process_exit_if_agent(pane_id, true) {
+            self.refresh_new_apollo_toast_context_for_update(&update, &previous_toast);
+            released.push(update);
+        }
+        let ws_idx = self.find_pane(pane_id).map(|(ws_idx, _)| ws_idx);
+        let update = released.iter_mut().find(|update| update.pane_id == pane_id);
+        if let (Some(ws_idx), Some(update)) = (ws_idx, update) {
+            update.ws_idx = ws_idx;
+            let update = update.clone();
+            self.emit_pane_state_update(&update);
+        }
     }
 
     fn queue_worktree_runtime_restore_failed(
@@ -801,7 +699,7 @@ impl App {
             || update.previous_presentation != update.presentation
         {
             let presentation = update.presentation.clone();
-            self.emit_event(crate::api::schema::EventEnvelope {
+            let event = crate::api::schema::EventEnvelope {
                 event: crate::api::schema::EventKind::PaneAgentStatusChanged,
                 data: crate::api::schema::EventData::PaneAgentStatusChanged {
                     pane_id,
@@ -812,7 +710,13 @@ impl App {
                     display_agent: presentation.display_agent,
                     state_labels: presentation.state_labels,
                 },
-            });
+            };
+            if update.previous_presentation != update.presentation {
+                // The script hears the state from core, and only this from here.
+                let only_this = previous_agent_status == agent_status;
+                self.show_hooks(update.ws_idx, update.pane_id, only_this.then(|| event.clone()), &event);
+            }
+            self.emit_event(event);
         }
     }
 
@@ -872,8 +776,13 @@ impl App {
     }
 
     pub(super) fn emit_event(&mut self, event: crate::api::schema::EventEnvelope) {
-        self.run_plugin_event_hooks(&event);
-        self.event_hub.push(event);
+        if let Some(event) = self.hold_event(event) {
+            #[cfg(test)]
+            if self.on_core.is_none() {
+                self.run_plugin_event_hooks(&event);
+            }
+            self.event_hub.push(event);
+        }
     }
 
     pub(crate) fn emit_pane_updated(&mut self, ws_idx: usize, pane_id: crate::layout::PaneId) {
@@ -886,9 +795,7 @@ impl App {
     }
 
     pub(crate) fn emit_workspace_token_updated(&mut self, ws_idx: usize) {
-        // Token updates bypass plugin hooks so a hook cannot refresh its own
-        // token and recursively trigger workspace.updated.
-        self.event_hub.push(crate::api::schema::EventEnvelope {
+        self.emit_event(crate::api::schema::EventEnvelope {
             event: crate::api::schema::EventKind::WorkspaceMetadataUpdated,
             data: crate::api::schema::EventData::WorkspaceMetadataUpdated {
                 workspace: self.workspace_info(ws_idx),
@@ -897,6 +804,25 @@ impl App {
     }
 
     pub(crate) fn sync_focus_events(&mut self) {
+        if crate::engine::role().is_some_and(|role| role != crate::engine::Role::Window) {
+            // Nobody looks at this process.
+            self.accept_current_focus_without_events();
+            return;
+        }
+        if crate::engine::has_window() && !self.has_viewer && self.last_focus.is_none() {
+            // The first pane hears it when somebody looks.
+            return;
+        }
+        self.sync_focus_events_with_outer_event(None);
+    }
+
+    /// Tells where a command went.
+    pub(crate) fn tell_focus_of_command(&mut self) {
+        if self.points_window() {
+            // The window that goes there tells it.
+            self.accept_current_focus_without_events();
+            return;
+        }
         self.sync_focus_events_with_outer_event(None);
     }
 
@@ -999,7 +925,10 @@ impl App {
         }) else {
             return;
         };
-        runtime.try_send_focus_event(event);
+        if event == crate::ghostty::FocusEvent::Gained {
+            self.follow_focused_pane(runtime);
+        }
+        runtime.try_send_focus_event(event, self.state.outer_terminal_focus == Some(true));
     }
 
     #[cfg(test)]
@@ -1012,36 +941,14 @@ impl App {
         &mut self,
         request: crate::api::schema::Request,
     ) -> String {
+        self.answer_changing_layout(request, Self::answer_api_request)
+    }
+
+    fn answer_api_request(&mut self, request: crate::api::schema::Request) -> String {
         self.sync_pending_terminal_titles();
-        use crate::api::schema::{
-            ErrorBody, ErrorResponse, Method, ResponseResult, SuccessResponse,
-        };
+        use crate::api::schema::{Method, ResponseResult, SuccessResponse};
 
         let response = match request.method {
-            Method::ServerStop(_) => {
-                self.state.should_quit = true;
-                SuccessResponse {
-                    id: request.id,
-                    result: ResponseResult::Ok {},
-                }
-            }
-            Method::ServerSshAgentRegister(_) => {
-                return responses::encode_error(
-                    request.id,
-                    "connection_local_only",
-                    "SSH agent registration requires a persistent local JSON API connection",
-                );
-            }
-            Method::ServerLiveHandoff(_) => {
-                let response = ErrorResponse {
-                    id: request.id,
-                    error: ErrorBody {
-                        code: "unsupported_in_app_mode".into(),
-                        message: "live handoff is only supported by the headless server".into(),
-                    },
-                };
-                return serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
-            }
             Method::ServerReloadConfig(_) => {
                 let report = self.reload_config();
                 SuccessResponse {
@@ -1176,6 +1083,13 @@ impl App {
                     "worktree.create is handled asynchronously by the app runtime",
                 );
             }
+            Method::PanePathAt(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "pane.path.at is handled asynchronously by the app runtime",
+                );
+            }
             Method::WorktreeRemove(params) => {
                 let _ = params;
                 return responses::encode_error(
@@ -1194,16 +1108,26 @@ impl App {
             Method::TabDetachClose(params) => {
                 return self.handle_tab_detach_close(request.id, params);
             }
-            method @ (Method::TeamCreate(_) | Method::TeamMembers(_) | Method::TeamEnroll(_)
-                | Method::TeamRevoke(_) | Method::TeamDelete(_) | Method::TeamSendLookup(_)
-                | Method::TeamSend(_) | Method::TeamPoll(_) | Method::TeamAck(_)) => {
+            method @ (Method::TeamCreate(_)
+            | Method::TeamMembers(_)
+            | Method::TeamEnroll(_)
+            | Method::TeamRevoke(_)
+            | Method::TeamDelete(_)
+            | Method::TeamSendLookup(_)
+            | Method::TeamSend(_)
+            | Method::TeamPoll(_)
+            | Method::TeamAck(_)) => {
                 return self.handle_team_request(request.id, method);
             }
             Method::AgentList(_) => return self.handle_agent_list(request.id),
-            Method::AgentListScoped(params) => return self.handle_agent_list_scoped(request.id, params),
+            Method::AgentListScoped(params) => {
+                return self.handle_agent_list_scoped(request.id, params)
+            }
             Method::AgentResolve(params) => return self.handle_agent_resolve(request.id, params),
             Method::AgentValidate(params) => return self.handle_agent_validate(request.id, params),
-            Method::AgentReportSessionName(params) => return self.handle_agent_report_session_name(request.id, params),
+            Method::AgentReportSessionName(params) => {
+                return self.handle_agent_report_session_name(request.id, params)
+            }
             Method::AgentGet(target) => return self.handle_agent_get(request.id, target),
             Method::AgentFocus(target) => return self.handle_agent_focus(request.id, target),
             Method::AgentRename(params) => return self.handle_agent_rename(request.id, params),
@@ -1212,11 +1136,15 @@ impl App {
                 return self.handle_agent_view_clear(request.id, params);
             }
             Method::AgentStart(params) => return self.handle_agent_start(request.id, params),
-            Method::AgentPrompt(_) => {
+            Method::AgentFindInstalled(_) => return self.find_installed_agents(request.id),
+            Method::AgentPrompt(_)
+            | Method::AgentMessage(_)
+            | Method::AgentInterrupt(_)
+            | Method::AgentLaunch(_) => {
                 return responses::encode_error(
                     request.id,
                     "invalid_request",
-                    "agent.prompt is handled asynchronously by the app runtime",
+                    "this request is handled asynchronously by the app runtime",
                 );
             }
             Method::AgentWait(_) => {
@@ -1308,14 +1236,10 @@ impl App {
                 };
             }
             Method::PaneSendKeys(params) => return self.handle_pane_send_keys(request.id, params),
-            Method::IntegrationList(_) => {
-                return self.handle_integration_list(request.id);
-            }
-            Method::IntegrationInstall(params) => {
-                return self.handle_integration_install(request.id, params);
-            }
-            Method::IntegrationUninstall(params) => {
-                return self.handle_integration_uninstall(request.id, params);
+            Method::IntegrationList(_)
+            | Method::IntegrationInstall(_)
+            | Method::IntegrationUninstall(_) => {
+                return self.handle_integration(request.id, &request.method);
             }
             Method::PluginLink(params) => {
                 return self.handle_plugin_link(request.id, params);
@@ -1530,8 +1454,6 @@ mod tests {
         app.overlay_panes.insert(
             overlay_pane,
             OverlayPaneState {
-                ws_idx: 0,
-                tab_idx: 0,
                 previous_focus,
                 previous_zoomed,
                 temp_files: Vec::new(),
@@ -1562,7 +1484,7 @@ mod tests {
             .unwrap()
             .detected_agent = Some(Agent::Codex);
         let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        let reset_notify = runtime.agent_detection_reset_notify_for_test();
+        let mut resets = runtime.test_watched_screen();
         app.terminal_runtimes.insert(terminal_id, runtime);
 
         app.handle_internal_event(AppEvent::AgentDetectionManifestsUpdated {
@@ -1571,12 +1493,10 @@ mod tests {
             status: crate::detect::manifest_update::ManifestUpdateStatus::default(),
         });
 
-        tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            reset_notify.notified(),
-        )
-        .await
-        .expect("matching agent detection runtime should be reset");
+        tokio::time::timeout(std::time::Duration::from_millis(50), resets.changed())
+            .await
+            .expect("matching agent detection runtime should be reset")
+            .unwrap();
     }
 
     #[test]
@@ -1682,16 +1602,7 @@ mod tests {
             .attached_terminal_id
             .clone();
         let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        #[cfg(unix)]
-        let (runtime, _detection_events) = {
-            let mut runtime = runtime;
-            runtime.test_process_pty_bytes(b"shell prompt");
-            let events = runtime.test_start_basic_detection();
-            runtime.test_wait_for_detection_reads(1).await;
-            (runtime, events)
-        };
-        #[cfg(not(unix))]
-        let reset_notify = runtime.agent_detection_reset_notify_for_test();
+        let mut resets = runtime.test_watched_screen();
         app.terminal_runtimes.insert(terminal_id.clone(), runtime);
 
         let response = app.handle_api_request(crate::api::schema::Request {
@@ -1707,19 +1618,10 @@ mod tests {
             .unwrap()
             .is_empty());
 
-        #[cfg(unix)]
-        app.terminal_runtimes
-            .get(&terminal_id)
-            .unwrap()
-            .test_wait_for_detection_reads(2)
-            .await;
-        #[cfg(not(unix))]
-        tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            reset_notify.notified(),
-        )
-        .await
-        .expect("manual manifest reload should reset detection runtimes");
+        tokio::time::timeout(std::time::Duration::from_millis(50), resets.changed())
+            .await
+            .expect("manual manifest reload should reset detection runtimes")
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1739,7 +1641,7 @@ mod tests {
             .attached_terminal_id
             .clone();
         let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        let reset_notify = runtime.agent_detection_reset_notify_for_test();
+        let mut resets = runtime.test_watched_screen();
         app.terminal_runtimes.insert(terminal_id, runtime);
 
         let response = app.handle_api_request(crate::api::schema::Request {
@@ -1755,12 +1657,9 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(10),
-                reset_notify.notified(),
-            )
-            .await
-            .is_err(),
+            tokio::time::timeout(std::time::Duration::from_millis(10), resets.changed(),)
+                .await
+                .is_err(),
             "status request should not reset detection runtimes"
         );
     }
@@ -2130,7 +2029,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: overlay_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         let overlay_tab = &app.state.workspaces[0].tabs[0];
@@ -2157,10 +2055,7 @@ mod tests {
         app.state.ensure_test_terminals();
         let tab_id = app.public_tab_id(0, 0).unwrap();
 
-        app.handle_internal_event(AppEvent::PaneDied {
-            pane_id: dead_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
-        });
+        app.handle_internal_event(AppEvent::PaneDied { pane_id: dead_pane });
 
         let events = event_hub.events_after(0);
         let pane_exited = events
@@ -2307,8 +2202,6 @@ mod tests {
         app.overlay_panes.insert(
             overlay_pane,
             OverlayPaneState {
-                ws_idx: 0,
-                tab_idx: 0,
                 previous_focus,
                 previous_zoomed: false,
                 temp_files: Vec::new(),
@@ -2317,7 +2210,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: overlay_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         let events = event_hub.events_after(0);
@@ -2343,7 +2235,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: overlay_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         let tab = &app.state.workspaces[0].tabs[0];
@@ -2363,7 +2254,6 @@ mod tests {
 
         app.handle_internal_event(AppEvent::PaneDied {
             pane_id: overlay_pane,
-            exit_reason: crate::platform::ChildExitReason::Exited,
         });
 
         let tab = &app.state.workspaces[0].tabs[0];
@@ -2403,10 +2293,7 @@ mod tests {
                 .expect("test session id should be valid"),
         });
 
-        app.handle_internal_event(AppEvent::PaneDied {
-            pane_id,
-            exit_reason: crate::platform::ChildExitReason::Exited,
-        });
+        app.handle_internal_event(AppEvent::PaneDied { pane_id });
 
         assert!(
             app.find_pane(pane_id).is_some(),
@@ -2426,9 +2313,9 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_powershell_exit_after_agent_process_exit_respawns_shell() {
+        crate::place::work_as("windows");
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(
             &crate::config::Config::default(),
@@ -2460,9 +2347,9 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_powershell_exit_without_recent_agent_process_exit_closes_pane() {
+        crate::place::work_as("windows");
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(
             &crate::config::Config::default(),
@@ -2519,6 +2406,9 @@ mod tests {
                 RuntimeExitAction::RespawnShell
             );
         }
+        // A pane that keeps a shell doesn't get one here either.
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.respawn_shell_on_exit = true;
         app.pending_worktree_remove_runtime_exits.insert(pane_id, 1);
         app.pending_worktree_remove_runtime_restores
             .insert(pane_id, 8);
@@ -2602,283 +2492,5 @@ mod tests {
             app.state.toast.as_ref().map(|toast| toast.context.as_str()),
             Some("__apollo_original__ · 1")
         );
-    }
-
-    #[test]
-    fn detached_pane_interrupted_exit_checkpoints_session_before_removal() {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let config_home = std::env::temp_dir().join(format!(
-            "apollo-detached-pane-checkpoint-{}-{stamp}",
-            std::process::id()
-        ));
-        std::env::set_var("XDG_CONFIG_HOME", &config_home);
-        std::env::remove_var(crate::session::SESSION_ENV_VAR);
-
-        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(
-            &crate::config::Config::default(),
-            crate::app::AppPolicy::TEST,
-            None,
-            api_rx,
-            crate::api::EventHub::default(),
-        );
-        app.policy.persist_session = true;
-        let pane_id = crate::layout::PaneId::alloc();
-        let terminal_id = crate::terminal::TerminalId::alloc();
-        let terminal = crate::terminal::TerminalState::new(
-            terminal_id.clone(),
-            std::env::current_dir().unwrap(),
-        );
-        app.state.terminals.insert(terminal_id.clone(), terminal);
-        app.state
-            .detached_terminals
-            .push(crate::app::state::DetachedTerminalState {
-                terminal_id,
-                pane_id,
-                origin_public_pane_id: Some("w1:p1".into()),
-                origin_public_pane_id_aliases: Vec::new(),
-                origin_workspace_id: Some("w1".into()),
-                origin_tab_label: Some("bg".into()),
-                seen: true,
-                detached_at_unix_ms: 1_700_000_000_000,
-            });
-        assert!(crate::persist::load().is_none());
-
-        app.handle_internal_event(AppEvent::PaneDied {
-            pane_id,
-            exit_reason: crate::platform::ChildExitReason::Interrupted,
-        });
-
-        assert!(app.state.detached_terminals.is_empty());
-        let checkpoint =
-            crate::persist::load().expect("checkpoint must be saved before detached pane removal");
-        assert_eq!(checkpoint.detached_agents.len(), 1);
-        assert_eq!(
-            checkpoint.detached_agents[0]
-                .origin_public_pane_id
-                .as_deref(),
-            Some("w1:p1")
-        );
-
-        app.save_session_on_shutdown();
-        let persisted =
-            crate::persist::load().expect("shutdown must preserve detached pane exit checkpoint");
-        assert_eq!(persisted.detached_agents.len(), 1);
-
-        std::env::remove_var("XDG_CONFIG_HOME");
-        let _ = std::fs::remove_dir_all(config_home);
-    }
-
-    #[tokio::test]
-    async fn handle_internal_event_syncs_detection_authority_for_attached_and_detached_panes() {
-        use crate::pane::DetectionAuthority;
-
-        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(
-            &crate::config::Config::default(),
-            crate::app::AppPolicy::TEST,
-            None,
-            api_rx,
-            crate::api::EventHub::default(),
-        );
-        app.state.workspaces = vec![crate::workspace::Workspace::test_new("authority-sync")];
-        app.state.ensure_test_terminals();
-
-        // Attached pane
-        let attached_pane_id = app.state.workspaces[0].tabs[0].root_pane;
-        let attached_terminal_id = app.state.workspaces[0].tabs[0].panes[&attached_pane_id]
-            .attached_terminal_id
-            .clone();
-        let (attached_runtime, _attached_rx) =
-            crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        let attached_reset = attached_runtime.agent_detection_reset_notify_for_test();
-        app.terminal_runtimes
-            .insert(attached_terminal_id.clone(), attached_runtime);
-
-        // Detached pane
-        let detached_pane_id = crate::layout::PaneId::alloc();
-        let detached_terminal_id = crate::terminal::TerminalId::alloc();
-        let detached_terminal = crate::terminal::TerminalState::new(
-            detached_terminal_id.clone(),
-            std::env::current_dir().unwrap(),
-        );
-        app.state
-            .terminals
-            .insert(detached_terminal_id.clone(), detached_terminal);
-        app.state
-            .detached_terminals
-            .push(crate::app::state::DetachedTerminalState {
-                terminal_id: detached_terminal_id.clone(),
-                pane_id: detached_pane_id,
-                origin_public_pane_id: Some("w1:p9".into()),
-                origin_public_pane_id_aliases: Vec::new(),
-                origin_workspace_id: Some("w1".into()),
-                origin_tab_label: Some("bg".into()),
-                seen: true,
-                detached_at_unix_ms: 1_700_000_000_000,
-            });
-        let (detached_runtime, _detached_rx) =
-            crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        let detached_reset = detached_runtime.agent_detection_reset_notify_for_test();
-        app.terminal_runtimes
-            .insert(detached_terminal_id.clone(), detached_runtime);
-
-        let t0 = std::time::Instant::now();
-        let t1 = t0 + std::time::Duration::from_millis(10);
-        let t2 = t1 + std::time::Duration::from_millis(10);
-
-        for (pane_id, terminal_id, reset_notify) in [
-            (attached_pane_id, attached_terminal_id, attached_reset),
-            (detached_pane_id, detached_terminal_id, detached_reset),
-        ] {
-            app.handle_internal_event(AppEvent::ProgramStatusChanged {
-                pane_id,
-                status: Some(crate::detect::ProgramStatus {
-                    state: AgentState::Working,
-                    agent: Some(Agent::Pi),
-                }),
-                live_background_agent: None,
-                observed_at: t0,
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Program, Some(Agent::Pi), true)
-            );
-
-            // Clearing with a live background agent restores Process authority with expected Pi
-            // and triggers a detection reset.
-            app.handle_internal_event(AppEvent::ProgramStatusChanged {
-                pane_id,
-                status: None,
-                live_background_agent: Some(Agent::Pi),
-                observed_at: t1,
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Process, Some(Agent::Pi), false)
-            );
-            tokio::time::timeout(
-                std::time::Duration::from_millis(50),
-                reset_notify.notified(),
-            )
-            .await
-            .expect("leaving program authority should notify detection reset");
-
-            // Full-lifecycle hook authority transitions runtime to Hook and notifies reset.
-            let session_path = std::env::current_dir()
-                .unwrap()
-                .join("pi-authority-sync.jsonl")
-                .display()
-                .to_string();
-            let session = crate::agent_resume::AgentSessionRef::path(session_path).unwrap();
-            app.handle_internal_event(AppEvent::AgentSessionReported {
-                pane_id,
-                source: "apollo:pi".into(),
-                agent_label: "pi".into(),
-                seq: Some(1),
-                session_ref: Some(session.clone()),
-                session_start_source: Some("startup".into()),
-            });
-            app.handle_internal_event(AppEvent::HookStateReported {
-                pane_id,
-                source: "apollo:pi".into(),
-                agent_label: "pi".into(),
-                state: AgentState::Working,
-                message: None,
-                seq: Some(2),
-                session_ref: Some(session),
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Hook, Some(Agent::Pi), false)
-            );
-            tokio::time::timeout(
-                std::time::Duration::from_millis(50),
-                reset_notify.notified(),
-            )
-            .await
-            .expect("entering hook authority should notify detection reset");
-
-            // Re-entering Program authority then releasing via ReportedAgentShellReturned clears back to Process.
-            app.handle_internal_event(AppEvent::ProgramStatusChanged {
-                pane_id,
-                status: Some(crate::detect::ProgramStatus {
-                    state: AgentState::Blocked,
-                    agent: Some(Agent::Amp),
-                }),
-                live_background_agent: None,
-                observed_at: t2,
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Program, Some(Agent::Amp), true)
-            );
-
-            app.handle_internal_event(AppEvent::ReportedAgentShellReturned {
-                pane_id,
-                live_background_agent: None,
-                observed_at: t2 + std::time::Duration::from_millis(10),
-            });
-            assert_eq!(
-                app.terminal_runtimes
-                    .get(&terminal_id)
-                    .unwrap()
-                    .detection_authority_for_test(),
-                (DetectionAuthority::Process, None, false)
-            );
-            tokio::time::timeout(
-                std::time::Duration::from_millis(50),
-                reset_notify.notified(),
-            )
-            .await
-            .expect("shell return from program authority should notify detection reset");
-            assert_eq!(
-                app.terminal_runtimes.get(&terminal_id).unwrap().detection_event_handled_at_for_test(),
-                Some(t2 + std::time::Duration::from_millis(10)),
-            );
-
-            // A newer PTY report rejects this shell observation before the
-            // AppState mutation. It must still acknowledge the waiter with
-            // the unchanged authority, for attached and detached panes alike.
-            if crate::brand::IS_APOLLO_SERVER {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                let rejected_at = std::time::Instant::now();
-                app.terminal_runtimes.get(&terminal_id).unwrap().queue_program_status_for_test(
-                    Some(crate::detect::ProgramStatus {
-                        state: AgentState::Working,
-                        agent: Some(Agent::Pi),
-                    }),
-                );
-                app.handle_internal_event(AppEvent::ReportedAgentShellReturned {
-                    pane_id,
-                    live_background_agent: Some(Agent::Amp),
-                    observed_at: rejected_at,
-                });
-                assert_eq!(
-                    app.terminal_runtimes.get(&terminal_id).unwrap().detection_authority_for_test(),
-                    (DetectionAuthority::Process, None, false),
-                );
-                assert_eq!(
-                    app.terminal_runtimes.get(&terminal_id).unwrap().detection_event_handled_at_for_test(),
-                    Some(rejected_at),
-                );
-            }
-        }
     }
 }

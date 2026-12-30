@@ -1,5 +1,8 @@
 use super::*;
 
+/// In the log, for as long as the terminal takes nothing.
+const DRAWING: &str = "drawing";
+
 #[cfg(unix)]
 const MAX_RETIRED_DIRECT_GRAPHICS: usize = 64;
 
@@ -75,6 +78,8 @@ pub(super) struct ClientState {
     /// During a source-off-first handoff the currently blitted frame remains authoritative until
     /// an acknowledged target snapshot/surface pair commits.
     pub(super) presentation_frozen: bool,
+    /// When keys for a pane were dropped last whose line did not end yet.
+    pub(super) dropped_line: Option<std::time::Instant>,
     /// Latest explicit Local selection awaiting this client's replacement Local connection.
     pub(super) deferred_local_activation: Option<endpoint::EndpointActivationIntent>,
     pub(super) draw_host_cursor: bool,
@@ -156,6 +161,7 @@ impl ClientState {
             redraw_on_focus_gained: false,
             repaint_pending: false,
             presentation_frozen: false,
+            dropped_line: None,
             deferred_local_activation: None,
             draw_host_cursor: false,
             detached_process_children: Vec::new(),
@@ -225,7 +231,7 @@ impl ClientState {
                 return;
             };
             // No folder goes out unless the server apollo shows can be asked.
-            let Some(api_socket) = super::host_cwd::paired_api_socket() else {
+            let Some(api_socket) = crate::api::socket_path() else {
                 return;
             };
             self.host_cwd_asker = super::host_cwd::spawn(
@@ -788,7 +794,7 @@ impl ClientState {
             if let Some(shell) = self.shell.as_mut() {
                 shell.invalidate_navigator_presentation();
             }
-            tracing::warn!(%error, "failed to present client frame");
+            crate::logging::failing!(DRAWING, "cannot draw: {}", crate::logging::known(&error));
             self.repaint_pending = true;
             return false;
         }
@@ -796,7 +802,9 @@ impl ClientState {
         if let Some(shell) = self.shell.as_mut() {
             shell.commit_navigator_frame(navigator_frame);
         }
-        self.repaint_pending = false;
+        if std::mem::take(&mut self.repaint_pending) && crate::logging::over(DRAWING) {
+            tracing::info!("this window can draw again");
+        }
         self.report_host_cwd(writer);
         true
     }
@@ -804,7 +812,7 @@ impl ClientState {
     /// With `host_cwd = "osc7"`, writes the focused local pane's folder to
     /// the host as OSC 7 when it differs from the last one reported.
     fn report_host_cwd(&mut self, writer: &mut impl io::Write) {
-        // Windows: the stock server lists only the shell for a pane running
+        // Windows: the engine lists only the shell for a pane running
         // a plain `ssh.exe`, so locality cannot be told; nothing is sent.
         if self.host_cwd != crate::config::HostCwdConfig::Osc7
             || self.host_is_remote

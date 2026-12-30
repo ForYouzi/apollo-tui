@@ -677,7 +677,7 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
-        if mouse.kind == MouseEventKind::Moved && self.config.apollo_ui {
+        if mouse.kind == MouseEventKind::Moved {
             let next = self
                 .hits
                 .tree_rows
@@ -696,6 +696,10 @@ impl ClientShellState {
         let point = (mouse.column, mouse.row);
         if matches!(self.overlay, Some(ClientShellOverlay::Machine(_))) {
             self.machine_box_mouse(mouse, outcome);
+            return;
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) {
+            self.start_agent_mouse(mouse, outcome);
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
@@ -913,6 +917,10 @@ impl ClientShellState {
                     .find_map(|pending| match &mut pending.kind {
                         PendingEndpointKind::PaneLinkActivate {
                             fallback_events, ..
+                        }
+                        | PendingEndpointKind::PanePathAt {
+                            click: Some(fallback_events),
+                            ..
                         } if !fallback_events
                             .iter()
                             .any(|event| event.kind == MouseEventKind::Up(MouseButton::Left)) =>
@@ -970,36 +978,15 @@ impl ClientShellState {
         if self.popup_pending {
             return;
         }
-        if let Some(hit) = self.hits.popup.clone() {
-            if super::contains(hit.inner_rect, point) {
-                match mouse.kind {
-                    MouseEventKind::Down(button) => {
-                        self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
-                        if hit.mouse_reporting {
-                            self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
-                                last_position: self.pane_mouse_position(&hit, mouse),
-                                hit,
-                                button,
-                                stripped_modifiers: crossterm::event::KeyModifiers::empty(),
-                                last_event: mouse,
-                            });
-                        }
-                    }
-                    MouseEventKind::Moved if hit.mouse_reporting => {
-                        self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
-                    }
-                    MouseEventKind::ScrollUp
-                    | MouseEventKind::ScrollDown
-                    | MouseEventKind::ScrollLeft
-                    | MouseEventKind::ScrollRight => {
-                        self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
-                    }
-                    MouseEventKind::Up(_) | MouseEventKind::Drag(_) | MouseEventKind::Moved => {}
-                }
+        if self.peeked().is_some() {
+            if self.peek_mouse(mouse, outcome) {
+                return;
             }
+        } else if let Some(hit) = self.hits.popup.clone() {
+            self.popup_mouse(hit, mouse, outcome);
             return;
         }
-        if self.popup_terminal_id.is_some() {
+        if self.popup_terminal_id.is_some() && self.peeked().is_none() {
             return;
         }
         if self.config.mouse_capture
@@ -1719,7 +1706,7 @@ impl ClientShellState {
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Navigator(_))) {
-            if self.config.apollo_ui && !self.navigator_frame.presented() {
+            if !self.navigator_frame.presented() {
                 outcome.repaint = true;
                 return;
             }
@@ -1781,7 +1768,7 @@ impl ClientShellState {
                             navigator.selected = Some(target);
                         }
                         if let Some(target) = self.selected_navigator_target() {
-                            if !self.config.apollo_ui || self.navigator_target_available(&target) {
+                            if self.navigator_target_available(&target) {
                                 self.accept_navigator_target(target, outcome);
                             }
                         }
@@ -2549,6 +2536,42 @@ impl ClientShellState {
                 .unwrap_or(cell)
         } else {
             cell
+        }
+    }
+
+    /// Hands a mouse event to the program of a popup, when it is inside.
+    pub(super) fn popup_mouse(
+        &mut self,
+        hit: PaneHit,
+        mouse: crossterm::event::MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) {
+        let point = (mouse.column, mouse.row);
+        if super::contains(hit.inner_rect, point) {
+            match mouse.kind {
+                MouseEventKind::Down(button) => {
+                    self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
+                    if hit.mouse_reporting {
+                        self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
+                            last_position: self.pane_mouse_position(&hit, mouse),
+                            hit,
+                            button,
+                            stripped_modifiers: crossterm::event::KeyModifiers::empty(),
+                            last_event: mouse,
+                        });
+                    }
+                }
+                MouseEventKind::Moved if hit.mouse_reporting => {
+                    self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
+                }
+                MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight => {
+                    self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
+                }
+                MouseEventKind::Up(_) | MouseEventKind::Drag(_) | MouseEventKind::Moved => {}
+            }
         }
     }
 

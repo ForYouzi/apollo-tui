@@ -131,13 +131,11 @@ impl ClientShellState {
                     && self.navigation_target_valid(&pending.target)
             });
         // A resize invalidates pane geometry, not the healthy Local workspace chrome.
-        let local_snapshot = self.snapshot.as_deref().filter(|_| {
-            self.endpoints.len() == 1
-                && !self.sidebar_collapsed
-                && layout.sidebar.width > 0
-                && self.endpoint_status(&self.active_endpoint_id)
-                    == Some(ClientEndpointStatus::Online)
-        });
+        let local_online = self.snapshot.is_some()
+            && self.endpoints.len() == 1
+            && !self.sidebar_collapsed
+            && layout.sidebar.width > 0
+            && self.endpoint_status(&self.active_endpoint_id) == Some(ClientEndpointStatus::Online);
         let mut render_state = render::ShellRenderState {
             tree: &self.tree,
             tree_selector: self.tree_selecting(),
@@ -165,7 +163,6 @@ impl ClientShellState {
                 .filter(|_| valid_navigation_target)
                 .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
-            dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
             pills: super::pills::PillContext {
                 session: &session,
@@ -176,24 +173,12 @@ impl ClientShellState {
                 zoomed: false,
             },
         };
-        if self.config.apollo_ui
-            && (render_state.tree_selector
-                || (!self.sidebar_collapsed && !layout.sidebar.is_empty()))
-        {
+        if render_state.tree_selector || (!self.sidebar_collapsed && !layout.sidebar.is_empty()) {
             render_state.draw_tree(
                 &mut buffer,
                 sidebar,
                 self.snapshot.as_deref(),
                 &self.config,
-                &mut self.hits,
-            );
-        } else if let Some(snapshot) = local_snapshot {
-            render::render_sidebar(
-                &mut buffer,
-                sidebar,
-                snapshot,
-                &self.config,
-                &mut render_state,
                 &mut self.hits,
             );
         } else {
@@ -225,7 +210,7 @@ impl ClientShellState {
         } else {
             Rect::new(0, 0, cols, 1)
         };
-        if local_snapshot.is_none() || self.endpoint_error.is_some() {
+        if !local_online || self.endpoint_error.is_some() {
             render::put_text(
                 &mut buffer,
                 message_area.x,
@@ -313,10 +298,7 @@ impl ClientShellState {
         self.last_composed_size = Some((cols, rows));
         let selector = self.tree_selecting();
         self.tree.deadline = None;
-        if self.config.apollo_ui
-            && (selector
-                || (!self.sidebar_collapsed && !self.layout(cols, rows).sidebar.is_empty()))
-        {
+        if selector || (!self.sidebar_collapsed && !self.layout(cols, rows).sidebar.is_empty()) {
             self.project_tree();
         }
         let valid_navigation_target = !self.tree_selecting()
@@ -374,15 +356,11 @@ impl ClientShellState {
             Some(ClientChromeDrag::Tab { insert_index, .. }) => *insert_index,
             _ => None,
         };
-        let (dragged_workspace_id, workspace_drop_indicator_row) = match &self.chrome_drag {
-            Some(ClientChromeDrag::Workspace {
-                source_workspace_id,
-                target,
-            }) => (
-                Some(source_workspace_id.as_str()),
-                target.as_ref().map(|(_, row)| *row),
-            ),
-            _ => (None, None),
+        let workspace_drop_indicator_row = match &self.chrome_drag {
+            Some(ClientChromeDrag::Workspace { target, .. }) => {
+                target.as_ref().map(|(_, row)| *row)
+            }
+            _ => None,
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         self.hits = render::render_shell(
@@ -399,7 +377,7 @@ impl ClientShellState {
                     ClientShellMode::Terminal | ClientShellMode::Prefix
                 ) && self.overlay.is_none()
                     && !self.popup_pending
-                    && self.popup_terminal_id.is_none(),
+                    && (self.popup_terminal_id.is_none() || self.peeked().is_some()),
                 now: self
                     .last_composed_at
                     .unwrap_or_else(std::time::Instant::now),
@@ -423,7 +401,6 @@ impl ClientShellState {
                     .filter(|_| valid_navigation_target)
                     .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
-                dragged_workspace_id,
                 workspace_drop_indicator_row,
                 pills: super::pills::PillContext {
                     session: &session,
@@ -719,12 +696,17 @@ impl ClientShellState {
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.hits.popup = None;
+        let mut peek_size = None;
         if let Some(popup) = surface.popup.as_deref() {
             let width = popup.width.map(client_popup_size);
             let height = popup.height.map(client_popup_size);
             if let Some(geometry) =
                 crate::popup_size::resolve_popup_geometry(width, height, layout.pane_surface)
             {
+                let geometry = match self.peeked() {
+                    Some(_) => geometry.with_field(),
+                    None => geometry,
+                };
                 occlusion.start_popup(geometry.outer);
                 if self.hits.notification_toast.intersects(geometry.outer) {
                     self.hits.notification_toast = Rect::default();
@@ -745,11 +727,23 @@ impl ClientShellState {
                     &mut composed,
                 );
                 ratatui::widgets::Widget::render(block, geometry.outer, &mut composed);
+                let mut hits = std::mem::take(&mut self.hits);
+                let mut screen = geometry.inner;
+                let mut field = None;
+                if let Some(peek) = self.peek_view() {
+                    screen = peek.screen(geometry.outer, geometry.inner);
+                    field = peek.draw(&mut composed, geometry.outer, &self.config, &mut hits);
+                    peek_size = Some(geometry.outer);
+                }
+                self.hits = hits;
                 frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
-                blit_pane_surface(&mut frame, &popup.frame, geometry.inner);
+                blit_pane_surface(&mut frame, &popup.frame, screen);
+                if field.is_some() {
+                    frame.cursor = field;
+                }
                 self.hits.popup = Some(PaneHit {
                     rect: geometry.outer,
-                    inner_rect: geometry.inner,
+                    inner_rect: screen,
                     scrollbar_rect: None,
                     scroll: None,
                     pane_id: popup.terminal_id.clone(),
@@ -760,6 +754,9 @@ impl ClientShellState {
                     pixel_height: popup.pixel_height,
                 });
             }
+        }
+        if let Some(outer) = peek_size {
+            self.peek.note_size(outer);
         }
         if (temporary_tree || !layout.mobile_header.is_empty())
             && self.mode == ClientShellMode::Navigate
@@ -878,6 +875,17 @@ impl ClientShellState {
                 occlusion.cover(rendered.area);
                 self.hits.machine_box = rendered.machine_box;
                 rendered.cursor
+            } else if let ClientShellOverlay::StartAgent(view) = overlay {
+                let programs = self.programs_in(view);
+                let rendered = render::render_start_agent_overlay(
+                    &mut composed,
+                    view,
+                    programs,
+                    &self.config.palette,
+                )?;
+                occlusion.cover(rendered.area);
+                self.hits.machine_box = rendered.machine_box;
+                rendered.cursor
             } else if let ClientShellOverlay::GlobalMenu(menu) = overlay {
                 let rendered = render::render_global_menu(
                     &mut composed,
@@ -953,8 +961,8 @@ impl ClientShellState {
             self.hits.pane_splits.clear();
             self.hits.popup = None;
         }
-        self.hits.copy_link_surface = (self.config.apollo_ui && self.mode == ClientShellMode::Copy)
-            .then_some(surface.surface_revision);
+        self.hits.copy_link_surface =
+            (self.mode == ClientShellMode::Copy).then_some(surface.surface_revision);
         self.hits.link_covered = occlusion.regions_since(link_chrome_mark).to_vec();
         if self.hits.popup.is_none() {
             self.hits.link_popup = None;

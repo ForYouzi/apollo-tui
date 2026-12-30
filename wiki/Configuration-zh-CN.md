@@ -4,7 +4,7 @@
 
 ## 文件
 
-apollo 读取 `~/.config/apollo/config.toml` 里的 `[apollo.ui]` 表。每个键都是可选的。Apollo 的桌面侧边栏默认在右侧；设置 `sidebar_side = "left"` 可改到左侧。例如：
+apollo 读取 `~/.config/apollo/config.toml`（Windows 上为 `%APPDATA%\apollo\config.toml`）里的 `[apollo.ui]` 表。每个键都是可选的。`apollo --default-config` 列出此表之外的设置。Apollo 的桌面侧边栏默认在右侧；设置 `sidebar_side = "left"` 可改到左侧。例如：
 
 ```toml
 [apollo.ui]
@@ -43,7 +43,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 | `host_hyperlinks` | `"without_mouse_capture"` 只在鼠标捕获关闭时把链接发给终端；`"always"` 在开着鼠标捕获时也发送 | `"always"` |
 | `rename_agent_key` | 为智能体重命名的前缀快捷键。空字符串只禁用快捷键；无效组合会触发警告并回退到默认值。已占用的快捷键和命令面板快捷键优先。 | `"prefix+a"` |
 | `command_palette_key` | 命令面板的前缀快捷键。空字符串会禁用它；无效的快捷键会触发警告并回退到默认值。 | `"prefix+p"` |
-| `link_detect` | `"off"`、`"urls"`，或 `"urls_and_paths"`（网址以及本机上存在的文件路径） | `"urls_and_paths"` |
+| `link_detect` | `"off"`、`"urls"`，或 `"urls_and_paths"`（网址以及窗格所在机器上存在的文件路径） | `"urls_and_paths"` |
 | `host_cwd` | `"off"`，或 `"osc7"`：报告聚焦的本地窗格的目录（macOS 和 Linux） | `"osc7"` |
 | `tab_label` | 模板，可用 `{number}`、`{icon}`、`{name}`、`{zoom}` 和 `{status}` | `" {icon} {name}{zoom} "` |
 | `tab_zoom_text` | 标签页被放大时 `{zoom}` 展开成的文本 | `" ZOOM"` |
@@ -54,7 +54,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 | `sidebar_icons` | 侧栏图标覆盖表：`folder_open`、`folder_closed`、`terminal`、`local` 和 `remote`。后两个分别标记本机和其他机器。省略的键使用内置图标。设为 `"[-]"` 和 `"[+]"` 可使用纯文本文件夹。空字符串隐藏该图标；空文件夹图标还会移除鼠标折叠目标，键盘折叠仍可用 | 内置 Nerd Font 文件夹、笔记本电脑和服务器图标，以及 `>_` |
 | `tab_style` | `active`、`inactive`、`activity` 和 `bell` 四个表；见标签页样式 | 下表中的颜色 |
 | `tab_bar_left` | 画在标签页左侧的胶囊标签；见胶囊标签 | 一个带样式的 `session` 胶囊标签 |
-| `tab_bar_right` | 画在标签页右侧的胶囊标签，取代服务器右侧的状态段 | 一个带样式的 `datetime` 胶囊标签 |
+| `tab_bar_right` | 画在标签页右侧的胶囊标签，取代 `[ui].tab_bar_right` | 一个带样式的 `datetime` 胶囊标签 |
 
 标签模板的占位符见[用法](Usage-zh-CN#标签页)，链接见[用法](Usage-zh-CN#链接)。默认端帽和图标需要字体包含对应字形。设置 `tab_caps = ["", ""]` 可移除标签页和侧栏的端帽。侧栏的活动条目只有在使用默认端帽时两端才倾斜。提供 `tab_icons` 表时，只改变其中列出的键；省略的键保留内置图标。将图标设为空字符串可隐藏该图标。
 
@@ -73,7 +73,7 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 
 ## 胶囊标签
 
-`tab_bar_left` 和 `tab_bar_right` 是胶囊标签的列表。提供列表时，会替换该侧的默认值；`[]` 移除该侧的胶囊标签。两个右侧列表都未设置时，Apollo 显示下表中的默认客户端胶囊标签。如果显式设置了 `[ui].tab_bar_right`，但省略 `[apollo.ui].tab_bar_right`，则显示服务器的状态段，空列表也会生效。两个列表都显式设置时，Apollo 列表优先；`[]` 会隐藏右侧内容，而不是恢复服务器的状态段。这些规则适用于启动和重载。
+`tab_bar_left` 和 `tab_bar_right` 是胶囊标签的列表。提供列表时，会替换该侧的默认值；`[]` 移除该侧的胶囊标签。两个右侧列表都未设置时，Apollo 显示下表中的默认客户端胶囊标签。如果显式设置了 `[ui].tab_bar_right`，但省略 `[apollo.ui].tab_bar_right`，则显示它自己的状态段，空列表也会生效。两个列表都显式设置时，Apollo 列表优先；`[]` 会隐藏右侧内容，而不是恢复 `[ui].tab_bar_right` 的状态段。这些规则适用于启动和重载。
 
 | 位置 | 类型 | 文字或格式 | `fg` | `bg` | `bold` | `pad` |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -94,13 +94,32 @@ Apollo 的桌面侧栏展开时默认为 40 列，可在 18–64 列之间调整
 
 各类型显示的内容：
 
-- `session`：所连服务器的短主机名，不是会话名，最多 19 个单元格。在[控制模式](Keybindings-zh-CN#控制模式)中，它会显示 `Control Mode`；该标签的宽度随文字变化，标签页也随之移动。旧本机服务器使用本机名，已保存的机器在未连接时，或其服务器不提供主机名时，显示它在侧栏中的名称；使用 `--remote` 时，未知主机显示 `Remote`；
+- `session`：屏幕上那台机器的短主机名，不是会话名，最多 19 个单元格。在[控制模式](Keybindings-zh-CN#控制模式)中，它会显示 `Control Mode`；该标签的宽度随文字变化，标签页也随之移动。已保存的机器在未连接或主机名未知时，显示它在侧栏中的名称；使用 `--remote` 时，未知主机显示 `Remote`；
 - `prefix`：旧的模式标签。现有配置仍可加载，但它不再显示任何内容；
 - `datetime`：按 `format` 显示的当前时间；
 - `text`：它的 `text`；
 - `zoom`：聚焦的标签页被放大时显示 `ZOOM`。
 
 不设置颜色时沿用原版外观。
+
+## 日志
+
+`config.toml` 顶部的 `log` 决定 Apollo 向[日志](Usage-zh-CN#日志)写入多少内容：`"error"`、`"info"`（默认）或 `"debug"`。
+
+```toml
+log = "debug"
+```
+
+已打开的窗口在重新读取设置时采用新值，即按 `prefix+r` 或运行 `apollo server reload-config`。其他任何值都会给出警告，并按 `"info"` 处理。`APOLLO_LOG=debug apollo` 只为一次启动设置级别，不管设置里写了什么。
+
+## 重启之后
+
+计算机重启或 apollo-core 结束后，apollo-core 再次运行时会立即恢复所有窗格，每个窗格都回到原来的文件夹，不需要打开窗口。普通窗格会得到新的 shell，按建立窗格时的 `[terminal] default_shell` 和 `shell_mode` 启动。如果窗格的文件夹已不存在，窗格会说明原因并等待。文件夹重新出现后，它会自动启动。apollo-core 大约每秒查看一次窗格的文件夹，因此崩溃后可能缺少最后一次 `cd`。
+
+- `[session] resume_agents_on_restore`（默认 `true`）：已知对话的智能体会继续该对话。如果两个窗格有同一个对话，只有较新的窗格会继续，另一个得到 shell。设为 `false` 时，所有窗格都得到 shell。保存文件后几秒内改动就会生效，没有打开的窗口时也一样；对另一台机器上的智能体，最多约 30 秒后生效。`apollo server reload-config` 会让它更快生效。对另一台机器上的智能体，以那台机器上的文件为准。apollo-core 只知道 Apollo 告诉它的内容，因此如果在 Apollo 完全没有运行时改动，智能体仍可能回来。以 root 身份运行，或在 Windows 上以管理员权限运行的 core 不保存这些命令，此时每个窗格都得到 shell。
+- Claude Code 和 Codex 会带着启动时的选项回来，例如权限模式、沙盒和模型，但不带第一条消息。如果其中有 Apollo 不认识的选项，窗格会得到 shell，这样智能体不会带着更多权限回来。其他智能体只有在启动时没有带选项，或自己报告了命令时才会回来。否则窗格会得到 shell。
+
+若要在新 shell 上方看到旧文字，请在 apollo-core 的配置文件 `~/.config/apollo-core/config.toml` 中设置 `restore_screen = true`。默认值为 `false`；继续对话的智能体从不显示旧文字。以前由 `[experimental] pane_history` 控制。它不再起作用，Apollo 会提示您删除它。
 
 ## 参考配置
 

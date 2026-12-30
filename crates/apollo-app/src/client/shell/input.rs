@@ -244,6 +244,10 @@ impl ClientShellState {
             outcome.repaint = true;
         }
         for event in events {
+            // A key earlier in this same batch can open what the next ones are for.
+            let Some(event) = self.hold(event, std::time::Instant::now()) else {
+                continue;
+            };
             // Recheck each event: a click earlier in this same batch can start a pin.
             if self.awaiting_workspace() {
                 match &event {
@@ -315,7 +319,12 @@ impl ClientShellState {
                     // A password must not reach a pane, not even a popup on top.
                     if self.insert_machine_text(&text) {
                         outcome.repaint = true;
-                    } else if let Some(target) = self.popup_input_target() {
+                    } else if self.peeked().is_some() && self.overlay.is_none() {
+                        if self.mode == ClientShellMode::Terminal {
+                            let text = ClientPaneInputEvent::TextCommit(text);
+                            self.take_peek_text(text, &mut outcome);
+                        }
+                    } else if let Some(target) = self.popup_target() {
                         super::push_target_event(
                             target,
                             ClientPaneInputEvent::TextCommit(text),
@@ -353,7 +362,10 @@ impl ClientShellState {
                     // A password must not reach a pane, not even a popup on top.
                     if self.insert_machine_text(&text) {
                         outcome.repaint = true;
-                    } else if let Some(target) = self.popup_input_target() {
+                    } else if self.peeked().is_some() && self.overlay.is_none() {
+                        let text = ClientPaneInputEvent::Paste(text);
+                        self.take_peek_text(text, &mut outcome);
+                    } else if let Some(target) = self.popup_target() {
                         super::push_target_event(
                             target,
                             ClientPaneInputEvent::Paste(text),
@@ -656,8 +668,12 @@ impl ClientShellState {
         if let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_ref() {
             return view.takes_text();
         }
+        if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) || self.types_into_peek()
+        {
+            return true;
+        }
         if self.popup_pending
-            || self.popup_input_target().is_some()
+            || self.popup_target().is_some()
             || (self.overlay.is_none()
                 && self.mode == ClientShellMode::Navigate
                 && self.workspace_preview_action_blocked())
@@ -710,6 +726,10 @@ impl ClientShellState {
             return false;
         }
         if let Some(text) = read_clipboard_text() {
+            if self.types_into_peek() {
+                self.take_peek_text(ClientPaneInputEvent::Paste(text), outcome);
+                return true;
+            }
             let inserted = self.insert_copy_search_text(&text) || self.insert_overlay_text(&text);
             outcome.repaint |= inserted;
         }
@@ -733,18 +753,23 @@ impl ClientShellState {
                     | ClientShellOverlay::ReleaseNotes(_)
                     | ClientShellOverlay::Inspection(_)
                     | ClientShellOverlay::Machine(_)
+                    | ClientShellOverlay::StartAgent(_)
             )
         ) {
             // A held Enter must not answer the next question too.
             let held = key.kind == KeyEventKind::Repeat
                 && key.code != KeyCode::Enter
-                && matches!(self.overlay, Some(ClientShellOverlay::Machine(_)));
+                && matches!(
+                    self.overlay,
+                    Some(ClientShellOverlay::Machine(_) | ClientShellOverlay::StartAgent(_))
+                );
             if key.kind == KeyEventKind::Press || held {
                 self.route_overlay_key(key, outcome);
             }
             return None;
         }
-        if let Some(target) = self.popup_input_target() {
+        let peeks = self.peeked().is_some();
+        if let Some(target) = self.popup_target() {
             return Some(target);
         }
         if self.popup_pending {
@@ -796,6 +821,12 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return None;
                 }
+                if peeks {
+                    return self.route_peek_key(key, outcome);
+                }
+                if self.is_late_escape(key) {
+                    return None;
+                }
                 self.focused_pane_id().map(ClientInputTarget::Pane)
             }
             ClientShellMode::Prefix => self.route_control_mode_key(key, outcome),
@@ -845,6 +876,9 @@ impl ClientShellState {
                 return None;
             }
             self.mode = return_mode;
+            if self.peeked().is_some() {
+                return self.popup_input_target().filter(|_| self.peek.direct);
+            }
             return self.focused_pane_id().map(ClientInputTarget::Pane);
         }
         outcome.repaint = true;
@@ -853,11 +887,10 @@ impl ClientShellState {
             return None;
         }
         self.control_mode_used = true;
-        if self.config.apollo_ui
-            && self
-                .config
-                .palette_combo
-                .is_some_and(|combo| crate::config::terminal_key_matches_combo(key, combo))
+        if self
+            .config
+            .palette_combo
+            .is_some_and(|combo| crate::config::terminal_key_matches_combo(key, combo))
         {
             if !repeat {
                 if return_mode == ClientShellMode::Copy {
@@ -876,9 +909,6 @@ impl ClientShellState {
             {
                 self.record_binding(binding, outcome);
             }
-            return None;
-        }
-        if !self.config.apollo_ui {
             return None;
         }
         if let Some(spec) = crate::input::APOLLO_COMMANDS
@@ -1309,6 +1339,12 @@ impl ClientShellState {
         }
     }
 
+    /// Whether it knows the session, and draws the pane that gets the keys if there is one.
+    pub(super) fn has_picture(&self) -> bool {
+        self.snapshot.is_some()
+            && (self.pane_surface.is_some() || self.focused_pane_id().is_none())
+    }
+
     pub(super) fn focused_pane_id(&self) -> Option<String> {
         self.snapshot
             .as_deref()
@@ -1318,7 +1354,7 @@ impl ClientShellState {
     pub(crate) fn clipboard_image_target(
         &self,
     ) -> Option<crate::protocol::ClientClipboardImageTarget> {
-        if self.awaiting_workspace() {
+        if self.awaiting_workspace() || self.types_ahead() || self.ends_early_line() {
             return None;
         }
         if matches!(
@@ -1329,12 +1365,16 @@ impl ClientShellState {
                     | ClientShellOverlay::ReleaseNotes(_)
                     | ClientShellOverlay::Inspection(_)
                     | ClientShellOverlay::Machine(_)
+                    | ClientShellOverlay::StartAgent(_)
             )
         ) || self
             .copy_mode
             .as_ref()
             .is_some_and(|copy_mode| copy_mode.search_prompt.is_some())
         {
+            return None;
+        }
+        if self.peeked().is_some() && (self.overlay.is_some() || !self.peek_is_direct()) {
             return None;
         }
         if let Some(terminal_id) = self.popup_input_target().and_then(|target| match target {
@@ -1392,6 +1432,11 @@ impl ClientShellState {
             // Shifted punctuation ("?") released after Shift: the report names
             // only the unshifted key ("/"), which depends on the layout.
             .or_else(|| self.input_leases.remove_sole_text_press(LOCAL_INPUT_SOURCE))
+    }
+
+    /// The popup that takes all keys, also those of Apollo. The box with an agent leaves them.
+    pub(super) fn popup_target(&self) -> Option<ClientInputTarget> {
+        self.popup_input_target().filter(|_| self.peeked().is_none())
     }
 
     fn popup_input_target(&self) -> Option<ClientInputTarget> {

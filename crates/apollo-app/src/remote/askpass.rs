@@ -208,13 +208,18 @@ fn serve(listener: &LocalListener, stop: &AtomicBool, on_question: &dyn Fn(Asked
         match listener.accept() {
             Ok(stream) => match receive(stream, stop) {
                 Ok(asked) => on_question(asked),
-                Err(error) => tracing::warn!(%error, "refused an SSH question"),
+                Err(error) => {
+                    tracing::debug!(
+                        "refused a question of ssh: {}",
+                        crate::logging::known(&error)
+                    );
+                }
             },
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 std::thread::sleep(ACCEPT_POLL);
             }
             Err(error) => {
-                tracing::warn!(%error, "stopped taking SSH questions");
+                tracing::error!("ssh cannot ask any more: {}", crate::logging::known(&error));
                 return;
             }
         }
@@ -226,7 +231,7 @@ fn receive(mut stream: LocalStream, stop: &AtomicBool) -> io::Result<Asked> {
     crate::ipc::set_local_stream_polling(&mut stream, false)?;
     let peer = crate::platform::live_local_peer(&stream)
         .ok_or_else(|| io::Error::other("the asking process is unknown"))?;
-    if !crate::platform::is_descendant(peer.pid, std::process::id()) {
+    if !crate::platform::is_descendant(peer, std::process::id()) {
         return Err(io::Error::other("asked by a process Apollo did not start"));
     }
     let mut kind = [0];

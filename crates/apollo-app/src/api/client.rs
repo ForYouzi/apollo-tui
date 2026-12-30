@@ -6,26 +6,15 @@ use std::time::{Duration, Instant};
 use interprocess::local_socket::traits::Stream as _;
 use serde::de::DeserializeOwned;
 
-use crate::api::schema::{
-    ErrorResponse, Method, PingParams, Request, ResponseResult, SuccessResponse,
-};
+use crate::api::schema::{ErrorResponse, Request, SuccessResponse};
 use crate::ipc::LocalStream;
 
-/// API connection target resolved by clients at the process edge.
+/// Who answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionTarget {
-    LocalSession(Option<String>),
+    /// The engine of this process, which starts if none runs.
+    Here,
     SocketPath(PathBuf),
-}
-
-impl ConnectionTarget {
-    fn socket_path(&self) -> PathBuf {
-        match self {
-            Self::LocalSession(None) => crate::api::socket_path(),
-            Self::LocalSession(Some(name)) => crate::session::api_socket_path_for(Some(name)),
-            Self::SocketPath(path) => path.clone(),
-        }
-    }
 }
 
 /// Reusable client for Apollo's newline-delimited JSON API.
@@ -36,28 +25,21 @@ pub struct ApiClient {
 
 impl ApiClient {
     pub fn local() -> Self {
-        Self::for_target(ConnectionTarget::LocalSession(None))
+        Self::for_target(ConnectionTarget::Here)
     }
 
     pub fn for_target(target: ConnectionTarget) -> Self {
         Self { target }
     }
 
-    pub fn socket_path(&self) -> PathBuf {
-        self.target.socket_path()
-    }
-
-    pub fn request(&self, request: Request) -> Result<SuccessResponse, ApiClientError> {
-        let value = self.request_value(&request)?;
-        parse_response_value(value)
-    }
-
-    pub fn request_value(&self, request: &Request) -> Result<serde_json::Value, ApiClientError> {
+    /// Sends a request of any shape, and gives what comes back line by line.
+    pub(crate) fn send(
+        &self,
+        request: &impl serde::Serialize,
+    ) -> Result<impl BufRead, ApiClientError> {
         let mut stream = self.connect()?;
         write_request(&mut stream, request)?;
-
-        let mut reader = BufReader::new(stream);
-        read_json_line(&mut reader)
+        Ok(BufReader::new(stream))
     }
 
     pub fn request_value_with_timeout(
@@ -74,44 +56,11 @@ impl ApiClient {
         read_json_line(&mut reader)
     }
 
-    pub fn status(&self) -> Result<crate::api::RuntimeStatus, ApiClientError> {
-        self.read_status(None)
-    }
-
-    pub(crate) fn status_with_timeout(
+    pub(crate) fn probe(
         &self,
+        request: &Request,
         timeout: Duration,
-    ) -> Result<crate::api::RuntimeStatus, ApiClientError> {
-        self.read_status(Some(timeout))
-    }
-
-    fn read_status(
-        &self,
-        timeout: Option<Duration>,
-    ) -> Result<crate::api::RuntimeStatus, ApiClientError> {
-        let request = Request {
-            id: "api-client:status".into(),
-            method: Method::Ping(PingParams::default()),
-        };
-        let response = match timeout {
-            Some(timeout) => self.probe(&request, timeout)?,
-            None => self.request(request)?,
-        };
-        match response.result {
-            ResponseResult::Pong {
-                version,
-                protocol,
-                capabilities,
-            } => Ok(crate::api::RuntimeStatus {
-                version: Some(version),
-                protocol: Some(protocol),
-                capabilities,
-            }),
-            _ => Err(ApiClientError::UnexpectedResult("expected server status".into())),
-        }
-    }
-
-    pub(crate) fn probe(&self, request: &Request, timeout: Duration) -> Result<SuccessResponse, ApiClientError> {
+    ) -> Result<SuccessResponse, ApiClientError> {
         let mut stream = self.connect()?;
         write_request(&mut stream, request)?;
         crate::ipc::set_local_stream_polling(&mut stream, true)?;
@@ -123,7 +72,14 @@ impl ApiClient {
     }
 
     fn connect(&self) -> io::Result<LocalStream> {
-        crate::ipc::connect_local_stream(&self.socket_path())
+        let path = match &self.target {
+            ConnectionTarget::SocketPath(path) => path.clone(),
+            ConnectionTarget::Here => {
+                crate::engine::start(crate::engine::Role::Command)?;
+                crate::api::socket_path().ok_or(io::ErrorKind::NotConnected)?
+            }
+        };
+        crate::ipc::connect_local_stream(&path)
     }
 }
 
@@ -184,7 +140,10 @@ impl From<serde_json::Error> for ApiClientError {
     }
 }
 
-fn write_request(stream: &mut LocalStream, request: &Request) -> Result<(), ApiClientError> {
+fn write_request(
+    stream: &mut LocalStream,
+    request: &impl serde::Serialize,
+) -> Result<(), ApiClientError> {
     stream.write_all(serde_json::to_string(request)?.as_bytes())?;
     stream.write_all(b"\n")?;
     stream.flush()?;
@@ -221,7 +180,9 @@ impl Read for DeadlineReader<'_> {
     }
 }
 
-fn read_json_line<T: DeserializeOwned>(reader: &mut impl BufRead) -> Result<T, ApiClientError> {
+pub(crate) fn read_json_line<T: DeserializeOwned>(
+    reader: &mut impl BufRead,
+) -> Result<T, ApiClientError> {
     let mut line = String::new();
     let read = reader.read_line(&mut line)?;
     if read == 0 || line.trim().is_empty() {
@@ -260,47 +221,5 @@ mod tests {
         assert!(!format!("{error:?} {error}").contains(secret));
         let error = parse_response_value(serde_json::json!({"result":{"type":secret,"body":secret}})).unwrap_err();
         assert!(!format!("{error:?} {error}").contains(secret));
-    }
-
-    #[test]
-    fn local_session_target_resolves_named_session_socket() {
-        let client = ApiClient::for_target(ConnectionTarget::LocalSession(Some("work".into())));
-        assert!(client.socket_path().ends_with("sessions/work/apollo.sock"));
-    }
-
-    #[test]
-    fn status_timeout_closes_a_stalled_probe() {
-        #[cfg(unix)]
-        use interprocess::local_socket::traits::Listener as _;
-        let path =
-            std::env::temp_dir().join(format!("apollo-status-timeout-{}.sock", std::process::id()));
-        let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
-        let server = std::thread::spawn(move || {
-            let stream = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&line).unwrap()["method"],
-                "ping"
-            );
-            std::thread::sleep(Duration::from_millis(300));
-        });
-        let client = ApiClient::for_target(ConnectionTarget::SocketPath(path.clone()));
-        let error = client
-            .status_with_timeout(Duration::from_millis(100))
-            .unwrap_err();
-        assert!(
-            matches!(error, ApiClientError::Io(error) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock))
-        );
-        server.join().unwrap();
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn socket_path_target_uses_explicit_path() {
-        let path = PathBuf::from("/tmp/apollo-test.sock");
-        let client = ApiClient::for_target(ConnectionTarget::SocketPath(path.clone()));
-        assert_eq!(client.socket_path(), path);
     }
 }

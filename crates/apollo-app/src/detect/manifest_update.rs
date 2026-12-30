@@ -1,7 +1,8 @@
+use crate::start_program::StartProgram as _;
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
-    fmt, fs,
+    fs,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
@@ -10,109 +11,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use apollo_agents::rules::{ManifestVersion, Rules};
+
 use super::{agent_label, parse_agent_label, Agent};
 
-pub(crate) const MANIFEST_ENGINE_VERSION: u32 = 3;
 const CATALOG_URL_ENV: &str = "APOLLO_AGENT_DETECTION_MANIFEST_CATALOG_URL";
 const MAX_FETCH_BYTES: usize = 256 * 1024;
-
-#[derive(Debug, Clone)]
-pub(crate) struct ManifestVersion(String);
-
-impl ManifestVersion {
-    pub(crate) fn parse(value: &str) -> Result<Self, String> {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return Err("version must not be empty".to_string());
-        }
-        for segment in trimmed.split('.') {
-            if segment.is_empty() {
-                return Err(format!("version {trimmed:?} contains an empty segment"));
-            }
-            if !segment.chars().all(|ch| ch.is_ascii_digit()) {
-                return Err(format!("version {trimmed:?} must be dotted numeric"));
-            }
-            segment
-                .parse::<u64>()
-                .map_err(|_| format!("version {trimmed:?} contains an oversized segment"))?;
-        }
-        Ok(Self(trimmed.to_string()))
-    }
-}
-
-impl fmt::Display for ManifestVersion {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for ManifestVersion {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Self::parse(&value).map_err(serde::de::Error::custom)
-    }
-}
-
-impl Serialize for ManifestVersion {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl Ord for ManifestVersion {
-    fn cmp(&self, other: &Self) -> Ordering {
-        let mut left = self.0.split('.');
-        let mut right = other.0.split('.');
-
-        loop {
-            match (left.next(), right.next()) {
-                (Some(left), Some(right)) => {
-                    let left = left.parse::<u64>().unwrap_or(0);
-                    let right = right.parse::<u64>().unwrap_or(0);
-                    match left.cmp(&right) {
-                        Ordering::Equal => {}
-                        ordering => return ordering,
-                    }
-                }
-                (Some(left), None) => {
-                    let left = left.parse::<u64>().unwrap_or(0);
-                    if left == 0 {
-                        continue;
-                    }
-                    return Ordering::Greater;
-                }
-                (None, Some(right)) => {
-                    let right = right.parse::<u64>().unwrap_or(0);
-                    if right == 0 {
-                        continue;
-                    }
-                    return Ordering::Less;
-                }
-                (None, None) => return Ordering::Equal,
-            }
-        }
-    }
-}
-
-impl PartialOrd for ManifestVersion {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for ManifestVersion {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl Eq for ManifestVersion {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManifestUpdateCommit {
@@ -180,7 +84,7 @@ pub(crate) fn auto_update(events: tokio::sync::mpsc::Sender<crate::events::AppEv
             return;
         }
         Err(err) => {
-            tracing::warn!("agent detection manifest update failed: {err}");
+            tracing::error!("cannot look for newer rules that find agents");
             let mut status = load_status();
             status.last_check_unix = Some(now_unix());
             status.last_result = Some(format!("failed: {err}"));
@@ -282,10 +186,9 @@ fn check_and_update_from_url(url: &str) -> Result<ManifestUpdateOutput, String> 
                 );
             }
             Err(err) => {
-                tracing::warn!(
-                    agent = agent_label(entry.agent),
-                    error = %err,
-                    "agent detection manifest update failed for agent"
+                tracing::error!(
+                    "cannot get newer rules that find {}",
+                    agent_label(entry.agent)
                 );
                 let cached_version = cached_remote_version(entry.agent);
                 status.agents.insert(
@@ -303,7 +206,7 @@ fn check_and_update_from_url(url: &str) -> Result<ManifestUpdateOutput, String> 
     }
 
     if let Err(err) = save_status(&status) {
-        tracing::warn!("failed to save agent detection manifest update status: {err}");
+        tracing::error!("cannot save which rules that find agents are here");
         status.last_result = Some(format!("failed_to_save_status: {err}"));
     }
     Ok(ManifestUpdateOutput {
@@ -318,13 +221,17 @@ fn process_agent_manifest(
     content: &str,
     _check_time: u64,
 ) -> Result<Option<ManifestUpdateCommit>, String> {
-    let parsed = super::manifest::parse_remote_manifest_for_agent(agent, content)?;
+    let rules = Rules::read_newer(agent, content).map_err(|error| error.to_string())?;
+    let version = rules
+        .version()
+        .cloned()
+        .ok_or("remote manifest must include version")?;
     if let Some(current) = cached_remote_version(agent) {
-        match parsed.version.cmp(&current) {
+        match version.cmp(&current) {
             Ordering::Less => {
                 return Err(format!(
                     "remote version {} is older than cached {current}",
-                    parsed.version
+                    version
                 ))
             }
             Ordering::Equal => {
@@ -332,7 +239,7 @@ fn process_agent_manifest(
                 if committed != content {
                     return Err(format!(
                         "remote version {} changed content without a version bump",
-                        parsed.version
+                        version
                     ));
                 }
                 return Ok(None);
@@ -342,10 +249,7 @@ fn process_agent_manifest(
     }
 
     commit_remote_manifest(agent, content)?;
-    Ok(Some(ManifestUpdateCommit {
-        agent,
-        version: parsed.version,
-    }))
+    Ok(Some(ManifestUpdateCommit { agent, version }))
 }
 
 fn parse_catalog(content: &str) -> Result<Vec<CatalogAgent>, String> {
@@ -362,7 +266,7 @@ fn parse_catalog(content: &str) -> Result<Vec<CatalogAgent>, String> {
     let mut agents = Vec::new();
     for entry in catalog.agents {
         let Some(agent) = parse_agent_label(&entry.id) else {
-            tracing::warn!(agent = entry.id, "skipping unknown remote manifest agent");
+            tracing::debug!("rules came for an agent that this version doesn't know");
             continue;
         };
         if entry.path.trim().is_empty() {
@@ -393,11 +297,8 @@ pub(crate) fn load_status() -> ManifestUpdateStatus {
     let Ok(content) = fs::read_to_string(&path) else {
         return ManifestUpdateStatus::default();
     };
-    toml::from_str(&content).unwrap_or_else(|err| {
-        tracing::warn!(
-            path = %path.display(),
-            "failed to parse agent detection manifest status: {err}"
-        );
+    toml::from_str(&content).unwrap_or_else(|_| {
+        tracing::error!("{} is damaged and counts as empty", path.display());
         ManifestUpdateStatus::default()
     })
 }
@@ -424,9 +325,7 @@ pub(crate) fn remote_manifest_path(agent: Agent) -> PathBuf {
 
 pub(crate) fn cached_remote_version(agent: Agent) -> Option<ManifestVersion> {
     let content = fs::read_to_string(remote_manifest_path(agent)).ok()?;
-    super::manifest::parse_remote_manifest_for_agent(agent, &content)
-        .ok()
-        .map(|parsed| parsed.version)
+    Rules::read_newer(agent, &content).ok()?.version().cloned()
 }
 
 fn commit_remote_manifest(agent: Agent, content: &str) -> Result<(), String> {
@@ -462,12 +361,8 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp_path);
         err.to_string()
     })?;
-    if let Err(err) = sync_parent_dir(parent) {
-        tracing::warn!(
-            path = %path.display(),
-            error = %err,
-            "agent detection manifest committed but parent directory sync failed"
-        );
+    if sync_parent_dir(parent).is_err() {
+        tracing::debug!("{} is saved, but maybe not yet on the disk", path.display());
     }
     Ok(())
 }
@@ -530,7 +425,7 @@ fn fetch_text(url: &str) -> Result<String, String> {
             url,
         ])
         .stdout(Stdio::piped())
-        .spawn()
+        .start()
         .map_err(|err| format!("curl failed: {err}"))?;
 
     let mut bytes = Vec::new();
@@ -641,24 +536,6 @@ contains = ["{contains}"]
         crate::detect::manifest::reload_manifests();
         let _ = fs::remove_dir_all(&dir);
         result
-    }
-
-    #[test]
-    fn manifest_version_compares_dotted_numeric_segments() {
-        assert!(
-            ManifestVersion::parse("2026.6.10.1").unwrap()
-                > ManifestVersion::parse("2026.6.9.9").unwrap()
-        );
-        assert!(ManifestVersion::parse("1.2.0").unwrap() == ManifestVersion::parse("1.2").unwrap());
-        assert!(ManifestVersion::parse("1.2.1").unwrap() > ManifestVersion::parse("1.2").unwrap());
-    }
-
-    #[test]
-    fn manifest_version_rejects_non_numeric_segments() {
-        assert!(ManifestVersion::parse("").is_err());
-        assert!(ManifestVersion::parse("2026.06.alpha").is_err());
-        assert!(ManifestVersion::parse("2026..06").is_err());
-        assert!(ManifestVersion::parse("2026.999999999999999999999999999999").is_err());
     }
 
     #[test]

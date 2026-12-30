@@ -101,6 +101,7 @@ pub fn build(b: *std.Build) !void {
         });
     } else if (target.result.abi == .msvc) {
         try flags.appendSlice(b.allocator, &.{
+            "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
             // -fno-autolink also drops UCRT's /alternatename fallback.
             "-D_Avx2WmemEnabledWeakValue=_Avx2WmemEnabled",
             "-fno-autolink",

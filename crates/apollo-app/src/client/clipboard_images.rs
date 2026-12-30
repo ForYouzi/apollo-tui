@@ -1,6 +1,4 @@
-use std::path::PathBuf;
-
-use tracing::{info, warn};
+use tracing::{debug, error};
 
 #[cfg(windows)]
 use crate::protocol::ClientInputEvent;
@@ -13,24 +11,16 @@ pub(super) fn write_remote_image_to_server(
     stream: &mut impl super::ClientMessageSink,
     target: ClientClipboardImageTarget,
     image: crate::platform::ClipboardImage,
-    source: &'static str,
 ) -> Result<(), ClientError> {
     if image.bytes.len() > MAX_CLIPBOARD_IMAGE_PAYLOAD {
-        warn!(
-            bytes = image.bytes.len(),
-            max = MAX_CLIPBOARD_IMAGE_PAYLOAD,
-            source,
-            "local image is too large to bridge"
+        error!(
+            "an image is too large to paste: {} bytes, at most {MAX_CLIPBOARD_IMAGE_PAYLOAD}",
+            image.bytes.len()
         );
         return Ok(());
     }
 
-    info!(
-        bytes = image.bytes.len(),
-        extension = image.extension,
-        source,
-        "bridging local image to remote server"
-    );
+    debug!("pasted an image of {} bytes", image.bytes.len());
     write_to_server(
         stream,
         &ClientMessage::ClipboardImage {
@@ -45,13 +35,7 @@ pub(super) fn write_remote_image_to_server(
 pub(super) fn client_remote_image_paste_key(
     config: &crate::config::Config,
 ) -> Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)> {
-    match config.remote_image_paste_key() {
-        Ok(key) => key,
-        Err(diagnostic) => {
-            warn!(diagnostic = %diagnostic, "local remote image paste key config diagnostic");
-            None
-        }
-    }
+    config.remote_image_paste_key().ok().flatten()
 }
 
 pub(super) fn endpoint_accepts_local_images(
@@ -119,85 +103,62 @@ pub(super) fn should_bridge_clipboard_image_events(
     )
 }
 
+/// A drop on a window that shows another machine: text that may name files of this computer. A
+/// terminal gives a drop as pasted text, so what a person pastes counts as one too. Without the
+/// marks of a paste it is typing: `/` alone is a full path too.
 #[cfg(unix)]
-pub(super) fn read_image_file_from_terminal_drop(
-    data: &[u8],
-    is_remote_client: bool,
-) -> Option<crate::platform::ClipboardImage> {
-    let (path, extension) = image_path_from_terminal_drop(data, is_remote_client)?;
-    read_image_file(path, extension)
-}
-
-#[cfg(windows)]
-pub(super) fn read_image_file_from_client_events(
-    events: &[ClientInputEvent],
-    is_remote_client: bool,
-) -> Option<crate::platform::ClipboardImage> {
-    let [ClientInputEvent::Paste { text }] = events else {
-        return None;
-    };
-    let text = normalized_terminal_drop_text(text)?;
-    let (path, extension) =
-        image_path_from_drop_text(strip_matching_path_quotes(text), is_remote_client)?;
-    read_image_file(path, extension)
-}
-
-fn read_image_file(
-    path: PathBuf,
-    extension: &'static str,
-) -> Option<crate::platform::ClipboardImage> {
-    let metadata = std::fs::metadata(&path).ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-
-    let file = std::fs::File::open(&path).ok()?;
-    let bytes =
-        match crate::platform::read_limited_reader(file, MAX_CLIPBOARD_IMAGE_PAYLOAD).ok()? {
-            crate::platform::LimitedRead::Complete(bytes) => bytes,
-            crate::platform::LimitedRead::Empty => return None,
-            crate::platform::LimitedRead::Oversized => {
-                warn!(
-                    max = MAX_CLIPBOARD_IMAGE_PAYLOAD,
-                    "local image file drop is too large to bridge"
-                );
-                return None;
-            }
-        };
-
-    Some(crate::platform::ClipboardImage { bytes, extension })
-}
-
-#[cfg(unix)]
-pub(super) fn image_path_from_terminal_drop(
-    data: &[u8],
-    is_remote_client: bool,
-) -> Option<(PathBuf, &'static str)> {
-    let bytes = bracketed_paste_payload(data).unwrap_or(data);
-    let text = std::str::from_utf8(bytes).ok()?;
-    let text = normalized_terminal_drop_text(text)?;
-    let text = unescape_terminal_drop_path(strip_matching_path_quotes(text));
-    image_path_from_drop_text(&text, is_remote_client)
-}
-
-fn normalized_terminal_drop_text(text: &str) -> Option<&str> {
-    let text = text.trim_end_matches(['\r', '\n']);
-    (!text.is_empty() && !text.contains(['\r', '\n'])).then_some(text)
-}
-
-fn image_path_from_drop_text(
-    text: &str,
-    is_remote_client: bool,
-) -> Option<(PathBuf, &'static str)> {
+pub(super) fn dropped_text(data: &[u8], is_remote_client: bool) -> Option<String> {
     if !is_remote_client {
         return None;
     }
-    let path = PathBuf::from(text);
-    if !path.is_absolute() {
-        return None;
+    let text = std::str::from_utf8(bracketed_paste_payload(data)?).ok()?;
+    (!named_paths(text).is_empty()).then(|| text.to_owned())
+}
+
+#[cfg(windows)]
+pub(super) fn dropped_text_in_events(
+    events: &[ClientInputEvent],
+    is_remote_client: bool,
+) -> Option<String> {
+    match events {
+        [ClientInputEvent::Paste { text }]
+            if is_remote_client && !named_paths(text).is_empty() =>
+        {
+            Some(text.clone())
+        }
+        _ => None,
     }
-    let extension = recognized_image_extension(path.extension()?.to_str()?)?;
-    Some((path, extension))
+}
+
+/// What a key or a paste brings from this computer to the one of the pane.
+#[derive(Debug, PartialEq)]
+pub(super) enum Brings {
+    /// The picture in the clipboard, if one is there.
+    Picture,
+    Files(String),
+}
+
+/// The same for one key or paste that waited for its pane until now.
+pub(super) fn brings(
+    shell: &super::shell::ClientShellState,
+    event: &crate::raw_input::RawInputEvent,
+    key: Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
+) -> Option<(ClientClipboardImageTarget, Brings)> {
+    use crate::raw_input::RawInputEvent;
+    let what = match event {
+        RawInputEvent::Paste(text) if text.is_empty() => Brings::Picture,
+        RawInputEvent::Paste(text) if !named_paths(text).is_empty() => Brings::Files(text.clone()),
+        RawInputEvent::Key(pressed)
+            if pressed.kind == crossterm::event::KeyEventKind::Press
+                && key.is_some_and(|key| {
+                    crate::config::terminal_key_matches_combo(pressed, key)
+                }) =>
+        {
+            Brings::Picture
+        }
+        _ => return None,
+    };
+    Some((shell.clipboard_image_target()?, what))
 }
 
 #[cfg(unix)]
@@ -207,48 +168,76 @@ fn bracketed_paste_payload(data: &[u8]) -> Option<&[u8]> {
     data.strip_prefix(START)?.strip_suffix(END)
 }
 
-fn strip_matching_path_quotes(text: &str) -> &str {
-    if text.len() < 2 {
-        return text;
+/// What `text` can mean if it is nothing but full paths: one path with everything in it, or the
+/// words of a command line. It asks no disk whether they are there.
+pub(crate) fn named_paths(text: &str) -> Vec<Vec<String>> {
+    let text = text.trim_matches(['\r', '\n', ' ']);
+    if text.is_empty() || text.len() > MOST_TEXT || text.contains(['\r', '\n']) {
+        return Vec::new();
     }
-
-    let bytes = text.as_bytes();
-    match (bytes.first(), bytes.last()) {
-        (Some(b'\''), Some(b'\'')) | (Some(b'"'), Some(b'"')) => &text[1..text.len() - 1],
-        _ => text,
-    }
+    let whole = Some(vec![text.to_owned()]);
+    let mut readings: Vec<_> = [whole, words(text)].into_iter().flatten().collect();
+    readings.dedup();
+    readings.retain(|paths| paths.iter().all(|path| may_go(path)));
+    readings
 }
 
-#[cfg(unix)]
-fn unescape_terminal_drop_path(text: &str) -> String {
-    let mut unescaped = String::with_capacity(text.len());
+/// The names of many files at once are not longer.
+const MOST_TEXT: usize = 64 * 1024;
+
+/// The words of a command line. `None` while a quote is open.
+fn words(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
     let mut chars = text.chars();
     while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            if let Some(escaped) = chars.next() {
-                unescaped.push(escaped);
-            } else {
-                unescaped.push(ch);
+        match quote {
+            Some(open) if ch == open => quote = None,
+            None if matches!(ch, '\'' | '"') => {
+                quote = Some(ch);
+                word.get_or_insert_default();
             }
-        } else {
-            unescaped.push(ch);
+            None if ch == ' ' => words.extend(word.take()),
+            // In Windows it is a part of every path.
+            _ if ch == '\\' && cfg!(unix) && quote != Some('\'') => {
+                word.get_or_insert_default().push(chars.next().unwrap_or(ch));
+            }
+            _ => word.get_or_insert_default().push(ch),
         }
     }
-    unescaped
+    words.extend(word);
+    quote.is_none().then_some(words)
 }
 
-fn recognized_image_extension(extension: &str) -> Option<&'static str> {
-    if extension.eq_ignore_ascii_case("png") {
-        Some("png")
-    } else if extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg") {
-        Some("jpg")
-    } else if extension.eq_ignore_ascii_case("gif") {
-        Some("gif")
-    } else if extension.eq_ignore_ascii_case("webp") {
-        Some("webp")
-    } else if extension.eq_ignore_ascii_case("bmp") {
-        Some("bmp")
-    } else {
-        None
+/// Whether a file with this path may be copied. Hidden files hold keys and passwords, and with a
+/// path of the system a person means the one on the other machine.
+fn may_go(path: &str) -> bool {
+    use std::path::{Component, Path};
+    let hidden = |part: Component<'_>| match part {
+        Component::Normal(name) => name.to_string_lossy().starts_with('.'),
+        Component::ParentDir | Component::CurDir => true,
+        _ => false,
+    };
+    let file = Path::new(path);
+    file.is_absolute()
+        && !file.components().any(hidden)
+        && !is_of_the_system(file)
+        && !super::host_links::never_stat(path, cfg!(windows))
+}
+
+fn is_of_the_system(path: &std::path::Path) -> bool {
+    const UNIX: [&str; 11] = [
+        "/bin", "/dev", "/etc", "/Library", "/opt", "/private/etc", "/proc", "/sbin", "/sys",
+        "/System", "/usr",
+    ];
+    const WINDOWS: [&str; 3] = ["windows", "program files", "program files (x86)"];
+    if cfg!(windows) {
+        let first = path.components().find_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        });
+        return first.is_some_and(|first| WINDOWS.contains(&first.as_str()));
     }
+    UNIX.iter().any(|folder| path.starts_with(folder))
 }

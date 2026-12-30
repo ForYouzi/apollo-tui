@@ -54,7 +54,17 @@ cli_params! {
         #[serde(skip)]
         #[schemars(skip)]
         pub(crate) submission_deadline: Option<std::time::Instant> => Field::new(None::<std::time::Instant>),
+        #[serde(skip)]
+        #[schemars(skip)]
+        pub(crate) only_for: Option<PromptReceiver> => Field::new(None::<PromptReceiver>),
     }
+}
+
+/// The agent that was looked at before a prompt. Its name can go to another one meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptReceiver {
+    pub(crate) terminal_id: String,
+    pub(crate) agent: Option<String>,
 }
 
 cli_params! {
@@ -310,6 +320,20 @@ pub struct AgentSessionInfo {
     pub agent: String,
     pub kind: crate::agent_resume::AgentSessionRefKind,
     pub value: String,
+}
+
+/// An agent without a pane, and the one that started it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct StartedAgentInfo {
+    pub agent: AgentInfo,
+    pub starter: AgentStarter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentStarter {
+    /// Its pane, or its terminal when it has none.
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

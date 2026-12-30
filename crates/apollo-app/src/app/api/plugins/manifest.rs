@@ -119,6 +119,12 @@ pub(crate) fn load_plugin_manifest(
     path: &str,
     enabled: bool,
 ) -> Result<InstalledPluginInfo, (&'static str, String)> {
+    if let Some(there) = crate::plugin_there::there() {
+        let found = there
+            .manifests(&[path])
+            .map_err(|error| ("plugin_manifest_read_failed", error.to_string()))?;
+        return manifest_there(found.into_iter().next().flatten(), path, enabled);
+    }
     let path = std::path::PathBuf::from(path);
     let manifest_path = if path.is_dir() {
         path.join("apollo-plugin.toml")
@@ -137,7 +143,56 @@ pub(crate) fn load_plugin_manifest(
         })?);
     let content = std::fs::read_to_string(&manifest_path)
         .map_err(|err| ("plugin_manifest_read_failed", err.to_string()))?;
-    let raw: RawPluginManifest = toml::from_str(&content)
+    read_manifest(&content, &manifest_path, &plugin_root, enabled)
+}
+
+/// What the machine of this process said about the manifest at `path`.
+fn manifest_there(
+    found: Option<apollo_hooks::Found>,
+    path: &str,
+    enabled: bool,
+) -> Result<InstalledPluginInfo, (&'static str, String)> {
+    let Some(apollo_hooks::Found { path: manifest, text: content }) = found else {
+        return Err((
+            "plugin_manifest_not_found",
+            format!("there is no manifest at {path}"),
+        ));
+    };
+    let manifest = std::path::PathBuf::from(manifest);
+    let root = crate::place::place().parent(&manifest).unwrap_or_default();
+    read_manifest(&content, &manifest, &root, enabled)
+}
+
+/// Reads the manifests of plugins again.
+pub(crate) fn reload_plugin_manifests(
+    entries: Vec<InstalledPluginInfo>,
+) -> Vec<InstalledPluginInfo> {
+    let message = |(_, message): (&'static str, String)| message;
+    let there = crate::plugin_there::there().filter(|_| !entries.is_empty());
+    let Some(there) = there else {
+        return crate::persist::plugin_registry::reload_manifests(entries, |path, enabled| {
+            load_plugin_manifest(path, enabled).map_err(message)
+        });
+    };
+    // All in one trip.
+    let paths: Vec<_> = entries.iter().map(|entry| entry.manifest_path.clone()).collect();
+    let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+    let found = there.manifests(&paths);
+    crate::persist::plugin_registry::reload_manifests(entries, |path, enabled| {
+        let found = found.as_ref().map_err(ToString::to_string)?;
+        let at = paths.iter().position(|one| *one == path);
+        let manifest = at.and_then(|at| found.get(at)).cloned().flatten();
+        manifest_there(manifest, path, enabled).map_err(message)
+    })
+}
+
+fn read_manifest(
+    content: &str,
+    manifest_path: &std::path::Path,
+    plugin_root: &std::path::Path,
+    enabled: bool,
+) -> Result<InstalledPluginInfo, (&'static str, String)> {
+    let raw: RawPluginManifest = toml::from_str(content)
         .map_err(|err| ("plugin_manifest_parse_failed", err.to_string()))?;
     let plugin_id = normalize_plugin_id(&raw.id)
         .ok_or_else(|| ("invalid_plugin_id", "invalid plugin id".to_string()))?;
@@ -277,6 +332,12 @@ pub(super) fn normalize_plugin_source(
 ) -> Result<PluginSourceInfo, (&'static str, String)> {
     if source.kind == PluginSourceKind::Local {
         return Ok(source);
+    }
+    if crate::plugin_there::there().is_some() {
+        return Err((
+            "invalid_plugin_source",
+            "a plugin from GitHub is installed there with: apollo --machine <name> plugin install".to_string(),
+        ));
     }
     let Some(managed_path) = source.managed_path.as_deref() else {
         return Err((
@@ -514,8 +575,11 @@ fn normalize_platforms(
 }
 
 /// Returns the platform the current binary was compiled for.
-fn current_platform() -> PluginPlatform {
-    if cfg!(target_os = "linux") {
+/// The system that commands of plugins run on.
+pub(crate) fn current_platform() -> PluginPlatform {
+    if let Some(there) = crate::plugin_there::there() {
+        there.platform()
+    } else if cfg!(target_os = "linux") {
         PluginPlatform::Linux
     } else if cfg!(target_os = "macos") {
         PluginPlatform::Macos
@@ -536,6 +600,15 @@ pub(super) fn effective_platforms<'a>(
     } else {
         plugin_platforms
     }
+}
+
+/// Whether something of a plugin is for the system that the plugin is on.
+pub(crate) fn is_for_this_system(
+    platforms: &Option<Vec<PluginPlatform>>,
+    of_plugin: &Option<Vec<PluginPlatform>>,
+    subject: &str,
+) -> bool {
+    ensure_platform_supported(effective_platforms(platforms, of_plugin), subject).is_ok()
 }
 
 pub(super) fn ensure_platform_supported(

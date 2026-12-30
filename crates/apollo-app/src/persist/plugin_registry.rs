@@ -1,15 +1,77 @@
+//! The installed plugins. All sessions of this machine share them, so they are in a file, which
+//! commands without a running core change too; each session's core has a copy, the document
+//! `tui.plugins`. `revision` goes up with every change, and the copy with the higher one counts.
+
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use tracing::warn;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 
 use crate::api::schema::InstalledPluginInfo;
 
 pub const MANIFEST_UNAVAILABLE_WARNING_PREFIX: &str = "manifest unavailable: ";
+pub(crate) const DOCUMENT: &str = "tui.plugins";
 const REGISTRY_LOCK_FILE: &str = ".plugins.lock";
+const SCHEMA: u32 = 1;
+const TRIES: usize = 8;
+
+/// The revision that this process's core has for sure. The first one is no revision.
+static SHARED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Registry {
+    #[serde(default)]
+    schema: u32,
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    plugins: Vec<Entry>,
+    /// What a newer Apollo wrote.
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    #[serde(flatten)]
+    plugin: InstalledPluginInfo,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl Registry {
+    fn plugins(&self) -> Vec<InstalledPluginInfo> {
+        self.plugins
+            .iter()
+            .map(|entry| entry.plugin.clone())
+            .collect()
+    }
+
+    /// Takes over a changed list.
+    fn change(&mut self, mut plugins: Vec<InstalledPluginInfo>) {
+        plugins.sort_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
+        let mut before = std::mem::take(&mut self.plugins);
+        self.plugins = plugins
+            .into_iter()
+            .map(|plugin| {
+                let same = before
+                    .iter()
+                    .position(|entry| entry.plugin.plugin_id == plugin.plugin_id);
+                Entry {
+                    extra: same.map_or_else(Map::new, |at| before.swap_remove(at).extra),
+                    plugin,
+                }
+            })
+            .collect();
+        self.schema = self.schema.max(SCHEMA);
+        self.revision += 1;
+    }
+}
 
 fn registry_path() -> PathBuf {
-    crate::config::config_dir().join("plugins.json")
+    crate::plugin_paths::managed_plugins_dir().join("registry.json")
 }
 
 fn registry_lock_path() -> PathBuf {
@@ -19,6 +81,10 @@ fn registry_lock_path() -> PathBuf {
 pub(crate) fn with_registry_lock<T>(
     operation: impl FnOnce() -> std::io::Result<T>,
 ) -> std::io::Result<T> {
+    if crate::plugin_there::there().is_some() {
+        // A lock on a file doesn't reach another machine. A change there looks at the file again.
+        return operation();
+    }
     let lock_path = registry_lock_path();
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -73,20 +139,107 @@ fn save_json_to_path<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> st
     Ok(())
 }
 
-pub fn save_to_path(path: &Path, plugins: &[InstalledPluginInfo]) -> std::io::Result<()> {
-    save_json_to_path(path, plugins)
+fn save(registry: &Registry) -> std::io::Result<()> {
+    save_json_to_path(&registry_path(), registry)
 }
 
+/// Changes the plugins, one process at a time.
 pub fn update<T>(
-    mutation: impl FnOnce(&mut Vec<InstalledPluginInfo>) -> T,
+    mut mutation: impl FnMut(&mut Vec<InstalledPluginInfo>) -> T,
 ) -> std::io::Result<(T, Vec<InstalledPluginInfo>)> {
+    if let Some(there) = crate::plugin_there::there() {
+        return update_there(&there, mutation);
+    }
     with_registry_lock(|| {
-        let mut plugins = load_from_path_strict(&registry_path())?;
+        let mut registry = newest()?;
+        let mut plugins = registry.plugins();
         let result = mutation(&mut plugins);
-        plugins.sort_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
-        save_to_path(&registry_path(), &plugins)?;
-        Ok((result, plugins))
+        registry.change(plugins);
+        save(&registry)?;
+        share(&registry);
+        Ok((result, registry.plugins()))
     })
+}
+
+/// The same on another machine. Core there writes the file only if it still is as it was read, so
+/// sessions and computers can't undo what another one did.
+fn update_there<T>(
+    there: &crate::plugin_there::There,
+    mut mutation: impl FnMut(&mut Vec<InstalledPluginInfo>) -> T,
+) -> std::io::Result<(T, Vec<InstalledPluginInfo>)> {
+    for _ in 0..TRIES {
+        let (text, mut registry) = newest_there(there)?;
+        let mut plugins = registry.plugins();
+        let result = mutation(&mut plugins);
+        registry.change(plugins);
+        if save_there(there, text.as_deref(), &registry)? {
+            share(&registry);
+            return Ok((result, registry.plugins()));
+        }
+    }
+    Err(std::io::Error::other("others keep changing the plugins"))
+}
+
+/// Whether it was written: false when the file is no longer `before`.
+fn save_there(
+    there: &crate::plugin_there::There,
+    before: Option<&str>,
+    registry: &Registry,
+) -> std::io::Result<bool> {
+    let text = serde_json::to_string_pretty(registry)?;
+    match there.replace(&registry_path(), before, &text) {
+        Err(error) if is_conflict(&error) => Ok(false),
+        written => written.map(|()| true),
+    }
+}
+
+/// The file there and the registry with the last change.
+fn newest_there(
+    there: &crate::plugin_there::There,
+) -> std::io::Result<(Option<String>, Registry)> {
+    let text = match there.read(&registry_path()) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let registry: Registry = text
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?
+        .unwrap_or_default();
+    let (copy, _) = copy_of_core()?;
+    let newer = copy.revision > registry.revision;
+    Ok((text, if newer { copy } else { registry }))
+}
+
+/// The list of plugins that v0.5.8 has.
+pub(crate) fn file_of_before() -> PathBuf {
+    crate::config::config_dir().join("plugins.json")
+}
+
+/// Adds the plugins of the file that Apollo had before, except those that are here already, and
+/// leaves that file as it is. Gives the ids of the added ones; with `only_look`, nothing is added.
+pub(crate) fn add_from(path: &Path, only_look: bool) -> std::io::Result<Vec<String>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let old: Vec<InstalledPluginInfo> = serde_json::from_str(&std::fs::read_to_string(path)?)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let add = |plugins: &mut Vec<InstalledPluginInfo>| {
+        let new: Vec<_> = old
+            .iter()
+            .filter(|plugin| plugins.iter().all(|one| one.plugin_id != plugin.plugin_id))
+            .cloned()
+            .collect();
+        let added = new.iter().map(|plugin| plugin.plugin_id.clone()).collect();
+        plugins.extend(new);
+        added
+    };
+    if only_look {
+        return read(|mut plugins| Ok(add(&mut plugins)));
+    }
+    Ok(update(add)?.0)
 }
 
 pub fn try_load() -> std::io::Result<Vec<InstalledPluginInfo>> {
@@ -96,39 +249,116 @@ pub fn try_load() -> std::io::Result<Vec<InstalledPluginInfo>> {
 pub(crate) fn read<T>(
     operation: impl FnOnce(Vec<InstalledPluginInfo>) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    with_registry_lock(|| operation(load_from_path_strict(&registry_path())?))
+    with_registry_lock(|| operation(newest()?.plugins()))
 }
 
 /// Load the global registry. Returns an empty vec on failure so a corrupt or
-/// missing file never blocks server startup; mutations still use strict reads.
+/// missing file never blocks a start; mutations still use strict reads.
 pub fn load() -> Vec<InstalledPluginInfo> {
     match try_load() {
         Ok(plugins) => plugins,
         Err(err) => {
-            warn!(path = %registry_path().display(), err = %err, "failed to load plugin registry");
+            tracing::error!(
+                "cannot read the installed plugins: {}",
+                crate::logging::known(&err)
+            );
             Vec::new()
         }
     }
 }
 
-#[cfg(test)]
-pub fn load_from_path(path: &Path) -> Vec<InstalledPluginInfo> {
-    match load_from_path_strict(path) {
-        Ok(entries) => entries,
-        Err(err) => {
-            warn!(path = %path.display(), err = %err, "failed to read plugin registry");
-            Vec::new()
-        }
-    }
+/// The plugins as they are now, also when another session changed them.
+pub(crate) fn try_load_anew() -> std::io::Result<Vec<InstalledPluginInfo>> {
+    SHARED.store(u64::MAX, Ordering::Relaxed);
+    try_load()
 }
 
-fn load_from_path_strict(path: &Path) -> std::io::Result<Vec<InstalledPluginInfo>> {
+fn load_from_path(path: &Path) -> std::io::Result<Registry> {
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok(Registry::default());
     }
     let content = std::fs::read_to_string(path)?;
-    serde_json::from_str::<Vec<InstalledPluginInfo>>(&content)
+    serde_json::from_str(&content)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
+/// The registry with the last change, which file and core both have afterwards.
+fn newest() -> std::io::Result<Registry> {
+    if let Some(there) = crate::plugin_there::there() {
+        if SHARED.load(Ordering::Relaxed) != u64::MAX {
+            // It costs a trip, so only `try_load_anew` looks at the file again.
+            return copy_of_core().map(|(copy, _)| copy);
+        }
+        let (text, registry) = newest_there(&there)?;
+        if registry.revision > 0 && text.is_none() {
+            // Somebody removed the file, and core still knows the plugins.
+            save_there(&there, None, &registry)?;
+        }
+        share(&registry);
+        return Ok(registry);
+    }
+    let registry = load_from_path(&registry_path())?;
+    if crate::core::active().is_none() || registry.revision == SHARED.load(Ordering::Relaxed) {
+        return Ok(registry);
+    }
+    match copy_of_core() {
+        Ok((copy, _)) if copy.revision > registry.revision => {
+            save(&copy)?;
+            SHARED.store(copy.revision, Ordering::Relaxed);
+            Ok(copy)
+        }
+        _ => {
+            share(&registry);
+            Ok(registry)
+        }
+    }
+}
+
+/// The document, and its version.
+fn copy_of_core() -> std::io::Result<(Registry, u64)> {
+    let core = crate::core::active().ok_or(std::io::ErrorKind::NotConnected)?;
+    let mut answer = core.call("doc.get", json!({"name": DOCUMENT}))?;
+    let version = answer["version"].as_u64().unwrap_or(0);
+    let copy = match answer["value"].take() {
+        Value::Null => Registry::default(),
+        value => serde_json::from_value(value)?,
+    };
+    Ok((copy, version))
+}
+
+/// Gives core the registry. If that fails, the next process that looks does it.
+fn share(registry: &Registry) {
+    if crate::core::active().is_none() {
+        return;
+    }
+    for _ in 0..TRIES {
+        let written = copy_of_core().and_then(|(copy, version)| {
+            if copy.revision >= registry.revision {
+                return Ok(());
+            }
+            write_document(registry, version)
+        });
+        match written {
+            Ok(()) => return SHARED.store(registry.revision, Ordering::Relaxed),
+            Err(error) if is_conflict(&error) => {}
+            Err(error) => {
+                return crate::logging::core_failed!(
+                    error,
+                    "apollo-core has no copy of the plugins"
+                )
+            }
+        }
+    }
+}
+
+fn write_document(registry: &Registry, version: u64) -> std::io::Result<()> {
+    let core = crate::core::active().ok_or(std::io::ErrorKind::NotConnected)?;
+    let write = json!({"name": DOCUMENT, "value": registry, "version": version});
+    core.call("doc.set", write).map(drop).map_err(Into::into)
+}
+
+fn is_conflict(error: &std::io::Error) -> bool {
+    crate::core::CoreError::inside(error).is_some_and(|error| error.kind == "conflict")
 }
 
 /// Re-read each entry's manifest from disk using the provided reload function.
@@ -159,6 +389,18 @@ pub fn reload_manifests(
 }
 
 #[cfg(test)]
+pub(crate) fn save_to_path(path: &Path, plugins: &[InstalledPluginInfo]) -> std::io::Result<()> {
+    let mut registry = Registry::default();
+    registry.change(plugins.to_vec());
+    save_json_to_path(path, &registry)
+}
+
+#[cfg(test)]
+pub(crate) fn plugins_in(path: &Path) -> Vec<InstalledPluginInfo> {
+    load_from_path(path).unwrap().plugins()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -172,7 +414,7 @@ mod tests {
                 "apollo-registry-{name}-{}-{nanos}",
                 std::process::id()
             ))
-            .join("plugins.json")
+            .join("registry.json")
     }
 
     fn sample_plugin(id: &str) -> InstalledPluginInfo {
@@ -198,13 +440,71 @@ mod tests {
     }
 
     #[test]
+    fn a_change_keeps_what_a_newer_apollo_wrote() {
+        let mut registry: Registry = serde_json::from_value(json!({
+            "schema": 7, "revision": 4, "later": true, "plugins": [],
+        }))
+        .unwrap();
+        let mut first = serde_json::to_value(sample_plugin("example.a")).unwrap();
+        first["later"] = json!({"kept": 1});
+        registry.plugins = vec![serde_json::from_value(first.clone()).unwrap()];
+
+        let mut plugins = registry.plugins();
+        plugins.insert(0, sample_plugin("example.b"));
+        registry.change(plugins);
+
+        let written = serde_json::to_value(&registry).unwrap();
+        assert_eq!(
+            (&written["schema"], &written["revision"], &written["later"]),
+            (&json!(7), &json!(5), &json!(true))
+        );
+        assert_eq!(written["plugins"][0], first);
+        assert_eq!(written["plugins"][1]["plugin_id"], "example.b");
+    }
+
+    #[test]
+    fn the_file_of_before_is_read_and_left_alone() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let old = temp_registry_path("before");
+        let base = old.parent().unwrap().to_path_buf();
+        let previous_config_home = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", &base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut here = sample_plugin("example.here");
+        here.enabled = false;
+        let mut there = here.clone();
+        there.enabled = true;
+        let text = serde_json::to_string(&[there, sample_plugin("example.new")]).unwrap();
+        std::fs::write(&old, &text).unwrap();
+        update(|plugins| plugins.push(here.clone())).unwrap();
+
+        let looked = add_from(&old, true).unwrap();
+        let before = try_load().unwrap().len();
+        let added = [&old, &old, &base.join("none")].map(|path| add_from(path, false));
+        let plugins = try_load();
+        match previous_config_home {
+            Some(previous) => std::env::set_var("XDG_CONFIG_HOME", previous),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+
+        assert_eq!((looked, before), (vec!["example.new".to_string()], 1));
+        let added = added.map(Result::unwrap);
+        assert_eq!(added, [vec!["example.new".to_string()], vec![], vec![]]);
+        let plugins = plugins.unwrap();
+        assert_eq!(plugins.len(), 2);
+        assert_eq!(plugins[0], here, "a plugin that is here stays as it is");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), text);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn save_and_load_roundtrip() {
         let path = temp_registry_path("roundtrip");
         let plugins = vec![sample_plugin("example.a"), sample_plugin("example.b")];
 
         save_to_path(&path, &plugins).unwrap();
 
-        let loaded = load_from_path(&path);
+        let loaded = plugins_in(&path);
         assert_eq!(loaded.len(), 2);
         let ids: Vec<_> = loaded.iter().map(|p| p.plugin_id.as_str()).collect();
         assert!(ids.contains(&"example.a"));
@@ -214,21 +514,18 @@ mod tests {
     #[test]
     fn missing_file_returns_empty() {
         let path = temp_registry_path("missing");
-        let loaded = load_from_path(&path);
+        let loaded = plugins_in(&path);
         assert!(loaded.is_empty());
     }
 
     #[test]
-    fn corrupt_file_returns_empty_without_panic() {
+    fn corrupt_file_is_an_error_and_stays() {
         let path = temp_registry_path("corrupt");
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let corrupt = b"this is not valid json {{{{";
         std::fs::write(&path, corrupt).unwrap();
 
-        assert!(load_from_path_strict(&path).is_err());
-        assert!(load_from_path(&path).is_empty());
+        assert!(load_from_path(&path).is_err());
         assert_eq!(std::fs::read(path).unwrap(), corrupt);
     }
 
@@ -301,9 +598,9 @@ mod tests {
     fn save_preserves_relative_registry_symlink() {
         let path = temp_registry_path("relative-symlink");
         let root = path.parent().unwrap();
-        let target = root.join("dotfiles/apollo/plugins.json");
+        let target = root.join("dotfiles/apollo/registry.json");
         save_to_path(&target, &[sample_plugin("example.first")]).unwrap();
-        std::os::unix::fs::symlink("dotfiles/apollo/plugins.json", &path).unwrap();
+        std::os::unix::fs::symlink("dotfiles/apollo/registry.json", &path).unwrap();
 
         let result = save_to_path(&path, &[sample_plugin("example.second")]);
         let preserved = std::fs::symlink_metadata(&path)
@@ -311,13 +608,16 @@ mod tests {
             .file_type()
             .is_symlink();
         let link_text = std::fs::read_link(&path);
-        let loaded = load_from_path(&target);
+        let loaded = plugins_in(&target);
         let same_content = std::fs::read(&path).unwrap() == std::fs::read(&target).unwrap();
         std::fs::remove_dir_all(root).unwrap();
 
         result.unwrap();
         assert!(preserved, "saving the registry must preserve its symlink");
-        assert_eq!(link_text.unwrap(), Path::new("dotfiles/apollo/plugins.json"));
+        assert_eq!(
+            link_text.unwrap(),
+            Path::new("dotfiles/apollo/registry.json")
+        );
         assert!(same_content);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].plugin_id, "example.second");
@@ -329,19 +629,19 @@ mod tests {
         let path = temp_registry_path("dangling-chain");
         let root = path.parent().unwrap();
         let middle = root.join("links/registry.json");
-        let target = root.join("dotfiles/apollo/plugins.json");
+        let target = root.join("dotfiles/apollo/registry.json");
         std::fs::create_dir_all(middle.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&middle, &path).unwrap();
-        std::os::unix::fs::symlink("../dotfiles/apollo/plugins.json", &middle).unwrap();
+        std::os::unix::fs::symlink("../dotfiles/apollo/registry.json", &middle).unwrap();
 
         save_to_path(&path, &[sample_plugin("example.new")]).unwrap();
 
         assert_eq!(std::fs::read_link(&path).unwrap(), middle);
         assert_eq!(
             std::fs::read_link(&middle).unwrap(),
-            Path::new("../dotfiles/apollo/plugins.json")
+            Path::new("../dotfiles/apollo/registry.json")
         );
-        assert_eq!(load_from_path(&target)[0].plugin_id, "example.new");
+        assert_eq!(plugins_in(&target)[0].plugin_id, "example.new");
         assert!(!target.with_extension("json.tmp").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -354,14 +654,14 @@ mod tests {
         let other = root.join("other.json");
         std::fs::create_dir_all(root).unwrap();
         std::os::unix::fs::symlink("other.json", &path).unwrap();
-        std::os::unix::fs::symlink("plugins.json", &other).unwrap();
+        std::os::unix::fs::symlink("registry.json", &other).unwrap();
 
         assert!(save_to_path(&path, &[sample_plugin("example.new")]).is_err());
 
         assert_eq!(std::fs::read_link(&path).unwrap(), Path::new("other.json"));
         assert_eq!(
             std::fs::read_link(&other).unwrap(),
-            Path::new("plugins.json")
+            Path::new("registry.json")
         );
         assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
         std::fs::remove_dir_all(root).unwrap();
@@ -397,7 +697,7 @@ mod tests {
         let previous_config_home = std::env::var_os("XDG_CONFIG_HOME");
         std::env::set_var("XDG_CONFIG_HOME", base);
         let path = registry_path();
-        let target = base.join("dotfiles/plugins.json");
+        let target = base.join("dotfiles/registry.json");
         let mut existing = sample_plugin("example.existing");
         existing.enabled = false;
         existing.source.kind = crate::api::schema::PluginSourceKind::Github;
@@ -423,7 +723,7 @@ mod tests {
             std::fs::read(&path).unwrap(),
             std::fs::read(&target).unwrap()
         );
-        assert_eq!(load_from_path(&target).len(), 2);
+        assert_eq!(plugins_in(&target).len(), 2);
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -433,7 +733,7 @@ mod tests {
         save_to_path(&path, &[sample_plugin("example.first")]).unwrap();
         save_to_path(&path, &[sample_plugin("example.second")]).unwrap();
 
-        let loaded = load_from_path(&path);
+        let loaded = plugins_in(&path);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].plugin_id, "example.second");
     }

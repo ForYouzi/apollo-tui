@@ -8,6 +8,9 @@ use crate::app::{App, Mode};
 
 use super::responses::{encode_error, encode_success};
 
+/// How long closing a tab looks for agents in it. Terminals that core can't list by then go on.
+const LOOK_FOR_AGENTS: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl App {
     pub(super) fn handle_tab_list(&mut self, id: String, params: TabListParams) -> String {
         let tabs = if let Some(workspace_id) = params.workspace_id {
@@ -74,6 +77,7 @@ impl App {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
+        crate::engine::comes(|coming| coming.name.clone_from(&label));
         let result = self
             .state
             .workspaces
@@ -99,10 +103,6 @@ impl App {
                     self.state.workspaces[ws_idx].tabs[tab_idx].root_pane,
                 );
                 if let Some(label) = label {
-                    let workspace_id = self.state.workspaces[ws_idx].id.clone();
-                    let tab_id = self.public_tab_id(ws_idx, tab_idx).unwrap_or_else(|| {
-                        crate::workspace::public_tab_id_for_number(&workspace_id, tab_idx + 1)
-                    });
                     if let Some(tab) = self
                         .state
                         .workspaces
@@ -110,7 +110,6 @@ impl App {
                         .and_then(|ws| ws.tabs.get_mut(tab_idx))
                     {
                         tab.set_custom_name(label);
-                        crate::logging::tab_renamed(&workspace_id, &tab_id);
                     }
                 }
                 if focus {
@@ -143,10 +142,6 @@ impl App {
         let Some((ws_idx, tab_idx)) = self.parse_tab_id(&params.tab_id) else {
             return tab_not_found(id, &params.tab_id);
         };
-        let workspace_id = self.state.workspaces[ws_idx].id.clone();
-        let tab_id = self.public_tab_id(ws_idx, tab_idx).unwrap_or_else(|| {
-            crate::workspace::public_tab_id_for_number(&workspace_id, tab_idx + 1)
-        });
         let Some(tab) = self
             .state
             .workspaces
@@ -156,7 +151,6 @@ impl App {
             return tab_not_found(id, &params.tab_id);
         };
         tab.set_custom_name(params.label.clone());
-        crate::logging::tab_renamed(&workspace_id, &tab_id);
         self.schedule_session_save();
         self.emit_event(EventEnvelope {
             event: EventKind::TabRenamed,
@@ -233,12 +227,6 @@ impl App {
             .unwrap_or_default();
 
         if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            ) {
-                return response;
-            }
             if self.state.confirm_implicit_worktree_group_close(ws_idx) {
                 return encode_error(
                     id,
@@ -247,6 +235,7 @@ impl App {
                 );
             }
             let workspace = self.workspace_info(ws_idx);
+            self.state.closed_whole.insert(tab_id.clone());
             self.state.selected = ws_idx;
             self.state.close_selected_workspace();
             self.state.remove_plugin_pane_records(pane_ids);
@@ -268,6 +257,7 @@ impl App {
             return encode_success(id, ResponseResult::Ok {});
         }
 
+        self.state.closed_whole.insert(tab_id.clone());
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return tab_not_found(id, &target.tab_id);
         };
@@ -326,17 +316,15 @@ impl App {
             Vec::new()
         };
 
-        if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(&id, &close_indices) {
-                return response;
-            }
-            if !params.close_group && self.state.confirm_implicit_worktree_group_close(ws_idx) {
-                return encode_error(
-                    id,
-                    "confirmation_required",
-                    "closing this tab would close a worktree group",
-                );
-            }
+        if closes_workspace
+            && !params.close_group
+            && self.state.confirm_implicit_worktree_group_close(ws_idx)
+        {
+            return encode_error(
+                id,
+                "confirmation_required",
+                "closing this tab would close a worktree group",
+            );
         }
 
         let candidate_panes: Vec<(usize, Option<String>, crate::layout::PaneId)> =
@@ -373,6 +361,7 @@ impl App {
                     .collect()
             };
 
+        let until = std::time::Instant::now() + LOOK_FOR_AGENTS;
         let detached_at_unix_ms = crate::app::agents::current_unix_ms();
         let mut newly_detached = Vec::new();
         for (target_ws_idx, origin_tab_label, pane_id) in candidate_panes {
@@ -385,12 +374,9 @@ impl App {
                 continue;
             };
             let terminal_id = pane_state.attached_terminal_id.clone();
-            let should_detach = params.all_panes
-                || self
-                    .state
-                    .terminals
-                    .get(&terminal_id)
-                    .is_some_and(crate::terminal::TerminalState::is_agent_terminal);
+            let seen = pane_state.seen;
+            let was = self.state.kind_of_pane(pane_id, pane_state);
+            let should_detach = params.all_panes || self.has_to_go_on(&terminal_id, until);
             if should_detach {
                 let origin_public_pane_id = self.public_pane_id(target_ws_idx, pane_id);
                 let origin_workspace_id = self.public_workspace_id(target_ws_idx);
@@ -413,8 +399,9 @@ impl App {
                     origin_public_pane_id_aliases,
                     origin_workspace_id: Some(origin_workspace_id),
                     origin_tab_label,
-                    seen: pane_state.seen,
+                    seen,
                     detached_at_unix_ms,
+                    was,
                 };
                 newly_detached.push(detached);
             }
@@ -446,6 +433,9 @@ impl App {
                 }
             }
             self.state.clear_removed_pane_references(removed_pane_ids);
+            self.state.closed_whole.insert(tab_id.clone());
+            let closed = closed_workspaces.iter().map(|(id, _)| id.clone());
+            self.state.closed_whole.extend(closed);
             self.state.selected = ws_idx;
             self.state.close_workspaces(close_indices);
             self.shutdown_detached_terminal_runtimes();
@@ -469,6 +459,7 @@ impl App {
             return encode_success(id, ResponseResult::TabDetached { detached_agents });
         }
 
+        self.state.closed_whole.insert(tab_id.clone());
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return tab_not_found(id, &params.tab_id);
         };
@@ -919,6 +910,8 @@ mod tests {
             detached_agents[1].origin_workspace_id.as_deref(),
             Some(child_id.as_str())
         );
+        // What the app has in it is not put back.
+        assert!(app.state.closed_whole.contains(&child_id));
         assert!(app.state.workspaces.is_empty());
         assert_eq!(app.state.detached_terminals.len(), 2);
         assert!(app.state.terminals.contains_key(&agent_term_id));

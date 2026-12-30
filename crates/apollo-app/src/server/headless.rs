@@ -2,21 +2,17 @@
 //!
 //! The server:
 //! - Does not enter raw mode or read stdin
-//! - Creates and listens on both `apollo.sock` (existing JSON API) and
-//!   `apollo-client.sock` (new binary protocol)
-//! - Initializes AppState and all PTYs from session restore or fresh state
+//! - Listens on `apollo.sock` (JSON API) and `apollo-client.sock` (binary protocol) in the
+//!   private folder of its process
 //! - Runs the main event loop (drain events, drain API requests, scheduled tasks)
 //! - Renders to a virtual ratatui Buffer in memory
 //! - Accepts client connections on the client socket
 //! - Streams frames to connected clients after each render
 //! - Routes client input events through the existing input pipeline
-//! - Continues running after client disconnect
-//! - Handles stale socket cleanup, explicit server stop, minimum terminal size,
-//!   and pane spawn failure during restore
+//! - Ends when somebody stops the session
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,28 +24,17 @@ use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::ListenerNonblockingMode;
 use ratatui::layout::Rect;
 use tokio::sync::mpsc;
-#[cfg(windows)]
-use tracing::error;
-use tracing::{debug, info, warn};
-
-use base64::Engine;
-use bytes::Bytes;
 
 use crate::api;
 use crate::app;
 use crate::config;
 use crate::events::AppEvent;
-use crate::ipc::{
-    bind_local_listener, remove_socket_file_if_owned, socket_file_identity, LocalListener,
-    SocketFileIdentity,
-};
+use crate::ipc::{bind_local_listener, LocalListener};
 use crate::protocol::{
     self, AttachScrollDirection, AttachScrollSource, FrameData, ServerMessage, MAX_FRAME_SIZE,
 };
 #[cfg(unix)]
-use crate::server::client_accept::{
-    accept_pending_client_connections, reject_pending_client_connections,
-};
+use crate::server::client_accept::accept_pending_client_connections;
 use crate::server::client_shell::{
     render_pane_surface as render_client_shell_pane_surface,
     snapshot_with_completions as client_shell_snapshot,
@@ -68,7 +53,6 @@ use crate::server::pane_input::{
     apply_client_terminal_input_events, apply_terminal_attach_input, apply_terminal_attach_scroll,
     terminal_attach_mouse_position,
 };
-use crate::server::shutdown::{ServerStop, ShutdownReason};
 use crate::server::socket_paths::{
     client_socket_path, prepare_socket_path, restrict_socket_permissions,
 };
@@ -77,22 +61,22 @@ use crate::server::terminal_attach::paste_payload_for_runtime;
 mod bootstrap;
 mod client_views;
 mod endpoint_requests;
+mod files;
 mod lifecycle;
 mod native_graphics;
 mod notifications;
+mod on_core;
 mod render;
 mod retained_surface;
 mod surface_interest;
+mod topics;
 
 // Producers can refill even a bounded channel while it is being drained.
 // Yield to scheduled work and rendering between batches; select! below
 // immediately wakes for any messages left in either external queue.
 const EXTERNAL_EVENT_DRAIN_LIMIT: usize = 64;
 
-pub use bootstrap::run_server;
-use lifecycle::wait_for_live_handoff_response_write;
-#[cfg(unix)]
-use lifecycle::wait_for_old_public_sockets_to_close;
+pub(crate) use bootstrap::run_engine;
 
 use crate::protocol::MAX_GRAPHICS_FRAME_SIZE;
 
@@ -153,10 +137,6 @@ enum RenderImpact {
 // Constants
 // ---------------------------------------------------------------------------
 
-/// Timeout for in-flight API requests during shutdown.
-#[allow(dead_code)]
-const SHUTDOWN_API_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// How often the idle headless loop wakes to poll the local listener for new
 /// client connections.
 ///
@@ -174,32 +154,11 @@ const INTERACTIVE_RENDER_WINDOW: Duration = Duration::from_millis(32);
 // Headless server
 // ---------------------------------------------------------------------------
 
-struct AltScreenReadSpec {
-    terminal_id: crate::terminal::TerminalId,
-    lines: usize,
-    unwrap: bool,
-    initial: crate::terminal::ScreenSnapshot,
-    content_seq: u64,
-}
-
-enum AltScreenReadConflict {
-    None,
-    Frozen(crate::pane::TerminalReadSnapshot),
-    Defer,
-}
-
 /// The headless server — runs the apollo event loop without a real terminal.
 pub struct HeadlessServer {
     app: app::App,
     #[cfg(unix)]
-    api_tx: Option<api::ApiRequestSender>,
-    // Kept on every platform so dropping HeadlessServer owns API server shutdown.
-    #[cfg_attr(windows, allow(dead_code))]
-    api_server: Option<api::ServerHandle>,
-    #[cfg(unix)]
     client_listener: LocalListener,
-    client_socket_path: PathBuf,
-    client_socket_identity: SocketFileIdentity,
     clients: HashMap<u64, ClientConnection>,
     native_graphics: native_graphics::NativeGraphics,
     interactive_input_deadlines: HashMap<crate::layout::PaneId, Instant>,
@@ -226,14 +185,12 @@ pub struct HeadlessServer {
     server_keybindings: crate::config::LiveKeybindConfig,
     /// Full server config warning shown to clients that use server keybindings.
     server_config_diagnostic: Option<String>,
+    /// What its window says while the machine of this process is out of reach.
+    away: Option<String>,
     /// Server config warning with keybinding diagnostics removed for local-keybinding clients.
     server_config_diagnostic_without_keybindings: Option<String>,
     /// Writable direct attach owner per terminal id string.
     terminal_attach_owners: HashMap<String, u64>,
-    /// Deferred application-history reads currently driving alternate-screen viewports.
-    pending_alt_screen_reads: Vec<crate::server::alt_screen_read::PendingAltScreenRead>,
-    /// Reads waiting for an alternate-screen traversal of the same terminal to finish.
-    deferred_alt_screen_reads: Vec<api::ApiRequestMessage>,
     /// Monotonic activity counter used to pick the most recently active client.
     next_activity_stamp: u64,
     /// Configured virtual terminal size used when no clients are connected.
@@ -243,23 +200,15 @@ pub struct HeadlessServer {
     effective_size: (u16, u16),
     /// Flag set when shutdown is initiated.
     shutting_down: bool,
-    /// Flag set while exporting live PTYs to a replacement server.
-    handoff_in_progress: bool,
-    /// Imported panes get one app-safe resize nudge after the first client attaches.
-    #[cfg(unix)]
-    pending_handoff_repaint_nudge: bool,
-    /// Flag set by a stop signal or `server stop`; shares `server_stop`'s flag.
+    /// Set when somebody stops the session.
     should_quit: Arc<AtomicBool>,
-    server_stop: ServerStop,
-    host_shutdown_requested: Arc<AtomicBool>,
-    /// An announced, still cancellable host shutdown; carried across live handoff.
-    host_shutdown_intent: crate::platform::HostShutdownIntentCell,
-    #[cfg(test)]
-    host_shutdown_probe: fn() -> bool,
     /// Channel for receiving server events from client connection threads.
     server_event_rx: mpsc::Receiver<ServerEvent>,
     /// Sender for server events (cloned for each client thread).
     server_event_tx: mpsc::Sender<ServerEvent>,
+    /// Files on their way to the machine of a terminal.
+    copies: Vec<files::Copy>,
+    last_copy: u64,
 }
 
 #[cfg(windows)]
@@ -272,12 +221,19 @@ fn spawn_windows_client_accept_thread(
         let mut next_client_id = 1_u64;
         while !should_quit.load(Ordering::Acquire) {
             let stream = match listener.accept() {
-                Ok(stream) => stream,
+                Ok(stream) => {
+                    crate::logging::works("window socket");
+                    stream
+                }
                 Err(err) => {
                     if should_quit.load(Ordering::Acquire) {
                         break;
                     }
-                    error!(err = %err, "client listener accept failed");
+                    crate::logging::failing!(
+                        "window socket",
+                        "windows cannot connect: {}",
+                        crate::logging::known(&err)
+                    );
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 }
@@ -287,7 +243,7 @@ fn spawn_windows_client_accept_thread(
             next_client_id = next_client_id.saturating_add(1);
 
             if let Err(err) = stream.set_nonblocking(true) {
-                warn!(err = %err, "failed to set client stream nonblocking");
+                tracing::debug!("a window could not connect: {}", crate::logging::known(&err));
                 continue;
             }
 
@@ -300,11 +256,14 @@ fn spawn_windows_client_accept_thread(
                     &server_event_tx,
                     &should_quit,
                 ) {
-                    debug!(client_id, err = %err, "client handshake failed");
+                    tracing::debug!("a window could not connect: {}", crate::logging::known(&err));
                 }
             });
             if let Err(err) = spawned {
-                warn!(client_id, err = %err, "failed to spawn client connection thread; dropping connection");
+                tracing::error!(
+                    "cannot start a thread for a window: {}",
+                    crate::logging::known(&err)
+                );
             }
         }
     })
@@ -317,21 +276,13 @@ impl HeadlessServer {
     /// 1. Prepares the client socket path (cleans up stale sockets)
     /// 2. Binds the client socket listener
     /// 3. Returns the server ready to run
-    pub fn new(
-        app: app::App,
-        config_diagnostics: &[String],
-        api_tx: Option<api::ApiRequestSender>,
-        api_server: Option<api::ServerHandle>,
-        server_stop: ServerStop,
-    ) -> io::Result<Self> {
-        let should_quit = server_stop.flag().clone();
+    pub fn new(app: app::App, config_diagnostics: &[String]) -> io::Result<Self> {
+        let should_quit = Arc::new(AtomicBool::new(false));
         let client_path = client_socket_path();
         prepare_socket_path(&client_path)?;
 
         let listener = bind_local_listener(&client_path)?;
         restrict_socket_permissions(&client_path)?;
-        let client_socket_identity = socket_file_identity(&client_path)?;
-        info!(path = %client_path.display(), "client protocol socket listening");
 
         // Set non-blocking on Unix so we can poll it from the event loop.
         #[cfg(unix)]
@@ -345,18 +296,11 @@ impl HeadlessServer {
         let server_keybindings = app_keybindings(&app);
         let headless_size = app.state.headless_size;
         let (server_config_diagnostic, server_config_diagnostic_without_keybindings) =
-            server_diagnostics_with_recovery(config_diagnostics, app.session_recovery_diagnostic.as_deref());
-        #[cfg(not(unix))]
-        let _ = api_tx;
+            server_config_diagnostic_summaries(config_diagnostics);
         Ok(Self {
             app,
             #[cfg(unix)]
-            api_tx,
-            api_server,
-            #[cfg(unix)]
             client_listener: listener,
-            client_socket_path: client_path,
-            client_socket_identity,
             clients: HashMap::new(),
             native_graphics: Default::default(),
             interactive_input_deadlines: HashMap::new(),
@@ -378,25 +322,18 @@ impl HeadlessServer {
             api_window_title: None,
             server_keybindings,
             server_config_diagnostic,
+            away: None,
             server_config_diagnostic_without_keybindings,
             terminal_attach_owners: HashMap::new(),
-            pending_alt_screen_reads: Vec::new(),
-            deferred_alt_screen_reads: Vec::new(),
             next_activity_stamp: 1,
             headless_size,
             effective_size: headless_size,
             shutting_down: false,
-            host_shutdown_requested: Arc::new(AtomicBool::new(false)),
-            host_shutdown_intent: Default::default(),
-            #[cfg(test)]
-            host_shutdown_probe: crate::platform::host_shutdown_in_progress,
-            handoff_in_progress: false,
-            #[cfg(unix)]
-            pending_handoff_repaint_nudge: false,
             should_quit,
-            server_stop,
             server_event_rx,
             server_event_tx,
+            copies: Vec::new(),
+            last_copy: 0,
         })
     }
 
@@ -410,23 +347,6 @@ impl HeadlessServer {
     /// - Handles scheduled tasks (session save, metadata expiry, etc.)
     /// - Renders virtually and streams frames to clients
     pub async fn run(&mut self) -> io::Result<()> {
-        crate::logging::startup("server");
-
-        let server_stop = self.server_stop.clone();
-        let quit_notify = self.server_event_tx.clone();
-        crate::platform::spawn_server_signal_monitor(move |signal| {
-            server_stop.request(ShutdownReason::Signal(signal));
-            let _ = quit_notify.try_send(ServerEvent::QuitSignal);
-        });
-        let quit_notify = self.server_event_tx.clone();
-        let _host_shutdown = crate::platform::HostShutdownMonitor::start(
-            self.host_shutdown_requested.clone(),
-            self.host_shutdown_intent.clone(),
-            move || {
-                let _ = quit_notify.try_send(ServerEvent::QuitSignal);
-            },
-        );
-
         let mut needs_render = true;
         let mut needs_full_render = true;
         let mut needs_graphics_render = false;
@@ -438,19 +358,12 @@ impl HeadlessServer {
 
             // If shutdown has been initiated, complete it and exit.
             if self.shutting_down {
-                self.complete_shutdown().await?;
+                self.complete_shutdown().await;
                 break;
             }
 
-            // Preserve the session before applying shutdown-time process exits.
-            // On Linux, logind's delay lock stays held until the final session save.
-            if self.host_shutdown_requested() {
-                self.initiate_shutdown();
-                continue;
-            }
-
             // Check if we should start shutting down.
-            if self.app.state.should_quit || self.should_quit.load(Ordering::Acquire) {
+            if self.should_quit.load(Ordering::Acquire) {
                 self.drain_internal_events_with_forwarding_up_to(
                     crate::app::APP_EVENT_CHANNEL_CAPACITY,
                 );
@@ -492,6 +405,12 @@ impl HeadlessServer {
 
             self.app.sync_focus_events();
             self.app.sync_session_save_schedule();
+            self.app.sync_core();
+            self.keep_control(false);
+            if self.tell_agent_updates() {
+                needs_render = true;
+                needs_full_render = true;
+            }
 
             // 4. Accept new client connections.
             self.accept_client_connections()?;
@@ -515,13 +434,6 @@ impl HeadlessServer {
                 crate::render_prof::event("full_render_cause.scheduled_tasks");
             }
 
-            self.poll_pending_alt_screen_reads(now);
-            if self.process_deferred_alt_screen_reads() {
-                needs_render = true;
-                needs_full_render = true;
-                needs_graphics_render = false;
-            }
-
             if latest_shell_client(&self.clients).is_some() && self.app.ensure_default_workspace() {
                 needs_render = true;
                 needs_full_render = true;
@@ -539,6 +451,8 @@ impl HeadlessServer {
             self.sync_immediate_pty_sources();
             self.stream_host_mouse_capture_mode();
             self.stream_direct_terminal_keyboard_mode();
+
+            self.app.follow_shown_panes(now);
 
             // 7. Render virtually and stream frames. Hidden-only PTY work keeps a
             // bounded classification cadence without delaying presentation work
@@ -616,13 +530,6 @@ impl HeadlessServer {
                 )
                 .map(|deadline| deadline.min(now + CLIENT_ACCEPT_POLL_INTERVAL))
                 .or(Some(now + CLIENT_ACCEPT_POLL_INTERVAL));
-            let next_deadline = self
-                .pending_alt_screen_reads
-                .iter()
-                .map(|pending| pending.next_deadline())
-                .fold(next_deadline, |deadline, pending| {
-                    Some(deadline.map_or(pending, |current| current.min(pending)))
-                });
             let event = {
                 tokio::select! {
                     maybe_api = self.app.api_rx.recv() => match maybe_api {
@@ -642,7 +549,7 @@ impl HeadlessServer {
                 }
             };
 
-            if self.should_quit.load(Ordering::Acquire) || self.host_shutdown_requested() {
+            if self.should_quit.load(Ordering::Acquire) {
                 match event {
                     LoopEvent::Internal(ev) => {
                         self.handle_internal_event_with_forwarding(ev);
@@ -693,40 +600,15 @@ impl HeadlessServer {
             }
         }
 
-        // Save session on exit.
-        if self.app.policy.persist_session {
-            self.app.save_session_on_shutdown();
-        }
+        self.app.write_what_is_left();
 
-        info!("headless server exiting");
         Ok(())
-    }
-
-    fn host_shutdown_requested(&self) -> bool {
-        if self.host_shutdown_requested.load(Ordering::Acquire) {
-            return true;
-        }
-        #[cfg(not(test))]
-        let in_progress = crate::platform::host_shutdown_in_progress();
-        #[cfg(test)]
-        let in_progress = (self.host_shutdown_probe)();
-        if in_progress {
-            self.host_shutdown_requested.store(true, Ordering::Release);
-            // Stop this tick before autosave or another API request can run.
-            self.should_quit.store(true, Ordering::Release);
-        }
-        in_progress
     }
 
     fn allocate_activity_stamp(&mut self) -> u64 {
         let stamp = self.next_activity_stamp;
         self.next_activity_stamp = self.next_activity_stamp.saturating_add(1);
         stamp
-    }
-
-    #[cfg(unix)]
-    fn resize_shared_runtime_to_effective_size(&mut self) {
-        self.resize_shared_runtime_to_effective_size_with_pending_agent_resumes(true);
     }
 
     fn resize_shared_runtime_to_effective_size_before_input(&mut self) {
@@ -779,7 +661,7 @@ impl HeadlessServer {
         self.app.sync_pending_agent_resume_deadline(now);
         if self
             .app
-            .start_pending_agent_resumes(now, self.app.pending_agent_resume_due(now))
+            .start_pending_agent_resumes(self.app.pending_agent_resume_due(now))
         {
             for client in self.clients.values_mut() {
                 client.request_recompute();
@@ -796,6 +678,9 @@ impl HeadlessServer {
     }
 
     fn sync_foreground_client_state(&mut self) {
+        self.app.has_viewer = self
+            .foreground_client_id
+            .is_some_and(|id| self.clients.contains_key(&id));
         self.app.pixel_mouse_available = self.foreground_client_id.is_some_and(|id| {
             self.clients
                 .get(&id)
@@ -803,7 +688,7 @@ impl HeadlessServer {
         });
         let Some(client_id) = self.foreground_client_id else {
             self.effective_size = self.headless_size;
-            self.app.state.outer_terminal_focus = None;
+            self.app.state.outer_terminal_focus = crate::engine::focus_without_viewer();
             self.app.state.host_cell_size = crate::kitty_graphics::HostCellSize::default();
             self.sync_runtime_view_geometry();
             let server_keybindings = self.server_keybindings.clone();
@@ -814,7 +699,7 @@ impl HeadlessServer {
         let Some(client) = self.clients.get(&client_id) else {
             self.foreground_client_id = None;
             self.effective_size = self.headless_size;
-            self.app.state.outer_terminal_focus = None;
+            self.app.state.outer_terminal_focus = crate::engine::focus_without_viewer();
             self.app.state.host_cell_size = crate::kitty_graphics::HostCellSize::default();
             self.sync_runtime_view_geometry();
             let server_keybindings = self.server_keybindings.clone();
@@ -852,6 +737,23 @@ impl HeadlessServer {
         );
     }
 
+    /// What a window says above its panes: that its machine is away, else what is wrong with the
+    /// saved layout, then with the settings.
+    fn window_diagnostic(&self, endpoint_keybindings: bool) -> Option<String> {
+        if self.away.is_some() {
+            return self.away.clone();
+        }
+        let settings = if endpoint_keybindings {
+            &self.server_config_diagnostic
+        } else {
+            &self.server_config_diagnostic_without_keybindings
+        };
+        match (&self.app.layout_diagnostic, settings) {
+            (Some(layout), Some(settings)) => Some(format!("{layout}\n{settings}")),
+            (layout, settings) => layout.clone().or_else(|| settings.clone()),
+        }
+    }
+
     fn sync_visible_server_config_diagnostic(&mut self, uses_local_keybindings: bool) {
         let visible = if uses_local_keybindings {
             &self.server_config_diagnostic_without_keybindings
@@ -873,7 +775,7 @@ impl HeadlessServer {
         self.server_keybindings = app_keybindings(&self.app);
         self.headless_size = self.app.state.headless_size;
         let (server_config_diagnostic, server_config_diagnostic_without_keybindings) =
-            server_diagnostics_with_recovery(&report.diagnostics, self.app.session_recovery_diagnostic.as_deref());
+            server_config_diagnostic_summaries(&report.diagnostics);
         self.server_config_diagnostic = server_config_diagnostic;
         self.server_config_diagnostic_without_keybindings =
             server_config_diagnostic_without_keybindings;
@@ -967,8 +869,7 @@ impl HeadlessServer {
             .retain(|_, controller_id| *controller_id != client_id);
         if let Some(mut removed) = removed {
             let held_inputs = removed.drain_shell_held_inputs();
-            self.release_client_shell_inputs(client_id, held_inputs);
-            crate::server::clipboard_image::remove_files(removed.staged_clipboard_files);
+            self.release_client_shell_inputs(held_inputs);
             if let ClientConnectionMode::TerminalAttach { terminal_id } = removed.mode {
                 self.terminal_attach_owners.remove(&terminal_id);
                 if let Some(terminal_id) = self.terminal_id_by_string(&terminal_id) {
@@ -993,7 +894,6 @@ impl HeadlessServer {
 
     fn release_client_shell_inputs(
         &mut self,
-        client_id: u64,
         held_inputs: Vec<crate::server::clients::ClientShellHeldInput>,
     ) {
         for held in held_inputs {
@@ -1019,8 +919,8 @@ impl HeadlessServer {
                     apply_client_popup_input_events(runtime, &[held.release])
                 }
             };
-            if let Err(err) = result {
-                warn!(client_id, err = %err, "client shell teardown release failed");
+            if result.is_err() {
+                tracing::debug!("a key that a window held stays down in a terminal");
             }
         }
     }
@@ -1043,9 +943,6 @@ impl HeadlessServer {
     /// Accepts pending client connections from the non-blocking listener.
     #[cfg(unix)]
     fn accept_client_connections(&mut self) -> io::Result<()> {
-        if self.handoff_in_progress {
-            return reject_pending_client_connections(&self.client_listener);
-        }
         accept_pending_client_connections(
             &self.client_listener,
             &mut self.next_client_id,
@@ -1118,150 +1015,74 @@ impl HeadlessServer {
             .map(|resolved| resolved.terminal_id)
     }
 
-    fn client_clipboard_image_target_is_valid(
+    /// Whether the client may paste there now.
+    fn may_paste(&self, client_id: u64, target: &protocol::ClientClipboardImageTarget) -> bool {
+        let is_active = self
+            .clients
+            .get(&client_id)
+            .is_some_and(ClientConnection::is_active_shell_client);
+        match target {
+            protocol::ClientClipboardImageTarget::DirectTerminal => true,
+            protocol::ClientClipboardImageTarget::Pane(_) => {
+                is_active && !self.shows_popup(client_id)
+            }
+            protocol::ClientClipboardImageTarget::Popup(_) => is_active,
+        }
+    }
+
+    /// Whether the popup is in front of the tab where the client is.
+    fn shows_popup(&self, client_id: u64) -> bool {
+        self.app.state.popup_pane.is_some()
+            && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id)
+    }
+
+    /// The terminal that gets the image.
+    fn clipboard_image_terminal(
         &self,
         client_id: u64,
         target: &protocol::ClientClipboardImageTarget,
-    ) -> bool {
+    ) -> Option<String> {
         match target {
             protocol::ClientClipboardImageTarget::DirectTerminal => {
-                self.clients.get(&client_id).is_some_and(|client| {
-                    matches!(client.mode, ClientConnectionMode::TerminalAttach { .. })
-                })
-            }
-            protocol::ClientClipboardImageTarget::Pane(pane_id) => {
-                !self.handoff_in_progress
-                    && self.app.state.popup_pane.is_none()
-                    && self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
-                    && self.app.parse_pane_id(pane_id).is_some()
-            }
-            protocol::ClientClipboardImageTarget::Popup(terminal_id) => {
-                !self.handoff_in_progress
-                    && self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
-                    && self
-                        .app
-                        .state
-                        .popup_pane
-                        .as_ref()
-                        .is_some_and(|popup| popup.terminal_id.as_str() == terminal_id)
-            }
-        }
-    }
-
-    fn stage_client_clipboard_image(
-        &self,
-        client_id: u64,
-        extension: &str,
-        data: &[u8],
-    ) -> std::io::Result<crate::server::clipboard_image::StagedClipboardImage> {
-        let staged = crate::server::clipboard_image::stage(client_id, extension, data)?;
-        info!(client_id, bytes = data.len(), path = %staged.paste_text, "staged client clipboard image");
-        Ok(staged)
-    }
-
-    fn paste_client_clipboard_image_path(
-        &mut self,
-        client_id: u64,
-        target: protocol::ClientClipboardImageTarget,
-        path: String,
-    ) -> bool {
-        match target {
-            protocol::ClientClipboardImageTarget::DirectTerminal => {
-                let Some(ClientConnection {
-                    mode: ClientConnectionMode::TerminalAttach { terminal_id },
-                    ..
-                }) = self.clients.get(&client_id)
-                else {
-                    return false;
-                };
-                if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
-                    let payload = paste_payload_for_runtime(runtime, &path);
-                    if let Err(err) = runtime.try_send_bytes(Bytes::from(payload)) {
-                        warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach clipboard image paste failed");
+                match &self.clients.get(&client_id)?.mode {
+                    ClientConnectionMode::TerminalAttach { terminal_id } => {
+                        Some(terminal_id.clone())
                     }
+                    _ => None,
                 }
-                true
             }
             protocol::ClientClipboardImageTarget::Pane(pane_id) => {
-                if self.handoff_in_progress
-                    || !self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
-                {
-                    return false;
-                }
-                let Some((workspace_index, runtime_pane_id)) = self.app.parse_pane_id(&pane_id)
-                else {
-                    return false;
-                };
-                let popup_blocks_input = self.app.state.popup_pane.is_some()
-                    && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
-                if popup_blocks_input
-                    || !self.shell_client_views_pane(client_id, workspace_index, runtime_pane_id)
-                {
-                    return false;
-                }
-                let foreground_changed = self.promote_client_to_foreground(client_id);
-                let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
-                let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
-                    &self.app.terminal_runtimes,
-                    workspace_index,
-                    runtime_pane_id,
-                ) else {
-                    return foreground_changed | geometry_changed;
-                };
-                if let Err(err) = apply_client_pane_input_events(
-                    runtime,
-                    &[protocol::ClientPaneInputEvent::Paste(path)],
-                ) {
-                    warn!(client_id, pane_id, err = %err, "client shell clipboard image paste failed");
-                }
-                true
+                let (workspace_index, pane_id) = self.app.parse_pane_id(pane_id)?;
+                self.app
+                    .state
+                    .workspaces
+                    .get(workspace_index)?
+                    .pane_state(pane_id)
+                    .map(|pane| pane.attached_terminal_id.to_string())
             }
             protocol::ClientClipboardImageTarget::Popup(terminal_id) => {
-                if self.handoff_in_progress
-                    || !self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
-                {
-                    return false;
-                }
-                let Some(popup_terminal_id) = self
-                    .app
-                    .state
-                    .popup_pane
-                    .as_ref()
-                    .map(|popup| popup.terminal_id.clone())
-                else {
-                    return false;
-                };
-                if popup_terminal_id.as_str() != terminal_id
-                    || self.popup_owner_tab_id != self.shell_tab_id_for_client(client_id)
-                {
-                    return false;
-                }
-                let foreground_changed = self.promote_client_to_foreground(client_id);
-                let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
-                let Some(runtime) = self.app.terminal_runtimes.get(&popup_terminal_id) else {
-                    return foreground_changed | geometry_changed;
-                };
-                if let Err(err) = apply_client_popup_input_events(
-                    runtime,
-                    &[protocol::ClientPaneInputEvent::Paste(path)],
-                ) {
-                    warn!(client_id, terminal_id, err = %err, "client shell popup clipboard image paste failed");
-                }
-                true
+                let popup = self.app.state.popup_pane.as_ref()?;
+                (popup.terminal_id.as_str() == terminal_id).then(|| terminal_id.clone())
             }
         }
+    }
+
+    fn reject_paste(&mut self, client_id: u64, detail: String) {
+        let message = if matches!(
+            self.clients.get(&client_id).map(|client| &client.mode),
+            Some(ClientConnectionMode::ClientShell)
+        ) {
+            ServerMessage::ClientShellError {
+                message: format!("Paste rejected: {detail}"),
+            }
+        } else {
+            ServerMessage::Notify {
+                kind: protocol::NotifyKind::Toast,
+                message: "Paste rejected".to_owned(),
+                body: Some(detail),
+            }
+        };
+        self.send_to_client(client_id, message);
     }
 
     fn resolve_terminal_session_target(
@@ -1311,7 +1132,6 @@ impl HeadlessServer {
         let Some(client) = self.clients.get_mut(&client_id) else {
             return false;
         };
-        let (cols, rows) = client.terminal_size;
         client.mode = ClientConnectionMode::TerminalObserve {
             terminal_id: terminal_id.clone(),
         };
@@ -1322,7 +1142,16 @@ impl HeadlessServer {
             self.promote_latest_remaining_client();
         }
 
-        info!(client_id, cols, rows, terminal_id = %terminal_id, "terminal observe client connected");
+        if let Some(runtime) = self.runtime_for_terminal_id_string(&terminal_id) {
+            if let Err(error) = runtime.follow() {
+                crate::logging::core_failed!(
+                    error,
+                    "cannot show {}",
+                    crate::logging::terminal(&terminal_id)
+                );
+            }
+        }
+
         true
     }
 
@@ -1356,10 +1185,10 @@ impl HeadlessServer {
             return false;
         };
 
-        if let Err(err) =
-            apply_terminal_attach_scroll(runtime, source, direction, lines, column, row, modifiers)
+        if apply_terminal_attach_scroll(runtime, source, direction, lines, column, row, modifiers)
+            .is_err()
         {
-            warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach scroll failed");
+            tracing::debug!("input did not reach a terminal");
         }
         true
     }
@@ -1373,9 +1202,6 @@ impl HeadlessServer {
         modifiers: u8,
         lines: u16,
     ) -> bool {
-        if self.handoff_in_progress {
-            return false;
-        }
         let Some(client) = self.clients.get(&client_id) else {
             return false;
         };
@@ -1408,8 +1234,8 @@ impl HeadlessServer {
             modifiers,
             lines: lines.max(1),
         };
-        if let Err(err) = apply_client_pane_input_events(runtime, &[event]) {
-            warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach mouse input failed");
+        if apply_client_pane_input_events(runtime, &[event]).is_err() {
+            tracing::debug!("input did not reach a terminal");
         }
         true
     }
@@ -1538,11 +1364,8 @@ impl HeadlessServer {
             None => None,
         };
         let set_title = title.is_some();
-        // An explicit title suppresses `ui.window_title` until it is cleared,
-        // and clearing restores the configured title rather than only "apollo".
-        self.api_window_title = title.clone();
-        let title = title.or_else(|| self.configured_window_title());
-        let changed = self.send_window_title(title);
+        self.app.tell_title(title.as_deref());
+        let changed = self.set_api_window_title(title);
         let reason = match (changed, set_title) {
             (true, true) => ClientWindowTitleReason::Set,
             (true, false) => ClientWindowTitleReason::Cleared,
@@ -1553,6 +1376,14 @@ impl HeadlessServer {
             result: ResponseResult::ClientWindowTitle { changed, reason },
         })
         .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// An explicit title suppresses `ui.window_title` until it is cleared, and clearing restores
+    /// the configured title rather than only "apollo".
+    fn set_api_window_title(&mut self, title: Option<String>) -> bool {
+        self.api_window_title = title.clone();
+        let title = title.or_else(|| self.configured_window_title());
+        self.send_window_title(title)
     }
 
     fn drain_client_config_reload_request(&mut self) {
@@ -1591,7 +1422,10 @@ impl HeadlessServer {
         let serialized = match Self::frame_server_message(&msg) {
             Ok(framed) => framed,
             Err(err) => {
-                warn!(err = %err, "failed to serialize message for clients");
+                tracing::debug!(
+                    "a message for a window could not be made: {}",
+                    crate::logging::known(&err)
+                );
                 return;
             }
         };
@@ -1600,7 +1434,6 @@ impl HeadlessServer {
         for (&client_id, client) in &mut self.clients {
             if let Some(writer) = &client.writer {
                 if writer.control.send(serialized.clone()).is_err() {
-                    debug!(client_id, "client writer channel closed during broadcast");
                     broken_clients.push(client_id);
                 }
             }
@@ -1617,7 +1450,10 @@ impl HeadlessServer {
         let serialized = match Self::frame_server_message(&msg) {
             Ok(framed) => framed,
             Err(err) => {
-                warn!(err = %err, "failed to serialize message for client shells");
+                tracing::debug!(
+                    "a message for a window could not be made: {}",
+                    crate::logging::known(&err)
+                );
                 return false;
             }
         };
@@ -1659,7 +1495,10 @@ impl HeadlessServer {
         let serialized = match Self::frame_server_message(&msg) {
             Ok(framed) => framed,
             Err(err) => {
-                warn!(client_id, err = %err, "failed to serialize message for client");
+                tracing::debug!(
+                    "a message for a window could not be made: {}",
+                    crate::logging::known(&err)
+                );
                 return false;
             }
         };
@@ -1667,10 +1506,6 @@ impl HeadlessServer {
         if let Some(client) = self.clients.get(&client_id) {
             if let Some(writer) = &client.writer {
                 if writer.control.send(serialized).is_err() {
-                    debug!(
-                        client_id,
-                        "client writer channel closed during targeted send"
-                    );
                     self.remove_client_and_resize_if_needed(client_id);
                     return false;
                 }
@@ -1712,28 +1547,6 @@ impl HeadlessServer {
         }
     }
 
-    #[cfg(unix)]
-    fn disconnect_all_clients_for_handoff(&mut self) {
-        let client_ids = self.clients.keys().copied().collect::<Vec<_>>();
-        for client_id in client_ids {
-            self.send_to_client(
-                client_id,
-                ServerMessage::ServerShutdown {
-                    reason: Some(
-                        "live update in progress; reconnect after handoff completes".to_owned(),
-                    ),
-                },
-            );
-            if let Some(client) = self.clients.get_mut(&client_id) {
-                client.writer = None;
-            }
-            let _ = self.remove_client(client_id);
-        }
-        self.foreground_client_id = None;
-        self.sync_foreground_client_state();
-        self.resize_shared_runtime_to_effective_size();
-    }
-
     fn attach_terminal_client(
         &mut self,
         client_id: u64,
@@ -1767,23 +1580,6 @@ impl HeadlessServer {
             return false;
         };
 
-        if self
-            .pending_alt_screen_reads
-            .iter()
-            .any(|pending| pending.terminal_id == real_terminal_id)
-        {
-            self.send_to_client(
-                client_id,
-                ServerMessage::ServerShutdown {
-                    reason: Some(format!(
-                        "terminal attach failed: terminal {terminal_id} has a read in progress; retry"
-                    )),
-                },
-            );
-            self.remove_client_and_resize_if_needed(client_id);
-            return false;
-        }
-
         if let Some(existing_owner) = self.terminal_attach_owners.get(&terminal_id).copied() {
             if existing_owner != client_id && !takeover {
                 self.send_to_client(
@@ -1808,6 +1604,23 @@ impl HeadlessServer {
             }
         }
 
+        if let Err(why) = self.app.hold_terminal(&real_terminal_id, takeover) {
+            let reason = match why {
+                crate::app::NotHeld::Taken => format!(
+                    "terminal attach failed: terminal {terminal_id} already has an attached client; retry with --takeover"
+                ),
+                crate::app::NotHeld::Failed(error) => format!("terminal attach failed: {error}"),
+            };
+            self.send_to_client(
+                client_id,
+                ServerMessage::ServerShutdown {
+                    reason: Some(reason),
+                },
+            );
+            self.remove_client_and_resize_if_needed(client_id);
+            return false;
+        }
+
         let stamp = self.allocate_activity_stamp();
         let Some(client) = self.clients.get_mut(&client_id) else {
             return false;
@@ -1824,7 +1637,6 @@ impl HeadlessServer {
             self.promote_latest_remaining_client();
         }
 
-        info!(client_id, cols, rows, terminal_id = %terminal_id, "terminal attach client connected");
         self.terminal_attach_owners
             .insert(terminal_id.clone(), client_id);
         self.app
@@ -1835,6 +1647,13 @@ impl HeadlessServer {
             .start_pending_agent_resume_for_terminal(&real_terminal_id, rows, cols, true);
         if let Some(runtime) = self.app.terminal_runtimes.get(&real_terminal_id) {
             runtime.resize(rows, cols, cell_size.width_px, cell_size.height_px);
+            if let Err(error) = runtime.use_alone() {
+                crate::logging::core_failed!(
+                    error,
+                    "cannot show {}",
+                    crate::logging::terminal(&terminal_id)
+                );
+            }
         }
         true
     }
@@ -1847,9 +1666,9 @@ impl HeadlessServer {
 
     /// Handles a server event. Returns true if the event requires a re-render.
     fn handle_server_event(&mut self, ev: ServerEvent) -> bool {
-        if self.handoff_in_progress && Self::ignore_client_event_during_handoff(&ev) {
+        let Some(ev) = self.wait_for_files(ev) else {
             return false;
-        }
+        };
 
         match ev {
             ServerEvent::ClientConnected {
@@ -1861,23 +1680,6 @@ impl HeadlessServer {
                 pixel_mouse,
                 writer,
             } => {
-                if self.handoff_in_progress {
-                    if let Ok(message) =
-                        Self::frame_server_message(&ServerMessage::ServerShutdown {
-                            reason: Some(
-                                "live update in progress; reconnect after handoff completes"
-                                    .to_owned(),
-                            ),
-                        })
-                    {
-                        let _ = writer.control.send(message);
-                    }
-                    return false;
-                }
-                info!(
-                    client_id,
-                    cols, rows, cell_width_px, cell_height_px, "direct terminal client connected"
-                );
                 let last_activity = self.allocate_activity_stamp();
                 let observed = crate::kitty_graphics::HostCellSize {
                     width_px: cell_width_px,
@@ -1912,29 +1714,6 @@ impl HeadlessServer {
                 surface_scroll,
                 writer,
             } => {
-                if self.handoff_in_progress {
-                    if let Ok(message) =
-                        Self::frame_server_message(&ServerMessage::ServerShutdown {
-                            reason: Some(
-                                "live update in progress; reconnect after handoff completes"
-                                    .to_owned(),
-                            ),
-                        })
-                    {
-                        let _ = writer.control.send(message);
-                    }
-                    return false;
-                }
-                info!(
-                    client_id,
-                    cols = surface_cols,
-                    rows = surface_rows,
-                    cell_width_px,
-                    cell_height_px,
-                    surface_active,
-                    render_encoding = ?protocol::RenderEncoding::SemanticFrame,
-                    "client connected"
-                );
                 self.app.ensure_default_workspace();
                 let first_app_client = self.app_client_count() == 0;
                 let last_activity = self.allocate_activity_stamp();
@@ -1961,16 +1740,12 @@ impl HeadlessServer {
                     .render_state
                     .enable_surface_scroll(surface_scroll);
                 connection.shell_projection_revision = 1;
-                let config_diagnostic = if endpoint_keybindings {
-                    self.server_config_diagnostic.as_deref()
-                } else {
-                    self.server_config_diagnostic_without_keybindings.as_deref()
-                };
+                let diagnostic = self.window_diagnostic(endpoint_keybindings);
                 let (seed_snapshot, completion_projection) = client_shell_snapshot(
                     &self.app,
                     &self.client_shell_boot_id,
                     connection.shell_projection_revision,
-                    config_diagnostic,
+                    diagnostic.as_deref(),
                     None,
                 );
                 let location =
@@ -1984,7 +1759,10 @@ impl HeadlessServer {
                     ) {
                         Ok(message) => Some(message),
                         Err(err) => {
-                            warn!(client_id, err = %err, "failed to encode endpoint agent view");
+                            tracing::debug!(
+                                "a message for a window could not be made: {}",
+                                crate::logging::known(&err)
+                            );
                             return false;
                         }
                     },
@@ -1994,7 +1772,10 @@ impl HeadlessServer {
                     match crate::protocol::endpoint::snapshot_message(&seed_snapshot) {
                         Ok(message) => message,
                         Err(err) => {
-                            warn!(client_id, err = %err, "failed to encode endpoint snapshot");
+                            tracing::debug!(
+                                "a message for a window could not be made: {}",
+                                crate::logging::known(&err)
+                            );
                             return false;
                         }
                     };
@@ -2003,7 +1784,10 @@ impl HeadlessServer {
                 ) {
                     Ok(message) => message,
                     Err(err) => {
-                        warn!(client_id, err = %err, "failed to encode agent completions");
+                        tracing::debug!(
+                            "a message for a window could not be made: {}",
+                            crate::logging::known(&err)
+                        );
                         return false;
                     }
                 };
@@ -2029,7 +1813,6 @@ impl HeadlessServer {
                 }
                 self.sync_foreground_client_state();
                 self.claim_unowned_shell_tab_geometry(client_id, true);
-                self.nudge_handoff_panes_on_first_client_attach();
                 true
             }
             ServerEvent::GraphicsTransmissionResult {
@@ -2083,14 +1866,6 @@ impl HeadlessServer {
                 client_id, kind, position, geometry, modifiers, lines,
             ),
             ServerEvent::ClientInput { client_id, data } => {
-                if self.handoff_in_progress {
-                    debug!(
-                        client_id,
-                        len = data.len(),
-                        "ignored direct terminal input during handoff"
-                    );
-                    return false;
-                }
                 let Some(ClientConnection {
                     mode: ClientConnectionMode::TerminalAttach { terminal_id },
                     ..
@@ -2099,8 +1874,8 @@ impl HeadlessServer {
                     return false;
                 };
                 if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
-                    if let Err(err) = apply_terminal_attach_input(runtime, data) {
-                        warn!(client_id, terminal_id = %terminal_id, err = %err);
+                    if apply_terminal_attach_input(runtime, data).is_err() {
+                        tracing::debug!("input did not reach a terminal");
                     }
                 }
                 true
@@ -2112,63 +1887,32 @@ impl HeadlessServer {
             } => {
                 let detail =
                     format!("Input message is {size} bytes; Apollo's limit is {max} bytes");
-                let message = if matches!(
-                    self.clients.get(&client_id).map(|client| &client.mode),
-                    Some(ClientConnectionMode::ClientShell)
-                ) {
-                    ServerMessage::ClientShellError {
-                        message: format!("Paste rejected: {detail}"),
-                    }
-                } else {
-                    ServerMessage::Notify {
-                        kind: protocol::NotifyKind::Toast,
-                        message: "Paste rejected".to_owned(),
-                        body: Some(detail),
-                    }
-                };
-                self.send_to_client(client_id, message);
+                self.reject_paste(client_id, detail);
                 false
             }
+            ServerEvent::ClientClipboardImage {
+                client_id,
+                ref target,
+                ..
+            }
+            | ServerEvent::ClientDroppedFiles {
+                client_id,
+                ref target,
+                ..
+            } if !self.may_paste(client_id, target) => false,
             ServerEvent::ClientClipboardImage {
                 client_id,
                 target,
                 extension,
                 data,
-            } => {
-                debug!(
-                    client_id,
-                    len = data.len(),
-                    extension = %extension,
-                    "client clipboard image received"
-                );
-                if !self.client_clipboard_image_target_is_valid(client_id, &target) {
-                    return false;
-                }
-                match self.stage_client_clipboard_image(client_id, &extension, &data) {
-                    Ok(staged) => {
-                        let routed = self.paste_client_clipboard_image_path(
-                            client_id,
-                            target,
-                            staged.paste_text,
-                        );
-                        if routed {
-                            if let Some(client) = self.clients.get_mut(&client_id) {
-                                client.staged_clipboard_files.push(staged.path);
-                            } else {
-                                crate::server::clipboard_image::remove_files(vec![staged.path]);
-                                return false;
-                            }
-                        } else {
-                            crate::server::clipboard_image::remove_files(vec![staged.path]);
-                        }
-                        routed
-                    }
-                    Err(err) => {
-                        warn!(client_id, err = %err, "failed to stage client clipboard image");
-                        true
-                    }
-                }
-            }
+            } => self.paste_picture(client_id, target, &extension, data),
+            ServerEvent::ClientDroppedFiles {
+                client_id,
+                target,
+                text,
+            } => self.drop_files(client_id, target, text),
+            ServerEvent::ClientFilesCopied { id, copied } => self.finish_files(id, copied),
+            ServerEvent::ClientFilesLate { id } => self.give_up_files(id),
             ServerEvent::ClientResize {
                 client_id,
                 cols,
@@ -2177,10 +1921,6 @@ impl HeadlessServer {
                 cell_height_px,
                 pixel_mouse,
             } => {
-                info!(
-                    client_id,
-                    cols, rows, cell_width_px, cell_height_px, pixel_mouse, "client resize"
-                );
                 let observed = crate::kitty_graphics::HostCellSize {
                     width_px: cell_width_px,
                     height_px: cell_height_px,
@@ -2364,11 +2104,10 @@ impl HeadlessServer {
                 pane_id,
                 events,
             } => {
-                if self.handoff_in_progress
-                    || !self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
+                if !self
+                    .clients
+                    .get(&client_id)
+                    .is_some_and(ClientConnection::is_active_shell_client)
                 {
                     return false;
                 }
@@ -2393,8 +2132,7 @@ impl HeadlessServer {
                     runtime.current_size(),
                     runtime.pixel_size(),
                 );
-                let popup_blocks_input = self.app.state.popup_pane.is_some()
-                    && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
+                let popup_blocks_input = self.shows_popup(client_id);
                 if popup_blocks_input
                     || !self.shell_client_views_pane(client_id, workspace_index, runtime_pane_id)
                 {
@@ -2419,8 +2157,8 @@ impl HeadlessServer {
                         );
                     }
                     let scroll_before = runtime.scroll_metrics();
-                    if let Err(err) = apply_client_pane_input_events(runtime, &releases) {
-                        warn!(client_id, pane_id, err = %err, "targeted client shell release failed");
+                    if apply_client_pane_input_events(runtime, &releases).is_err() {
+                        tracing::debug!("input did not reach a terminal");
                     }
                     return runtime.scroll_metrics() != scroll_before;
                 }
@@ -2452,8 +2190,8 @@ impl HeadlessServer {
                 if keyboard_forwarded {
                     self.note_interactive_input(runtime_pane_id, Instant::now());
                 }
-                if let Err(err) = input_result {
-                    warn!(client_id, pane_id, err = %err, "targeted client shell input failed");
+                if input_result.is_err() {
+                    tracing::debug!("input did not reach a terminal");
                 }
                 foreground_changed | geometry_changed || scroll_changed
             }
@@ -2462,11 +2200,10 @@ impl HeadlessServer {
                 terminal_id,
                 events,
             } => {
-                if self.handoff_in_progress
-                    || !self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
+                if !self
+                    .clients
+                    .get(&client_id)
+                    .is_some_and(ClientConnection::is_active_shell_client)
                 {
                     return false;
                 }
@@ -2510,8 +2247,8 @@ impl HeadlessServer {
                         );
                     }
                     let scroll_before = runtime.scroll_metrics();
-                    if let Err(err) = apply_client_popup_input_events(runtime, &releases) {
-                        warn!(client_id, terminal_id, err = %err, "targeted client popup release failed");
+                    if apply_client_popup_input_events(runtime, &releases).is_err() {
+                        tracing::debug!("input did not reach a terminal");
                     }
                     return runtime.scroll_metrics() != scroll_before;
                 }
@@ -2541,8 +2278,8 @@ impl HeadlessServer {
                 if keyboard_forwarded {
                     self.note_interactive_input(popup_pane_id, Instant::now());
                 }
-                if let Err(err) = input_result {
-                    warn!(client_id, terminal_id, err = %err, "targeted client popup input failed");
+                if input_result.is_err() {
+                    tracing::debug!("input did not reach a terminal");
                 }
                 foreground_changed | geometry_changed || scroll_changed
             }
@@ -2640,13 +2377,11 @@ impl HeadlessServer {
                 navigation_changed | geometry_changed
             }
             ServerEvent::ClientDetach { client_id } => {
-                info!(client_id, "client detached");
                 self.send_terminal_stream_detach_shutdown(client_id);
                 self.remove_client_and_resize_if_needed(client_id);
                 true
             }
             ServerEvent::ClientDisconnected { client_id } => {
-                info!(client_id, "client disconnected");
                 self.remove_client_and_resize_if_needed(client_id);
                 true
             }
@@ -2656,32 +2391,24 @@ impl HeadlessServer {
                 };
                 client.take_deferred_render() != DeferredRender::None
             }
-            ServerEvent::QuitSignal => {
-                // The quit check at the top of the loop handles this.
-                // No render needed — the next iteration will initiate shutdown.
-                false
-            }
         }
     }
 
     fn handle_server_event_with_render_impact(&mut self, ev: ServerEvent) -> RenderImpact {
+        if matches!(
+            ev,
+            ServerEvent::ClientShellPaneInput { .. }
+                | ServerEvent::ClientShellPopupInput { .. }
+                | ServerEvent::ClientShellFocus { focused: true, .. }
+                | ServerEvent::ClientShellEndpointRequest { .. }
+        ) {
+            self.app.note_window_use();
+        }
         if self.handle_server_event(ev) {
             RenderImpact::Full
         } else {
             RenderImpact::None
         }
-    }
-
-    fn ignore_client_event_during_handoff(ev: &ServerEvent) -> bool {
-        !matches!(
-            ev,
-            ServerEvent::ClientConnected { .. }
-                | ServerEvent::ClientShellConnected { .. }
-                | ServerEvent::ClientShellEndpointResponseChunkReady { .. }
-                | ServerEvent::ClientDisconnected { .. }
-                | ServerEvent::ClientWriterDrained { .. }
-                | ServerEvent::QuitSignal
-        )
     }
 
     fn agent_read_not_idle_error(
@@ -2715,10 +2442,7 @@ impl HeadlessServer {
             return None;
         }
         let runtime = self.app.terminal_runtimes.get(&terminal.id)?;
-        let (screen, snapshot) = runtime.screen_text_snapshot()?;
-        if screen != crate::ghostty::ActiveScreen::Alternate
-            || snapshot.rows.len() >= requested.min(1000) as usize
-        {
+        if runtime.alternate_screen_rows()? >= requested.min(1000) as usize {
             return None;
         }
         let status = crate::detect::manifest::agent_state_label(terminal.state);
@@ -2731,7 +2455,9 @@ impl HeadlessServer {
         })
     }
 
-    fn alt_screen_read_spec(&self, request: &api::schema::Request) -> Option<AltScreenReadSpec> {
+    /// What a request reads that only scrolling an agent brings up: its history on the alternate
+    /// screen. Nobody may be disturbed by it.
+    fn read_by_scrolling(&self, request: &api::schema::Request) -> Option<crate::app::ScrolledRead> {
         use api::schema::{Method, ReadFormat, ReadIntent, ReadSource};
 
         let (target, source, lines, format) = match &request.method {
@@ -2751,21 +2477,13 @@ impl HeadlessServer {
         };
         if format != ReadFormat::Text
             || !matches!(source, ReadSource::Recent | ReadSource::RecentUnwrapped)
+            || self
+                .terminal_attach_owners
+                .contains_key(target.terminal_id.as_str())
         {
             return None;
         }
         let lines = lines.unwrap_or(80).min(1000) as usize;
-        if lines == 0
-            || self
-                .terminal_attach_owners
-                .contains_key(target.terminal_id.as_str())
-            || self
-                .pending_alt_screen_reads
-                .iter()
-                .any(|pending| pending.terminal_id.as_str() == target.terminal_id)
-        {
-            return None;
-        }
         let terminal = self
             .app
             .state
@@ -2778,93 +2496,19 @@ impl HeadlessServer {
             return None;
         }
         let runtime = self.app.terminal_runtimes.get(&terminal.id)?;
-        if runtime.wheel_routing() != Some(crate::pane::WheelRouting::MouseReport) {
+        let rows = runtime.alternate_screen_rows()?;
+        if rows >= lines
+            || runtime.wheel_routing() != Some(crate::pane::WheelRouting::MouseReport)
+            || self.app.is_held_elsewhere(&terminal.id)
+        {
             return None;
         }
-        let (screen, initial, content_seq) = runtime.screen_text_snapshot_with_seq()?;
-        if screen != crate::ghostty::ActiveScreen::Alternate || initial.rows.len() >= lines {
-            return None;
-        }
-        Some(AltScreenReadSpec {
-            terminal_id: terminal.id.clone(),
+        Some(crate::app::ScrolledRead {
+            terminal: terminal.id.clone(),
             lines,
+            rows,
             unwrap: source == ReadSource::RecentUnwrapped,
-            initial,
-            content_seq,
         })
-    }
-
-    fn poll_pending_alt_screen_reads(&mut self, now: Instant) {
-        let pending = std::mem::take(&mut self.pending_alt_screen_reads);
-        for read in pending {
-            let runtime = self.app.terminal_runtimes.get(&read.terminal_id);
-            let remains_idle = self
-                .app
-                .state
-                .terminals
-                .get(&read.terminal_id)
-                .is_some_and(|terminal| terminal.state == crate::detect::AgentState::Idle);
-            let attached = self
-                .terminal_attach_owners
-                .contains_key(read.terminal_id.as_str());
-            let outcome = if remains_idle && !attached {
-                read.poll(runtime, now)
-            } else {
-                read.abort(runtime, now)
-            };
-            if let Some(read) = outcome {
-                self.pending_alt_screen_reads.push(read);
-            }
-        }
-    }
-
-    fn alt_screen_read_conflict(&self, request: &api::schema::Request) -> AltScreenReadConflict {
-        let (target, source, lines, format) = match &request.method {
-            api::schema::Method::AgentRead(params) => (
-                self.app.resolve_agent_target(&params.target).ok(),
-                params.source,
-                params.lines,
-                params.format,
-            ),
-            api::schema::Method::PaneRead(params) => (
-                self.app.resolve_terminal_target(&params.pane_id).ok(),
-                params.source,
-                params.lines,
-                params.format,
-            ),
-            _ => return AltScreenReadConflict::None,
-        };
-        let Some(target) = target else {
-            return AltScreenReadConflict::None;
-        };
-        let Some(pending) = self
-            .pending_alt_screen_reads
-            .iter()
-            .find(|pending| pending.terminal_id.as_str() == target.terminal_id)
-        else {
-            return AltScreenReadConflict::None;
-        };
-        if format == api::schema::ReadFormat::Text {
-            AltScreenReadConflict::Frozen(pending.frozen_snapshot(source, lines))
-        } else {
-            AltScreenReadConflict::Defer
-        }
-    }
-
-    fn process_deferred_alt_screen_reads(&mut self) -> bool {
-        let deferred = std::mem::take(&mut self.deferred_alt_screen_reads);
-        let mut changed = false;
-        for msg in deferred {
-            match self.alt_screen_read_conflict(&msg.request) {
-                AltScreenReadConflict::None => {
-                    changed |= self.handle_api_request_with_shutdown_check(msg);
-                }
-                AltScreenReadConflict::Frozen(_) | AltScreenReadConflict::Defer => {
-                    self.deferred_alt_screen_reads.push(msg);
-                }
-            }
-        }
-        changed
     }
 
     /// Drains API requests with shutdown awareness.
@@ -2914,47 +2558,22 @@ impl HeadlessServer {
         skip_default_workspace_for_request: bool,
         client_local: bool,
     ) -> bool {
-        if self.shutting_down || self.host_shutdown_requested() {
+        if self.shutting_down {
             // During shutdown, respond with server_unavailable.
             Self::reject_api_request_for_shutdown(msg);
             return false;
         }
 
-        let frozen_alt_screen_read = match self.alt_screen_read_conflict(&msg.request) {
-            AltScreenReadConflict::None => None,
-            AltScreenReadConflict::Frozen(snapshot) => Some(snapshot),
-            AltScreenReadConflict::Defer => {
-                self.deferred_alt_screen_reads.push(msg);
-                return false;
-            }
-        };
-
-        let metadata_expired = self.app.expire_due_metadata(Instant::now());
-        if let api::schema::Method::ServerLiveHandoff(params) = &msg.request.method {
-            let handoff_result = self.perform_live_handoff(params.clone());
-            let handoff_succeeded = handoff_result.is_ok();
-            let response = match handoff_result {
-                Ok(()) => serde_json::to_string(&api::schema::SuccessResponse {
-                    id: msg.request.id,
-                    result: api::schema::ResponseResult::Ok {},
-                }),
-                Err(err) => serde_json::to_string(&api::schema::ErrorResponse {
-                    id: msg.request.id,
-                    error: api::schema::ErrorBody {
-                        code: "handoff_failed".into(),
-                        message: err.to_string(),
-                    },
-                }),
-            }
-            .unwrap_or_else(|_| "{}".to_string());
-            let _ = msg.respond_to.send(response);
-            if handoff_succeeded {
-                wait_for_live_handoff_response_write(msg.response_write_complete);
-                self.finish_live_handoff_shutdown();
-            }
-            return true;
+        if let Err(error) = self.app.follow_pane_for(&msg.request.method) {
+            let _ = msg.respond_to.send(crate::app::encode_error(
+                msg.request.id,
+                "pane_not_readable",
+                error.to_string(),
+            ));
+            return false;
         }
 
+        let metadata_expired = self.app.expire_due_metadata(Instant::now());
         if let api::schema::Method::NotificationShow(params) = &msg.request.method {
             let response =
                 self.handle_notification_show_api(msg.request.id.clone(), params.clone());
@@ -2980,16 +2599,7 @@ impl HeadlessServer {
         }
 
         let mut changed = metadata_expired | api::request_changes_ui(&msg.request);
-        let skip_default_workspace = skip_default_workspace_for_request
-            || matches!(
-                &msg.request.method,
-                api::schema::Method::ServerStop(_) | api::schema::Method::ServerLiveHandoff(_)
-            );
         changed |= self.drain_all_internal_events_with_forwarding();
-        if self.host_shutdown_requested() {
-            Self::reject_api_request_for_shutdown(msg);
-            return changed;
-        }
 
         // Capture toast and effective pane states before the API call so we can
         // forward resulting client-local notifications. API requests like
@@ -3036,12 +2646,33 @@ impl HeadlessServer {
             let _ = msg.respond_to.send(response);
             return changed;
         }
-        let alt_screen_read_spec = self.alt_screen_read_spec(&msg.request);
-        if matches!(&msg.request.method, api::schema::Method::AgentPrompt(_)) {
+        let scrolled = self.read_by_scrolling(&msg.request);
+        if let api::schema::Method::PanePathAt(params) = msg.request.method {
+            self.app
+                .handle_pane_path_at(msg.request.id, &params, msg.respond_to);
+            return changed;
+        }
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::AgentPrompt(_)
+                | api::schema::Method::AgentMessage(_)
+                | api::schema::Method::AgentInterrupt(_)
+                | api::schema::Method::AgentLaunch(_)
+        ) {
             let deferred_changed = self
                 .app
                 .handle_deferred_agent_api_request(msg.request, msg.respond_to);
             return changed | deferred_changed;
+        }
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::IntegrationList(_)
+                | api::schema::Method::IntegrationInstall(_)
+                | api::schema::Method::IntegrationUninstall(_)
+        ) && !crate::place::place().is_here()
+        {
+            self.app.integrate_there(msg.request, msg.respond_to);
+            return changed;
         }
         if matches!(
             &msg.request.method,
@@ -3066,7 +2697,8 @@ impl HeadlessServer {
             self.app.state.view.terminal_area =
                 Rect::new(0, 0, self.effective_size.0, self.effective_size.1);
         }
-        let mut response = if matches!(
+        let topic = topics::of(&msg.request);
+        let response = if matches!(
             &msg.request.method,
             api::schema::Method::ServerReloadConfig(_)
         ) {
@@ -3092,37 +2724,12 @@ impl HeadlessServer {
             self.app
                 .handle_api_request_after_internal_events_drained(msg.request)
         };
-        if let Some(snapshot) = frozen_alt_screen_read {
-            if let Ok(mut success) = serde_json::from_str::<api::schema::SuccessResponse>(&response)
-            {
-                if let api::schema::ResponseResult::PaneRead { read } = &mut success.result {
-                    read.text = snapshot.text;
-                    read.truncated = snapshot.truncated;
-                    if let Ok(serialized) = serde_json::to_string(&success) {
-                        response = serialized;
-                    }
-                }
-            }
+        if let Some(topic) = topic {
+            self.app.tell_others(topic, serde_json::Value::Null);
         }
-        if let Some(spec) = alt_screen_read_spec {
-            if let Ok(success) = serde_json::from_str::<api::schema::SuccessResponse>(&response) {
-                if let api::schema::ResponseResult::PaneRead { read } = success.result {
-                    let pending = crate::server::alt_screen_read::PendingAltScreenRead::start(
-                        spec.terminal_id,
-                        success.id,
-                        msg.respond_to,
-                        response,
-                        read,
-                        spec.lines,
-                        spec.unwrap,
-                        spec.initial,
-                        spec.content_seq,
-                        Instant::now(),
-                    );
-                    self.pending_alt_screen_reads.push(pending);
-                    return changed;
-                }
-            }
+        if let Some(read) = scrolled {
+            self.app.read_scrolled(read, response, msg.respond_to);
+            return changed;
         }
         let _ = msg.respond_to.send(response);
 
@@ -3136,7 +2743,6 @@ impl HeadlessServer {
             && toast_after != toast_before
         {
             if let Some(toast) = &toast_after {
-                debug!(title = %toast.title, body = %toast.context, "forwarding toast notification from API request");
                 self.send_notify_to_foreground_client(
                     toast_notify_kind(self.app.state.toast_config.delivery)
                         .expect("toast forwarding requires a client notification kind"),
@@ -3186,14 +2792,6 @@ impl HeadlessServer {
             let agent = terminal_after.effective_known_agent();
             let agent_label = terminal_after.effective_agent_label().map(str::to_string);
 
-            debug!(
-                ws_idx,
-                pane_id = pane_id.raw(),
-                prev_state = ?prev_state,
-                new_state = ?new_state,
-                agent = ?agent,
-                "pane effective state changed during API request, checking notification"
-            );
             self.forward_semantic_agent_transition(
                 *ws_idx,
                 *pane_id,
@@ -3254,7 +2852,6 @@ impl HeadlessServer {
                     *prev_state,
                     new_state,
                 ) {
-                    debug!(sound = ?sound, "forwarding sound notification from API request");
                     self.send_notify_to_foreground_client(
                         protocol::NotifyKind::Sound,
                         sound_notify_message(sound),
@@ -3264,7 +2861,7 @@ impl HeadlessServer {
             }
         }
 
-        if !skip_default_workspace && latest_shell_client(&self.clients).is_some() {
+        if !skip_default_workspace_for_request && latest_shell_client(&self.clients).is_some() {
             changed |= self.app.ensure_default_workspace();
         }
 
@@ -3275,14 +2872,8 @@ impl HeadlessServer {
     ///
     /// Similar to the former App scheduler but without terminal resize polling.
     fn handle_scheduled_tasks_headless(&mut self, now: Instant, geometry_dirty: bool) -> bool {
-        if self.host_shutdown_requested() {
-            return false;
-        }
         let mut changed = false;
 
-        if self.app.mailbox_deadline.is_some_and(|deadline| now >= deadline) {
-            self.app.sweep_mailbox(now);
-        }
         // No resize polling needed — server has no terminal.
         // Client resize messages drive size changes instead.
 
@@ -3292,7 +2883,7 @@ impl HeadlessServer {
             .is_some_and(|deadline| now >= deadline)
         {
             self.app.config_diagnostic_deadline = None;
-            self.app.state.config_diagnostic = self.app.session_recovery_diagnostic.clone();
+            self.app.state.config_diagnostic = None;
             changed = true;
         }
 
@@ -3327,14 +2918,6 @@ impl HeadlessServer {
 
         changed |= self.app.reconcile_due_managed_agents(now);
 
-        if self
-            .app
-            .restored_worktree_validation_retry_at
-            .is_some_and(|deadline| now >= deadline)
-        {
-            self.app.start_restored_worktree_validation(now);
-        }
-
         if self.git_refresh_scheduled() {
             self.app.start_git_status_refresh_if_due(now);
         }
@@ -3355,14 +2938,6 @@ impl HeadlessServer {
             self.app.run_agent_manifest_update_check();
         }
 
-        if self
-            .app
-            .session_save_deadline
-            .is_some_and(|deadline| now >= deadline)
-        {
-            self.app.start_background_session_save();
-        }
-
         if let Some(deadline) = self
             .app
             .agent_metadata_deadline
@@ -3381,7 +2956,7 @@ impl HeadlessServer {
             self.app.sync_pending_agent_resume_deadline(now);
             changed |= self
                 .app
-                .start_pending_agent_resumes(now, self.app.pending_agent_resume_due(now));
+                .start_pending_agent_resumes(self.app.pending_agent_resume_due(now));
         }
         changed
     }
@@ -3404,18 +2979,6 @@ fn client_pane_input_has_interaction(events: &[protocol::ClientPaneInputEvent]) 
     events
         .iter()
         .any(|event| !client_pane_input_releases_press(event))
-}
-
-impl Drop for HeadlessServer {
-    fn drop(&mut self) {
-        let staged_files = self
-            .clients
-            .drain()
-            .flat_map(|(_, client)| client.staged_clipboard_files)
-            .collect::<Vec<_>>();
-        crate::server::clipboard_image::remove_files(staged_files);
-        let _ = self.cleanup_sockets();
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3462,14 +3025,6 @@ fn sanitize_notification_text(value: &str, max_chars: usize) -> Option<String> {
     (!sanitized.is_empty()).then_some(sanitized)
 }
 
-fn server_diagnostics_with_recovery(diagnostics: &[String], recovery: Option<&str>) -> (Option<String>, Option<String>) {
-    let (all, without_keys) = server_config_diagnostic_summaries(diagnostics);
-    (
-        crate::app::with_recovery_diagnostic(all, recovery),
-        crate::app::with_recovery_diagnostic(without_keys, recovery),
-    )
-}
-
 fn server_config_diagnostic_summaries(diagnostics: &[String]) -> (Option<String>, Option<String>) {
     (
         config::config_diagnostic_summary(diagnostics),
@@ -3477,8 +3032,6 @@ fn server_config_diagnostic_summaries(diagnostics: &[String]) -> (Option<String>
     )
 }
 
-// ---------------------------------------------------------------------------
-// Entry point
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

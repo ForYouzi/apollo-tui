@@ -5,14 +5,50 @@
 //! host window title keeps whatever the shell or `ssh` left behind, which is
 //! what window managers show in tab and group bars.
 //!
-//! The title is rendered on the server so `{hostname}` names the host the panes
-//! actually live on, not the machine a thin remote client runs on. The server
-//! pushes the result to the foreground client, which writes the `OSC 0`.
+//! `{hostname}` names the machine that the panes run on.
+
+use serde_json::json;
 
 use super::App;
 use crate::config::{WindowTitlePart, WindowTitleTemplate, WindowTitleToken};
 
+/// The title that a script gave the windows: a topic for the open ones, `{from, title}`, and a
+/// document for those that open later.
+pub(crate) const TITLE: &str = "tui.title";
+
 impl App {
+    /// Tells all windows a title, or that the configured one counts again.
+    pub(crate) fn tell_title(&self, title: Option<&str>) {
+        let (Some(core), Some(me)) = (self.core(), self.my_name()) else {
+            return;
+        };
+        let told = core
+            .call("doc.get", json!({"name": TITLE}))
+            .and_then(|doc| {
+                core.call(
+                    "doc.set",
+                    json!({
+                        "name": TITLE,
+                        "value": title,
+                        "version": doc["version"],
+                        "ephemeral": true,
+                        "emit": [{"topic": TITLE, "data": {"from": me, "title": title}}],
+                    }),
+                )
+            });
+        if let Err(error) = told {
+            tracing::error!(
+                "cannot tell the other windows a title: {}",
+                crate::logging::known(&error)
+            );
+        }
+    }
+
+    pub(crate) fn told_title(&self) -> Option<String> {
+        let doc = self.core()?.call("doc.get", json!({"name": TITLE})).ok()?;
+        doc["value"].as_str().map(str::to_owned)
+    }
+
     pub(crate) fn configure_window_title(&mut self, template: &str) {
         self.window_title_template =
             WindowTitleTemplate::parse(template)
@@ -21,7 +57,7 @@ impl App {
                 .map(|template| {
                     // Resolve the hostname once here rather than per render.
                     let hostname = if template.uses(WindowTitleToken::Hostname) {
-                        crate::platform::hostname().unwrap_or_default()
+                        crate::place::place().hostname().unwrap_or_default()
                     } else {
                         String::new()
                     };

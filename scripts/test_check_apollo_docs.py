@@ -32,13 +32,11 @@ host_hyperlinks = "always"
 bg = "#83a598"
 ```
 
-Verify `SHA256SUMS`. Start `apollo-server --session NAME server` or use `apollo --remote <host>`.
+Verify `SHA256SUMS`. Start `apollo --session NAME` or use `apollo --remote <host>`.
 """
 WIKI = "https://github.com/ForYouzi/apollo-tui/wiki"
-CREDIT = {"README.md": "Read the [herdr docs](https://herdr.dev/docs/) for everything apollo does not change.",
-          "README.zh-CN.md": "apollo 没有改动的部分，请阅读 [herdr 文档](https://herdr.dev/zh-cn/docs/)。"}
-MOVED = {"README.md": "Read the herdr docs for everything apollo does not change. See [herdr docs](https://herdr.dev/docs/).",
-         "README.zh-CN.md": "apollo 没有改动的部分，请阅读 herdr 文档。参见 [herdr 文档](https://herdr.dev/zh-cn/docs/)。"}
+CREDIT = {"README.md": "Apollo is a fork of [herdr](https://github.com/herdrdev/herdr).",
+          "README.zh-CN.md": "Apollo 是 [herdr](https://github.com/herdrdev/herdr) 的分支。"}
 TEXT = {"README.md": GOOD + f"[Wiki]({WIKI})\n" + CREDIT["README.md"] + "\n",
         "README.zh-CN.md": GOOD + f"[文档]({WIKI}/Home-zh-CN)\n" + CREDIT["README.zh-CN.md"] + "\n"}
 
@@ -75,7 +73,7 @@ class DocsGateTest(unittest.TestCase):
         self.assertIn("docs gate ok", result.stdout)
 
     def test_each_required_term_is_named(self) -> None:
-        for term in ("link_detect", "[apollo.ui.tab_style.active]", "host_hyperlinks", "apollo --remote", "SHA256SUMS", "apollo-server --session NAME server"):
+        for term in ("link_detect", "[apollo.ui.tab_style.active]", "host_hyperlinks", "apollo --remote", "SHA256SUMS", "apollo --session NAME"):
             with self.subTest(term=term):
                 self.write("README.zh-CN.md", TEXT["README.zh-CN.md"].replace(term, "x"))
                 self.assert_fails(f"README.zh-CN.md: README lacks {term}")
@@ -113,6 +111,9 @@ class DocsGateTest(unittest.TestCase):
         # A preview is a pre-release; /releases/latest never lists one.
         self.write("README.md", TEXT["README.md"] + "\n[Download](https://github.com/o/r/releases/latest)\n")
         self.assert_fails("README.md: links releases/latest")
+        core = "https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh"
+        self.write("README.md", TEXT["README.md"] + f"\n`curl -fsSL {core} | sh`\n")
+        self.assertEqual(self.gate().returncode, 0, "core has no previews")
 
     def test_missing_readme_fails(self) -> None:
         (self.root / "README.zh-CN.md").unlink()
@@ -124,16 +125,19 @@ class DocsGateTest(unittest.TestCase):
         self.write("README.md", GOOD + CREDIT["README.md"] + "\n")
         self.assert_fails(f"README.md: README lacks the wiki link {WIKI}")
 
-    def test_herdr_docs_link_only_as_the_exact_credit_sentence(self) -> None:
+    def test_the_exact_credit_sentence_is_there_once(self) -> None:
         for name in READMES:
             with self.subTest(name=name):
-                for bad in (TEXT[name].replace(CREDIT[name], "Credits."),
-                            TEXT[name].replace(CREDIT[name], MOVED[name]),
-                            TEXT[name].replace(CREDIT[name], CREDIT[name] + " [more](https://herdr.dev/docs/x)"),
-                            TEXT[name] + "[Docs](https://herdr.dev/docs/)\n",
-                            TEXT[name] + CREDIT[name] + "\n"):
+                for bad in (TEXT[name].replace(CREDIT[name], "Credits."), TEXT[name] + CREDIT[name] + "\n"):
                     self.write(name, bad)
-                    self.assert_fails(f"{name}: needs the exact credit sentence once and no other herdr.dev docs link")
+                    self.assert_fails(f"{name}: needs the exact credit sentence once")
+                self.write(name, TEXT[name])
+
+    def test_links_to_the_docs_of_herdr_are_rejected(self) -> None:
+        for name in READMES:
+            with self.subTest(name=name):
+                self.write(name, TEXT[name] + "[Docs](https://herdr.dev/docs/)\n")
+                self.assert_fails(f"{name}: links herdr.dev")
                 self.write(name, TEXT[name])
 
     def test_shellcheck_clean_posix_sh(self) -> None:
@@ -166,16 +170,16 @@ class GuidanceTest(unittest.TestCase):
                      ".github/MAINTAINERS", "assets/sponsors"):
             self.assertFalse((PROJECT_ROOT / name).exists(), name)
         for name in ("CLAUDE.md", "AGENTS.md", "LICENSE", "NOTICE", "install.sh", "install.ps1",
-                     "crates/apollo-app/src/integration/assets/pi/apollo-agent-state.ts", "skills/apollo/SKILL.md"):
+                     "skills/apollo/SKILL.md"):
             self.assertTrue((PROJECT_ROOT / name).is_file(), name)
 
-    def test_readmes_document_the_paired_download_and_named_runtime(self) -> None:
+    def test_readmes_document_the_download_core_and_named_sessions(self) -> None:
         for name in READMES:
             text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
-            for cmd in ("shasum -a 256 -c SHA256SUMS", "apollo-server --session NAME server", "apollo --session NAME server stop"):
+            for cmd in ("shasum -a 256 -c SHA256SUMS", "apollo-core/releases/latest/download/install.sh", "apollo --session NAME server stop"):
                 self.assertIn(cmd, text, name)
         agents = (PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("--bin apollo --bin apollo-server", agents)
+        self.assertIn("--bin apollo`", agents)
 
     def test_issue_forms_match_apollo_contributor_policy(self) -> None:
         forms = PROJECT_ROOT / '.github' / 'ISSUE_TEMPLATE'
@@ -188,8 +192,8 @@ class GuidanceTest(unittest.TestCase):
     def test_instruction_entry_points_resolve_to_one_apollo_guide(self) -> None:
         guide = (PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         claude = (PROJECT_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertEqual(claude.splitlines().count("@AGENTS.md"), 1)
-        self.assertIn("[AGENTS.md](AGENTS.md)", claude)
+        # Every rule is in the guide; this file only imports it.
+        self.assertEqual(claude, "# Apollo TUI\n\n@AGENTS.md\n")
         self.assertIn("[CLAUDE.md](CLAUDE.md)", guide)
         contributing = (PROJECT_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
         for text in (guide, contributing):

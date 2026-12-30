@@ -192,7 +192,7 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         status: ClientEndpointStatus,
     ) {
-        if endpoint_id.is_local() && status != ClientEndpointStatus::Online {
+        if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
             self.retire_agent_rename();
         }
         if matches!(
@@ -330,6 +330,7 @@ impl ClientShellState {
         if switching_endpoint {
             // The aggregate agent list belongs to the client, not one endpoint.
             self.agent_scroll = agent_scroll;
+            self.begin_early_line();
         }
         if let Some((_, pane_id)) = pending_agent_reveal {
             self.reveal_endpoint_agent(endpoint_id, &pane_id, agent_body_height);
@@ -716,36 +717,39 @@ impl ClientShellState {
                 .agent_presentation
                 .acknowledge_surface(&mut snapshot, surface, self.outer_focused);
         }
+        if let Some(ages) = self.tree.times.get_mut(endpoint_id) {
+            ages.follow_kept(facts.as_ref());
+        }
         self.observe_tree_agents_at(
             endpoint_id,
             generation,
             &snapshot,
             std::time::Instant::now(),
         );
-        if endpoint_id.is_local() {
-            self.check_rename_snapshot(&snapshot, generation);
-        }
+        self.check_rename_snapshot(endpoint_id, &snapshot, facts.as_ref(), generation);
         let previous = self.endpoints[index].snapshot.as_deref();
         let facts_changed = self.endpoints[index].facts.as_deref() != facts.as_ref();
-        self.tree.dirty |= self.config.apollo_ui
-            && (boot_changed
-                || facts_changed
-                || self.endpoints[index].snapshot_generation != generation
-                || previous.is_none_or(|p| {
-                    p.focused_pane_id != snapshot.focused_pane_id
-                        || p.focused_tab_id != snapshot.focused_tab_id
-                        || p.focused_workspace_id != snapshot.focused_workspace_id
-                        || p.panes != snapshot.panes
-                        || p.workspaces != snapshot.workspaces
-                        || p.tabs != snapshot.tabs
-                        || p.agents != snapshot.agents
-                        || p.agent_order != snapshot.agent_order
-                        || p.agent_view_label != snapshot.agent_view_label
-                })
-                || self.endpoints[index].agent_view_projection.is_some()
-                || self.endpoints[index]
-                    .pending_agent_view_projection
-                    .is_some());
+        let last = self.endpoints[index].facts.as_ref().and_then(|facts| facts.notice.as_ref());
+        let notice = facts.as_ref().and_then(|facts| facts.notice.clone());
+        let notice = notice.filter(|notice| last != Some(notice));
+        self.tree.dirty |= boot_changed
+            || facts_changed
+            || self.endpoints[index].snapshot_generation != generation
+            || previous.is_none_or(|p| {
+                p.focused_pane_id != snapshot.focused_pane_id
+                    || p.focused_tab_id != snapshot.focused_tab_id
+                    || p.focused_workspace_id != snapshot.focused_workspace_id
+                    || p.panes != snapshot.panes
+                    || p.workspaces != snapshot.workspaces
+                    || p.tabs != snapshot.tabs
+                    || p.agents != snapshot.agents
+                    || p.agent_order != snapshot.agent_order
+                    || p.agent_view_label != snapshot.agent_view_label
+            })
+            || self.endpoints[index].agent_view_projection.is_some()
+            || self.endpoints[index]
+                .pending_agent_view_projection
+                .is_some();
         let mut next_recency = self
             .endpoints
             .iter()
@@ -812,12 +816,14 @@ impl ClientShellState {
             }
         }
         self.sync_sidebar_memory_for_endpoint(index);
+        if let Some(notice) = notice {
+            let code = format!("own-{}", notice.number);
+            let kind = ClientEndpointNoticeKind::Rejected;
+            self.push_endpoint_notice(kind, code, notice.title, notice.why);
+        }
     }
 
     fn sync_sidebar_memory_for_endpoint(&mut self, index: usize) {
-        if !self.config.apollo_ui {
-            return;
-        }
         let Some(endpoint) = self.endpoints.get(index) else {
             return;
         };
@@ -859,17 +865,15 @@ impl ClientShellState {
                 .acknowledge_surface(snapshot, surface, self.outer_focused)
         };
         if changed {
-            if self.config.apollo_ui {
-                let e = &self.endpoints[index];
-                if let Some(s) = e.snapshot.as_ref() {
-                    self.tree
-                        .times
-                        .entry(e.endpoint_id.clone())
-                        .or_default()
-                        .observe(e.snapshot_generation, s, std::time::Instant::now());
-                }
-                self.tree.dirty = true;
+            let e = &self.endpoints[index];
+            if let Some(s) = e.snapshot.as_ref() {
+                self.tree
+                    .times
+                    .entry(e.endpoint_id.clone())
+                    .or_default()
+                    .observe(e.snapshot_generation, s, std::time::Instant::now());
             }
+            self.tree.dirty = true;
             self.snapshot = self.endpoints[index].snapshot.clone();
         }
         changed

@@ -2,6 +2,8 @@ use super::*;
 use crate::client::shell::machine_box::{BoxHit, MachineBox, Shown, Stage, LAUNCHES};
 use crate::client::shell::machine_form::{Form, HOST, LABELS, NAME, PORT, USER};
 use crate::client::shell::machine_list::ListRow;
+use crate::client::shell::start_agent::{Programs, StartAgent, StartHit};
+use crate::detect::Agent;
 use crate::protocol::CursorState;
 use crate::remote::QuestionKind;
 use crate::ui::truncate_end;
@@ -361,6 +363,9 @@ fn setup_rows(view: &MachineBox, width: u16, looks: &Looks) -> (Vec<Row>, usize)
         Stage::ConfirmRemove(_) => {
             say("It leaves the list. Its agents keep running there.", looks.base);
         }
+        Stage::ConfirmUpdate(_) => {
+            say("Programs go on; connections drop for a moment.", looks.base);
+        }
         Stage::Failed { message, hint } => {
             say(message, looks.red);
             if let Some(hint) = hint {
@@ -381,8 +386,8 @@ fn setup_rows(view: &MachineBox, width: u16, looks: &Looks) -> (Vec<Row>, usize)
     let mut focus = rows.len().saturating_sub(1);
     if let Stage::Ready { selected, .. } = view.stage {
         focus = rows.len() + selected;
-        rows.extend(LAUNCHES.iter().enumerate().map(|(index, (label, _))| Row {
-            texts: vec![(2, (*label).to_owned(), looks.bold)],
+        rows.extend(LAUNCHES.iter().enumerate().map(|(index, agent)| Row {
+            texts: vec![(2, agent.map_or("Just a terminal", Agent::name).to_owned(), looks.bold)],
             fill: (index == selected).then_some((0, width)),
             mark: (index == selected).then_some(0),
             hit: Some(BoxHit::Launch(index)),
@@ -395,6 +400,105 @@ fn setup_rows(view: &MachineBox, width: u16, looks: &Looks) -> (Vec<Row>, usize)
     (rows, focus)
 }
 
+/// The space beside the text of a box, and how wide the text is.
+fn columns(b: &Buffer) -> (u16, u16) {
+    // Two cells between frame and text, for the selection bar; fewer when narrow.
+    let outer = WIDTH.min(b.area.width.saturating_sub(4));
+    let pad = if outer >= 48 { 2 } else { 1 };
+    (pad, outer.saturating_sub(2 + 2 * pad).max(1))
+}
+
+/// The line in which a person types what to look for.
+fn search_row(query: &TextEditor, hint: &str, width: u16, looks: &Looks) -> Row {
+    let (text, cursor) = query.viewport(width.saturating_sub(2));
+    let mut texts = vec![(0, "›".to_owned(), looks.accent)];
+    texts.push(if query.is_empty() {
+        (2, hint.to_owned(), looks.faint)
+    } else {
+        (2, text.to_owned(), looks.base)
+    });
+    Row {
+        texts,
+        cursor: Some(2 + cursor),
+        ..Row::default()
+    }
+}
+
+/// Draws the list of the agents that can be started.
+pub(super) fn render_start_agent(
+    b: &mut Buffer,
+    view: &StartAgent,
+    programs: Programs,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    let looks = Looks::new(p);
+    let (_, width) = columns(b);
+    let title = truncate_end("Start an agent", usize::from(width));
+    let mut head = vec![Row::text(title, looks.bold)];
+    head.push(search_row(&view.query, "search", width, &looks));
+    let mut body = Vec::new();
+    let mut focus = 0;
+    let mut keys = vec![(BoxHit::Start(StartHit::Close), "esc", "close")];
+    match programs {
+        Programs::Asked => body.push(Row::text("Looking for the agents on this machine…", looks.quiet)),
+        Programs::Unknown => {
+            let text = "The shell of this machine did not say which agents it finds.";
+            body.extend(wrap(text, width).into_iter().map(|line| Row::text(line, looks.quiet)));
+        }
+        Programs::Known { rows, selected, installed } => {
+            if view.query.is_empty() {
+                head[0].right = Some((format!("{installed} installed"), looks.faint));
+            }
+            let names = rows.iter().map(|row| display_width(row.name)).max().unwrap_or_default();
+            let mut there = None;
+            for (index, row) in rows.iter().enumerate() {
+                if there != Some(row.installed) {
+                    if there.is_some() {
+                        body.push(Row::default());
+                    }
+                    let title = if row.installed { "INSTALLED" } else { "NOT INSTALLED" };
+                    body.push(Row::text(title, looks.faint.add_modifier(Modifier::BOLD)));
+                    there = Some(row.installed);
+                }
+                let on = selected == Some(index);
+                if on {
+                    focus = body.len();
+                }
+                let (icon, name, command) = if row.installed {
+                    let icon = row.color.map_or(looks.bold, |color| looks.bold.fg(color));
+                    (icon, looks.bold, looks.quiet)
+                } else {
+                    (looks.faint, looks.faint, looks.faint)
+                };
+                body.push(Row {
+                    texts: vec![
+                        (0, row.icon.clone(), icon),
+                        (2, row.name.to_owned(), name),
+                        (2 + names + 2, row.command.to_owned(), command),
+                    ],
+                    fill: on.then_some((0, width)),
+                    mark: on.then_some(0),
+                    hit: Some(BoxHit::Start(StartHit::Agent(row.agent))),
+                    ..Row::default()
+                });
+            }
+            if rows.is_empty() {
+                body.push(Row::text("No agent has this name.", looks.quiet));
+            }
+            if selected.is_some() {
+                let (tab, workspace) = if width >= 48 {
+                    ("start in a new tab", "in a new workspace")
+                } else {
+                    ("new tab", "new workspace")
+                };
+                keys.insert(0, (BoxHit::Start(StartHit::NewTab), "↵", tab));
+                keys.insert(1, (BoxHit::Start(StartHit::NewWorkspace), "^W", workspace));
+            }
+        }
+    }
+    draw_box(b, BoxText { head, body, focus, is_list: true, keys }, &looks, p)
+}
+
 /// Draws the box. Whatever SSH or a server says, nothing leaves the frame.
 pub(super) fn render_machine_box(
     b: &mut Buffer,
@@ -403,14 +507,10 @@ pub(super) fn render_machine_box(
     p: &Palette,
 ) -> Option<OverlayRender> {
     let looks = Looks::new(p);
-    // Two cells between frame and text, for the selection bar; fewer when narrow.
-    let outer = WIDTH.min(b.area.width.saturating_sub(4));
-    let pad = if outer >= 48 { 2 } else { 1 };
-    let width = outer.saturating_sub(2 + 2 * pad).max(1);
-
+    let (_, width) = columns(b);
     let title = truncate_end(&view.title(), usize::from(width));
     let mut head = vec![Row::text(title, looks.bold)];
-    let (mut body, mut focus) = match (&view.stage, &view.form) {
+    let (body, focus) = match (&view.stage, &view.form) {
         (Stage::List, _) => {
             let saved = shown
                 .rows
@@ -420,29 +520,38 @@ pub(super) fn render_machine_box(
             if saved > 0 && view.query.is_empty() {
                 head[0].right = Some((format!("{saved} saved"), looks.faint));
             }
-            let (text, cursor) = view.query.viewport(width.saturating_sub(2));
-            let mut texts = vec![(0, "›".to_owned(), looks.accent)];
-            texts.push(if view.query.is_empty() {
-                (2, "search, or type you@host".to_owned(), looks.faint)
-            } else {
-                (2, text.to_owned(), looks.base)
-            });
-            head.push(Row {
-                texts,
-                cursor: Some(2 + cursor),
-                ..Row::default()
-            });
+            head.push(search_row(&view.query, "search, or type you@host", width, &looks));
             list_rows(view, shown, width, &looks)
         }
         (Stage::Form, Some(form)) => form_rows(form, shown, width, &looks),
         _ => setup_rows(view, width, &looks),
     };
-    let height = if matches!(view.stage, Stage::List) {
+    let keys = view.keys(shown);
+    let keys = keys.into_iter().map(|(key, name, label)| (BoxHit::Key(key), name, label));
+    let is_list = matches!(view.stage, Stage::List);
+    draw_box(b, BoxText { head, body, focus, is_list, keys: keys.collect() }, &looks, p)
+}
+
+/// Every line of a box, before it is cut to its height.
+struct BoxText {
+    head: Vec<Row>,
+    body: Vec<Row>,
+    /// The line of `body` that must stay visible.
+    focus: usize,
+    /// A list keeps one height, and its gaps.
+    is_list: bool,
+    keys: Vec<(BoxHit, &'static str, &'static str)>,
+}
+
+fn draw_box(b: &mut Buffer, text: BoxText, looks: &Looks, p: &Palette) -> Option<OverlayRender> {
+    let BoxText { head, mut body, mut focus, is_list, keys } = text;
+    let height = if is_list {
         LIST_HEIGHT
     } else {
         // The frame, a gap above and below the text, and the keys.
         u16::try_from(head.len() + body.len() + 5).unwrap_or(u16::MAX)
     };
+    let (pad, width) = columns(b);
     let area = popup(b.area, WIDTH, height)?;
     let inner = panel(b, area, p.accent, p.panel_bg)?;
     let content = Rect::new(
@@ -459,7 +568,7 @@ pub(super) fn render_machine_box(
     // In a small window the empty lines go first.
     let gaps = body.len() + 2 <= available || available >= 8;
     let room = available - if gaps { 2 } else { 0 };
-    if body.len() > room && !(gaps && matches!(view.stage, Stage::List)) {
+    if body.len() > room && !(gaps && is_list) {
         let before = body[..focus.min(body.len())].iter().filter(|row| row.is_gap()).count();
         focus -= before;
         body.retain(|row| !row.is_gap());
@@ -473,7 +582,7 @@ pub(super) fn render_machine_box(
 
     let mut y = content.y;
     let mut draw = |b: &mut Buffer, row: Row, y: u16| {
-        draw_row(b, row, Rect::new(content.x, y, content.width, 1), &looks, p, &mut rendered);
+        draw_row(b, row, Rect::new(content.x, y, content.width, 1), looks, p, &mut rendered);
     };
     for row in head {
         draw(b, row, y);
@@ -495,7 +604,7 @@ pub(super) fn render_machine_box(
     if gaps {
         draw(b, more(below, "↓"), bottom.saturating_sub(1));
     }
-    draw_keys(b, view, shown, Rect::new(content.x, bottom, content.width, 1), &looks, &mut rendered);
+    draw_keys(b, keys, Rect::new(content.x, bottom, content.width, 1), looks, &mut rendered);
     Some(rendered)
 }
 
@@ -552,19 +661,17 @@ fn draw_row(
 /// The keys at the bottom. The first one and the way back always fit first.
 fn draw_keys(
     b: &mut Buffer,
-    view: &MachineBox,
-    shown: &Shown,
+    mut keys: Vec<(BoxHit, &str, &str)>,
     area: Rect,
     looks: &Looks,
     rendered: &mut OverlayRender,
 ) {
-    let mut keys = view.keys(shown);
     let width = |key: &str, label: &str| display_width(key) + 1 + display_width(label);
-    let mut put = |b: &mut Buffer, x: u16, (hit, key, label): (_, &str, &str)| {
+    let mut put = |b: &mut Buffer, x: u16, (hit, key, label): (BoxHit, &str, &str)| {
         let rect = Rect::new(x, area.y, width(key, label), 1).intersection(area);
         let x = put_segment(b, rect.x, rect.y, rect.right(), key, looks.accent);
         put_segment(b, x + 1, rect.y, rect.right(), label, looks.quiet);
-        rendered.machine_box.push((rect, BoxHit::Key(hit)));
+        rendered.machine_box.push((rect, hit));
     };
     let mut end = area.right();
     if let Some(back) = keys.pop() {

@@ -168,7 +168,7 @@ impl Tab {
             )?
         };
 
-        let terminal_id = TerminalId::alloc();
+        let terminal_id = runtime.terminal_id();
         let terminal = match argv {
             Some(argv) => {
                 TerminalState::new(terminal_id.clone(), initial_cwd).with_launch_argv(argv.to_vec())
@@ -336,7 +336,7 @@ impl Tab {
             ));
         };
         let actual_cwd =
-            cwd.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+            cwd.unwrap_or_else(|| crate::place::place().start_folder());
         let launch_argv = if let Some(SplitCommand::Argv { argv, .. }) = &command {
             Some((*argv).to_vec())
         } else {
@@ -398,7 +398,7 @@ impl Tab {
                 return Err(err);
             }
         };
-        let terminal_id = TerminalId::alloc();
+        let terminal_id = runtime.terminal_id();
         let terminal = match launch_argv {
             Some(argv) => {
                 TerminalState::new(terminal_id.clone(), actual_cwd).with_launch_argv(argv)

@@ -23,8 +23,8 @@ use crate::app::Mode;
 use crate::layout::{find_in_direction, NavDirection, PaneId};
 
 use super::super::api_helpers::{
-    detect_state_from_api, encode_api_keys, normalize_metadata_source, normalize_metadata_tokens,
-    normalize_metadata_ttl, normalize_reported_agent_label, MAX_METADATA_TOKEN_KEYS_PER_RESOURCE,
+    detect_state_from_api, encode_api_keys, metadata_limit, normalize_metadata_source, normalize_metadata_tokens,
+    normalize_metadata_ttl, normalize_reported_agent_label,
 };
 #[cfg(test)]
 use super::super::api_helpers::{METADATA_SOURCE_MAX_CHARS, METADATA_TTL_MAX_MS};
@@ -200,6 +200,9 @@ impl App {
         else {
             return pane_not_found(id, &params.pane_id);
         };
+        if in_command() {
+            return no_window(id);
+        }
         runtime.set_scroll_offset_from_bottom(
             usize::try_from(params.offset_from_bottom).unwrap_or(usize::MAX),
         );
@@ -213,6 +216,9 @@ impl App {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&target.pane_id) else {
             return pane_not_found(id, &target.pane_id);
         };
+        if in_command() {
+            return no_window(id);
+        }
         let is_focused = self.state.active == Some(ws_idx)
             && self
                 .state
@@ -490,6 +496,9 @@ impl App {
 
     pub(super) fn handle_pane_focus(&mut self, id: String, target: PaneTarget) -> String {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&target.pane_id) else {
+            if self.child_target(&target.pane_id).is_some() {
+                return self.answer_peek(id, &target.pane_id);
+            }
             return pane_not_found(id, &target.pane_id);
         };
         let Some(_tab_idx) = self.state.workspaces[ws_idx].find_tab_index_for_pane(pane_id) else {
@@ -537,6 +546,17 @@ impl App {
         let Some(public_pane_id) = self.public_pane_id(ws_idx, pane_id) else {
             return encode_error(id, "pane_not_found", "pane not found");
         };
+        if let Some(core) = self.core().filter(|_| !crate::place::place().is_here()) {
+            let Some(terminal) = self.state.terminal_id_for_pane(ws_idx, pane_id) else {
+                return encode_error(id, "pane_not_found", "pane not found");
+            };
+            return match process_info_there(&core, terminal.as_str(), public_pane_id) {
+                Ok(process_info) => {
+                    encode_success(id, ResponseResult::PaneProcessInfo { process_info })
+                }
+                Err(error) => encode_error(id, "process_info_unavailable", error.to_string()),
+            };
+        }
         let shell_pid = runtime.child_pid();
         let foreground_job = shell_pid.and_then(crate::detect::foreground_job);
         let foreground_process_group_id = foreground_job.as_ref().map(|job| job.process_group_id);
@@ -1249,7 +1269,7 @@ impl App {
                     .terminals
                     .get(&source_terminal_id)
                     .map(|terminal| terminal.cwd.clone())
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+                    .unwrap_or_else(|| crate::place::place().start_folder());
                 let moved_pane_id = moved.pane_id;
                 let workspace = crate::workspace::Workspace::from_existing_pane(
                     label,
@@ -1605,13 +1625,13 @@ impl App {
             params.agent_session_id,
             params.agent_session_path,
         );
-        self.handle_internal_event(crate::events::AppEvent::HookStateReported {
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookStateReported {
             pane_id,
             session_ref: session_ref.clone(),
             source: params.source.clone(),
             agent_label: agent_label.clone(),
             state: detect_state_from_api(params.state),
-            message: params.message,
+            message: params.message.clone(),
             seq: params.seq,
         });
         let applied = report_is_newer
@@ -1653,15 +1673,15 @@ impl App {
             params.agent_session_id,
             params.agent_session_path,
         );
-        self.handle_internal_event(crate::events::AppEvent::AgentSessionReported {
+        let session_start_source =
+            crate::agent_resume::normalize_session_start_source(params.session_start_source);
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::AgentSessionReported {
             pane_id,
             session_ref: session_ref.clone(),
             source: params.source.clone(),
             agent_label: agent_label.clone(),
             seq: params.seq,
-            session_start_source: crate::agent_resume::normalize_session_start_source(
-                params.session_start_source,
-            ),
+            session_start_source: session_start_source.clone(),
         });
         let applied = report_is_newer
             && self.session_report_applied_for_terminal(&terminal_id, session_ref.as_ref());
@@ -1716,12 +1736,12 @@ impl App {
                 "resume_argv requires the reporter to hold the pane; report its state with pane.report_agent first",
             );
         }
-        self.handle_internal_event(crate::events::AppEvent::AgentResumeReported {
+        self.hear_hook(terminal_id, || crate::events::AppEvent::AgentResumeReported {
             pane_id,
-            source,
-            agent_label,
+            source: source.clone(),
+            agent_label: agent_label.clone(),
             seq,
-            argv,
+            argv: argv.clone(),
         });
         encode_success(id, ResponseResult::Ok {})
     }
@@ -1810,86 +1830,49 @@ impl App {
             || params.clear_title
             || params.clear_display_agent
             || params.clear_state_labels;
-        let Some(terminal) = self.state.terminals.get_mut(&terminal_id) else {
-            return pane_not_found(id, &params.pane_id);
-        };
-        if terminal.metadata_report_blocked_by_process_exit(
-            &source,
-            agent_label.as_deref(),
-            applies_to_source.as_deref(),
-        ) {
-            return encode_success(id, ResponseResult::Ok {});
-        }
-        if !terminal.metadata_report_sequence_is_fresh(&source, params.seq) {
-            return encode_success(id, ResponseResult::Ok {});
-        }
-        let metadata_agent = crate::terminal::TerminalState::metadata_report_agent(
-            &source,
-            agent_label.as_deref(),
-            applies_to_source.as_deref(),
-        );
-        if let Some(tokens) = tokens.as_ref() {
-            if terminal.metadata_tokens.key_count_after_patch(tokens)
-                > MAX_METADATA_TOKEN_KEYS_PER_RESOURCE
-            {
-                return encode_error(
-                    id,
-                    "metadata_token_limit",
-                    format!(
-                        "pane metadata may contain at most {MAX_METADATA_TOKEN_KEYS_PER_RESOURCE} tokens"
-                    ),
-                );
-            }
-        }
-        match terminal.accept_metadata_report(&source, params.seq, tokens.is_some(), metadata_agent)
-        {
-            Ok(true) => {}
-            Ok(false) => return encode_success(id, ResponseResult::Ok {}),
-            Err(()) => {
-                return encode_error(
-                    id,
-                    "metadata_sequence_source_limit",
-                    format!(
-                        "pane metadata may track at most {} sequenced sources",
-                        crate::metadata_tokens::MAX_SEQUENCE_SOURCES
-                    ),
-                );
-            }
-        }
-        let token_changed = tokens.is_some_and(|tokens| {
-            let changed = terminal
-                .metadata_tokens
-                .patch(tokens, ttl, std::time::Instant::now());
-            if changed {
-                terminal.revision = terminal.revision.saturating_add(1);
-            }
-            changed
-        });
-
-        if presentation_requested {
-            self.handle_internal_event(crate::events::AppEvent::HookMetadataReported {
+        let presentation = || {
+            presentation_requested.then(|| crate::events::AppEvent::HookMetadataReported {
                 pane_id,
-                source,
-                agent_label,
-                applies_to_source,
-                title,
-                display_agent,
-                state_labels,
+                source: source.clone(),
+                agent_label: agent_label.clone(),
+                applies_to_source: applies_to_source.clone(),
+                title: title.clone(),
+                display_agent: display_agent.clone(),
+                state_labels: state_labels.clone(),
                 clear_title: params.clear_title,
                 clear_display_agent: params.clear_display_agent,
                 clear_state_labels: params.clear_state_labels,
                 seq: None,
                 ttl,
-            });
-        }
-        if token_changed {
-            self.sync_agent_metadata_deadline();
-            if let Some(ws_idx) = ws_idx {
-                self.emit_pane_updated(ws_idx, pane_id);
+            })
+        };
+        let taken = self.hear_metadata(
+            &terminal_id,
+            &source,
+            |terminal| {
+                terminal.take_metadata_tokens(
+                    &source,
+                    agent_label.as_deref(),
+                    applies_to_source.as_deref(),
+                    params.seq,
+                    tokens.clone(),
+                    ttl,
+                )
+            },
+            presentation,
+        );
+        match taken {
+            Ok(token_changed) => {
+                if token_changed {
+                    self.sync_agent_metadata_deadline();
+                    if let Some(ws_idx) = ws_idx {
+                        self.emit_pane_updated(ws_idx, pane_id);
+                    }
+                }
+                encode_success(id, ResponseResult::Ok {})
             }
+            Err(limit) => metadata_limit(id, "pane", limit),
         }
-
-        encode_success(id, ResponseResult::Ok {})
     }
 
     pub(super) fn handle_pane_clear_agent_authority(
@@ -1897,13 +1880,13 @@ impl App {
         id: String,
         params: PaneClearAgentAuthorityParams,
     ) -> String {
-        let Some((_ws_idx, pane_id, _terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        let Some((_ws_idx, pane_id, terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
         else {
             return pane_not_found(id, &params.pane_id);
         };
-        self.handle_internal_event(crate::events::AppEvent::HookAuthorityCleared {
+        self.hear_hook(&terminal_id, || crate::events::AppEvent::HookAuthorityCleared {
             pane_id,
-            source: params.source,
+            source: params.source.clone(),
             seq: params.seq,
         });
 
@@ -1915,19 +1898,20 @@ impl App {
         id: String,
         params: PaneReleaseAgentParams,
     ) -> String {
-        let Some((_ws_idx, pane_id, _terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
+        let Some((_ws_idx, pane_id, terminal_id)) = self.resolve_hook_pane_target(&params.pane_id)
         else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
             return invalid_agent(id);
         };
-        self.handle_internal_event(crate::events::AppEvent::HookAgentReleased {
-            pane_id,
-            source: params.source,
-            known_agent: crate::detect::parse_agent_label(&agent_label),
-            agent_label,
-            seq: params.seq,
+        self.hear_hook(&terminal_id, || {
+            crate::events::AppEvent::HookAgentReleased {
+                pane_id,
+                source: params.source.clone(),
+                agent_label: agent_label.clone(),
+                seq: params.seq,
+            }
         });
 
         encode_success(id, ResponseResult::Ok {})
@@ -1970,9 +1954,6 @@ impl App {
             Ok(bytes) => bytes,
             Err(key) => return encode_error(id, "invalid_key", format!("unsupported key {key}")),
         };
-        if let Err(err) = runtime.validate_input_submission(&bytes) {
-            return encode_error(id, "pane_send_failed", err.to_string());
-        }
         if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
             return encode_error(id, "pane_send_failed", err.to_string());
         }
@@ -1997,18 +1978,14 @@ impl App {
         };
         let workspace_id = self.public_workspace_id(ws_idx);
         let layout_update_target = self.layout_update_target_after_pane_removal(ws_idx, pane_id);
-        if self.state.close_pane_would_close_workspace(ws_idx, pane_id) {
-            self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            )?;
-            if self.state.confirm_implicit_worktree_group_close(ws_idx) {
-                return Err(encode_error(
-                    id,
-                    "confirmation_required",
-                    "closing this pane would close a worktree group",
-                ));
-            }
+        if self.state.close_pane_would_close_workspace(ws_idx, pane_id)
+            && self.state.confirm_implicit_worktree_group_close(ws_idx)
+        {
+            return Err(encode_error(
+                id,
+                "confirmation_required",
+                "closing this pane would close a worktree group",
+            ));
         }
         let workspace_snapshot = self.workspace_info(ws_idx);
         let terminal_id = self.state.terminal_id_for_pane(ws_idx, pane_id);
@@ -2071,7 +2048,9 @@ impl App {
             Ok(encoded_keys) => encoded_keys,
             Err(key) => return encode_error(id, "invalid_key", format!("unsupported key {key}")),
         };
-        for bytes in encoded_keys.into_iter().filter(|bytes| !bytes.is_empty()) {
+        // All at once, so that nobody types in between.
+        let bytes: Vec<u8> = encoded_keys.into_iter().flatten().collect();
+        if !bytes.is_empty() {
             if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
                 return encode_error(id, "pane_send_failed", err.to_string());
             }
@@ -2110,12 +2089,21 @@ fn normalize_state_labels(
         .collect()
 }
 
+/// Whether a command answers itself what only a window can do: then none is open.
+fn in_command() -> bool {
+    crate::engine::role() == Some(crate::engine::Role::Command)
+}
+
+fn no_window(id: String) -> String {
+    encode_error(id, "no_window", "no apollo window shows this pane")
+}
+
 fn pane_not_found(id: String, pane_id: &str) -> String {
     encode_error(id, "pane_not_found", format!("pane {pane_id} not found"))
 }
 
 impl App {
-    fn resolve_optional_pane(&self, pane_id: Option<&str>) -> Option<(usize, PaneId)> {
+    pub(in crate::app) fn resolve_optional_pane(&self, pane_id: Option<&str>) -> Option<(usize, PaneId)> {
         match pane_id {
             Some(pane_id) => self.parse_pane_id(pane_id),
             None => {
@@ -2143,7 +2131,7 @@ impl App {
         find_in_direction(source, direction.into(), &panes)
     }
 
-    pub(super) fn pane_layout_snapshot(
+    pub(crate) fn pane_layout_snapshot(
         &self,
         ws_idx: usize,
         tab_idx: usize,
@@ -2344,6 +2332,43 @@ fn validate_optional_resume_argv(argv: Option<&[String]>) -> Result<(), String> 
     argv.map_or(Ok(()), crate::agent_resume::validate_resume_argv)
 }
 
+/// The processes of a terminal on another machine, as its core sees them.
+fn process_info_there(
+    core: &crate::core::Core,
+    terminal: &str,
+    pane_id: String,
+) -> Result<PaneProcessInfo, crate::core::CoreError> {
+    let about = serde_json::json!({"terminal": terminal});
+    let record = core.call("terminal.get", about.clone())?;
+    let answer = core.call("terminal.processes", about)?;
+    let number = |value: &serde_json::Value| value.as_u64().and_then(|it| it.try_into().ok());
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    let front = answer["processes"].as_array().into_iter().flatten();
+    let front: Vec<_> = front.filter(|process| process["foreground"] == true).collect();
+    let foreground_processes = front
+        .iter()
+        .filter_map(|process| {
+            let argv: Option<Vec<String>> = serde_json::from_value(process["argv"].clone()).ok();
+            Some(PaneProcessInfoProcess {
+                pid: number(&process["pid"])?,
+                name: text(&process["name"]).unwrap_or_default(),
+                argv0: argv.as_ref().and_then(|argv| argv.first().cloned()),
+                cmdline: text(&process["command_line"])
+                    .or_else(|| argv.as_ref().map(|argv| argv.join(" "))),
+                argv,
+                cwd: text(&process["cwd"]),
+            })
+        })
+        .collect();
+    Ok(PaneProcessInfo {
+        pane_id,
+        shell_pid: number(&record["pid"]),
+        foreground_process_group_id: front.first().and_then(|process| number(&process["group"])),
+        tty: None,
+        foreground_processes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2470,10 +2495,8 @@ mod tests {
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(success.id, "req");
         assert_eq!(success.result, ResponseResult::Ok {});
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x08]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x0a]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x0b]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x0c]));
+        // In one piece: nothing else that is typed comes between them.
+        assert_eq!(rx.try_recv().unwrap(), &b"\x08\x0a\x0b\x0c"[..]);
         assert!(rx.try_recv().is_err());
     }
 
@@ -2992,6 +3015,32 @@ mod tests {
         assert!(response.contains("stale_content"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scrollback_does_not_stay_on_another_machine_when_no_editor_opens() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let Some(there) = crate::place::there_tests::Machine::work_there("edit") else {
+            return;
+        };
+        let home = there.root.join("h");
+        let program = home.join("bin/mktemp");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\n: >\"$HOME/asked\"\n: >\"$HOME/text\"\necho \"$HOME/text\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // An overlay needs a window, which a command does not have.
+        crate::engine::test_role(crate::engine::Role::Command);
+        let (mut app, ..) = app_with_scrollback_runtime();
+        app.state.active = Some(0);
+        let error = app.open_focused_scrollback_in_editor().unwrap_err();
+        assert_eq!(error.to_string(), "no apollo window is open");
+        assert!(home.join("asked").exists());
+        assert!(!home.join("text").exists());
+    }
+
     #[tokio::test]
     async fn api_edit_scrollback_rejects_a_pane_that_is_no_longer_focused() {
         let (mut app, public_pane_id, _pane_id) = app_with_scrollback_runtime();
@@ -3046,9 +3095,7 @@ mod tests {
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(success.id, "req");
         assert_eq!(success.result, ResponseResult::Ok {});
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
+        assert_eq!(rx.try_recv().unwrap(), &b"\x03\x03\x03"[..]);
         assert!(rx.try_recv().is_err());
     }
 

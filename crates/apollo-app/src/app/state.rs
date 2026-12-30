@@ -20,6 +20,18 @@ pub(crate) struct PopupPaneState {
     pub terminal_id: crate::terminal::TerminalId,
     pub width: Option<crate::popup_size::PopupSize>,
     pub height: Option<crate::popup_size::PopupSize>,
+    /// It only looks at a program that goes on when it closes.
+    pub peek: Option<super::children::Peek>,
+}
+
+impl PopupPaneState {
+    pub(crate) fn geometry(
+        &self,
+        area: ratatui::layout::Rect,
+    ) -> Option<crate::popup_size::PopupResolvedGeometry> {
+        let geometry = crate::popup_size::resolve_popup_geometry(self.width, self.height, area)?;
+        Some(if self.peek.is_some() { geometry.with_field() } else { geometry })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +44,14 @@ pub(crate) struct DetachedTerminalState {
     pub origin_tab_label: Option<String>,
     pub seen: bool,
     pub detached_at_unix_ms: u64,
+    pub was: PaneKind,
+}
+
+/// What an agent without a pane gives back to its next one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PaneKind {
+    pub right_click_passthrough: bool,
+    pub plugin: Option<PluginPaneRecord>,
 }
 
 use crate::terminal_theme::{HostAppearance, TerminalTheme};
@@ -919,7 +939,6 @@ pub struct AppState {
     pub(crate) previous_pane_focus: Option<PaneFocusTarget>,
     pub selected: usize,
     pub mode: Mode,
-    pub should_quit: bool,
     /// Set when the headless server should ask attached clients to reload
     /// their client-local sound config from disk.
     pub request_client_config_reload: bool,
@@ -968,6 +987,9 @@ pub struct AppState {
     /// DECSCUSR shape parameter (1–6) for the IME anchor cursor.
     pub cjk_ime_cursor_shape: u8,
     pub kitty_graphics_enabled: bool,
+    /// The ids of the tabs and workspaces that a person closed as a whole in the change that is
+    /// going on: what only the app shows there goes too.
+    pub(crate) closed_whole: std::collections::HashSet<String>,
     pub default_shell: String,
     pub shell_mode: crate::config::ShellModeConfig,
     pub new_terminal_cwd: NewTerminalCwdConfig,
@@ -998,10 +1020,11 @@ pub struct AppState {
     pub(crate) popup_pane: Option<PopupPaneState>,
     /// Live agent terminals detached from closed tabs/panes.
     pub(crate) detached_terminals: Vec<DetachedTerminalState>,
-    /// Recent plugin action/event command executions.
-    pub(crate) plugin_command_logs: Vec<crate::api::schema::PluginCommandLogInfo>,
-    pub(crate) next_plugin_command_log_id: u64,
-    pub(crate) plugin_commands_in_flight: usize,
+    /// Programs that the panes started, in the order of their start. They have no place in the
+    /// layout.
+    pub(crate) children: Vec<super::children::Child>,
+    /// Programs that lose their pane in this change and go on.
+    pub(crate) released: std::collections::HashSet<crate::terminal::TerminalId>,
     /// Resolved host terminal default colors for theming embedded panes.
     pub host_terminal_theme: TerminalTheme,
     /// Last known foreground host terminal cell size in pixels.
@@ -1014,6 +1037,13 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn kind_of_pane(&self, pane_id: PaneId, pane: &crate::pane::PaneState) -> PaneKind {
+        PaneKind {
+            right_click_passthrough: pane.right_click_passthrough,
+            plugin: self.plugin_panes.get(&pane_id).cloned(),
+        }
+    }
+
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
     }
@@ -1167,7 +1197,6 @@ impl AppState {
             previous_pane_focus: None,
             selected: 0,
             mode: Mode::Navigate,
-            should_quit: false,
             request_client_config_reload: false,
             worktree_directory: std::path::PathBuf::from("/tmp/apollo-worktrees"),
             latest_release_notes: None,
@@ -1207,6 +1236,7 @@ impl AppState {
             cjk_ime_agents: Vec::new(),
             cjk_ime_cursor_shape: 2, // steady_block
             kitty_graphics_enabled: false,
+            closed_whole: Default::default(),
             default_shell: String::new(),
             shell_mode: crate::config::ShellModeConfig::Auto,
             new_terminal_cwd: NewTerminalCwdConfig::Follow,
@@ -1237,9 +1267,8 @@ impl AppState {
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
             detached_terminals: Vec::new(),
-            plugin_command_logs: Vec::new(),
-            next_plugin_command_log_id: 1,
-            plugin_commands_in_flight: 0,
+            children: Vec::new(),
+            released: std::collections::HashSet::new(),
             host_terminal_theme: TerminalTheme::default(),
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,

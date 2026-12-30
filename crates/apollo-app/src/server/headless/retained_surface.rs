@@ -539,10 +539,9 @@ impl HeadlessServer {
                 match Self::frame_server_message_with_max(prepared.message(), max_frame_size) {
                     Ok(serialized) => serialized,
                     Err(error) => {
-                        warn!(
-                            client_id,
-                            %error,
-                            "failed to serialize retained pane surface patch"
+                        tracing::debug!(
+                            "a message for a window could not be made: {}",
+                            crate::logging::known(&error)
                         );
                         // A delta may own an encoded graphics payload that cannot be
                         // trimmed in place. Force the bounded full-surface recovery path.

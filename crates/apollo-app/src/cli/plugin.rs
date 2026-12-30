@@ -1,9 +1,11 @@
+use crate::start_program::StartProgram as _;
 use std::fmt;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::list_output::sanitize_cell;
 use super::projection::{self, ParseError};
 use crate::api::schema::{
     InstalledPluginInfo, Method, PluginLinkParams, PluginListParams, PluginPlatform,
@@ -50,10 +52,7 @@ pub(super) fn run_plugin_command(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn plugin_link(params: PluginLinkParams) -> std::io::Result<i32> {
-    let response = match super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginLink(params.clone()),
-    }) {
+    let response = match send_plugin_request(Method::PluginLink(params.clone())) {
         Ok(response) => response,
         Err(err) if is_connection_error(&err) => offline_plugin_link_response(&params)?,
         Err(err) => return Err(err),
@@ -77,10 +76,7 @@ fn plugin_config_dir_command(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn plugin_list(params: PluginListParams, json: bool) -> std::io::Result<i32> {
-    let response = match super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginList(params.clone()),
-    }) {
+    let response = match send_plugin_request(Method::PluginList(params.clone())) {
         Ok(response) => response,
         Err(err) if is_connection_error(&err) => offline_plugin_list_response(&params)?,
         Err(err) => return Err(err),
@@ -107,6 +103,7 @@ fn parse_plugin_install_args(args: &[String]) -> Result<PluginInstallArgs, Strin
         match args[index].as_str() {
             "--ref" => {
                 let value = args.get(index + 1).ok_or("missing value for --ref")?;
+                validate_reference(value)?;
                 requested_ref = Some(value.clone());
                 index += 2;
             }
@@ -262,12 +259,17 @@ fn install_github_plugin(
     updating_plugin: Option<&InstalledPluginInfo>,
 ) -> std::io::Result<i32> {
     let updating = updating_plugin.is_some();
-    let temp_root = create_plugin_temp_dir(if updating { "update" } else { "install" })?;
-    let checkout = temp_root.join("checkout");
+    if let Some(reference) = &requested_ref {
+        validate_reference(reference).map_err(io::Error::other)?;
+    }
+    let files = Files::new();
+    let (temp_root, checkout, resolved_commit) = files.get(
+        &source,
+        requested_ref.as_deref(),
+        if updating { "update" } else { "install" },
+    )?;
     let install_result = (|| {
-        git_checkout(&source, requested_ref.as_deref(), &checkout)?;
-        let resolved_commit = git_output(&checkout, ["rev-parse", "HEAD"])?;
-        let manifest_root = source.manifest_root(&checkout);
+        let manifest_root = files.manifest_root(&source, &checkout)?;
         let preview_plugin = load_cli_plugin_manifest(&manifest_root, enabled)?;
         if let Some(plugin) = updating_plugin {
             if preview_plugin.plugin_id != plugin.plugin_id {
@@ -277,7 +279,7 @@ fn install_github_plugin(
                 )));
             }
         }
-        let _checkout_lock = lock_managed_checkout(&preview_plugin.plugin_id)?;
+        let _checkout_lock = files.lock(&preview_plugin.plugin_id)?;
         let existing = installed_plugin_info(&preview_plugin.plugin_id)?;
         if let Some(expected) = updating_plugin {
             ensure_update_target_unchanged(expected, existing.as_ref())?;
@@ -308,24 +310,25 @@ fn install_github_plugin(
             );
             return Ok(false);
         }
-        let installation =
-            crate::plugin_paths::create_managed_installation(&preview_plugin.plugin_id)?;
-        let installation_lease = crate::plugin_installations::create_lease(&installation)?;
+        let (installation, installation_lease) =
+            files.place(&preview_plugin.plugin_id, &checkout)?;
         let final_checkout = installation.join("checkout");
         let mut activation_attempted = false;
         let install_attempt = (|| {
-            std::fs::rename(&checkout, &final_checkout)?;
-            let final_manifest_root = source.manifest_root(&final_checkout);
+            files.fill(&checkout, &final_checkout)?;
+            let final_manifest_root = files.manifest_root(&source, &final_checkout)?;
             let mut preview_plugin = preview_plugin.clone();
             let relocated_plugin = load_cli_plugin_manifest(&final_manifest_root, enabled)?;
             preview_plugin.manifest_path = relocated_plugin.manifest_path;
             preview_plugin.plugin_root = relocated_plugin.plugin_root;
-            run_plugin_build_commands(&preview_plugin, &final_manifest_root).map_err(|err| {
-                io::Error::other(format!(
-                    "{err}\n\nPlugin was not {}.",
-                    if updating { "updated" } else { "installed" }
-                ))
-            })?;
+            run_plugin_build_commands(&files, &preview_plugin, &final_manifest_root).map_err(
+                |err| {
+                    io::Error::other(format!(
+                        "{err}\n\nPlugin was not {}.",
+                        if updating { "updated" } else { "installed" }
+                    ))
+                },
+            )?;
             let mut plugin = load_cli_plugin_manifest(&final_manifest_root, enabled)?;
             ensure_manifest_unchanged_after_build(&preview_plugin, &plugin)?;
             source_info.managed_path = Some(final_checkout.display().to_string());
@@ -352,7 +355,7 @@ fn install_github_plugin(
                 }
                 if let Err(cleanup_err) =
                     crate::persist::plugin_registry::with_registry_lock(|| {
-                        std::fs::remove_dir_all(&installation)
+                        files.remove(&installation)
                     })
                 {
                     return Err(io::Error::other(format!(
@@ -363,6 +366,7 @@ fn install_github_plugin(
                 return Err(err);
             }
         };
+        files.built(&installation)?;
         println!(
             "{} {} from {}.",
             if updating { "Updated" } else { "Installed" },
@@ -375,15 +379,165 @@ fn install_github_plugin(
         );
         Ok(true)
     })();
-    let _ = std::fs::remove_dir_all(&temp_root);
+    let _ = files.remove(&temp_root);
     install_result.map(|cleanup| {
         if cleanup {
+            // The hooks of the new files run from now on.
+            if let Some(Err(err)) =
+                crate::core::active().map(|core| crate::plugin_hooks::Plugins::of(core).set())
+            {
+                eprintln!("The hooks of this plugin do not run yet: {err}");
+            }
             if let Err(err) = crate::plugin_installations::cleanup() {
                 eprintln!("Plugin cleanup deferred: {err}");
             }
         }
         0
     })
+}
+
+/// The files of plugins, on this computer or on the machine of this command.
+struct Files(Option<crate::plugin_there::There>);
+
+impl Files {
+    fn new() -> Self {
+        Self(crate::plugin_there::there())
+    }
+
+    /// Gets a repository. Gives a folder to remove afterwards, the repository in it, and the
+    /// commit.
+    fn get(
+        &self,
+        source: &GithubPluginSource,
+        reference: Option<&str>,
+        label: &str,
+    ) -> io::Result<(PathBuf, PathBuf, String)> {
+        if let Some(there) = &self.0 {
+            let (folder, commit) = there.get(&source.remote_url(), reference.unwrap_or("HEAD"))?;
+            return Ok((folder.clone(), folder, commit));
+        }
+        let folder = create_plugin_temp_dir(label)?;
+        let checkout = folder.join("checkout");
+        let commit = git_checkout(source, reference, &checkout)
+            .and_then(|()| git_output(&checkout, ["rev-parse", "HEAD"]));
+        match commit {
+            Ok(commit) => Ok((folder, checkout, commit)),
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&folder);
+                Err(error)
+            }
+        }
+    }
+
+    /// The folder of the plugin in a repository, whose manifest has to be in there too.
+    fn manifest_root(&self, source: &GithubPluginSource, checkout: &Path) -> io::Result<PathBuf> {
+        let folder = source.subdir.as_deref().unwrap_or_default();
+        let is_inside = match &self.0 {
+            Some(there) => {
+                let windows = there.platform() == PluginPlatform::Windows;
+                is_inside(folder, windows, |path| there.link(checkout, path))
+            }
+            None => is_inside(folder, cfg!(windows), |path| {
+                match std::fs::read_link(checkout.join(path)) {
+                    Ok(to) => Ok(Some(to.to_string_lossy().into_owned())),
+                    // It is no link, or nothing is there.
+                    Err(_) => Ok(None),
+                }
+            }),
+        }?;
+        if !is_inside {
+            return Err(io::Error::other(format!(
+                "{} is not in the repository",
+                Path::new(folder).join("apollo-plugin.toml").display()
+            )));
+        }
+        Ok(source.manifest_root(checkout))
+    }
+
+    /// Keeps others from changing this plugin. On another machine only the end of a change is
+    /// checked, in `persist_updated_plugin`.
+    fn lock(&self, plugin_id: &str) -> io::Result<Option<std::fs::File>> {
+        match &self.0 {
+            Some(_) => Ok(None),
+            None => lock_managed_checkout(plugin_id).map(Some),
+        }
+    }
+
+    /// Makes the folder of an installation, which nobody cleans up while it is worked at.
+    fn place(
+        &self,
+        plugin_id: &str,
+        checkout: &Path,
+    ) -> io::Result<(PathBuf, Option<std::fs::File>)> {
+        if let Some(there) = &self.0 {
+            return Ok((there.place_checkout(plugin_id, checkout)?, None));
+        }
+        let installation = crate::plugin_paths::create_managed_installation(plugin_id)?;
+        let lease = crate::plugin_installations::create_lease(&installation)?;
+        Ok((installation, Some(lease)))
+    }
+
+    /// Moves the repository there, if [`Self::place`] didn't.
+    fn fill(&self, checkout: &Path, to: &Path) -> io::Result<()> {
+        match &self.0 {
+            Some(_) => Ok(()),
+            None => std::fs::rename(checkout, to),
+        }
+    }
+
+    /// The plugin is installed.
+    fn built(&self, installation: &Path) -> io::Result<()> {
+        let Some(there) = &self.0 else {
+            return Ok(());
+        };
+        there.built(installation)
+    }
+
+    fn remove(&self, folder: &Path) -> io::Result<()> {
+        match &self.0 {
+            Some(there) => there.remove(folder),
+            None => std::fs::remove_dir_all(folder),
+        }
+    }
+}
+
+/// Whether the manifest in this folder of a repository is in the repository. `link` says where a path
+/// from there leads, if it is a link. Only Windows knows `\` and `:` as more than letters.
+fn is_inside(
+    folder: &str,
+    windows: bool,
+    link: impl Fn(&str) -> io::Result<Option<String>>,
+) -> io::Result<bool> {
+    let slash = |letter: char| letter == '/' || (windows && letter == '\\');
+    let parts =
+        |path: &str| -> Vec<String> { path.split(slash).rev().map(str::to_owned).collect() };
+    let leads_out = |path: &str| {
+        // A name that is no text can't be followed.
+        path.starts_with(slash) || (windows && path.contains(':')) || path.contains('\u{fffd}')
+    };
+    let mut left = parts(&format!("{folder}/apollo-plugin.toml"));
+    let (mut at, mut links): (Vec<String>, _) = (Vec::new(), 0);
+    if leads_out(folder) {
+        return Ok(false);
+    }
+    while let Some(part) = left.pop() {
+        match part.as_str() {
+            "" | "." => continue,
+            ".." if at.pop().is_none() => return Ok(false),
+            ".." => continue,
+            _ => at.push(part),
+        }
+        let Some(to) = link(&at.join("/"))? else {
+            continue;
+        };
+        links += 1;
+        if leads_out(&to) || links > 40 {
+            return Ok(false);
+        }
+        at.pop();
+        left.extend(parts(&to));
+    }
+    Ok(true)
 }
 
 fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
@@ -417,15 +571,12 @@ fn plugin_uninstall(args: &[String]) -> std::io::Result<i32> {
     let _checkout_lock = existing
         .as_ref()
         .filter(|plugin| plugin.source.kind == PluginSourceKind::Github)
-        .map(|_| lock_managed_checkout(&plugin_id))
+        .map(|_| Files::new().lock(&plugin_id))
         .transpose()?;
 
-    match super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginUnlink(PluginUnlinkParams {
-            plugin_id: plugin_id.clone(),
-        }),
-    }) {
+    match send_plugin_request(Method::PluginUnlink(PluginUnlinkParams {
+        plugin_id: plugin_id.clone(),
+    })) {
         Ok(response) => {
             if response.get("error").is_some() {
                 return super::print_response(&response);
@@ -618,6 +769,14 @@ fn validate_github_segment(label: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name of a branch or tag, or a commit.
+fn validate_reference(value: &str) -> Result<(), String> {
+    if value.is_empty() || value.starts_with('-') || value.contains(char::is_control) {
+        return Err(format!("invalid ref: {}", sanitize_cell(value)));
+    }
+    Ok(())
+}
+
 fn validate_subdir_segment(value: &str) -> Result<(), String> {
     if value.is_empty() || value == "." || value == ".." {
         return Err(format!("invalid plugin subdir segment: {value}"));
@@ -637,21 +796,18 @@ fn git_checkout(
     run_git(Some(checkout), ["init"])?;
     run_git(
         Some(checkout),
-        ["remote", "add", "origin", &source.remote_url()],
+        ["remote", "add", "--", "origin", &source.remote_url()],
     )?;
-    match requested_ref {
-        Some(reference) => {
-            run_git(
-                Some(checkout),
-                ["fetch", "--depth", "1", "origin", reference],
-            )?;
-        }
-        None => {
-            run_git(Some(checkout), ["fetch", "--depth", "1", "origin", "HEAD"])?;
-        }
-    }
+    git_fetch(checkout, requested_ref.unwrap_or("HEAD"))?;
     run_git(Some(checkout), ["checkout", "--detach", "FETCH_HEAD"])?;
     Ok(())
+}
+
+fn git_fetch(checkout: &Path, reference: &str) -> io::Result<()> {
+    run_git(
+        Some(checkout),
+        ["fetch", "--depth", "1", "--", "origin", reference],
+    )
 }
 
 fn run_git<const N: usize>(cwd: Option<&Path>, args: [&str; N]) -> std::io::Result<()> {
@@ -661,7 +817,7 @@ fn run_git<const N: usize>(cwd: Option<&Path>, args: [&str; N]) -> std::io::Resu
         command.current_dir(cwd);
     }
     command.stdin(Stdio::null());
-    let output = command.output()?;
+    let output = command.stderr(Stdio::piped()).start_and_read()?;
     if output.status.success() {
         return Ok(());
     }
@@ -675,7 +831,8 @@ fn git_output<const N: usize>(cwd: &Path, args: [&str; N]) -> std::io::Result<St
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .output()?;
+        .stderr(Stdio::piped())
+        .start_and_read()?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
     }
@@ -757,12 +914,9 @@ fn installed_plugin_info(plugin_id: &str) -> std::io::Result<Option<InstalledPlu
 }
 
 fn live_installed_plugin_info(plugin_id: &str) -> std::io::Result<Option<InstalledPluginInfo>> {
-    let response = super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginList(PluginListParams {
-            plugin_id: Some(plugin_id.to_string()),
-        }),
-    })?;
+    let response = send_plugin_request(Method::PluginList(PluginListParams {
+        plugin_id: Some(plugin_id.to_string()),
+    }))?;
     if response.get("error").is_some() {
         return Err(std::io::Error::other(
             serde_json::to_string(&response).unwrap(),
@@ -783,10 +937,7 @@ fn installed_plugin_by_github_source(
 }
 
 fn live_installed_plugins() -> std::io::Result<Vec<InstalledPluginInfo>> {
-    let response = super::send_request(&Request {
-        id: "cli:plugin".into(),
-        method: Method::PluginList(PluginListParams { plugin_id: None }),
-    })?;
+    let response = send_plugin_request(Method::PluginList(PluginListParams { plugin_id: None }))?;
     if response.get("error").is_some() {
         return Err(std::io::Error::other(
             serde_json::to_string(&response).unwrap(),
@@ -860,10 +1011,7 @@ fn offline_plugin_link_response(params: &PluginLinkParams) -> std::io::Result<se
 
 fn offline_plugin_list_response(params: &PluginListParams) -> std::io::Result<serde_json::Value> {
     let entries = crate::persist::plugin_registry::load();
-    let mut plugins =
-        crate::persist::plugin_registry::reload_manifests(entries, |path, enabled| {
-            crate::app::load_plugin_manifest(path, enabled).map_err(|(_, msg)| msg)
-        })
+    let mut plugins = crate::app::reload_plugin_manifests(entries)
         .into_iter()
         .filter(|plugin| {
             params
@@ -912,7 +1060,7 @@ fn print_plugin_list_human(response: &serde_json::Value) -> std::io::Result<i32>
         println!(
             "- {} ({}) {} [{}{}]",
             plugin.plugin_id,
-            plugin.name,
+            sanitize_cell(&plugin.name),
             enabled,
             source_display(&plugin),
             warning
@@ -922,7 +1070,7 @@ fn print_plugin_list_human(response: &serde_json::Value) -> std::io::Result<i32>
             crate::plugin_paths::plugin_config_dir(&plugin.plugin_id).display()
         );
         for warning in plugin.warnings {
-            println!("  warning: {warning}");
+            println!("  warning: {}", sanitize_cell(&warning));
         }
     }
     Ok(0)
@@ -951,6 +1099,11 @@ fn source_display(plugin: &InstalledPluginInfo) -> String {
     }
 }
 
+/// A command of a plugin on one line, with nothing in it that a terminal acts on.
+fn shown_command(command: &[String]) -> String {
+    sanitize_cell(&command.join(" "))
+}
+
 fn print_install_preview(
     plugin: &InstalledPluginInfo,
     source: &PluginSourceInfo,
@@ -962,8 +1115,8 @@ fn print_install_preview(
         if updating { "update" } else { "install" }
     );
     eprintln!("  id: {}", plugin.plugin_id);
-    eprintln!("  name: {}", plugin.name);
-    eprintln!("  version: {}", plugin.version);
+    eprintln!("  name: {}", sanitize_cell(&plugin.name));
+    eprintln!("  version: {}", sanitize_cell(&plugin.version));
     if let (Some(owner), Some(repo)) = (&source.owner, &source.repo) {
         let subdir = source
             .subdir
@@ -973,7 +1126,7 @@ fn print_install_preview(
         eprintln!("  source: {owner}/{repo}{subdir}");
     }
     if let Some(reference) = &source.requested_ref {
-        eprintln!("  ref: {reference}");
+        eprintln!("  ref: {}", sanitize_cell(reference));
     }
     if let Some(commit) = &source.resolved_commit {
         eprintln!("  commit: {commit}");
@@ -993,22 +1146,34 @@ fn print_install_preview(
                 plugin_platform_name(current_plugin_platform())
             )
         };
-        eprintln!("    build{}: {}", support, build.command.join(" "));
+        eprintln!("    build{}: {}", support, shown_command(&build.command));
     }
     for startup in &plugin.startup {
-        eprintln!("    startup: {}", startup.command.join(" "));
+        eprintln!("    startup: {}", shown_command(&startup.command));
     }
     for action in &plugin.actions {
-        eprintln!("    action {}: {}", action.id, action.command.join(" "));
+        eprintln!(
+            "    action {}: {}",
+            sanitize_cell(&action.id),
+            shown_command(&action.command)
+        );
     }
     for event in &plugin.events {
-        eprintln!("    event {}: {}", event.on, event.command.join(" "));
+        eprintln!(
+            "    event {}: {}",
+            sanitize_cell(&event.on),
+            shown_command(&event.command)
+        );
     }
     for pane in &plugin.panes {
-        eprintln!("    pane {}: {}", pane.id, pane.command.join(" "));
+        eprintln!(
+            "    pane {}: {}",
+            sanitize_cell(&pane.id),
+            shown_command(&pane.command)
+        );
     }
     for warning in &plugin.warnings {
-        eprintln!("  warning: {warning}");
+        eprintln!("  warning: {}", sanitize_cell(warning));
     }
     if let Some(existing) = existing {
         eprintln!(
@@ -1020,6 +1185,7 @@ fn print_install_preview(
 }
 
 fn run_plugin_build_commands(
+    files: &Files,
     plugin: &InstalledPluginInfo,
     manifest_root: &Path,
 ) -> Result<(), Box<PluginBuildFailure>> {
@@ -1028,15 +1194,36 @@ fn run_plugin_build_commands(
         if !build_platform_supported(&build.platforms, &plugin.platforms) {
             continue;
         }
-        run_plugin_build_command(
-            &plugin.plugin_id,
-            index + 1,
-            total,
-            manifest_root,
-            &build.command,
-        )?;
+        let (id, command) = (&plugin.plugin_id, &build.command);
+        match &files.0 {
+            Some(there) => {
+                let context = plugin_build_context(id, index + 1, total, manifest_root, command);
+                build_there(there, context, manifest_root)?;
+            }
+            None => run_plugin_build_command(id, index + 1, total, manifest_root, command)?,
+        }
     }
     Ok(())
+}
+
+fn build_there(
+    there: &crate::plugin_there::There,
+    context: PluginBuildContext,
+    folder: &Path,
+) -> Result<(), Box<PluginBuildFailure>> {
+    let kind = match there.build(folder, &context.command) {
+        Ok(built) if built.code == Some(0) => return Ok(()),
+        Ok(built) => PluginBuildFailureKind::Exit {
+            status: built.code.map_or_else(
+                || "ended by a signal or after an hour".to_owned(),
+                |code| format!("exit status: {code}"),
+            ),
+            stdout: read_tail_capped_output(&built.stdout[..], PLUGIN_BUILD_OUTPUT_MAX_BYTES),
+            stderr: read_tail_capped_output(&built.stderr[..], PLUGIN_BUILD_OUTPUT_MAX_BYTES),
+        },
+        Err(error) => PluginBuildFailureKind::Start { error },
+    };
+    Err(Box::new(PluginBuildFailure { context, kind }))
 }
 
 fn ensure_manifest_unchanged_after_build(
@@ -1078,7 +1265,7 @@ fn run_plugin_build_command(
         .stderr(Stdio::piped());
     scrub_apollo_runtime_env(&mut child);
 
-    let mut child = match child.spawn() {
+    let mut child = match child.start() {
         Ok(child) => child,
         Err(err) => {
             return Err(Box::new(PluginBuildFailure {
@@ -1113,7 +1300,7 @@ fn run_plugin_build_command(
     Err(Box::new(PluginBuildFailure {
         context,
         kind: PluginBuildFailureKind::Exit {
-            status,
+            status: status.to_string(),
             stdout,
             stderr,
         },
@@ -1166,7 +1353,7 @@ enum PluginBuildFailureKind {
         error: io::Error,
     },
     Exit {
-        status: ExitStatus,
+        status: String,
         stdout: CappedOutput,
         stderr: CappedOutput,
     },
@@ -1259,6 +1446,9 @@ fn scrub_apollo_runtime_env(command: &mut Command) {
         crate::api::SOCKET_PATH_ENV_VAR,
         crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR,
         crate::session::SESSION_ENV_VAR,
+        crate::core::SESSION_VARIABLE,
+        crate::core::SOCKET_VARIABLE,
+        crate::plugin_hooks::TERMINAL_VARIABLE,
         "APOLLO_BIN_PATH",
         "APOLLO_ENV",
         "APOLLO_WORKSPACE_ID",
@@ -1285,13 +1475,7 @@ fn build_platform_supported(
 }
 
 fn current_plugin_platform() -> PluginPlatform {
-    if cfg!(target_os = "linux") {
-        PluginPlatform::Linux
-    } else if cfg!(target_os = "macos") {
-        PluginPlatform::Macos
-    } else {
-        PluginPlatform::Windows
-    }
+    crate::app::plugin_platform()
 }
 
 fn plugin_platform_name(platform: PluginPlatform) -> &'static str {
@@ -1346,19 +1530,25 @@ fn is_connection_error(err: &std::io::Error) -> bool {
     if super::target::is_remote() {
         return false;
     }
-    // A `server_not_running` marker is a connect failure for recovery purposes:
-    // treating it as a connection error lets plugin commands fall back to the
-    // offline registry. The marker carries (but does not print) a friendly
-    // response, so recovering here prints nothing.
-    super::server_not_running_was_reported(err)
-        || matches!(
-            err.kind(),
-            std::io::ErrorKind::NotFound
-                | std::io::ErrorKind::ConnectionRefused
-                | std::io::ErrorKind::ConnectionAborted
-                | std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::BrokenPipe
-        )
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::BrokenPipe
+    )
+}
+
+/// Without a running core, plugins are changed in their file, which the next start reads.
+fn send_plugin_request(method: Method) -> std::io::Result<serde_json::Value> {
+    if !super::target::is_remote() && !crate::core::sessions::is_running()? {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    super::send_request(&Request {
+        id: "cli:plugin".into(),
+        method,
+    })
 }
 
 fn print_plugin_response(method: Method) -> std::io::Result<i32> {
@@ -1379,6 +1569,39 @@ mod tests {
                 std::io::ErrorKind::ConnectionRefused
             )));
         });
+    }
+
+    #[test]
+    fn a_manifest_is_one_of_its_repository() {
+        let links = [
+            ("b/apollo-plugin.toml", "../a/apollo-plugin.toml"),
+            ("c/apollo-plugin.toml", "../../x/apollo-plugin.toml"),
+            ("d/apollo-plugin.toml", "apollo-plugin.toml"),
+            ("e", "/x"),
+            ("f", r"C:\x"),
+            ("g", "a/./more"),
+            ("h/apollo-plugin.toml", r"a\b"),
+            (r"h/a\b", "../../x"),
+            ("i", "no text \u{fffd}"),
+        ];
+        let inside = |folder: &str, windows: bool| {
+            let link = |path: &str| {
+                let link = links.iter().find(|(from, _)| *from == path);
+                Ok(link.map(|(_, to)| (*to).to_owned()))
+            };
+            is_inside(folder, windows, link).unwrap()
+        };
+        for windows in [false, true] {
+            for folder in ["", "a", "a/more", "b", "g", "a/../a"] {
+                assert!(inside(folder, windows), "{folder}");
+            }
+            for folder in ["c", "d", "e", "e/more", "i", "..", "a/../..", "/x"] {
+                assert!(!inside(folder, windows), "{folder}");
+            }
+        }
+        assert!(!inside("f", true) && !inside(r"C:\x", true) && !inside(r"a\..\..", true));
+        // There it is the name of a file, which is a link again.
+        assert!(!inside("h", false));
     }
 
     fn unique_plugin_id(label: &str) -> String {
@@ -1454,8 +1677,6 @@ mod tests {
                 Some("main"),
                 true,
             ),
-            // Preserve ref-value consumption: a value named --yes is not consent.
-            (vec!["owner/repo", "--ref", "--yes"], Some("--yes"), false),
         ] {
             let args = args.into_iter().map(String::from).collect::<Vec<_>>();
             let parsed = parse_plugin_install_args(&args).unwrap();
@@ -1471,6 +1692,9 @@ mod tests {
             (vec![], PLUGIN_INSTALL_USAGE),
             (vec!["--yes"], PLUGIN_INSTALL_USAGE),
             (vec!["owner/repo", "--ref"], "missing value for --ref"),
+            // A value named --yes is not consent.
+            (vec!["owner/repo", "--ref", "--yes"], "invalid ref: --yes"),
+            (vec!["owner/repo", "--ref", ""], "invalid ref: "),
             (vec!["--unknown", "owner/repo"], "unknown option: --unknown"),
             (
                 vec!["owner/repo", "extra/repo"],
@@ -1485,6 +1709,79 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_ref_is_fetched_by_its_name_only() {
+        let folder = std::env::temp_dir().join(unique_plugin_id("fetch"));
+        let (from, to) = (folder.join("from"), folder.join("to"));
+        for place in [&from, &to] {
+            std::fs::create_dir_all(place).unwrap();
+            run_git(Some(place), ["init", "-b", "main"]).unwrap();
+        }
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let [a, b, c, d] = who;
+        run_git(
+            Some(&from),
+            [a, b, c, d, "commit", "--allow-empty", "-m", "first"],
+        )
+        .unwrap();
+        run_git(
+            Some(&to),
+            ["remote", "add", "origin", from.to_str().unwrap()],
+        )
+        .unwrap();
+        git_fetch(&to, "HEAD").unwrap();
+        git_fetch(&to, "main").unwrap();
+        assert!(git_fetch(&to, "--quiet").is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_is_in_the_repository_of_its_plugin() {
+        use std::os::unix::fs::symlink;
+
+        let folder = std::env::temp_dir().join(unique_plugin_id("checkout"));
+        let (checkout, other) = (folder.join("checkout"), folder.join("other"));
+        for place in [&checkout.join("own"), &checkout.join("file"), &other] {
+            std::fs::create_dir_all(place).unwrap();
+        }
+        for place in [&checkout.join("own"), &other] {
+            std::fs::write(place.join("apollo-plugin.toml"), "").unwrap();
+        }
+        symlink("own", checkout.join("inside")).unwrap();
+        symlink(&other, checkout.join("outside")).unwrap();
+        let file = "file/apollo-plugin.toml";
+        symlink(other.join("apollo-plugin.toml"), checkout.join(file)).unwrap();
+        // The name of a file can have a backslash here.
+        std::fs::create_dir_all(checkout.join("name")).unwrap();
+        symlink(r"a\b", checkout.join("name/apollo-plugin.toml")).unwrap();
+        symlink("../../other/apollo-plugin.toml", checkout.join(r"name/a\b")).unwrap();
+        for (root, is_right) in [
+            ("name", false),
+            ("own", true),
+            ("inside", true),
+            ("missing", true),
+            ("outside", false),
+            ("file", false),
+            (file, false),
+        ] {
+            let source = GithubPluginSource {
+                owner: "o".into(),
+                repo: "r".into(),
+                subdir: Some(root.into()),
+            };
+            let checked = Files(None).manifest_root(&source, &checkout);
+            assert_eq!(checked.is_ok(), is_right, "{root}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_command_of_a_plugin_is_shown_on_one_line() {
+        let command = ["sh", "-c", "one\ntwo\r\u{1b}[2K\u{9b}2Kthree"].map(String::from);
+        assert_eq!(shown_command(&command), "sh -c one two  [2K 2Kthree");
     }
 
     #[test]

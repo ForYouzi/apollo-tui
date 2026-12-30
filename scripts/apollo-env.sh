@@ -6,13 +6,14 @@
 # and two environments under it:
 # - outer: this shell's own env. HOME=$T/outer-home holds a sentinel
 #   .config/apollo/config.toml, TMUX_TMPDIR points into it, and no XDG_*,
-#   APOLLO_* or GIT_* var is left. Anything that escapes isolation
+#   APOLLO_*, APC_* or GIT_* var is left. Anything that escapes isolation
 #   lands there, and apollo_sentinel_check reports it.
 # - inner: what apollo_env_run, `isolated` and tmux panes get through
-#   `env -i`: HOME, XDG_*, TMPDIR, APOLLO_CONFIG_PATH and APOLLO_SOCKET_PATH
-#   in $T. SSH_CONNECTION is set in both, so a apollo autostart spawns the
-#   daemon directly and never submits a job to the user's launchd domain
-#   (src/platform/macos/launchd_spawn.rs).
+#   `env -i`: HOME, XDG_*, TMPDIR and APOLLO_CONFIG_PATH in $T. Its core is
+#   the one whose socket is in that XDG_RUNTIME_DIR. SSH_CONNECTION is set in
+#   both, so core starts directly and never submits a job to the user's
+#   launchd domain. APOLLO_TEST_DESKTOP names the only folder where Apollo
+#   finds programs of the desktop (openers, clipboard, sound, notifications).
 # Every path is checked by guard_dir/guard_path: `..` or `.` parts, links,
 # or a resolved path outside $T exit 2.
 # The EXIT trap calls the function named by APOLLO_ENV_STOP_HOOK (an
@@ -39,6 +40,17 @@ FAKE_SSH_CONNECTION="127.0.0.1 1 127.0.0.1 2"
 T=
 TC=
 APOLLO_PID_FILE=
+# Read before apollo_env_init removes it.
+TEST_CORE_DIR=${APOLLO_TEST_CORE:-}
+
+# Sets CORE to the apollo-core in the folder $1, else in $APOLLO_TEST_CORE,
+# else in PATH. Call it before apollo_env_init. False when there is none.
+find_core() {
+    local dir=${1:-$TEST_CORE_DIR}
+    if [ -n "$dir" ]; then CORE=$dir/apollo-core; else CORE=$(command -v apollo-core) || return 1; fi
+    [ -f "$CORE" ] && [ -x "$CORE" ] || return 1
+    CORE=$(cd "$(dirname "$CORE")" && pwd -P)/apollo-core
+}
 
 # Prints stdin with $T, the caller's HOME, user and host names hidden.
 # Works before apollo_env_init too.
@@ -135,13 +147,11 @@ apollo_env_init() {
     AE_RUNTIME_DIR=$T/run
     AE_TMPDIR=$T/tmp
     AE_CONFIG=$T/cfg/config.toml
-    AE_SOCKET=$T/run/apollo.sock
     for v in "$AE_HOME" "$AE_CONFIG_HOME" "$AE_STATE_HOME" "$AE_DATA_HOME" \
         "$AE_CACHE_HOME" "$AE_RUNTIME_DIR" "$AE_TMPDIR" "$T/bin" "$T/outer-tmp"; do
         guard_dir "$v"
     done
     guard_path "$AE_CONFIG"
-    guard_path "$AE_SOCKET"
     chmod 700 "$AE_RUNTIME_DIR"
 
     OUTER_HOME=$T/outer-home
@@ -163,7 +173,7 @@ apollo_env_init() {
     unset TMUX TMUX_PANE XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME \
         XDG_CACHE_HOME XDG_RUNTIME_DIR
     for v in $(compgen -e); do
-        case "$v" in APOLLO_* | GIT_*) unset "$v" ;; esac
+        case "$v" in APOLLO_* | APC_* | GIT_*) unset "$v" ;; esac
     done
 }
 
@@ -174,7 +184,7 @@ apollo_env_vars() {
         "XDG_CONFIG_HOME=$AE_CONFIG_HOME" "XDG_STATE_HOME=$AE_STATE_HOME" \
         "XDG_DATA_HOME=$AE_DATA_HOME" "XDG_CACHE_HOME=$AE_CACHE_HOME" \
         "XDG_RUNTIME_DIR=$AE_RUNTIME_DIR" "TMPDIR=$AE_TMPDIR" \
-        "APOLLO_CONFIG_PATH=$AE_CONFIG" "APOLLO_SOCKET_PATH=$AE_SOCKET" \
+        "APOLLO_CONFIG_PATH=$AE_CONFIG" "APOLLO_TEST_DESKTOP=$T/fakebin" \
         "APOLLO_DISABLE_SOUND=1" "SSH_CONNECTION=$FAKE_SSH_CONNECTION" \
         "PATH=$PATH" "SHELL=/bin/sh" "TERM=xterm-256color" \
         "COLORTERM=truecolor" "LANG=en_US.UTF-8"
@@ -225,11 +235,11 @@ socket_holders() {
     return 3
 }
 
-# Labels of apollo launchd jobs in the user's domain (read only). Returns 3
+# Labels of apollo-core's launchd jobs in the user's domain (read only). Returns 3
 # without launchctl.
 launchd_apollo_jobs() {
     [ -x /bin/launchctl ] || return 3
-    /bin/launchctl list 2>/dev/null | awk '$3 ~ /^dev\.apollo\.server/ { print $3 }' | sort
+    /bin/launchctl list 2>/dev/null | awk '$3 ~ /^io\.github\.foryouzi\.apollo-core\./ { print $3 }' | sort
 }
 
 # True when file $1 holds an OSC 8 open for exactly URI $2:

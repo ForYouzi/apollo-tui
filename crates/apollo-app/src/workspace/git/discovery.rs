@@ -1,6 +1,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use super::asked;
+use crate::place::place;
+
 const MAX_GIT_REF_FILE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,21 +31,19 @@ pub fn derive_label_from_cwd(cwd: &Path) -> String {
 }
 
 pub fn fallback_label_from_cwd(cwd: &Path) -> String {
-    if let Ok(home) = std::env::var("HOME") {
-        let home = Path::new(&home);
-        if cwd == home {
-            return "~".to_string();
-        }
+    if place().home().as_deref() == Some(cwd) {
+        return "~".to_string();
     }
 
-    cwd.file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+    place()
+        .name(cwd)
         .unwrap_or_else(|| cwd.display().to_string())
 }
 
 pub fn git_worktree_info(cwd: &Path) -> Option<GitWorktreeInfo> {
+    if asked::is_asked() {
+        return asked::known(cwd)?.info;
+    }
     let repo_root = git_repo_root(cwd)?;
     let git_dir = canonicalize_best_effort_path(&git_dir_for_repo_root(&repo_root)?);
     let git_common_dir = canonicalize_best_effort_path(&git_common_dir_for_git_dir(&git_dir));
@@ -64,10 +65,8 @@ pub fn git_space_metadata(cwd: &Path) -> Option<GitSpaceMetadata> {
 }
 
 pub(crate) fn automatic_workspace_label(cwd: &Path, repo_root: &Path) -> String {
-    repo_root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::to_string)
+    place()
+        .name(repo_root)
         .unwrap_or_else(|| fallback_label_from_cwd(cwd))
 }
 
@@ -78,20 +77,14 @@ pub(super) fn git_space_metadata_from_info(info: &GitWorktreeInfo) -> GitSpaceMe
     let checkout_key = canonicalize_best_effort_path(&info.repo_root)
         .display()
         .to_string();
-    let common_dir_name = info
-        .git_common_dir
-        .file_name()
-        .and_then(|name| name.to_str());
-    let label_path = match common_dir_name {
-        Some(".git") => info.git_common_dir.parent().unwrap_or(&info.repo_root),
-        Some(".bare") => embedded_bare_repo_container(info).unwrap_or(&info.git_common_dir),
-        _ => &info.git_common_dir,
+    let label_path = match place().name(&info.git_common_dir).as_deref() {
+        Some(".git") => place().parent(&info.git_common_dir),
+        Some(".bare") => embedded_bare_repo_container(info),
+        _ => None,
     };
-    let repo_name = label_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("repo")
-        .to_string();
+    let repo_name = place()
+        .name(label_path.as_ref().unwrap_or(&info.git_common_dir))
+        .unwrap_or_else(|| "repo".to_string());
     GitSpaceMetadata {
         key,
         checkout_key,
@@ -101,14 +94,18 @@ pub(super) fn git_space_metadata_from_info(info: &GitWorktreeInfo) -> GitSpaceMe
     }
 }
 
-fn embedded_bare_repo_container(info: &GitWorktreeInfo) -> Option<&Path> {
-    let parent = info.git_common_dir.parent()?;
-    let parent_git_dir = git_dir_for_repo_root(parent)?;
+fn embedded_bare_repo_container(info: &GitWorktreeInfo) -> Option<PathBuf> {
+    let parent = place().parent(&info.git_common_dir)?;
+    if asked::is_asked() {
+        // Nobody looks there whether its `.git` leads here.
+        return Some(parent);
+    }
+    let parent_git_dir = git_dir_for_repo_root(&parent)?;
     (canonicalize_best_effort_path(&parent_git_dir) == info.git_common_dir).then_some(parent)
 }
 
 pub(super) fn canonicalize_best_effort_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    place().real_path(path)
 }
 
 fn git_common_dir_for_git_dir(git_dir: &Path) -> PathBuf {
@@ -184,6 +181,9 @@ pub(super) fn read_git_ref_file(path: &Path) -> Option<String> {
 }
 
 pub fn git_branch(cwd: &Path) -> Option<String> {
+    if asked::is_asked() {
+        return asked::known(cwd)?.branch;
+    }
     let repo_root = git_repo_root(cwd)?;
     let git_dir = git_dir_for_repo_root(&repo_root)?;
     let git_common_dir = git_common_dir_for_git_dir(&git_dir);
@@ -293,13 +293,10 @@ fn strip_git_config_comment(value: &str) -> &str {
 }
 
 fn git_trimmed_stdout(repo_root: &Path, args: &[&str]) -> Option<String> {
-    let output = crate::noninteractive_process::command("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
-        .output()
-        .ok()?;
-    if !output.status.success() {
+    let mut words = vec!["-C".to_owned(), repo_root.display().to_string()];
+    words.extend(args.iter().map(|&word| word.to_owned()));
+    let output = crate::git_process::run(&words, crate::git_process::QUESTION).ok()?;
+    if !output.succeeded() {
         return None;
     }
 

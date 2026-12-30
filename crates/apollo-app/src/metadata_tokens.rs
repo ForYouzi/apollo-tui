@@ -1,13 +1,20 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct MetadataToken {
     value: String,
+    #[serde(
+        rename = "expires_ms",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::shared::clock::serde_ms"
+    )]
     expires_at: Option<Instant>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub(crate) struct MetadataTokens {
     entries: HashMap<String, MetadataToken>,
 }
@@ -93,6 +100,19 @@ impl MetadataTokens {
             .values()
             .filter_map(|token| token.expires_at)
             .min()
+    }
+
+    /// Takes over tokens from a document. What expired is dropped, except what is still shown
+    /// here: that ends with its own deadline.
+    pub(crate) fn follow(&mut self, saved: &Self, now: Instant) -> bool {
+        let mut next = saved.clone();
+        next.entries.retain(|key, token| {
+            token.expires_at.is_none_or(|deadline| deadline > now)
+                || self.entries.get(key) == Some(token)
+        });
+        let changed = next != *self;
+        *self = next;
+        changed
     }
 
     pub(crate) fn expire_at(&mut self, now: Instant) -> bool {

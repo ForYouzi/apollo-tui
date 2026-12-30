@@ -21,71 +21,6 @@ impl TerminalRuntime {
         self.0.shutdown();
     }
 
-    #[cfg(unix)]
-    pub fn duplicate_handoff_fd(&self) -> std::io::Result<std::os::fd::RawFd> {
-        self.0.duplicate_handoff_fd()
-    }
-
-    #[cfg(unix)]
-    pub fn preserve_for_handoff(self) {
-        self.0.preserve_for_handoff()
-    }
-
-    #[cfg(unix)]
-    pub fn assume_handoff_ownership(&mut self) {
-        self.0.assume_handoff_ownership();
-    }
-
-    #[cfg(unix)]
-    pub fn set_handoff_reader_paused(&self, paused: bool) {
-        self.0.set_handoff_reader_paused(paused);
-    }
-
-    #[cfg(unix)]
-    pub fn pause_handoff_reader(&self, timeout: std::time::Duration) -> std::io::Result<()> {
-        self.0.pause_handoff_reader(timeout)
-    }
-
-    #[cfg(unix)]
-    pub fn handoff_runtime_state(
-        &self,
-        pane_id: u32,
-    ) -> crate::handoff_runtime::HandoffRuntimeState {
-        self.0.handoff_runtime_state(pane_id)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn latest_program_status_report(&self) -> Option<crate::pane::ProgramStatusReport> {
-        self.0.latest_program_status_report()
-    }
-
-    #[cfg(unix)]
-    pub fn handoff_history_ansi(&self) -> Option<String> {
-        self.0.handoff_history_ansi()
-    }
-
-    #[cfg(unix)]
-    pub fn from_handoff_fd(
-        import: crate::handoff_runtime::ImportedHandoffRuntime,
-        scrollback_limit_bytes: usize,
-        host_terminal_theme: crate::terminal_theme::TerminalTheme,
-        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
-        events: mpsc::Sender<AppEvent>,
-        render_notify: Arc<Notify>,
-        render_dirty: Arc<RenderSignal>,
-    ) -> std::io::Result<Self> {
-        crate::pane::PaneRuntime::from_handoff_fd(
-            import,
-            scrollback_limit_bytes,
-            host_terminal_theme,
-            host_terminal_appearance,
-            events,
-            render_notify,
-            render_dirty,
-        )
-        .map(Self)
-    }
-
     // Wrapper mirrors pane runtime construction arguments.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
@@ -112,41 +47,6 @@ impl TerminalRuntime {
             host_terminal_appearance,
             shell_config,
             launch_env,
-            events,
-            render_notify,
-            render_dirty,
-        )
-        .map(Self)
-    }
-
-    // Wrapper mirrors pane runtime construction arguments.
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn_with_initial_history(
-        pane_id: PaneId,
-        rows: u16,
-        cols: u16,
-        cwd: std::path::PathBuf,
-        scrollback_limit_bytes: usize,
-        host_terminal_theme: crate::terminal_theme::TerminalTheme,
-        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
-        shell_config: crate::pane::PaneShellConfig<'_>,
-        launch_env: &crate::pane::PaneLaunchEnv,
-        initial_history_ansi: Option<&str>,
-        events: mpsc::Sender<AppEvent>,
-        render_notify: Arc<Notify>,
-        render_dirty: Arc<RenderSignal>,
-    ) -> std::io::Result<Self> {
-        crate::pane::PaneRuntime::spawn_with_initial_history(
-            pane_id,
-            rows,
-            cols,
-            cwd,
-            scrollback_limit_bytes,
-            host_terminal_theme,
-            host_terminal_appearance,
-            shell_config,
-            launch_env,
-            initial_history_ansi,
             events,
             render_notify,
             render_dirty,
@@ -235,65 +135,12 @@ impl TerminalRuntime {
         self.0.apply_host_terminal_appearance(appearance);
     }
 
-    pub fn begin_graceful_release(&self, agent: crate::detect::Agent) {
-        self.0.begin_graceful_release(agent);
-    }
-
     pub fn reset_agent_detection(&self) {
         self.0.reset_agent_detection();
     }
 
-    #[cfg(test)]
-    pub(crate) fn agent_detection_reset_notify_for_test(
-        &self,
-    ) -> std::sync::Arc<tokio::sync::Notify> {
-        self.0.agent_detection_reset_notify_for_test()
-    }
-
-    pub(crate) fn sync_detection_authority(&self, terminal: &super::TerminalState) {
-        self.0.sync_detection_authority(terminal);
-    }
-
-    pub(crate) fn sync_detection_authority_with_ack(
-        &self,
-        terminal: &super::TerminalState,
-        handled_at: Option<std::time::Instant>,
-    ) {
-        self.0.sync_detection_authority_with_ack(terminal, handled_at);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn detection_event_handled_at_for_test(&self) -> Option<std::time::Instant> {
-        self.0.detection_event_handled_at_for_test()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn queue_program_status_for_test(&self, status: Option<crate::detect::ProgramStatus>) {
-        self.0.queue_program_status_for_test(status);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn detection_authority_for_test(
-        &self,
-    ) -> (
-        crate::pane::DetectionAuthority,
-        Option<crate::detect::Agent>,
-        bool,
-    ) {
-        self.0.detection_authority_for_test()
-    }
-
-    pub(crate) fn accept_reported_shell_return(&self, observed_at: std::time::Instant) -> bool {
-        self.0.accept_reported_shell_return(observed_at)
-    }
-
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
         self.0.resize(rows, cols, cell_width_px, cell_height_px);
-    }
-
-    #[cfg(unix)]
-    pub fn nudge_child_redraw_after_handoff(&self) {
-        self.0.nudge_child_redraw_after_handoff();
     }
 
     pub fn scroll_up(&self, lines: usize) {
@@ -426,11 +273,6 @@ impl TerminalRuntime {
         self.0.recent_ansi_snapshot(lines)
     }
 
-    #[cfg(test)]
-    pub fn recent_unwrapped_text(&self, lines: usize) -> String {
-        self.0.recent_unwrapped_text_snapshot(lines).text
-    }
-
     pub(crate) fn recent_unwrapped_text_snapshot(
         &self,
         lines: usize,
@@ -443,10 +285,6 @@ impl TerminalRuntime {
         lines: usize,
     ) -> crate::pane::TerminalReadSnapshot {
         self.0.recent_unwrapped_ansi_snapshot(lines)
-    }
-
-    pub fn snapshot_history(&self) -> Option<String> {
-        self.0.snapshot_history()
     }
 
     pub fn extract_selection(&self, selection: &crate::selection::Selection) -> Option<String> {
@@ -476,6 +314,11 @@ impl TerminalRuntime {
         resolve: fn(&str, usize) -> Option<std::ops::Range<usize>>,
     ) -> Vec<crate::api::schema::PaneLinkRegion> {
         self.0.link_regions_at(col, row, resolve)
+    }
+
+    /// Whether something that a person typed stands at the prompt, if the shell marks its prompt.
+    pub(crate) fn has_typed_input(&self) -> bool {
+        self.0.has_typed_input()
     }
 
     pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
@@ -508,12 +351,8 @@ impl TerminalRuntime {
         self.0.encode_terminal_key(key)
     }
 
-    pub fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+    pub fn try_send_bytes(&self, bytes: Bytes) -> std::io::Result<()> {
         self.0.try_send_bytes(bytes)
-    }
-
-    pub(crate) fn validate_input_submission(&self, bytes: &[u8]) -> std::io::Result<()> {
-        self.0.validate_input_submission(bytes)
     }
 
     pub fn queue_user_input_submission(
@@ -527,47 +366,21 @@ impl TerminalRuntime {
             .queue_user_input_submission(text, enter, delay, deadline)
     }
 
-    pub fn try_send_paste(&self, text: String) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+    pub fn try_send_paste(&self, text: String) -> std::io::Result<()> {
         self.0.try_send_paste(text)
     }
 
-    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
-        self.0.try_send_focus_event(event)
+    pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent, is_sure: bool) -> bool {
+        self.0.try_send_focus_event(event, is_sure)
     }
 
     pub fn wheel_routing(&self) -> Option<crate::pane::WheelRouting> {
         self.0.wheel_routing()
     }
 
-    pub(crate) fn screen_text_snapshot(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        crate::terminal::ScreenSnapshot,
-    )> {
-        let (screen, cols, rows) = self.0.screen_text_snapshot()?;
-        Some((screen, crate::terminal::ScreenSnapshot { cols, rows }))
-    }
-
-    pub(crate) fn screen_text_snapshot_with_seq(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        crate::terminal::ScreenSnapshot,
-        u64,
-    )> {
-        for _ in 0..3 {
-            let before = self.content_seq();
-            if !before.is_multiple_of(2) {
-                continue;
-            }
-            let (screen, snapshot) = self.screen_text_snapshot()?;
-            let after = self.content_seq();
-            if before == after {
-                return Some((screen, snapshot, after));
-            }
-        }
-        None
+    /// How many rows the screen has, when the program shows the alternate one.
+    pub(crate) fn alternate_screen_rows(&self) -> Option<usize> {
+        self.0.alternate_screen_rows()
     }
 
     pub fn encode_mouse_button(
@@ -612,16 +425,91 @@ impl TerminalRuntime {
         self.0.cwd()
     }
 
-    pub fn cwd_for_persistence(&self) -> Option<std::path::PathBuf> {
-        self.0.cwd_for_persistence()
-    }
-
     pub fn follow_cwd(&self) -> Option<std::path::PathBuf> {
         self.0.follow_cwd()
     }
 
     pub fn foreground_cwd(&self) -> Option<std::path::PathBuf> {
         self.0.foreground_cwd()
+    }
+
+    /// Shows a terminal that core has already, from its record.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn show_core_terminal(
+        pane_id: crate::layout::PaneId,
+        rows: u16,
+        cols: u16,
+        record: serde_json::Value,
+        scrollback_limit_bytes: usize,
+        host_terminal_theme: crate::terminal_theme::TerminalTheme,
+        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
+        events: mpsc::Sender<crate::events::AppEvent>,
+        render_notify: Arc<Notify>,
+        render_dirty: Arc<crate::render_signal::RenderSignal>,
+    ) -> std::io::Result<Self> {
+        crate::pane::PaneRuntime::show_core_terminal(
+            pane_id,
+            rows,
+            cols,
+            record,
+            scrollback_limit_bytes,
+            host_terminal_theme,
+            host_terminal_appearance,
+            events,
+            render_notify,
+            render_dirty,
+        )
+        .map(Self)
+    }
+
+    /// The id of a pane's terminal: core's, so that every process has the same.
+    pub(crate) fn terminal_id(&self) -> super::TerminalId {
+        self.core_terminal_id()
+            .unwrap_or_else(super::TerminalId::alloc)
+    }
+
+    pub(crate) fn core_terminal_id(&self) -> Option<super::TerminalId> {
+        self.0.core_id().map(super::TerminalId::of_core)
+    }
+
+    pub(crate) fn follow(&self) -> std::io::Result<()> {
+        self.0.follow()
+    }
+
+    pub(crate) fn follow_later(&self) -> std::io::Result<()> {
+        self.0.follow_later()
+    }
+
+    pub(crate) fn shared_terminal(&self) -> Option<&crate::core::CoreTerminal> {
+        self.0.shared_terminal()
+    }
+
+    pub(crate) fn has_screen(&self) -> bool {
+        self.0.has_screen()
+    }
+
+    pub(crate) fn take_folders(&self, record: &crate::shared::records::Record) {
+        self.0.take_folders(record);
+    }
+
+    pub(crate) fn take_record(&self, record: &serde_json::Value) -> Option<PaneId> {
+        self.0.take_record(record)
+    }
+
+    pub(crate) fn leave(&self) {
+        self.0.leave();
+    }
+
+    pub(crate) fn use_alone(&self) -> std::io::Result<()> {
+        self.0.use_alone()
+    }
+
+    pub(crate) fn watch_screen(&self, watched: Option<crate::pane::Watched>) {
+        self.0.watch_screen(watched);
+    }
+
+    pub(crate) fn watches_screen(&self) -> bool {
+        self.0.watches_screen()
     }
 
     pub fn child_pid(&self) -> Option<u32> {
@@ -639,14 +527,14 @@ impl TerminalRuntime {
 
 #[cfg(test)]
 impl TerminalRuntime {
-    #[cfg(unix)]
-    pub(crate) fn test_start_basic_detection(&mut self) -> mpsc::Receiver<crate::events::AppEvent> {
-        self.0.test_start_basic_detection()
+    pub(crate) fn test_run_program(&self) -> Option<std::process::Output> {
+        self.0.test_run_program()
     }
 
-    #[cfg(unix)]
-    pub(crate) async fn test_wait_for_detection_reads(&self, expected: usize) {
-        self.0.test_wait_for_detection_reads(expected).await;
+    pub(crate) fn test_watched_screen(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<crate::pane::Watched>> {
+        self.0.test_watched_screen()
     }
 
     pub(crate) fn test_scroll_metrics_reads(&self) -> usize {
@@ -668,11 +556,6 @@ impl TerminalRuntime {
     pub(crate) fn test_with_channel(cols: u16, rows: u16) -> (Self, mpsc::Receiver<Bytes>) {
         let (runtime, rx) = crate::pane::PaneRuntime::test_with_channel(cols, rows);
         (Self(runtime), rx)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn test_with_actor(actor: crate::pty::actor::PtyIoActorHandle) -> Self {
-        Self(crate::pane::PaneRuntime::test_with_actor(actor))
     }
 
     pub(crate) fn test_with_channel_capacity(

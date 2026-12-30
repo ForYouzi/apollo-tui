@@ -6,7 +6,7 @@
 //! `{status}` (one cell: `!` blocked, `*` working, else blank). A zoomed tab
 //! whose template has no `{zoom}` gets the zoom text at the end.
 //!
-//! A companion can supply per-tab focus. Older servers still work, without guessing split focus.
+//! The server can supply per-tab focus. Older servers still work, without guessing split focus.
 
 use std::collections::BTreeMap;
 
@@ -54,7 +54,7 @@ pub(crate) fn clamp_cells(text: &str, max: u16, key: &str) -> String {
     if cell_width(text) <= max && text.len() <= max_bytes {
         return text.to_owned();
     }
-    tracing::warn!(key, max, "[apollo.ui] value is too wide; truncated");
+    tracing::debug!("{key} is too wide: cut to {max} cells");
     let mut clamped = truncate_to_width(text, max);
     if clamped.len() > max_bytes {
         let mut end = max_bytes;
@@ -283,9 +283,9 @@ impl TabLook {
         self.pieces(tab, snapshot).text()
     }
 
-    pub(super) fn for_client(ui: &ApolloUiConfig, apollo: bool) -> Self {
+    pub(super) fn for_client(ui: &ApolloUiConfig) -> Self {
         let mut look = Self::from_ui(ui);
-        if apollo && look.label.is_none() {
+        if look.label.is_none() {
             look.label = Some(" {name}{zoom} ".into());
         }
         look

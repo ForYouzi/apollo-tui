@@ -1,0 +1,44 @@
+size 50x24
+cursor 0,8 Block
+00| ● storefront               tab 1 · 1/2 │        ●|
+01| ◉ 1 blocked · 1 working                │ switch  |
+02|$ echo hello                                      |
+03|hello                                             |
+04|$ ~/bin/claude                                    |
+05|claude-code is ready                              |
+06|working Fix the login                             |
+07|working: Fix the login                            |
+08|                                                  |
+09|                                                  |
+10|                                                  |
+11|                                                  |
+12|                                                  |
+13|                                                  |
+14|                                                  |
+15|                                                  |
+16|                                                  |
+17|                                                  |
+18|                                                  |
+19|                                                  |
+20|                                                  |
+21|                                                  |
+22|                                                  |
+23|                                                  |
+00:0-2 fg=#fabd2f bg=#141617
+00:3-12 fg=#cfbc97 bg=#141617 bold
+00:13-27 bg=#141617
+00:28-38 fg=#d5c4a1 bg=#141617
+00:39-39 bg=#141617
+00:40-40 fg=#1d2021 bg=#3c3836
+00:41-48 bg=#3c3836
+00:49-49 fg=#fb4934 bg=#3c3836
+01:0-0 bg=#141617
+01:1-11 fg=#fb4934 bg=#141617 bold
+01:12-14 fg=#928374 bg=#141617
+01:15-23 fg=#d5c4a1 bg=#141617
+01:24-39 bg=#141617
+01:40-40 fg=#1d2021 bg=#3c3836
+01:41-41 bg=#3c3836
+01:42-47 fg=#cfbc97 bg=#3c3836 bold
+01:48-49 bg=#3c3836
+04:2-13 link=file:///tmp/frames0/af-000000/home/bin/claude

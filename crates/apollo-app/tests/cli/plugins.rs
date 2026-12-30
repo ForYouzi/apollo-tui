@@ -365,7 +365,8 @@ fn plugin_update_refreshes_selected_then_all_github_plugins() {
             .unwrap(),
     );
     assert_ne!(first_installation, second_installation);
-    assert!(first_installation.join("apollo-plugin.toml").exists());
+    // Nothing uses the files of the first one any more, so they can go.
+    assert!(second_installation.join("apollo-plugin.toml").exists());
     let malformed = run_named_cli(
         &config_home,
         &runtime_dir,
@@ -541,6 +542,9 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
             .as_str()
             .unwrap(),
     );
+    // As a window does that has the plugin: files that nothing uses can go once it is unlinked.
+    let in_use = fs::File::open(managed_path.with_file_name(".in-use")).unwrap();
+    in_use.lock_shared().unwrap();
 
     fs::write(
         plugin_dir.join("apollo-plugin.toml"),
@@ -554,7 +558,7 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
     run_git(&source_repo, &["add", "."]);
     run_git(&source_repo, &["commit", "--quiet", "-m", "update plugin"]);
 
-    let mut update = Command::new(env!("CARGO_BIN_EXE_apollo"));
+    let mut update = apollo_in(&config_home, &runtime_dir);
     update
         .args([
             "--session",
@@ -564,12 +568,7 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
             "example.race",
             "--yes",
         ])
-        .env("XDG_CONFIG_HOME", &config_home)
-        .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("GIT_CONFIG_GLOBAL", &git_config)
-        .env_remove("APOLLO_SOCKET_PATH")
-        .env_remove("APOLLO_CLIENT_SOCKET_PATH")
-        .env_remove("APOLLO_ENV")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = update.spawn().unwrap();
@@ -609,6 +608,7 @@ fn plugin_update_does_not_resurrect_a_plugin_unlinked_during_build() {
             .unwrap()
             .contains("version = \"0.1.0\"")
     );
+    drop(in_use);
 
     let _ = run_named_cli(&config_home, &runtime_dir, &["session", "stop", "race"]);
     drop(server);
@@ -670,9 +670,10 @@ mv "$APOLLO_PLUGIN_ROOT/result-$kind.tmp" "$APOLLO_PLUGIN_ROOT/result-$kind"
     );
 
     // Model an existing installation from before generation directories.
-    let registry = config_home.join("apollo-dev/plugins.json");
-    let mut entries: serde_json::Value =
+    let registry = config_home.join("apollo-dev/plugins/registry.json");
+    let mut saved: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+    let entries = &mut saved["plugins"];
     let installed_root = PathBuf::from(entries[0]["plugin_root"].as_str().unwrap());
     let component = installed_root
         .parent()
@@ -689,7 +690,7 @@ mv "$APOLLO_PLUGIN_ROOT/result-$kind.tmp" "$APOLLO_PLUGIN_ROOT/result-$kind"
     entries[0]["plugin_root"] = serde_json::json!(legacy_root);
     entries[0]["manifest_path"] = serde_json::json!(legacy_root.join("apollo-plugin.toml"));
     entries[0]["source"]["managed_path"] = serde_json::json!(legacy_root);
-    fs::write(&registry, serde_json::to_vec(&entries).unwrap()).unwrap();
+    fs::write(&registry, serde_json::to_vec(&saved).unwrap()).unwrap();
 
     let alpha = spawn_named_server(&config_home, &runtime_dir, "alpha");
     let beta = spawn_named_server(&config_home, &runtime_dir, "beta");
@@ -800,7 +801,7 @@ mv "$APOLLO_PLUGIN_ROOT/result-$kind.tmp" "$APOLLO_PLUGIN_ROOT/result-$kind"
 
     // Fail registry activation after the build, preserving the working version
     // and both running consumers' directories without a restore operation.
-    let registry = config_home.join("apollo-dev/plugins.json");
+    let registry = config_home.join("apollo-dev/plugins/registry.json");
     let original_registry = fs::read(&registry).unwrap();
     let block_write = format!("mkdir '{}'", registry.with_extension("json.tmp").display());
     fs::write(

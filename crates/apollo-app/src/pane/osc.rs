@@ -1,9 +1,6 @@
 use std::path::PathBuf;
 
-use tracing::info;
-
 use crate::detect::{parse_agent_label, AgentState, ProgramStatus};
-use crate::layout::PaneId;
 
 use super::terminal::GhosttyPaneCore;
 
@@ -352,7 +349,7 @@ pub(super) fn parse_reported_cwd(value: &[u8]) -> Option<PathBuf> {
 pub(super) fn find_byte(bytes: &[u8], wanted: impl Fn(u8) -> bool) -> Option<usize> {
     const BLOCK: usize = 32;
     let plain = bytes
-        .chunks_exact(BLOCK)
+        .as_chunks::<BLOCK>().0.iter()
         .take_while(|block| !block.iter().fold(false, |any, &byte| any | wanted(byte)))
         .count()
         * BLOCK;
@@ -550,13 +547,11 @@ impl AgentOscStateTracker {
                     *latest_progress =
                         Some(sanitize_agent_osc_string(payload, AGENT_OSC_MAX_CHARS));
                 }
-                b"7501" if crate::brand::IS_APOLLO_SERVER && payload == b"?" => {
+                b"7501" if payload == b"?" => {
                     self.status_queries
                         .push(ProgramStatusQuery { end_offset, bel });
                 }
-                b"7501" if crate::brand::IS_APOLLO_SERVER => {
-                    self.status_reports.extend(parse_program_status(payload))
-                }
+                b"7501" => self.status_reports.extend(parse_program_status(payload)),
                 _ => {}
             }
         });
@@ -573,11 +568,6 @@ impl AgentOscStateTracker {
 
     pub(super) fn terminal_title(&self) -> Option<&str> {
         self.terminal_title.as_deref()
-    }
-
-    #[cfg(unix)]
-    pub(super) fn seed_terminal_title(&mut self, title: Option<String>) {
-        self.terminal_title = title;
     }
 
     /// Returns the latest retained OSC title, or `""` if none has been seen or
@@ -651,91 +641,6 @@ fn sanitize_agent_osc_string(payload: &[u8], max_chars: usize) -> String {
         out.push(ch);
     }
     out
-}
-
-/// Reconstructs selected OSC sequences for local evidence capture while
-/// debugging agent title/status behavior. This is intentionally passive:
-/// nothing here affects terminal rendering or detection state.
-#[derive(Debug)]
-pub(super) struct OscDebugTracker {
-    enabled: bool,
-    collector: OscStreamCollector,
-    pending: Vec<OscDebugEvent>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OscDebugEvent {
-    pub(super) command: String,
-    pub(super) payload: String,
-}
-
-impl OscDebugTracker {
-    pub(super) fn from_env() -> Self {
-        Self {
-            enabled: osc_debug_enabled_from_env(),
-            collector: OscStreamCollector::default(),
-            pending: Vec::new(),
-        }
-    }
-
-    pub(super) fn observe(&mut self, bytes: &[u8]) {
-        if !self.enabled {
-            return;
-        }
-        let (collector, pending) = (&mut self.collector, &mut self.pending);
-        collector.observe(bytes, |body, _, _| {
-            if let Some(event) = parse_osc_debug_event(body) {
-                pending.push(event);
-            }
-        });
-    }
-
-    pub(super) fn drain_pending(&mut self) -> Vec<OscDebugEvent> {
-        std::mem::take(&mut self.pending)
-    }
-}
-
-impl Default for OscDebugTracker {
-    fn default() -> Self {
-        Self::from_env()
-    }
-}
-
-fn osc_debug_enabled_from_env() -> bool {
-    std::env::var("APOLLO_DEBUG_OSC_EVIDENCE")
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
-}
-
-fn parse_osc_debug_event(body: &[u8]) -> Option<OscDebugEvent> {
-    let separator = body.iter().position(|byte| *byte == b';')?;
-    let command = &body[..separator];
-    let payload = &body[separator + 1..];
-    if !matches!(command, b"0" | b"2" | b"9" | b"21337") {
-        return None;
-    }
-    Some(OscDebugEvent {
-        command: std::str::from_utf8(command).ok()?.to_string(),
-        payload: sanitized_osc_debug_payload(payload),
-    })
-}
-
-fn sanitized_osc_debug_payload(payload: &[u8]) -> String {
-    const MAX_CHARS: usize = 512;
-    let text = String::from_utf8_lossy(payload);
-    let mut sanitized = String::new();
-    for ch in text.chars().filter(|ch| !ch.is_control()).take(MAX_CHARS) {
-        sanitized.push(ch);
-    }
-    if text.chars().count() > MAX_CHARS {
-        sanitized.push_str("...");
-    }
-    sanitized
 }
 
 fn parse_file_uri_cwd(uri: &str) -> Option<PathBuf> {
@@ -888,7 +793,6 @@ fn write_host_default_color(
 
 pub(super) fn restore_host_terminal_theme_if_needed(
     core: &mut GhosttyPaneCore,
-    pane_id: PaneId,
     shell_pid: u32,
     alternate_screen: bool,
     foreground_job: Option<&crate::platform::ForegroundJob>,
@@ -908,10 +812,6 @@ pub(super) fn restore_host_terminal_theme_if_needed(
     core.child_default_foreground_changed = false;
     core.child_default_background_changed = false;
     write_host_terminal_theme(&mut core.terminal, core.host_terminal_theme);
-    info!(
-        pane = pane_id.raw(),
-        owner_pgid, "restored host terminal default colors after transient override"
-    );
     true
 }
 
@@ -973,7 +873,6 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::layout::PaneId;
 
     fn pane_default_theme(
         pane: &super::super::GhosttyPaneTerminal,
@@ -1018,14 +917,6 @@ mod tests {
         events: Vec<DefaultColorTrackedEvent>,
     ) -> Vec<DefaultColorEvent> {
         events.into_iter().map(|event| event.event).collect()
-    }
-
-    fn enabled_osc_debug_tracker() -> OscDebugTracker {
-        OscDebugTracker {
-            enabled: true,
-            collector: OscStreamCollector::default(),
-            pending: Vec::new(),
-        }
     }
 
     #[test]
@@ -1127,17 +1018,6 @@ mod tests {
         assert_eq!(tracker.terminal_title(), Some("✳ 修复🙂标题"));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn handoff_seed_does_not_restore_agent_detection_evidence() {
-        let mut tracker = AgentOscStateTracker::default();
-
-        tracker.seed_terminal_title(Some("✳ restored title".into()));
-
-        assert_eq!(tracker.terminal_title(), Some("✳ restored title"));
-        assert_eq!(tracker.latest_title(), "");
-    }
-
     #[test]
     fn agent_osc_osc9_sets_progress_with_bel() {
         let mut t = AgentOscStateTracker::default();
@@ -1235,105 +1115,6 @@ mod tests {
         let t = AgentOscStateTracker::default();
         assert_eq!(t.latest_title(), "");
         assert_eq!(t.latest_progress(), "");
-    }
-
-    // -----------------------------------------------------------------------
-    // OscDebugTracker tests (existing)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn osc_debug_tracker_detects_title_with_bel() {
-        let mut tracker = enabled_osc_debug_tracker();
-
-        tracker.observe("hello\x1b]0;✻ working title\x07world".as_bytes());
-
-        assert_eq!(
-            tracker.drain_pending(),
-            vec![OscDebugEvent {
-                command: "0".to_string(),
-                payload: "✻ working title".to_string(),
-            }]
-        );
-    }
-
-    #[test]
-    fn osc_debug_tracker_detects_title_with_st() {
-        let mut tracker = enabled_osc_debug_tracker();
-
-        tracker.observe("hello\x1b]2;static title\x1b\\world".as_bytes());
-
-        assert_eq!(
-            tracker.drain_pending(),
-            vec![OscDebugEvent {
-                command: "2".to_string(),
-                payload: "static title".to_string(),
-            }]
-        );
-    }
-
-    #[test]
-    fn osc_debug_tracker_detects_split_status_sequences() {
-        let mut tracker = enabled_osc_debug_tracker();
-
-        tracker.observe(b"\x1b]9;4;3");
-        assert!(tracker.drain_pending().is_empty());
-        tracker.observe(b"\x07\x1b]21337;status=working\x1b\\");
-
-        assert_eq!(
-            tracker.drain_pending(),
-            vec![
-                OscDebugEvent {
-                    command: "9".to_string(),
-                    payload: "4;3".to_string(),
-                },
-                OscDebugEvent {
-                    command: "21337".to_string(),
-                    payload: "status=working".to_string(),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn osc_debug_tracker_ignores_untracked_osc_commands() {
-        let mut tracker = enabled_osc_debug_tracker();
-
-        tracker.observe(b"\x1b]52;c;SGVsbG8=\x07\x1b]7;file:///tmp\x07");
-
-        assert!(tracker.drain_pending().is_empty());
-    }
-
-    #[test]
-    fn osc_debug_tracker_sanitizes_control_characters() {
-        let mut tracker = enabled_osc_debug_tracker();
-
-        tracker.observe(b"\x1b]0;before\x01after\x07");
-
-        assert_eq!(
-            tracker.drain_pending(),
-            vec![OscDebugEvent {
-                command: "0".to_string(),
-                payload: "beforeafter".to_string(),
-            }]
-        );
-    }
-
-    #[test]
-    fn osc_debug_tracker_recovers_after_oversized_payload() {
-        let mut tracker = enabled_osc_debug_tracker();
-        let oversized = vec![b'a'; 4097];
-
-        tracker.observe(b"\x1b]0;");
-        tracker.observe(&oversized);
-        tracker.observe(b"\x07\x1b]0;ok\x07");
-
-        assert_eq!(
-            tracker.drain_pending(),
-            vec![OscDebugEvent {
-                command: "0".to_string(),
-                payload: "ok".to_string(),
-            }]
-        );
     }
 
     #[test]
@@ -1507,7 +1288,6 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
         let pane = super::super::GhosttyPaneTerminal::new(terminal, tx).unwrap();
-        let pane_id = PaneId::from_raw(1);
         let shell_pid = 7;
         let host_theme = crate::terminal_theme::TerminalTheme {
             foreground: Some(crate::terminal_theme::RgbColor {
@@ -1542,7 +1322,6 @@ mod tests {
             let mut core = pane.core.lock().unwrap();
             assert!(restore_host_terminal_theme_if_needed(
                 &mut core,
-                pane_id,
                 shell_pid,
                 false,
                 Some(&shell_job(shell_pid)),

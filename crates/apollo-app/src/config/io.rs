@@ -1,13 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use tracing::warn;
-
 use super::{model::LoadedConfig, Config, CONFIG_PATH_ENV_VAR};
 
 const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "advanced",
     "experimental",
     "keys",
+    "log",
     "onboarding",
     "remote",
     "server",
@@ -33,7 +32,6 @@ pub fn config_dir() -> PathBuf {
         .join(app_dir_name())
 }
 
-/// Shared with migration: never look for a user's legacy config in the temporary-directory fallback.
 fn user_config_root() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
         return Some(PathBuf::from(dir));
@@ -67,7 +65,7 @@ pub fn state_dir() -> PathBuf {
 }
 
 #[cfg(windows)]
-fn platform_state_dir() -> PathBuf {
+pub fn platform_state_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("LOCALAPPDATA") {
         return PathBuf::from(dir).join(app_dir_name());
     }
@@ -84,7 +82,7 @@ fn platform_state_dir() -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn platform_state_dir() -> PathBuf {
+pub fn platform_state_dir() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
         PathBuf::from(home).join(format!(".local/state/{}", app_dir_name()))
     } else {
@@ -106,14 +104,22 @@ fn normalize_utf8_bom(content: &str) -> String {
     }
 
     let mut normalized = content.to_owned();
-    while let Err(error) = normalized.parse::<toml::Value>() {
-        let Some(span) = error.span() else {
+    while let Err(error) = normalized.parse::<toml::Table>() {
+        // The mistake is told at the mark or right behind it.
+        const MARK: char = '\u{feff}';
+        let Some((before, after)) =
+            error.span().and_then(|span| normalized.split_at_checked(span.start))
+        else {
             break;
         };
-        if normalized.get(span.clone()) != Some("\u{feff}") {
+        let at = if after.starts_with(MARK) {
+            before.len()
+        } else if before.ends_with(MARK) {
+            before.len() - MARK.len_utf8()
+        } else {
             break;
-        }
-        normalized.replace_range(span, "");
+        };
+        normalized.remove(at);
     }
     normalized
 }
@@ -134,53 +140,153 @@ pub(super) fn read_optional_config(path: &Path) -> std::io::Result<Option<String
     }
 }
 
+/// The settings as they are written. `None` without a file.
+pub(crate) fn text() -> std::io::Result<Option<String>> {
+    read_optional_config(&config_path())
+}
+
+/// The setting `log`, for a process that needs nothing else yet.
+pub(crate) fn log_setting() -> Option<String> {
+    let content = read_optional_config(&config_path()).ok()??;
+    let table = content.parse::<toml::Table>().ok()?;
+    Some(table.get("log")?.as_str().unwrap_or_default().to_owned())
+}
+
 impl Config {
     pub fn load() -> LoadedConfig {
-        load_with_content().0
+        load_startup_config()
     }
 }
 
-/// The startup load plus the exact text it parsed (`None` when no file was
-/// read), so callers never read the file a second time.
-fn load_with_content() -> (LoadedConfig, Option<String>) {
+/// What the settings of the machine decide on which a window works. The looks are those of the
+/// computer of the window.
+const OF_THE_MACHINE: [&str; 5] = ["keys", "terminal", "session", "worktrees", "advanced"];
+
+/// The settings of this computer for a window on another machine, whose own settings are `there`.
+/// Without any (`Ok("")`) it has the defaults, such as its login shell. A window keeps what it has
+/// of a section that has a mistake, or of all when nobody could read them, and starts no agent that
+/// they may forbid. The rest of that file is about windows on that machine, so nothing is said of it.
+pub(crate) fn for_machine(
+    here: LoadedConfig,
+    machine: &str,
+    there: Result<&str, String>,
+) -> LoadedConfig {
+    let there = match there {
+        Ok(there) => there
+            .parse::<toml::Table>()
+            .map_err(|error| format!("config parse error: {error}")),
+        Err(why) => Err(format!("the settings there can't be read: {why}")),
+    };
+    let mut there = match there {
+        Ok(mut table) => {
+            table.retain(|section, _| OF_THE_MACHINE.contains(&section));
+            let mut read = load_live_config_from_table(&table);
+            for told in &mut read.diagnostics {
+                // A window that opens has nothing to keep.
+                let end = told.rfind("; keeping current ").unwrap_or(told.len());
+                told.truncate(end);
+            }
+            read.diagnostics.extend(read.config.collect_diagnostics());
+            read
+        }
+        Err(why) => LoadedConfig {
+            config: Config::default(),
+            diagnostics: vec![why],
+            invalid_sections: OF_THE_MACHINE.map(str::to_owned).to_vec(),
+        },
+    };
+    if there.invalid_sections.iter().any(|section| section == "session") {
+        there.config.session.resume_agents_on_restore = false;
+    }
+    let ours = |section: &String| !OF_THE_MACHINE.contains(&section.as_str());
+    let told = there.diagnostics.into_iter();
+    LoadedConfig {
+        config: Config {
+            keys: there.config.keys,
+            terminal: super::model::TerminalConfig {
+                // The terminal around the window is here.
+                kitty_graphics: here.config.terminal.kitty_graphics,
+                ..there.config.terminal
+            },
+            session: there.config.session,
+            worktrees: there.config.worktrees,
+            advanced: there.config.advanced,
+            ..here.config
+        },
+        diagnostics: here
+            .diagnostics
+            .into_iter()
+            .chain(told.map(|diagnostic| format!("{machine}: {diagnostic}")))
+            .collect(),
+        invalid_sections: here
+            .invalid_sections
+            .into_iter()
+            .filter(ours)
+            .chain(there.invalid_sections.into_iter().filter(|section| !ours(section)))
+            .collect(),
+    }
+}
+
+fn load_startup_config() -> LoadedConfig {
     let path = config_path();
     let content = match read_optional_config(&path) {
         Ok(Some(content)) => content,
         Ok(None) => {
-            return (
-                LoadedConfig {
-                    config: Config::default(),
-                    diagnostics: Vec::new(),
-                    invalid_sections: Vec::new(),
-                },
-                None,
-            );
+            return LoadedConfig {
+                config: Config::default(),
+                diagnostics: Vec::new(),
+                invalid_sections: Vec::new(),
+            };
         }
         Err(err) => {
-            warn!(err = %err, "config read error, using defaults");
-            return (
-                LoadedConfig {
-                    config: Config::default(),
-                    diagnostics: vec![format!("config read error: {err}; using defaults")],
-                    invalid_sections: Vec::new(),
-                },
-                None,
-            );
+            log_mistake(&format!("cannot be read ({})", crate::logging::known(&err)));
+            return LoadedConfig {
+                config: Config::default(),
+                diagnostics: vec![format!("config read error: {err}; using defaults")],
+                invalid_sections: Vec::new(),
+            };
         }
     };
 
     let loaded = load_from_str(&content);
-    let loaded = if crate::brand::IS_APOLLO {
-        apollo_startup(loaded, &content)
+    let loaded = apollo_startup(loaded, &content);
+    log_mistakes(&content, &loaded.diagnostics);
+    loaded
+}
+
+const MISTAKES: &str = "settings";
+
+/// Says once what is wrong with the settings, without a word of them. Only a process that stays
+/// does it: commands come one after the other, and read the same file.
+fn log_mistake(what: &str) {
+    if crate::logging::is_command() {
+        tracing::debug!("config.toml {what}");
     } else {
-        loaded
-    };
-    (loaded, Some(content))
+        crate::logging::failing!(MISTAKES, "config.toml {what}");
+    }
+}
+
+fn log_mistakes(content: &str, diagnostics: &[String]) {
+    if diagnostics.is_empty() {
+        if crate::logging::over(MISTAKES) {
+            tracing::info!("config.toml has no mistakes any more");
+        }
+        return;
+    }
+    let broken_at = content
+        .parse::<toml::Table>()
+        .err()
+        .and_then(|error| Some(1 + content.get(..error.span()?.start)?.matches('\n').count()));
+    match (broken_at, diagnostics.len()) {
+        (Some(line), _) => log_mistake(&format!("isn't valid at line {line}")),
+        (None, 1) => log_mistake("has a mistake: see `apollo config check`"),
+        (None, count) => log_mistake(&format!("has {count} mistakes: see `apollo config check`")),
+    }
 }
 
 /// Stock apollo's one-pass startup parse (upstream `Config::load`, unchanged).
 fn load_from_str(content: &str) -> LoadedConfig {
-    match deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content)) {
+    match toml_with_ignored::<Config>(content) {
         Ok((config, ignored_keys)) => {
             let (unknown_sections, mut diagnostics) = unknown_top_level_sections_from_str(content);
             diagnostics.extend(unknown_config_key_diagnostics(
@@ -192,6 +298,10 @@ fn load_from_str(content: &str) -> LoadedConfig {
                     .collect(),
                 None,
             ));
+            if let Ok(table) = content.parse::<toml::Table>() {
+                suggest_toast_tables(&mut diagnostics, &table);
+                name_what_replaced_a_setting(&mut diagnostics);
+            }
             diagnostics.extend(config.collect_diagnostics());
             LoadedConfig {
                 config,
@@ -200,7 +310,6 @@ fn load_from_str(content: &str) -> LoadedConfig {
             }
         }
         Err(err) => {
-            warn!(err = %err, "config parse error, using defaults");
             LoadedConfig {
                 config: Config::default(),
                 diagnostics: vec![format!("config parse error: {err}; using defaults")],
@@ -221,104 +330,6 @@ pub(super) fn resolve_config_relative_path(path: &Path) -> PathBuf {
         .join(path)
 }
 
-/// The herdr name of the config dir, used only to find a config to copy once.
-const LEGACY_DIR_NAME: &str = "herdr";
-
-/// Marker that records a finished one-time copy from the herdr config.
-const MIGRATION_MARKER: &str = ".migrated-from-herdr";
-
-/// The herdr config this user would have, resolved like [`config_dir`].
-fn legacy_config_source() -> Option<PathBuf> {
-    Some(
-        user_config_root()?
-            .join(LEGACY_DIR_NAME)
-            .join("config.toml"),
-    )
-}
-
-/// On the first default `apollo` launch, copy the herdr config into Apollo's
-/// own config dir once. Read-only commands and `apollo-server` never call it.
-pub fn migrate_legacy_config() {
-    if std::env::var_os(CONFIG_PATH_ENV_VAR).is_some() {
-        return;
-    }
-    let Some(source) = legacy_config_source() else {
-        return;
-    };
-    match migrate_config_file(&source, &config_dir()) {
-        Ok(true) => tracing::info!(from = %source.display(), "copied the herdr config into Apollo"),
-        Ok(false) => {}
-        Err(err) => tracing::warn!(err = %err, "could not copy the herdr config"),
-    }
-}
-
-/// Copy `source` to `<dest_dir>/config.toml` as a regular file, once.
-///
-/// Symlinks in `source` are followed and the resolved bytes are copied, so
-/// later writes by Apollo never reach the herdr file. The copy goes through a
-/// temp file and a hard link, which fails when the target already exists, so
-/// two concurrent first starts cannot overwrite each other. Returns `Ok(true)`
-/// when a copy was made. Nothing is ever written next to `source`.
-pub(crate) fn migrate_config_file(
-    source: &std::path::Path,
-    dest_dir: &std::path::Path,
-) -> std::io::Result<bool> {
-    if dest_dir.symlink_metadata().is_ok() {
-        return Ok(false);
-    }
-    let dest = dest_dir.join("config.toml");
-    let marker = dest_dir.join(MIGRATION_MARKER);
-    let bytes = match std::fs::read(source) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err),
-    };
-    if let Some(parent) = dest_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    match std::fs::create_dir(dest_dir) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(err) => return Err(err),
-    }
-    // Create the staging file exclusively and owner-only, before writing any
-    // config bytes. Publish the finished file without replacing an existing one.
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT_COPY: AtomicU64 = AtomicU64::new(0);
-    let (temp, mut file) = loop {
-        let sequence = NEXT_COPY.fetch_add(1, Ordering::Relaxed);
-        let temp = dest_dir.join(format!(
-            ".config.toml.migrate-{}-{sequence}",
-            std::process::id()
-        ));
-        match crate::platform::create_config_temporary(&temp, true) {
-            Ok(file) => break (temp, file),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
-        }
-    };
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let linked = written.and_then(|()| std::fs::hard_link(&temp, &dest));
-    std::fs::remove_file(temp)?;
-    match linked {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(err) => return Err(err),
-    }
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&marker)
-    {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err),
-    }
-    Ok(true)
-}
-
 pub fn config_path() -> PathBuf {
     if let Ok(path) = std::env::var(CONFIG_PATH_ENV_VAR) {
         return PathBuf::from(path);
@@ -329,6 +340,11 @@ pub fn config_path() -> PathBuf {
 pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
     if diagnostics.is_empty() {
         return None;
+    }
+    if let Some(there) = crate::core::machines::elsewhere()
+        .and_then(|machine| summary_of_a_machine(diagnostics, &machine.name))
+    {
+        return Some(there);
     }
 
     let target = config_path()
@@ -369,55 +385,58 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
     Some(format!("{target}{impact}; apollo config check"))
 }
 
-pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
-    load_live_config_with_content().0
+/// The first mistake in the settings of another machine, when those here have none: a check of the
+/// file here would not find it.
+fn summary_of_a_machine(diagnostics: &[String], machine: &str) -> Option<String> {
+    let there = format!("{machine}: ");
+    if !diagnostics.iter().all(|one| one.starts_with(&there)) {
+        return None;
+    }
+    let first = diagnostics.first()?.lines().next()?;
+    Some(match diagnostics.len() - 1 {
+        0 => first.to_owned(),
+        more => format!("{first} (and {more} more)"),
+    })
 }
 
-/// The live-reload load plus the exact text it parsed (`None` when no file
-/// was read), so callers never read the file a second time.
-fn load_live_config_with_content() -> (Result<LoadedConfig, Vec<String>>, Option<String>) {
+pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
     let path = config_path();
     let content = match read_optional_config(&path) {
         Ok(Some(content)) => content,
         Ok(None) => {
-            return (
-                Ok(LoadedConfig {
-                    config: Config::default(),
-                    diagnostics: Vec::new(),
-                    invalid_sections: Vec::new(),
-                }),
-                None,
-            );
+            return Ok(LoadedConfig {
+                config: Config::default(),
+                diagnostics: Vec::new(),
+                invalid_sections: Vec::new(),
+            });
         }
         Err(err) => {
-            return (
-                Err(vec![format!(
-                    "config read error: {err}; keeping current config"
-                )]),
-                None,
-            );
+            log_mistake(&format!("cannot be read ({})", crate::logging::known(&err)));
+            return Err(vec![format!(
+                "config read error: {err}; keeping current config"
+            )]);
         }
     };
     let loaded = load_live_config_from_str(&content);
-    let loaded = if crate::brand::IS_APOLLO {
-        apollo_live(loaded, &content)
-    } else {
-        loaded
-    };
-    (loaded, Some(content))
+    let loaded = apollo_live(loaded, &content);
+    log_mistakes(
+        &content,
+        match &loaded {
+            Ok(loaded) => &loaded.diagnostics,
+            Err(diagnostics) => diagnostics,
+        },
+    );
+    loaded
 }
 
 fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>> {
-    let value = content
-        .parse::<toml::Value>()
+    let table = content
+        .parse::<toml::Table>()
         .map_err(|err| vec![format!("config parse error: {err}; keeping current config")])?;
-    let table = value.as_table().ok_or_else(|| {
-        vec![
-            "config parse error: top-level config must be a table; keeping current config"
-                .to_string(),
-        ]
-    })?;
+    Ok(load_live_config_from_table(&table))
+}
 
+fn load_live_config_from_table(table: &toml::Table) -> LoadedConfig {
     let mut config = Config::default();
     let mut diagnostics = unknown_top_level_section_diagnostics(table);
     diagnostics.extend(unknown_top_level_config_key_diagnostics(table));
@@ -430,6 +449,11 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
                 "invalid onboarding setting: {err}; keeping current onboarding state"
             )),
         }
+    }
+
+    if let Some(value) = table.get("log") {
+        config.log = value.as_str().unwrap_or_default().to_owned();
+        diagnostics.extend(config.log_diagnostic());
     }
 
     load_live_section(
@@ -521,26 +545,25 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         |section| config.remote = section,
     );
 
+    suggest_toast_tables(&mut diagnostics, table);
+    name_what_replaced_a_setting(&mut diagnostics);
     diagnostics.extend(config.theme.diagnostics());
 
-    Ok(LoadedConfig {
+    LoadedConfig {
         config,
         diagnostics,
         invalid_sections,
-    })
+    }
 }
 
 fn unknown_top_level_sections_from_str(content: &str) -> (Vec<String>, Vec<String>) {
-    let Ok(value) = content.parse::<toml::Value>() else {
-        return (Vec::new(), Vec::new());
-    };
-    let Some(table) = value.as_table() else {
+    let Ok(table) = content.parse::<toml::Table>() else {
         return (Vec::new(), Vec::new());
     };
 
     let mut keys = Vec::new();
     let mut diagnostics = Vec::new();
-    for (key, value) in table {
+    for (key, value) in &table {
         if let Some(diagnostic) = unknown_top_level_section_diagnostic(key, value) {
             keys.push(key.clone());
             diagnostics.push(diagnostic);
@@ -668,6 +691,38 @@ fn unknown_config_key_diagnostics(
             )
         })
         .collect()
+}
+
+/// What replaced a setting that v0.5.8 had.
+fn name_what_replaced_a_setting(diagnostics: &mut [String]) {
+    let gone = "unknown config key server.allow_unelevated_clients; ";
+    for diagnostic in diagnostics.iter_mut().filter(|text| text.starts_with(gone)) {
+        *diagnostic = format!(
+            "{gone}start core with `apollo server --allow-unelevated-clients` instead; ignoring key"
+        );
+    }
+}
+
+/// Names the tables of `[ui.toast]` where a config has another one in it.
+fn suggest_toast_tables(diagnostics: &mut [String], config: &toml::Table) {
+    let toast = config.get("ui").and_then(|ui| ui.get("toast"));
+    for (key, value) in toast.and_then(toml::Value::as_table).into_iter().flatten() {
+        let path = ["ui", "toast", key].map(|key| ConfigKeyPathSegment::Key(key.to_string()));
+        let unknown = format!("unknown config key {}; ", format_config_key_path(&path));
+        for diagnostic in diagnostics.iter_mut() {
+            if value.is_table() && diagnostic.starts_with(&unknown) {
+                *diagnostic = format!(
+                    "{unknown}did you mean [ui.toast.apollo] or [ui.toast.clipboard]? ignoring key"
+                );
+            }
+        }
+    }
+}
+
+fn toml_with_ignored<'de, T: serde::Deserialize<'de>>(
+    content: &'de str,
+) -> Result<(T, Vec<Vec<ConfigKeyPathSegment>>), toml::de::Error> {
+    deserialize_with_ignored(toml::Deserializer::parse(content)?)
 }
 
 fn deserialize_with_ignored<'de, T, D>(
@@ -902,62 +957,47 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
 }
 
 // ---------------------------------------------------------------------------
-// apollo: the apollo bin's own read of `[apollo]`, layered on stock's result.
-// The apollo bin never runs this; its parse paths above are stock's.
+// `[apollo]` is read on its own, after the rest: a mistake in it costs no other setting.
 // ---------------------------------------------------------------------------
 
 const STOCK_APOLLO_SECTION_DIAGNOSTIC: &str = "unknown config section [apollo]; ignoring section";
 const STOCK_APOLLO_KEY_DIAGNOSTIC: &str = "unknown config key apollo; ignoring key";
-const APOLLO_SYNTAX_ERROR_DIAGNOSTIC: &str =
-    "the TOML syntax error also stops stock apollo from reading this file";
 
 /// Just `[apollo]`, deserialized from the whole file so its errors keep
-/// stock's `TOML parse error at line N, column M` position.
+/// the `TOML parse error at line N, column M` position.
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 struct ApolloRoot {
     apollo: super::ApolloConfig,
 }
 
-/// apollo's startup read: stock's result, then `[apollo]` on its own. A
-/// stock parse failure stands as is (whole file to defaults, like stock),
-/// plus a note when it is a TOML syntax error, which stock hits too.
+/// A file that can't be parsed gives the defaults, also for `[apollo]`.
 fn apollo_startup(mut loaded: LoadedConfig, content: &str) -> LoadedConfig {
     if matches!(loaded.diagnostics.as_slice(), [only] if only.starts_with("config parse error:")) {
-        if is_toml_syntax_error(content) {
-            loaded
-                .diagnostics
-                .push(APOLLO_SYNTAX_ERROR_DIAGNOSTIC.to_string());
-        }
         return loaded;
     }
     apply_apollo_section(&mut loaded, content, "using default apollo settings");
     loaded
 }
 
-/// apollo's live-reload read: stock's result, then `[apollo]` on its own.
+/// The same for a file that is read again.
 fn apollo_live(
     loaded: Result<LoadedConfig, Vec<String>>,
     content: &str,
 ) -> Result<LoadedConfig, Vec<String>> {
-    match loaded {
-        Ok(mut loaded) => {
-            apply_apollo_section(&mut loaded, content, "keeping current apollo settings");
-            Ok(loaded)
-        }
-        Err(mut diagnostics) => {
-            if is_toml_syntax_error(content) {
-                diagnostics.push(APOLLO_SYNTAX_ERROR_DIAGNOSTIC.to_string());
-            }
-            Err(diagnostics)
-        }
-    }
+    loaded.map(|mut loaded| {
+        apply_apollo_section(&mut loaded, content, "keeping current apollo settings");
+        loaded
+    })
 }
 
-/// Swap stock's "unknown `[apollo]`" line for apollo's own read of it. A bad
-/// `[apollo]` value falls back alone; every stock setting is kept.
-/// Test helper: `content` parsed as the apollo bin parses it (stock
-/// sections, then `[apollo]` on its own), whatever bin the test runs in.
+/// Test helper: what a window says about `content`.
+#[cfg(test)]
+pub(crate) fn mistakes_for_test(content: &str) -> Vec<String> {
+    apollo_startup(load_from_str(content), content).diagnostics
+}
+
+/// Test helper: the settings of a valid `content`.
 #[cfg(test)]
 pub(crate) fn config_with_apollo_for_test(content: &str) -> Config {
     let mut config: Config = toml::from_str(content).expect("stock sections parse");
@@ -969,6 +1009,8 @@ pub(crate) fn config_with_apollo_for_test(content: &str) -> Config {
     config
 }
 
+/// Swaps the line about the unknown `[apollo]` for a read of it. A bad `[apollo]` value falls back
+/// alone; every other setting is kept.
 fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str) {
     loaded.diagnostics.retain(|diagnostic| {
         diagnostic != STOCK_APOLLO_SECTION_DIAGNOSTIC && diagnostic != STOCK_APOLLO_KEY_DIAGNOSTIC
@@ -982,7 +1024,6 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
                     .any(|section| section == "ui")
         }
         Err(err) => {
-            warn!(err = %err, "apollo config error; {fallback}");
             loaded
                 .diagnostics
                 .push(format!("invalid apollo config: {err}; {fallback}"));
@@ -990,7 +1031,7 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
             return;
         }
     };
-    match deserialize_with_ignored::<ApolloRoot, _>(toml::Deserializer::new(content)) {
+    match toml_with_ignored::<ApolloRoot>(content) {
         Ok((mut root, ignored_keys)) => {
             if inherit_stock_right {
                 root.apollo.ui.tab_bar_right = None;
@@ -1008,57 +1049,12 @@ fn apply_apollo_section(loaded: &mut LoadedConfig, content: &str, fallback: &str
             loaded.config.apollo = root.apollo;
         }
         Err(err) => {
-            warn!(err = %err, "apollo config error; {fallback}");
             loaded
                 .diagnostics
                 .push(format!("invalid apollo config: {err}; {fallback}"));
             loaded.invalid_sections.push("apollo".to_string());
         }
     }
-}
-
-/// The banner summary a stock apollo server shows for `content` when its only
-/// complaint is the `[apollo]` section and apollo's own read is clean;
-/// `None` otherwise.
-pub fn stock_sees_only_apollo(content: &str) -> Option<String> {
-    let stock = load_from_str(content);
-    if stock.diagnostics != [STOCK_APOLLO_SECTION_DIAGNOSTIC] {
-        return None;
-    }
-    let summary = config_diagnostic_summary(&stock.diagnostics);
-    apollo_startup(stock, content)
-        .diagnostics
-        .is_empty()
-        .then_some(summary)
-        .flatten()
-}
-
-/// [`Config::load`] plus, in the apollo bin, the [`stock_sees_only_apollo`]
-/// summary of the same text it parsed.
-pub fn load_with_apollo_banner() -> (LoadedConfig, Option<String>) {
-    let (loaded, content) = load_with_content();
-    (loaded, apollo_banner(content.as_deref()))
-}
-
-/// [`load_live_config`] plus, in the apollo bin, the
-/// [`stock_sees_only_apollo`] summary of the same text it parsed.
-pub fn load_live_config_with_apollo_banner() -> (Result<LoadedConfig, Vec<String>>, Option<String>)
-{
-    let (loaded, content) = load_live_config_with_content();
-    (loaded, apollo_banner(content.as_deref()))
-}
-
-fn apollo_banner(content: Option<&str>) -> Option<String> {
-    content
-        .filter(|_| crate::brand::IS_APOLLO)
-        .and_then(stock_sees_only_apollo)
-}
-
-/// True only for a real TOML syntax error. `toml_edit` parses the document
-/// without serde, so valid TOML that serde rejects (a type error, or toml's
-/// reserved `$__toml_private_datetime` key) is not a syntax error.
-fn is_toml_syntax_error(content: &str) -> bool {
-    content.parse::<toml_edit::DocumentMut>().is_err()
 }
 
 /// Reject a wrong-shaped `[apollo]` value before serde sees it: serde would
@@ -1124,8 +1120,72 @@ fn expect_array_of_tables(item: &toml_edit::Item, path: &str) -> Result<(), Stri
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn migration_uses_the_same_roaming_directory_as_the_default_config() {
+    fn a_machine_has_its_own_settings_and_none_that_nobody_read() {
+        let here = || {
+            super::load_from_str(
+                "[terminal]\ndefault_shell = \"fish\"\n[keys]\nnew_tab = \"prefix+m\"\n[theme]\nname = \"nord\"\n",
+            )
+        };
+        let looks = here().config.theme.name;
+        let shell = |loaded: &super::LoadedConfig| loaded.config.terminal.default_shell.clone();
+        let resumes = |loaded: &super::LoadedConfig| loaded.config.session.resume_agents_on_restore;
+
+        let none = super::for_machine(here(), "box", Ok(""));
+        assert_eq!((shell(&none), resumes(&none)), (String::new(), true));
+        assert_eq!(none.config.theme.name, looks);
+        assert!(none.invalid_sections.is_empty() && none.diagnostics.is_empty());
+
+        let own =
+            "[terminal]\ndefault_shell = \"nu\"\n[session]\nresume_agents_on_restore = false\n";
+        let own = super::for_machine(here(), "box", Ok(own));
+        assert_eq!((shell(&own), resumes(&own)), ("nu".to_owned(), false));
+
+        let unread = super::for_machine(here(), "box", Err("denied".into()));
+        assert_eq!((shell(&unread), resumes(&unread)), (String::new(), false));
+        assert_eq!(unread.config.theme.name, looks);
+        assert_eq!(
+            unread.diagnostics,
+            ["box: the settings there can't be read: denied"]
+        );
+        let shown = |all: &[String]| super::summary_of_a_machine(all, "box");
+        assert_eq!(
+            shown(&unread.diagnostics),
+            unread.diagnostics.first().cloned()
+        );
+        let two = ["box: one\nmore of it".to_owned(), "box: two".to_owned()];
+        assert_eq!(shown(&two).as_deref(), Some("box: one (and 1 more)"));
+        assert_eq!(shown(&["one here".to_owned(), "box: two".to_owned()]), None);
+        // One mistake in the file costs nothing else, and what is not about the machine is not told.
+        let read = |there: &str| super::for_machine(here(), "box", Ok(there));
+        let shut = "[session]\nresume_agents_on_restore = false\n";
+        for more in [
+            "[apollo.ui]\ntab_zoom_text = \"Z\"\n",
+            "[ui]\nsidebar_width = \"wide\"\n",
+            "[ui.sound]\npath = \"not/here.mp3\"\n",
+        ] {
+            let loaded = read(&format!("{shut}{more}"));
+            assert_eq!((resumes(&loaded), loaded.diagnostics), (false, Vec::new()), "{more}");
+        }
+        let one = read(&format!("{shut}[terminal]\ndefault_shell = 7\n"));
+        assert_eq!((resumes(&one), &one.invalid_sections[..]), (false, &["terminal".to_owned()][..]));
+        assert!(one.diagnostics[0].starts_with("box: invalid terminal config: "));
+        assert!(!one.diagnostics[0].contains("keeping"), "{:?}", one.diagnostics);
+        let no_word = read("[session]\nresume_agents_on_restore = \"no\"\n");
+        assert!(!resumes(&no_word), "a window that opens starts no agent");
+        let broken = read(&format!("{shut}[terminal\n"));
+        assert!(!resumes(&broken));
+        assert_eq!(broken.invalid_sections, super::OF_THE_MACHINE);
+        assert!(broken.diagnostics[0].starts_with("box: config parse error: "));
+
+        // A window that reads them again keeps what it has.
+        assert!(unread.invalid_sections.contains(&"terminal".to_owned()));
+    }
+
+    #[test]
+    fn the_windows_config_directory_is_the_roaming_one() {
         assert_eq!(
             super::windows_roaming_root(Some("roaming".into()), || panic!("APPDATA wins")),
             Some(PathBuf::from("roaming"))
@@ -1137,153 +1197,62 @@ mod tests {
         assert_eq!(super::windows_roaming_root(None, || None), None);
     }
 
-    fn migration_root(name: &str) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("apollo-migrate-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        root
+    #[test]
+    fn the_old_setting_for_programs_without_elevation_names_the_command() {
+        let content = "[server]\nallow_unelevated_clients = true\n";
+        let live = super::load_live_config_from_str(content).unwrap();
+        for diagnostics in [super::load_from_str(content).diagnostics, live.diagnostics] {
+            let [told] = &diagnostics[..] else {
+                panic!("{diagnostics:?}");
+            };
+            assert!(
+                told.starts_with("unknown config key server.allow_unelevated_clients; "),
+                "{told}"
+            );
+            assert!(
+                told.contains("`apollo server --allow-unelevated-clients`"),
+                "{told}"
+            );
+        }
     }
 
     #[test]
-    fn migration_copies_a_plain_config_once() {
-        let root = migration_root("plain");
-        let source = root.join("herdr/config.toml");
-        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-        std::fs::write(&source, "theme = \"a\"\n").unwrap();
-        let dest_dir = root.join("apollo");
+    fn unknown_toast_and_theme_names_are_answered_with_the_right_ones() {
+        let toast = "[ui.toast]\ndelivery = \"other\"\n";
+        let live = super::load_live_config_from_str(toast).unwrap();
+        for diagnostics in [super::load_from_str(toast).diagnostics, live.diagnostics] {
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert!(
+                diagnostics[0].contains(
+                    "unknown variant `other`, expected one of `off`, `apollo`, `terminal`, `system`"
+                ),
+                "{diagnostics:?}"
+            );
+        }
 
-        assert!(super::migrate_config_file(&source, &dest_dir).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(dest_dir.join("config.toml")).unwrap(),
-            "theme = \"a\"\n"
-        );
-        assert!(dest_dir.join(super::MIGRATION_MARKER).exists());
-
-        // A second start, even after the user deletes the copy, never copies again.
-        std::fs::remove_file(dest_dir.join("config.toml")).unwrap();
-        assert!(!super::migrate_config_file(&source, &dest_dir).unwrap());
-        assert!(!dest_dir.join("config.toml").exists());
-        let _ = std::fs::remove_dir_all(root);
+        let content =
+            "[theme]\nname = \"other\"\n[ui.toast]\ndelivry = 1\n[ui.toast.other]\nposition = \"top-left\"\n";
+        let live = super::load_live_config_from_str(content).unwrap();
+        for diagnostics in [super::load_from_str(content).diagnostics, live.diagnostics] {
+            assert!(
+                diagnostics.contains(
+                    &"unknown config key ui.toast.other; did you mean [ui.toast.apollo] or [ui.toast.clipboard]? ignoring key".to_string()
+                ),
+                "{diagnostics:?}"
+            );
+            assert!(
+                diagnostics
+                    .contains(&"unknown config key ui.toast.delivry; ignoring key".to_string()),
+                "{diagnostics:?}"
+            );
+            assert!(
+                diagnostics.iter().any(|line| line.starts_with(
+                    "unknown theme name theme.name = \"other\"; using \"catppuccin\"; valid themes: "
+                )),
+                "{diagnostics:?}"
+            );
+        }
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn migration_writes_a_regular_file_for_a_symlinked_source() {
-        let root = migration_root("symlink");
-        let target = root.join("generated.toml");
-        std::fs::write(&target, "theme = \"b\"\n").unwrap();
-        let source = root.join("herdr/config.toml");
-        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&target, &source).unwrap();
-        let dest_dir = root.join("apollo");
-
-        assert!(super::migrate_config_file(&source, &dest_dir).unwrap());
-        let dest = dest_dir.join("config.toml");
-        assert!(!dest.symlink_metadata().unwrap().file_type().is_symlink());
-        // Writing Apollo's copy never changes the herdr side.
-        std::fs::write(&dest, "theme = \"apollo-only\"\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "theme = \"b\"\n");
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn migration_keeps_private_config_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let root = migration_root("private");
-        let source = root.join("legacy.toml");
-        std::fs::write(&source, "onboarding = false\n").unwrap();
-        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let dest = root.join("apollo");
-        assert!(super::migrate_config_file(&source, &dest).unwrap());
-        let mode = std::fs::metadata(dest.join("config.toml"))
-            .unwrap()
-            .permissions()
-            .mode();
-        std::fs::remove_dir_all(root).unwrap();
-        assert_eq!(
-            mode & 0o077,
-            0,
-            "migrated config must not grant group or other access"
-        );
-    }
-
-    #[test]
-    fn concurrent_first_starts_publish_only_one_complete_copy() {
-        let root = migration_root("concurrent");
-        let dest = root.join("apollo");
-        let source = root.join("legacy.toml");
-        let content = "# config data\n".repeat(2048);
-        std::fs::write(&source, &content).unwrap();
-        let start = std::sync::Barrier::new(4);
-        let winners = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..4)
-                .map(|_| {
-                    scope.spawn(|| {
-                        start.wait();
-                        super::migrate_config_file(&source, &dest).unwrap()
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .map(|w| usize::from(w.join().unwrap()))
-                .sum::<usize>()
-        });
-        assert_eq!(winners, 1);
-        assert_eq!(
-            std::fs::read_to_string(dest.join("config.toml")).unwrap(),
-            content
-        );
-        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn migration_keeps_an_existing_apollo_config() {
-        let root = migration_root("existing");
-        let source = root.join("herdr/config.toml");
-        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-        std::fs::write(&source, "theme = \"herdr\"\n").unwrap();
-        let dest_dir = root.join("apollo");
-        std::fs::create_dir_all(&dest_dir).unwrap();
-        std::fs::write(dest_dir.join("config.toml"), "theme = \"mine\"\n").unwrap();
-
-        assert!(!super::migrate_config_file(&source, &dest_dir).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(dest_dir.join("config.toml")).unwrap(),
-            "theme = \"mine\"\n"
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migration_skips_existing_apollo_directory_without_config() {
-        let root = migration_root("existing-dir-only");
-        let source = root.join("legacy.toml");
-        std::fs::write(&source, "onboarding = false\n").unwrap();
-        let dest_dir = root.join("apollo");
-        std::fs::create_dir_all(&dest_dir).unwrap();
-        std::fs::write(dest_dir.join("session.json"), "{}\n").unwrap();
-
-        assert!(!super::migrate_config_file(&source, &dest_dir).unwrap());
-        assert!(!dest_dir.join("config.toml").exists());
-        assert!(!dest_dir.join(super::MIGRATION_MARKER).exists());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migration_without_a_legacy_config_does_nothing() {
-        let root = migration_root("absent");
-        let dest_dir = root.join("apollo");
-        assert!(!super::migrate_config_file(&root.join("herdr/config.toml"), &dest_dir).unwrap());
-        assert!(!dest_dir.exists());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    use super::*;
 
     #[test]
     fn upsert_top_level_bool_replaces_existing_value() {
@@ -1697,27 +1666,27 @@ mouse_capture = false
             normalized,
             "onboarding = false\n[terminal]\ndefault_shell = \"pwsh.exe\"\n"
         );
-        assert!(normalized.parse::<toml::Value>().is_ok());
+        assert!(normalized.parse::<toml::Table>().is_ok());
     }
 
     #[test]
     fn normalize_utf8_bom_preserves_boms_in_multiline_basic_strings() {
         let content = "[theme]\nname = \"\"\"\nfirst\n\u{feff}second\n\"\"\"\n";
-        assert!(content.parse::<toml::Value>().is_ok());
+        assert!(content.parse::<toml::Table>().is_ok());
         assert_eq!(normalize_utf8_bom(content), content);
     }
 
     #[test]
     fn normalize_utf8_bom_preserves_boms_in_multiline_literal_strings() {
         let content = "[theme]\nname = '''\nfirst\n\u{feff}second\n'''\n";
-        assert!(content.parse::<toml::Value>().is_ok());
+        assert!(content.parse::<toml::Table>().is_ok());
         assert_eq!(normalize_utf8_bom(content), content);
     }
 
     #[test]
     fn normalize_utf8_bom_preserves_string_boms_despite_other_errors() {
         let content = "[theme]\nname = \"\"\"\nfirst\n\u{feff}second\n\"\"\"\nbroken = \n";
-        assert!(content.parse::<toml::Value>().is_err());
+        assert!(content.parse::<toml::Table>().is_err());
         assert_eq!(normalize_utf8_bom(content), content);
     }
 
@@ -1774,10 +1743,8 @@ mouse_capture = false
         );
     }
 
-    /// Only the apollo bin knows `[apollo]`; the apollo bin built next to it
-    /// reads the shared config exactly like stock apollo.
     #[test]
-    fn startup_knows_apollo_only_in_the_apollo_bin() {
+    fn startup_reads_the_apollo_section_of_the_file() {
         let _guard = crate::config::test_config_env_lock().lock().unwrap();
         let path = std::env::temp_dir().join(format!(
             "apollo-config-apollo-bin-startup-{}-{}.toml",
@@ -1790,11 +1757,11 @@ mouse_capture = false
         std::env::remove_var(CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_file(path);
 
-        assert_known_only_in_apollo(&loaded);
+        assert_urls_are_detected(&loaded);
     }
 
     #[test]
-    fn live_reload_knows_apollo_only_in_the_apollo_bin() {
+    fn live_reload_reads_the_apollo_section_of_the_file() {
         let _guard = crate::config::test_config_env_lock().lock().unwrap();
         let path = std::env::temp_dir().join(format!(
             "apollo-config-apollo-bin-live-{}-{}.toml",
@@ -1807,25 +1774,16 @@ mouse_capture = false
         std::env::remove_var(CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_file(path);
 
-        assert_known_only_in_apollo(&loaded.unwrap());
+        assert_urls_are_detected(&loaded.unwrap());
     }
 
-    fn assert_known_only_in_apollo(loaded: &super::super::model::LoadedConfig) {
+    fn assert_urls_are_detected(loaded: &super::super::model::LoadedConfig) {
         use super::super::apollo::LinkDetectConfig;
-        if crate::brand::IS_APOLLO {
-            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
-            assert_eq!(loaded.config.apollo.ui.link_detect, LinkDetectConfig::Urls);
-        } else {
-            assert_eq!(
-                loaded.diagnostics,
-                vec!["unknown config section [apollo]; ignoring section"]
-            );
-            assert_eq!(loaded.config.apollo.ui.link_detect, LinkDetectConfig::Off);
-        }
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert_eq!(loaded.config.apollo.ui.link_detect, LinkDetectConfig::Urls);
     }
 
-    /// The apollo bin never validates `[apollo]`: no value warnings and no
-    /// section errors, just stock's one unknown-section line.
+    /// The first read knows nothing of `[apollo]`: just one line about an unknown section.
     #[test]
     fn stock_known_parse_reports_no_apollo_value_or_section_errors() {
         for content in [
@@ -1848,10 +1806,9 @@ mouse_capture = false
 
     const MALFORMED_APOLLO: &str = "[ui]\nconfirm_close = false\n\n[apollo.ui]\nlink_detect = \"urls\"\ntab_label = \" {icon} {name}\n";
 
-    /// A TOML syntax error anywhere fails the whole file exactly like stock;
-    /// the apollo bin adds one line saying stock is stopped too.
+    /// A TOML syntax error anywhere fails the whole file.
     #[test]
-    fn malformed_apollo_toml_at_startup_matches_stock_plus_one_line() {
+    fn malformed_apollo_toml_at_startup_fails_the_whole_file() {
         let stock = load_from_str(MALFORMED_APOLLO);
         let loaded = startup_load(MALFORMED_APOLLO);
 
@@ -1859,28 +1816,16 @@ mouse_capture = false
         assert_eq!(loaded.invalid_sections, stock.invalid_sections);
         assert_eq!(stock.diagnostics.len(), 1, "{:?}", stock.diagnostics);
         assert!(stock.diagnostics[0].starts_with("config parse error: TOML parse error at line 6"));
-        assert_eq!(
-            loaded.diagnostics,
-            vec![
-                stock.diagnostics[0].clone(),
-                "the TOML syntax error also stops stock apollo from reading this file".to_string(),
-            ]
-        );
+        assert_eq!(loaded.diagnostics, stock.diagnostics);
     }
 
     #[test]
-    fn malformed_apollo_toml_on_live_reload_keeps_current_config_like_stock() {
+    fn malformed_apollo_toml_on_live_reload_keeps_current_config() {
         let stock = load_live_config_from_str(MALFORMED_APOLLO).unwrap_err();
         let loaded = live_apollo(MALFORMED_APOLLO).unwrap_err();
 
         assert!(stock[0].ends_with("; keeping current config"), "{stock:?}");
-        assert_eq!(
-            loaded,
-            vec![
-                stock[0].clone(),
-                "the TOML syntax error also stops stock apollo from reading this file".to_string(),
-            ]
-        );
+        assert_eq!(loaded, stock);
     }
 
     /// The review case: an apollo multi-line string holding stock-looking
@@ -1909,7 +1854,7 @@ mouse_capture = false
 
         assert!(loaded.config.ui.confirm_close);
         assert_eq!(loaded.diagnostics[0], stock.diagnostics[0]);
-        assert_eq!(loaded.diagnostics.len(), 2, "{:?}", loaded.diagnostics);
+        assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
     }
 
     #[test]
@@ -2062,82 +2007,6 @@ mouse_capture = false
             );
             assert_eq!(loaded.invalid_sections, vec!["apollo"], "{content}");
         }
-    }
-
-    /// toml's serde layer rejects this reserved key name inside a stock type
-    /// error file, but the TOML itself is valid: stock's type error stands
-    /// and there is no syntax note.
-    const STOCK_TYPE_ERROR_WITH_MAGIC_KEY: &str =
-        "[ui]\nconfirm_close = 1\n[x]\n\"$__toml_private_datetime\" = 1\n";
-
-    #[test]
-    fn stock_type_error_beside_a_magic_datetime_key_has_no_syntax_note() {
-        let stock = load_from_str(STOCK_TYPE_ERROR_WITH_MAGIC_KEY);
-        let loaded = startup_load(STOCK_TYPE_ERROR_WITH_MAGIC_KEY);
-
-        assert!(stock.diagnostics[0].starts_with("config parse error:"));
-        assert_eq!(loaded.diagnostics, stock.diagnostics);
-    }
-
-    #[test]
-    fn magic_datetime_key_alone_matches_stock() {
-        let content = "\"$__toml_private_datetime\" = 1\n";
-        assert_eq!(
-            startup_load(content).diagnostics,
-            load_from_str(content).diagnostics
-        );
-    }
-
-    #[test]
-    fn live_reload_failure_on_valid_toml_has_no_syntax_note() {
-        let content = "[ui]\nconfirm_close = false\n\"$__toml_private_datetime\" = 1\n";
-        let stock = load_live_config_from_str(content);
-        let loaded = live_apollo(content);
-
-        match (stock, loaded) {
-            (Err(stock), Err(loaded)) => assert_eq!(loaded, stock),
-            (Ok(stock), Ok(loaded)) => assert_eq!(loaded.diagnostics, stock.diagnostics),
-            (stock, loaded) => panic!("stock {stock:?} vs apollo {loaded:?}"),
-        }
-    }
-
-    #[test]
-    fn syntax_note_comes_only_from_a_toml_syntax_error() {
-        assert!(is_toml_syntax_error("[ui]\nconfirm_close = \n"));
-        assert!(is_toml_syntax_error("a = 1\na = 2\n"));
-        assert!(!is_toml_syntax_error(STOCK_TYPE_ERROR_WITH_MAGIC_KEY));
-        assert!(!is_toml_syntax_error("[ui]\nconfirm_close = 1\n"));
-    }
-
-    /// The banner's expected summary comes from the same buffer the load
-    /// parsed, never from a second read of the file.
-    #[test]
-    fn load_with_apollo_banner_reads_the_file_once() {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "apollo-config-apollo-banner-once-{}-{}.toml",
-            env!("CARGO_BIN_NAME"),
-            std::process::id()
-        ));
-        std::fs::write(
-            &path,
-            "[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detect = \"urls\"\n",
-        )
-        .unwrap();
-        std::env::set_var(CONFIG_PATH_ENV_VAR, &path);
-        let (startup, startup_banner) = load_with_apollo_banner();
-        let (live, live_banner) = load_live_config_with_apollo_banner();
-        // The summary names the file, so build it while the temp path is set.
-        let expected = crate::brand::IS_APOLLO
-            .then(|| config_diagnostic_summary(&[STOCK_APOLLO_SECTION_DIAGNOSTIC.to_string()]))
-            .flatten();
-        std::env::remove_var(CONFIG_PATH_ENV_VAR);
-        let _ = std::fs::remove_file(path);
-
-        assert_eq!(startup_banner, expected);
-        assert_eq!(live_banner, expected);
-        assert!(!startup.config.ui.confirm_close);
-        assert!(!live.unwrap().config.ui.confirm_close);
     }
 
     #[test]
@@ -2432,9 +2301,7 @@ fg = "nope"
             format!("{:?}", expected.theme)
         );
         assert_eq!(format!("{:?}", config.ui), format!("{:?}", expected.ui));
-        if crate::brand::IS_APOLLO {
-            assert_eq!(config.apollo.ui, expected.apollo.ui);
-        }
+        assert_eq!(config.apollo.ui, expected.apollo.ui);
         assert!(config.collect_diagnostics().is_empty());
         assert!(config.apollo.ui.diagnostics().is_empty());
     }
@@ -2460,8 +2327,12 @@ fg = "nope"
 
     #[test]
     fn sidebar_width_default_and_explicit_values_survive_startup_and_reload() {
-        let default = if crate::brand::IS_APOLLO { 40 } else { 26 };
-        for (content, width) in [("", default), ("[ui]\nsidebar_width=56\n", 56), ("[ui]\nsidebar_width=40\n", 40)] {
+        let default = 40;
+        for (content, width) in [
+            ("", default),
+            ("[ui]\nsidebar_width=56\n", 56),
+            ("[ui]\nsidebar_width=40\n", 40),
+        ] {
             for loaded in [startup_load(content), live_apollo(content).unwrap()] {
                 assert_eq!(loaded.config.ui.sidebar_width, width);
             }
@@ -2546,10 +2417,8 @@ bold = false
             );
             assert_eq!(config.keybinds().reload_config.labels(), ["prefix+r"]);
             assert_eq!(config.keybinds().next_tab.labels(), ["prefix+right"]);
-            if crate::brand::IS_APOLLO {
-                assert_eq!(ui.tab_label.as_deref(), Some(" {icon} {name}{zoom} "));
-                assert_eq!(ui.tab_style.inactive.fg.as_deref(), Some("#d5c4a1"));
-            }
+            assert_eq!(ui.tab_label.as_deref(), Some(" {icon} {name}{zoom} "));
+            assert_eq!(ui.tab_style.inactive.fg.as_deref(), Some("#d5c4a1"));
         }
     }
 
@@ -2656,9 +2525,6 @@ default = "T"
 
     #[test]
     fn shipped_defaults_partial_tab_styles_keep_unspecified_fields() {
-        if !crate::brand::IS_APOLLO {
-            return;
-        }
         let content = "[apollo.ui.tab_style.active]\nfg = '#123456'\n[apollo.ui.tab_style.inactive]\n[apollo.ui.tab_style.activity]\nbold = false\n[apollo.ui.tab_style.bell]\nbg = 'reset'\n";
         let mut expected = Config::default().apollo.ui.tab_style;
         expected.active.fg = Some("#123456".into());
@@ -2672,9 +2538,6 @@ default = "T"
 
     #[test]
     fn shipped_defaults_explicit_stock_right_entries_override_only_default_pills() {
-        if !crate::brand::IS_APOLLO {
-            return;
-        }
         for entries in ["[]", "[{ type = 'text', text = 'custom status' }]"] {
             for apollo_section in ["", "[apollo.ui]\ntab_separator = ' | '\n"] {
                 let content = format!("[ui]\ntab_bar_right = {entries}\n{apollo_section}");
@@ -2897,49 +2760,6 @@ bold = true
         );
         assert_eq!(ui.tab_style.bell.bg.as_deref(), Some("#fb4934"));
         assert_eq!(ui.tab_style.inactive.bold, None);
-    }
-
-    /// Run `stock_sees_only_apollo` and the summary it must match under one
-    /// env lock, so a parallel test cannot change `config_path()` in between.
-    fn stock_only_apollo(content: &str) -> (Option<String>, Option<String>) {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
-        (
-            stock_sees_only_apollo(content),
-            config_diagnostic_summary(
-                &["unknown config section [apollo]; ignoring section".into()],
-            ),
-        )
-    }
-
-    #[test]
-    fn stock_sees_only_apollo_for_an_apollo_ui_table() {
-        let (seen, expected) =
-            stock_only_apollo("[ui]\nconfirm_close = false\n[apollo.ui]\nlink_detect = \"urls\"\n");
-        assert!(seen.is_some());
-        assert_eq!(seen, expected);
-    }
-
-    #[test]
-    fn stock_sees_more_than_apollo_with_a_stock_typo() {
-        let (seen, _) = stock_only_apollo("[ui]\ntpyo = 1\n[apollo.ui]\nlink_detect = \"urls\"\n");
-        assert_eq!(seen, None);
-    }
-
-    #[test]
-    fn stock_sees_nothing_without_apollo() {
-        assert_eq!(stock_only_apollo("[ui]\nconfirm_close = false\n").0, None);
-        assert_eq!(stock_only_apollo("").0, None);
-    }
-
-    #[test]
-    fn stock_sees_only_apollo_needs_a_clean_apollo_parse() {
-        for content in [
-            "[apollo.ui]\nlink_detect = \"everything\"\n",
-            "[apollo.ui]\nlink_detectt = \"urls\"\n",
-            "[apollo.ui]\ntab_bar_left = [{ type = \"session\", pad = 20 }]\n",
-        ] {
-            assert_eq!(stock_only_apollo(content).0, None, "{content}");
-        }
     }
 
     #[test]

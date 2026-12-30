@@ -64,10 +64,7 @@ impl App {
             Ok(result) => result,
             Err(err) => return encode_error(id, "plugin_pane_open_failed", err.to_string()),
         };
-        let layout_tab_idx = self
-            .overlay_panes
-            .get(&new_pane.pane_id)
-            .map(|overlay| overlay.tab_idx);
+        let layout_tab_idx = self.state.workspaces[ws_idx].find_tab_index_for_pane(new_pane.pane_id);
         self.finish_plugin_pane_open(
             id,
             ws_idx,
@@ -131,6 +128,13 @@ impl App {
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return encode_error(id, "workspace_not_found", "workspace not found");
         };
+        crate::engine::comes(|coming| {
+            coming.content.plugin = Some(crate::shared::layout::Plugin {
+                plugin_id: plugin.plugin_id.clone(),
+                entrypoint: pane.id.clone(),
+                extra: Default::default(),
+            });
+        });
         let result = ws.split_pane_argv_command(
             target_pane,
             direction,
@@ -211,6 +215,13 @@ impl App {
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return encode_error(id, "workspace_not_found", "workspace not found");
         };
+        crate::engine::comes(|coming| {
+            coming.content.plugin = Some(crate::shared::layout::Plugin {
+                plugin_id: plugin.plugin_id.clone(),
+                entrypoint: pane.id.clone(),
+                extra: Default::default(),
+            });
+        });
         let (tab_idx, terminal, runtime) = match ws.create_tab_argv_command(
             rows,
             cols,
@@ -261,10 +272,6 @@ impl App {
             .map_err(|err| ("plugin_user_dir_create_failed".to_string(), err.to_string()))?;
         env.retain(|(key, _)| !plugin_pane_protected_env_key(key));
         env.extend(super::env::plugin_path_env(plugin));
-        env.push((
-            crate::api::SOCKET_PATH_ENV_VAR.to_string(),
-            crate::api::socket_path().display().to_string(),
-        ));
         env.push(("APOLLO_ENV".to_string(), "1".to_string()));
         env.push(("APOLLO_PLUGIN_ID".to_string(), plugin.plugin_id.clone()));
         env.push((
@@ -272,10 +279,19 @@ impl App {
             entrypoint.to_string(),
         ));
         env.push(("APOLLO_PLUGIN_CONTEXT_JSON".to_string(), context_json));
-        if let Ok(current_exe) = crate::platform::launch_executable() {
+        env.extend(super::env::program_env());
+        env.extend(only_in_path(
+            crate::place::place().facts().is_windows(),
+            cwd,
+            std::path::Path::new(&plugin.plugin_root),
+        ));
+        if let Some(there) = crate::plugin_there::there() {
+            let stand_in = there
+                .stand_in()
+                .map_err(|err| ("plugin_pane_open_failed".to_string(), err.to_string()))?;
             env.push((
                 "APOLLO_BIN_PATH".to_string(),
-                current_exe.display().to_string(),
+                stand_in.display().to_string(),
             ));
         }
         Ok(env)
@@ -353,6 +369,27 @@ impl App {
         let pane_id = self.state.workspaces.get(ws_idx)?.focused_pane_id()?;
         self.public_pane_id(ws_idx, pane_id)
     }
+}
+
+/// The folder of a plugin has its own programs. Another one can be a project of somebody else.
+fn only_in_path(
+    windows: bool,
+    cwd: &std::path::Path,
+    plugin_root: &std::path::Path,
+) -> Option<(String, String)> {
+    let (name, value) = crate::platform::ONLY_IN_PATH;
+    (windows && cwd != plugin_root).then(|| (name.to_owned(), value.to_owned()))
+}
+
+#[cfg(test)]
+#[test]
+fn a_plugin_pane_takes_no_program_of_a_project() {
+    let (plugin, project) = (std::path::Path::new("plugin"), std::path::Path::new("project"));
+    let name = |windows, cwd| only_in_path(windows, cwd, plugin).map(|(name, _)| name);
+    let set = Some("NoDefaultCurrentDirectoryInExePath".to_owned());
+    assert_eq!(name(true, project), set);
+    assert_eq!(name(true, plugin), None);
+    assert_eq!(name(false, project), None);
 }
 
 fn plugin_pane_protected_env_key(key: &str) -> bool {

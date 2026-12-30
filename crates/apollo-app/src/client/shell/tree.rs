@@ -139,6 +139,10 @@ impl TreeId {
                     return false;
                 };
                 let mut agents = s.agents.iter().filter(|a| a.pane_id == *pane_id);
+                if tab.is_empty() {
+                    return unique(agents)
+                        .is_some_and(|a| !a.has_pane() && a.workspace_id == *workspace);
+                }
                 let same_kind = if self.plain {
                     agents.next().is_none()
                 } else {
@@ -173,6 +177,8 @@ pub(super) enum RowKind {
         git: String,
     },
     Agent {
+        /// How far it is below an agent with a pane.
+        below: u8,
         detail: String,
         age: Option<Age>,
         cli: Option<crate::detect::Agent>,
@@ -212,6 +218,27 @@ pub(super) struct FocusPane {
 }
 
 impl FocusPane {
+    /// An agent without a pane, in the box over the tab.
+    fn of_child(
+        endpoint: &ClientShellEndpoint,
+        agent: &crate::protocol::ClientShellAgent,
+        tree: &Tree,
+    ) -> Option<Self> {
+        let workspaces = &endpoint.snapshot.as_deref()?.workspaces;
+        let ws = unique(workspaces.iter().filter(|w| w.workspace_id == agent.workspace_id))?;
+        Some(Self {
+            id: TreeId::agent(endpoint, agent),
+            name: agent_label(agent).to_owned(),
+            task: agent_detail(endpoint, agent).to_owned(),
+            workspace_label: ws.label.clone(),
+            workspace_ink: None,
+            cli: cli_kind(agent),
+            status: Some(agent.agent_status),
+            age: tree.age(&endpoint.endpoint_id, &agent.pane_id),
+            terminal: None,
+        })
+    }
+
     fn from_endpoint(endpoint: &ClientShellEndpoint, tree: &Tree) -> Option<Self> {
         if endpoint.status != ClientEndpointStatus::Online {
             return None;
@@ -296,13 +323,13 @@ fn detached_cli_kind(a: &crate::api::schema::DetachedAgentInfo) -> Option<crate:
         .or_else(|| crate::detect::parse_agent_label(label))
 }
 
-fn cli_kind(a: &crate::protocol::ClientShellAgent) -> Option<crate::detect::Agent> {
+pub(super) fn cli_kind(a: &crate::protocol::ClientShellAgent) -> Option<crate::detect::Agent> {
     let label = a.agent.as_deref()?;
     crate::detect::parse_canonical_agent_label(label)
         .or_else(|| crate::detect::parse_agent_label(label))
 }
 
-fn agent_label(a: &crate::protocol::ClientShellAgent) -> &str {
+pub(super) fn agent_label(a: &crate::protocol::ClientShellAgent) -> &str {
     [
         a.name.as_deref(),
         a.display_agent.as_deref(),
@@ -366,13 +393,11 @@ impl ClientShellState {
         s: &ClientShellSnapshot,
         now: Instant,
     ) {
-        if self.config.apollo_ui {
-            self.tree
-                .times
-                .entry(id.clone())
-                .or_default()
-                .observe(gen, s, now);
-        }
+        self.tree
+            .times
+            .entry(id.clone())
+            .or_default()
+            .observe(gen, s, now);
     }
     pub(crate) fn tick_tree_age(&mut self, now: Instant) -> bool {
         if self.tree.deadline.is_some_and(|d| now >= d) {
@@ -396,7 +421,14 @@ impl ClientShellState {
             .endpoints
             .iter()
             .find(|e| e.endpoint_id == self.active_endpoint_id);
-        let mut focus = active.and_then(|e| FocusPane::from_endpoint(e, &self.tree));
+        let peeked = self.peeked_id();
+        let mut focus = active.and_then(|e| {
+            let agents = &e.snapshot.as_deref()?.agents;
+            match agents.iter().find(|a| Some(&a.pane_id) == peeked.as_ref()) {
+                Some(agent) => FocusPane::of_child(e, agent, &self.tree),
+                None => FocusPane::from_endpoint(e, &self.tree),
+            }
+        });
         let pin = self.tree.pin.as_ref();
         let scoped_endpoint = pin.map_or(&self.active_endpoint_id, |p| &p.endpoint_id);
         let workspace_only = self.tree.workspace_only || pin.is_some();
@@ -470,6 +502,9 @@ impl ClientShellState {
             if status_priority(row.agent.agent_status) > status_priority(*highest) {
                 *highest = row.agent.agent_status;
             }
+            if families::is_in_background(row.endpoint.facts, row.agent) {
+                continue;
+            }
             if !workspaces[row.endpoint.endpoint_index].contains(row.agent.workspace_id.as_str()) {
                 orphans
                     .entry(row.endpoint.endpoint_index)
@@ -492,12 +527,7 @@ impl ClientShellState {
                 {
                     continue;
                 }
-                bucket.sort_by_key(|r| {
-                    (
-                        std::cmp::Reverse(status_priority(r.agent.agent_status)),
-                        std::cmp::Reverse(r.recency),
-                    )
-                });
+                bucket.sort_by_key(|r| std::cmp::Reverse(r.rank));
             }
         }
         let empty = HashSet::new();
@@ -559,6 +589,7 @@ impl ClientShellState {
                     folded: None,
                     workspace_ink: None,
                     kind: RowKind::Agent {
+                        below: 0,
                         detail: "missing workspace".into(),
                         age: None,
                         cli: cli_kind(agent),
@@ -731,6 +762,7 @@ impl ClientShellState {
                         folded: None,
                         workspace_ink,
                         kind: RowKind::Agent {
+                            below: row.depth,
                             detail: agent_detail(e, a).into(),
                             age: self.tree.age(id, &a.pane_id),
                             cli: cli_kind(a),
@@ -788,6 +820,28 @@ impl ClientShellState {
                     });
                     heights.push(3);
                     compact_heights.push(3);
+                    let started = families::started_by(s, Some(facts), &detached.terminal_id);
+                    for (below, a, _) in started {
+                        let agent_id = TreeId::agent(e, a);
+                        rows.push(TreeRow {
+                            focused: focus.as_ref().is_some_and(|focus| focus.id == agent_id),
+                            id: agent_id,
+                            label: agent_label(a).into(),
+                            depth: 1,
+                            status: a.agent_status,
+                            folded: None,
+                            workspace_ink: None,
+                            kind: RowKind::Agent {
+                                below,
+                                detail: agent_detail(e, a).into(),
+                                age: self.tree.age(id, &a.pane_id),
+                                cli: cli_kind(a),
+                                workspace: String::new(),
+                            },
+                        });
+                        heights.push(2);
+                        compact_heights.push(2);
+                    }
                 }
             }
         }

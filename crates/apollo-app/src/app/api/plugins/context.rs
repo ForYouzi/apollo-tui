@@ -36,7 +36,7 @@ impl App {
         self.plugin_context_for_workspace(ws_idx, correlation_id)
     }
 
-    pub(super) fn plugin_context_for_event(
+    pub(crate) fn plugin_context_for_event(
         &self,
         event: &crate::api::schema::EventEnvelope,
         correlation_id: &str,
@@ -385,7 +385,7 @@ impl App {
             .and_then(|ws| {
                 ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
             })
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()))
+            .unwrap_or_else(|| crate::place::place().start_folder())
     }
 }
 

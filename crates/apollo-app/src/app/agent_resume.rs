@@ -25,19 +25,14 @@ impl App {
     pub(crate) fn sync_pending_agent_resume_deadline(&mut self, now: Instant) {
         if !self.has_pending_agent_resumes() {
             self.pending_agent_resume_deadline = None;
-            self.next_agent_resume_at = None;
             return;
         }
         if self.pending_agent_resume_candidates().is_empty() {
             self.pending_agent_resume_deadline = None;
             return;
         }
-        if let Some(next) = self.next_agent_resume_at {
-            self.pending_agent_resume_deadline = Some(next);
-        } else {
-            self.pending_agent_resume_deadline
-                .get_or_insert(now + super::PENDING_AGENT_RESUME_THEME_WAIT);
-        }
+        self.pending_agent_resume_deadline
+            .get_or_insert(now + super::PENDING_AGENT_RESUME_THEME_WAIT);
     }
 
     pub(crate) fn pending_agent_resume_due(&self, now: Instant) -> bool {
@@ -45,15 +40,7 @@ impl App {
             .is_some_and(|deadline| now >= deadline)
     }
 
-    pub(crate) fn start_pending_agent_resumes(
-        &mut self,
-        now: Instant,
-        allow_empty_theme: bool,
-    ) -> bool {
-        // Geometry/theme events can also enter here; they must not bypass spacing.
-        if self.next_agent_resume_at.is_some_and(|next| now < next) {
-            return false;
-        }
+    pub(crate) fn start_pending_agent_resumes(&mut self, allow_empty_theme: bool) -> bool {
         let pending = self.pending_agent_resume_candidates();
         let mut changed = false;
         for PendingAgentResumeCandidate {
@@ -77,11 +64,6 @@ impl App {
                 cols,
                 allow_empty_theme,
             );
-            if changed && !self.startup_per_agent_delay.is_zero() {
-                self.next_agent_resume_at = Some(now + self.startup_per_agent_delay);
-                self.pending_agent_resume_deadline = self.next_agent_resume_at;
-                break;
-            }
         }
 
         if changed {
@@ -89,9 +71,6 @@ impl App {
         }
         if !self.has_pending_agent_resumes() || self.pending_agent_resume_candidates().is_empty() {
             self.pending_agent_resume_deadline = None;
-        }
-        if !self.has_pending_agent_resumes() {
-            self.next_agent_resume_at = None;
         }
         changed
     }
@@ -260,6 +239,32 @@ impl App {
         changed
     }
 
+    /// The variables that tell the program of a pane, or of a detached agent, where it is.
+    pub(super) fn launch_env_of(
+        &self,
+        pane_id: crate::layout::PaneId,
+    ) -> Option<crate::pane::PaneLaunchEnv> {
+        if let Some((ws_idx, _)) = self.find_pane(pane_id) {
+            return self.pane_launch_env(ws_idx, pane_id, Vec::new());
+        }
+        let detached = self
+            .state
+            .detached_terminals
+            .iter()
+            .find(|detached| detached.pane_id == pane_id)?;
+        let env = detached.origin_public_pane_id.as_deref().map(|public_pane_id| {
+            crate::pane::PaneLaunchEnv::from_extra(Vec::new()).with_identity(
+                detached
+                    .origin_workspace_id
+                    .clone()
+                    .unwrap_or_else(|| "detached".to_string()),
+                "detached".to_string(),
+                public_pane_id.to_string(),
+            )
+        });
+        Some(env.unwrap_or_default())
+    }
+
     fn start_pending_agent_resume(
         &mut self,
         pane_id: crate::layout::PaneId,
@@ -276,41 +281,13 @@ impl App {
         }
 
         let Some(resume_command) = shell_command_from_argv(&plan.argv) else {
-            tracing::warn!(
-                pane = pane_id.raw(),
-                terminal = %terminal_id,
-                agent = %plan.agent,
-                "failed to start deferred agent resume with empty argv"
+            tracing::error!(
+                "no command to resume the agent of {}",
+                crate::logging::terminal(terminal_id.as_str())
             );
             return false;
         };
-        let Some(launch_env) = self
-            .find_pane(pane_id)
-            .and_then(|(ws_idx, _)| self.pane_launch_env(ws_idx, pane_id, Vec::new()))
-            .or_else(|| {
-                let detached = self
-                    .state
-                    .detached_terminals
-                    .iter()
-                    .find(|detached| detached.pane_id == pane_id)?;
-                Some(
-                    detached
-                        .origin_public_pane_id
-                        .as_deref()
-                        .map(|public_pane_id| {
-                            crate::pane::PaneLaunchEnv::from_extra(Vec::new()).with_identity(
-                                detached
-                                    .origin_workspace_id
-                                    .clone()
-                                    .unwrap_or_else(|| "detached".to_string()),
-                                "detached".to_string(),
-                                public_pane_id.to_string(),
-                            )
-                        })
-                        .unwrap_or_default(),
-                )
-            })
-        else {
+        let Some(launch_env) = self.launch_env_of(pane_id) else {
             return false;
         };
 
@@ -339,12 +316,10 @@ impl App {
         ) {
             Ok(runtime) => runtime,
             Err(err) => {
-                tracing::warn!(
-                    pane = pane_id.raw(),
-                    terminal = %terminal_id,
-                    agent = %plan.agent,
-                    err = %err,
-                    "failed to start shell for deferred agent resume"
+                tracing::error!(
+                    "cannot start a shell to resume the agent of {}: {}",
+                    crate::logging::terminal(terminal_id.as_str()),
+                    crate::logging::known(&err)
                 );
                 if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
                     terminal.pending_agent_resume_plan = None;
@@ -358,18 +333,16 @@ impl App {
         let mut input = resume_command;
         input.push('\r');
         if let Err(err) = runtime.try_send_bytes(Bytes::from(input)) {
-            tracing::warn!(
-                pane = pane_id.raw(),
-                terminal = %terminal_id,
-                agent = %plan.agent,
-                err = %err,
-                "failed to send deferred agent resume command to shell"
+            tracing::error!(
+                "cannot resume the agent of {}: {}",
+                crate::logging::terminal(terminal_id.as_str()),
+                crate::logging::known(&err)
             );
             runtime.shutdown();
             return false;
         }
 
-        self.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        let terminal_id = self.replace_terminal_runtime(&terminal_id, runtime);
         if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
             terminal.pending_agent_resume_plan = None;
             terminal.respawn_shell_on_exit = false;
@@ -413,6 +386,64 @@ fn stable_terminal_inner_rect(pane_inner: Rect) -> Rect {
     )
 }
 
+/// The command that runs `argv` in this shell and leaves the shell when that ends, also by Ctrl+C.
+/// Not every shell reads the language of `sh`.
+pub(super) fn before_a_shell(argv: &[String], shell: &[String]) -> Vec<String> {
+    let line = |quote: fn(&str) -> String| -> String {
+        let words: Vec<_> = argv.iter().map(|word| quoted(word, quote)).collect();
+        words.join(" ")
+    };
+    let with = |program: &[String], more: &[&str]| -> Vec<String> {
+        let more = more.iter().map(|word| (*word).to_owned());
+        program.iter().cloned().chain(more).collect()
+    };
+    let path = shell.first().map_or("", String::as_str);
+    // Without the trap, zsh and newer bash give up the whole line when Ctrl+C ends the agent. A
+    // program that they start doesn't inherit it.
+    let in_sh = |agent: &str| {
+        let shell = shell_command_from_argv(shell).unwrap_or_default();
+        format!("trap : INT; {agent}; exec {shell}")
+    };
+    let sh = ["/bin/sh".to_owned()];
+    match path.rsplit('/').next().unwrap_or(path) {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "ash" => {
+            with(shell, &["-i", "-c", &in_sh(&line(in_single_quotes))])
+        }
+        // These two run it after their config, and go on.
+        "fish" => with(shell, &["-C", &line(in_quotes_of_fish)]),
+        "nu" => with(shell, &["-e", &format!("^{}", line(in_a_raw_string))]),
+        // Its config can have the `PATH` of the agent. It has no way to go on by itself.
+        "csh" | "tcsh" => {
+            let agent = [path.to_owned(), "-c".to_owned(), line(in_quotes_of_csh)];
+            let agent = shell_command_from_argv(&agent).unwrap_or_default();
+            with(&sh, &["-c", &in_sh(&agent)])
+        }
+        _ => with(&sh, &["-c", &in_sh(&line(in_single_quotes))]),
+    }
+}
+
+fn in_single_quotes(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+fn in_quotes_of_fish(word: &str) -> String {
+    format!("'{}'", word.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// It looks for its history in quotes too.
+fn in_quotes_of_csh(word: &str) -> String {
+    in_single_quotes(word).replace('!', "\\!")
+}
+
+/// Text of nu in which nothing counts: `r#'text'#`.
+fn in_a_raw_string(word: &str) -> String {
+    let mut fence = "#".to_owned();
+    while word.contains(&format!("'{fence}")) {
+        fence.push('#');
+    }
+    format!("r{fence}'{word}'{fence}")
+}
+
 fn shell_command_from_argv(argv: &[String]) -> Option<String> {
     let mut parts = argv.iter();
     let first = shell_quote(parts.next()?);
@@ -425,6 +456,11 @@ fn shell_command_from_argv(argv: &[String]) -> Option<String> {
 }
 
 fn shell_quote(value: &str) -> String {
+    quoted(value, in_single_quotes)
+}
+
+/// The word, in quotes if a shell could read something else in it.
+fn quoted(value: &str, quote: fn(&str) -> String) -> String {
     if value.is_empty() {
         return "''".to_string();
     }
@@ -437,7 +473,7 @@ fn shell_quote(value: &str) -> String {
     }) {
         return value.to_string();
     }
-    format!("'{}'", value.replace('\'', "'\\''"))
+    quote(value)
 }
 
 #[cfg(test)]
@@ -454,87 +490,6 @@ mod tests {
             api_rx,
             crate::api::EventHub::default(),
         )
-    }
-
-    #[tokio::test]
-    async fn pending_agent_resume_spacing_survives_events_and_failed_restores() {
-        for delay_ms in [100, 250, 0] {
-            let config: crate::config::Config = toml::from_str(&format!(
-                "[session]\nstartup_per_agent_delay_ms = {delay_ms}"
-            ))
-            .unwrap();
-            let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut app = App::new(
-                &config,
-                crate::app::AppPolicy::TEST,
-                None,
-                api_rx,
-                crate::api::EventHub::default(),
-            );
-            app.state.workspaces = (0..4)
-                .map(|_| crate::workspace::Workspace::test_new("restore"))
-                .collect();
-            app.state.active = Some(0);
-            app.state.view.terminal_area = Rect::new(0, 0, 100, 30);
-            app.state.ensure_test_terminals();
-            let missing = std::env::current_dir()
-                .unwrap()
-                .join("__missing_resume_cwd__");
-            assert!(!missing.exists());
-            for terminal in app.state.terminals.values_mut() {
-                terminal.cwd = missing.clone();
-                terminal.pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
-                    agent: "codex".into(),
-                    argv: vec!["codex".into()],
-                    dedupe_key: terminal.id.to_string(),
-                });
-            }
-            let now = Instant::now();
-            app.sync_pending_agent_resume_deadline(now);
-            assert!(!app.start_pending_agent_resumes(now, false));
-            assert!(app.start_pending_agent_resumes(now, true));
-            if delay_ms != 0 {
-                let next = now + std::time::Duration::from_millis(delay_ms);
-                assert_eq!(
-                    app.state
-                        .terminals
-                        .values()
-                        .filter(|t| t.restore_error.is_some())
-                        .count(),
-                    1
-                );
-                // Geometry changes clear the wakeup, but must preserve the launch gap.
-                app.pending_agent_resume_deadline = None;
-                app.sync_pending_agent_resume_deadline(now);
-                assert_eq!(app.pending_agent_resume_deadline, Some(next));
-                assert!(!app
-                    .start_pending_agent_resumes(next - std::time::Duration::from_millis(1), true));
-                // A late wakeup must not release every overdue agent in a burst.
-                for processed in 2..=4 {
-                    let late = now + std::time::Duration::from_secs(processed * 10);
-                    assert!(app.start_pending_agent_resumes(late, true));
-                    assert_eq!(
-                        app.state
-                            .terminals
-                            .values()
-                            .filter(|t| t.restore_error.is_some())
-                            .count(),
-                        processed as usize
-                    );
-                }
-            }
-            assert!(!app.has_pending_agent_resumes());
-            assert!(app.pending_agent_resume_deadline.is_none());
-            assert!(app.next_agent_resume_at.is_none());
-            assert_eq!(
-                app.state
-                    .terminals
-                    .values()
-                    .filter(|t| t.restore_error.is_some())
-                    .count(),
-                4
-            );
-        }
     }
 
     #[cfg(unix)]
@@ -564,6 +519,8 @@ mod tests {
             app.state.ensure_test_terminals();
             if missing_shell {
                 app.state.default_shell = "__apollo_missing_resume_shell__".into();
+                // Looked for before core starts it. Otherwise core says that it is missing.
+                app.state.shell_mode = crate::config::ShellModeConfig::Login;
             }
             let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
             if !missing_shell {
@@ -620,7 +577,7 @@ mod tests {
             dedupe_key: "apollo:codex\0codex\0Id\0codex-session".into(),
         });
 
-        assert!(!app.start_pending_agent_resumes(Instant::now(), false));
+        assert!(!app.start_pending_agent_resumes(false));
         assert!(app.terminal_runtimes.get(&terminal_id).is_none());
 
         app.state.host_terminal_theme = crate::terminal_theme::TerminalTheme {
@@ -637,7 +594,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(app.start_pending_agent_resumes(Instant::now(), false));
+        assert!(app.start_pending_agent_resumes(false));
         assert!(app.terminal_runtimes.get(&terminal_id).is_some());
         let terminal = app
             .state
@@ -646,28 +603,6 @@ mod tests {
             .expect("terminal should survive launch");
         assert!(terminal.pending_agent_resume_plan.is_none());
         assert!(!terminal.respawn_shell_on_exit);
-
-        let runtime = app
-            .terminal_runtimes
-            .get(&terminal_id)
-            .expect("pending resume should leave a shell runtime");
-        let marker = "restored agent: shell quoted | marker";
-        for _ in 0..20 {
-            if runtime
-                .snapshot_history()
-                .is_some_and(|text| text.contains(marker))
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(
-            runtime
-                .snapshot_history()
-                .expect("runtime should expose terminal history")
-                .contains(marker),
-            "deferred restore should inject the resume argv into the restored shell"
-        );
 
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
@@ -699,8 +634,8 @@ mod tests {
         });
 
         app.sync_pending_agent_resume_deadline(std::time::Instant::now());
-        assert!(!app.start_pending_agent_resumes(Instant::now(), false));
-        assert!(app.start_pending_agent_resumes(Instant::now(), true));
+        assert!(!app.start_pending_agent_resumes(false));
+        assert!(app.start_pending_agent_resumes(true));
         assert!(app.terminal_runtimes.get(&terminal_id).is_some());
 
         for (_, runtime) in app.terminal_runtimes.drain() {
@@ -752,14 +687,8 @@ mod tests {
         app.pending_agent_resume_deadline =
             Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
 
-        let now = Instant::now();
-        assert!(app.start_pending_agent_resumes(now, false));
+        assert!(app.start_pending_agent_resumes(false));
         assert!(app.terminal_runtimes.get(&active_terminal).is_some());
-        assert!(app.terminal_runtimes.get(&hidden_terminal).is_none());
-        assert!(!app.start_pending_agent_resumes(now, true));
-        assert!(
-            app.start_pending_agent_resumes(now + std::time::Duration::from_millis(100), false,)
-        );
         assert!(app.terminal_runtimes.get(&hidden_terminal).is_some());
         assert!(
             app.pending_agent_resume_deadline.is_none(),
@@ -819,7 +748,7 @@ mod tests {
             dedupe_key: "apollo:codex\0codex\0Id\0inactive-tab-session".into(),
         });
 
-        assert!(app.start_pending_agent_resumes(Instant::now(), false));
+        assert!(app.start_pending_agent_resumes(false));
         assert!(app.terminal_runtimes.get(&inactive_terminal).is_some());
         assert!(
             app.state
@@ -880,7 +809,7 @@ mod tests {
             dedupe_key: "apollo:codex\0codex\0Id\0zoom-hidden-session".into(),
         });
 
-        assert!(app.start_pending_agent_resumes(Instant::now(), false));
+        assert!(app.start_pending_agent_resumes(false));
         assert!(app.terminal_runtimes.get(&hidden_terminal).is_some());
         assert!(
             app.state
@@ -940,7 +869,7 @@ mod tests {
 
         app.sync_pending_agent_resume_deadline(std::time::Instant::now());
         assert!(app.pending_agent_resume_deadline.is_some());
-        assert!(app.start_pending_agent_resumes(Instant::now(), false));
+        assert!(app.start_pending_agent_resumes(false));
         assert!(app.terminal_runtimes.get(&previous_terminal).is_some());
         assert!(
             app.state
@@ -999,7 +928,7 @@ mod tests {
             dedupe_key: "apollo:codex\0codex\0Id\0codex-session".into(),
         });
 
-        assert!(app.start_pending_agent_resumes(Instant::now(), false));
+        assert!(app.start_pending_agent_resumes(false));
         assert_eq!(
             app.terminal_runtimes
                 .get(&terminal_id)
@@ -1011,6 +940,32 @@ mod tests {
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
         }
+    }
+
+    /// Each of these was tried in the real shell, but for the last one.
+    #[test]
+    fn each_shell_gets_the_agent_in_its_own_language() {
+        let strings = |words: &[&str]| -> Vec<String> {
+            words.iter().map(|word| (*word).to_owned()).collect()
+        };
+        let agent = strings(&["claude", "--resume", r"it's $HOME \ !"]);
+        let in_sh = r"claude --resume 'it'\''s $HOME \ !'";
+        let zsh = format!("trap : INT; {in_sh}; exec /bin/zsh -l");
+        let other = format!("trap : INT; {in_sh}; exec /opt/elvish 'x y'");
+        let in_csh = r"'claude --resume '\''it'\''\'\'''\''s $HOME \ \!'\'''";
+        let csh = format!("trap : INT; /bin/tcsh -c {in_csh}; exec /bin/tcsh");
+        let fish = r"claude --resume 'it\'s $HOME \\ !'";
+        let nu = r"^claude --resume r#'it's $HOME \ !'#";
+        for (shell, command) in [
+            (&["/bin/zsh", "-l"][..], &["/bin/zsh", "-l", "-i", "-c", &zsh][..]),
+            (&["/usr/bin/fish", "-l"], &["/usr/bin/fish", "-l", "-C", fish]),
+            (&["/opt/nu"], &["/opt/nu", "-e", nu]),
+            (&["/bin/tcsh"], &["/bin/sh", "-c", &csh]),
+            (&["/opt/elvish", "x y"], &["/bin/sh", "-c", &other]),
+        ] {
+            assert_eq!(before_a_shell(&agent, &strings(shell)), strings(command));
+        }
+        assert_eq!(in_a_raw_string("a'#b"), "r##'a'#b'##");
     }
 
     #[test]

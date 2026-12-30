@@ -6,7 +6,7 @@ use crate::events::{AppEvent, WorktreeReadData, WorktreeReadResult};
 use crate::workspace::{GitSpaceMetadata, WorktreeSpaceMembership};
 
 use super::super::responses::encode_error;
-use super::{absolute_user_path, find_worktree_entry, ApiFailure, WorktreeSource};
+use super::{absolute_user_path, ask_git, find_worktree_entry, git_space, ApiFailure, WorktreeSource};
 
 // Capture only source provenance. Filesystem discovery and Git run on the worker;
 // workspace indices and the target's open state are resolved again on completion.
@@ -41,23 +41,23 @@ impl SourceInput {
                 repo_name: membership.label,
             }
         } else {
-            let space = self
-                .git_space
-                .or_else(|| {
-                    self.cwd
-                        .as_deref()
-                        .and_then(crate::workspace::git_space_metadata)
-                })
-                .ok_or_else(|| {
-                    ApiFailure::new(
-                        "not_git_worktree",
-                        if self.workspace_id.is_some() {
-                            "Apollo worktree actions require a workspace inside a Git work tree"
-                        } else {
-                            "Apollo worktree actions require a path inside a Git work tree"
-                        },
-                    )
-                })?;
+            let found = match (self.git_space, &self.cwd) {
+                (None, Some(folder)) => {
+                    ask_git(Some(folder.clone()), &[])?;
+                    git_space(folder)?
+                }
+                (known, _) => known,
+            };
+            let space = found.ok_or_else(|| {
+                ApiFailure::new(
+                    "not_git_worktree",
+                    if self.workspace_id.is_some() {
+                        "Apollo worktree actions require a workspace inside a Git work tree"
+                    } else {
+                        "Apollo worktree actions require a path inside a Git work tree"
+                    },
+                )
+            })?;
             if space.is_linked_worktree {
                 if !allow_linked {
                     return Err(linked_source_error());
@@ -121,7 +121,6 @@ impl App {
                 })?
         };
         let ws = &self.state.workspaces[ws_idx];
-        self.require_restored_worktree_ready(ws_idx)?;
         Ok(SourceInput {
             workspace_id: Some(ws.id.clone()),
             membership: ws.worktree_space().cloned(),
@@ -180,6 +179,7 @@ impl App {
             ));
             return;
         };
+        let others = self.unknown_git_folders();
         let event_tx = self.event_tx.clone();
         let spawn_error_response = respond_to.clone();
         let request_id = request.id.clone();
@@ -187,6 +187,7 @@ impl App {
             .name("worktree-read".into())
             .spawn(move || {
                 let source_cwd = input.cwd.clone();
+                let _ = ask_git(None, &others);
                 let mut source_workspace_id = None;
                 let result = input
                     .resolve(allow_linked, trust_repository)
@@ -203,6 +204,7 @@ impl App {
                                 params.path.clone(),
                                 params.branch.clone(),
                             )?];
+                            ask_git(entries.first().map(|entry| entry.path.clone()), &[])?;
                         }
                         Ok(WorktreeReadData {
                             source_checkout_path: source.source_checkout_path,
@@ -235,65 +237,75 @@ impl App {
     }
 
     pub(crate) fn handle_api_worktree_read_finished(&mut self, result: WorktreeReadResult) {
-        let response = match result.result {
-            Err((code, message)) => encode_error(result.request.id, &code, message),
-            Ok(data) => {
-                let mut source = WorktreeSource {
-                    workspace_idx: None,
-                    source_checkout_path: data.source_checkout_path,
-                    source_repo_root: data.source_repo_root,
-                    repo_key: data.repo_key,
-                    repo_name: data.repo_name,
-                };
-                // An index captured before Git ran could now name a different workspace.
-                source.workspace_idx = result
-                    .source_workspace_id
-                    .as_ref()
-                    .and_then(|id| self.state.workspaces.iter().position(|ws| &ws.id == id))
-                    .filter(|&idx| {
-                        let ws = &self.state.workspaces[idx];
-                        if let Some(current) = ws.worktree_space() {
-                            !current.is_linked_worktree
-                                && current.key == source.repo_key
-                                && current.repo_root == source.source_repo_root
-                                && current.checkout_path == source.source_checkout_path
-                        } else if let Some(current) = ws.git_space() {
-                            !current.is_linked_worktree
-                                && current.key == source.repo_key
-                                && current.repo_root == source.source_repo_root
-                        } else {
-                            // Git was already discovered on the worker. A cache miss here
-                            // must only compare the captured source path, not rediscover it.
-                            result.source_cwd.as_ref().is_some_and(|cwd| {
-                                ws.resolved_identity_cwd_from(
-                                    &self.state.terminals,
-                                    &self.terminal_runtimes,
-                                )
-                                .as_ref()
-                                    == Some(cwd)
-                            })
-                        }
-                    })
-                    .or_else(|| self.find_parent_workspace_by_key(&source.repo_key))
-                    .or_else(|| self.open_workspace_idx_for_checkout(&source.source_checkout_path));
-                match result.request.method {
-                    Method::WorktreeList(_) => {
-                        self.finish_worktree_list(result.request.id, source, data.entries)
-                    }
-                    Method::WorktreeOpen(params) => self.finish_worktree_open(
-                        result.request.id,
-                        params,
-                        source,
-                        data.entries
-                            .into_iter()
-                            .next()
-                            .expect("open discovery selects one worktree"),
-                    ),
-                    _ => unreachable!("only worktree list/open use background discovery"),
-                }
-            }
+        let id = result.request.id.clone();
+        let response = match &result.result {
+            Err((code, message)) => encode_error(id, code, message),
+            Ok(data) if matches!(result.request.method, Method::WorktreeOpen(_)) => self
+                .change_layout(|app| app.answer_worktree_read(&result, data))
+                .unwrap_or_else(|error| ApiFailure::from(error).answer(id)),
+            Ok(data) => self.answer_worktree_read(&result, data),
         };
         let _ = result.respond_to.send(response);
+    }
+
+    /// Lists worktrees or opens one. It can run again on a newer layout.
+    fn answer_worktree_read(
+        &mut self,
+        result: &WorktreeReadResult,
+        data: &WorktreeReadData,
+    ) -> String {
+        let id = result.request.id.clone();
+        let mut source = WorktreeSource {
+            workspace_idx: None,
+            source_checkout_path: data.source_checkout_path.clone(),
+            source_repo_root: data.source_repo_root.clone(),
+            repo_key: data.repo_key.clone(),
+            repo_name: data.repo_name.clone(),
+        };
+        // An index captured before Git ran could now name a different workspace.
+        source.workspace_idx = result
+            .source_workspace_id
+            .as_ref()
+            .and_then(|id| self.state.workspaces.iter().position(|ws| &ws.id == id))
+            .filter(|&idx| {
+                let ws = &self.state.workspaces[idx];
+                if let Some(current) = ws.worktree_space() {
+                    !current.is_linked_worktree
+                        && current.key == source.repo_key
+                        && current.repo_root == source.source_repo_root
+                        && current.checkout_path == source.source_checkout_path
+                } else if let Some(current) = ws.git_space() {
+                    !current.is_linked_worktree
+                        && current.key == source.repo_key
+                        && current.repo_root == source.source_repo_root
+                } else {
+                    // Git was already discovered on the worker. A cache miss here
+                    // must only compare the captured source path, not rediscover it.
+                    result.source_cwd.as_ref().is_some_and(|cwd| {
+                        ws.resolved_identity_cwd_from(
+                            &self.state.terminals,
+                            &self.terminal_runtimes,
+                        )
+                        .as_ref()
+                            == Some(cwd)
+                    })
+                }
+            })
+            .or_else(|| self.find_parent_workspace_by_key(&source.repo_key))
+            .or_else(|| self.open_workspace_idx_for_checkout(&source.source_checkout_path));
+        match &result.request.method {
+            Method::WorktreeList(_) => self.finish_worktree_list(id, source, data.entries.clone()),
+            Method::WorktreeOpen(params) => self.finish_worktree_open(
+                id,
+                params.clone(),
+                source,
+                data.entries
+                    .first()
+                    .expect("open discovery selects one worktree")
+                    .clone(),
+            ),
+            _ => unreachable!("only worktree list/open use background discovery"),
+        }
     }
 }
 
@@ -327,8 +339,10 @@ fn parent_checkout_path_for_space(
     crate::worktree::list_existing_worktrees(&space.repo_root, trust_repository)
         .ok()
         .and_then(|entries| {
+            let folders: Vec<_> = entries.iter().map(|entry| entry.path.clone()).collect();
+            let _ = ask_git(None, &folders);
             entries.into_iter().find_map(|entry| {
-                let entry_space = crate::workspace::git_space_metadata(&entry.path)?;
+                let entry_space = git_space(&entry.path).ok().flatten()?;
                 if entry_space.key == space.key && !entry_space.is_linked_worktree {
                     Some(entry_space.repo_root)
                 } else {
