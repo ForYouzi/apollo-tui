@@ -547,6 +547,7 @@ fn a_running_agent_says_whether_it_comes_back() {
         return;
     };
     world.agent("echo \"$*\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n");
+    world.agents_return(true);
     let pane = world.workspace("one");
     world.types(&pane, "claude --verbose");
     world.until("the agent is known", || {
@@ -557,18 +558,19 @@ fn a_running_agent_says_whether_it_comes_back() {
     let output = world.run(&[&report[..], &session].concat());
     assert!(output.status.success(), "{output:?}");
     let command = json!(["claude", "--verbose", "--resume", "{conversation}"]);
+    world.comes_back(&pane, true, "");
     // Its hook gives core nothing while the label has no command.
-    for (returns, says) in [(true, &command), (false, &json!([])), (true, &command)] {
+    let none = json!([]);
+    for (returns, says) in [(false, &none), (true, &command), (false, &none)] {
+        let log = world.log();
         world.agents_return(returns);
         world.reload();
         world.until("its terminal says it", || {
             world.way_back(&pane)["argv"] == *says
         });
+        // Else the next round could take the word of this one for its own.
+        world.comes_back(&pane, returns, &log);
     }
-    world.agents_return(false);
-    let log = world.log();
-    world.reload();
-    world.comes_back(&pane, false, &log);
     world.crash();
     world.all_run(1);
     std::thread::sleep(Duration::from_secs(2));
