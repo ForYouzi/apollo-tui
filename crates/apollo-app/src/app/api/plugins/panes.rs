@@ -261,10 +261,7 @@ impl App {
             .map_err(|err| ("plugin_user_dir_create_failed".to_string(), err.to_string()))?;
         env.retain(|(key, _)| !plugin_pane_protected_env_key(key));
         env.extend(super::env::plugin_path_env(plugin));
-        env.push((
-            crate::api::SOCKET_PATH_ENV_VAR.to_string(),
-            crate::api::socket_path().display().to_string(),
-        ));
+        env.extend(crate::api::socket_env());
         env.push(("APOLLO_ENV".to_string(), "1".to_string()));
         env.push(("APOLLO_PLUGIN_ID".to_string(), plugin.plugin_id.clone()));
         env.push((

@@ -3,6 +3,26 @@
 //! Every process has its own `AppState`. The document is the truth: `apply`
 //! brings it into the state, `capture` writes the state back, and `sync` runs
 //! a change under the lease and the version check.
+//!
+//! A program is never ended or lost by a crash, a lost answer or a second writer. These are
+//! the states of a pane with its program. Each step is one write of the document, and
+//! `tests/crash.rs` cuts every one of them short at each call to core.
+//!
+//! | From | To | Who | On disk before |
+//! |---|---|---|---|
+//! | nothing | pending | a change | the pane id is used up, and `pending` has it |
+//! | pending | placed | the same change | the pane is there and `pending` has it no more, in one write |
+//! | pending | placed | a repair, after 60 s | the same; the label `tui.op` tells which terminal it is |
+//! | placed | placed elsewhere, detached | a change | the new place, with the same terminal |
+//! | placed, detached | closing | a change | the pane is gone and `closing` has the terminal, in one write |
+//! | closing | gone | who closed it, or a repair after 60 s | `closing` has it, and no pane does |
+//! | gone | forgotten | who saw it end | core said that the terminal ended |
+//! | placed | ended | a repair | core has no such terminal: the program ended by itself |
+//! | placed | waiting, running | core started again | nothing: the pane keeps its place and terminal |
+//! | without a place | placed | a repair, after 60 s | the label `tui.pane` says that it is ours |
+//!
+//! When core started again during a change, its layout can be older than what a person saw.
+//! Then the change ends no program that it started: a repair gives it a place.
 
 pub(crate) mod agents;
 pub(crate) mod apply;

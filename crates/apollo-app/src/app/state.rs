@@ -998,10 +998,6 @@ pub struct AppState {
     pub(crate) popup_pane: Option<PopupPaneState>,
     /// Live agent terminals detached from closed tabs/panes.
     pub(crate) detached_terminals: Vec<DetachedTerminalState>,
-    /// Recent plugin action/event command executions.
-    pub(crate) plugin_command_logs: Vec<crate::api::schema::PluginCommandLogInfo>,
-    pub(crate) next_plugin_command_log_id: u64,
-    pub(crate) plugin_commands_in_flight: usize,
     /// Resolved host terminal default colors for theming embedded panes.
     pub host_terminal_theme: TerminalTheme,
     /// Last known foreground host terminal cell size in pixels.
@@ -1237,9 +1233,6 @@ impl AppState {
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
             detached_terminals: Vec::new(),
-            plugin_command_logs: Vec::new(),
-            next_plugin_command_log_id: 1,
-            plugin_commands_in_flight: 0,
             host_terminal_theme: TerminalTheme::default(),
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,

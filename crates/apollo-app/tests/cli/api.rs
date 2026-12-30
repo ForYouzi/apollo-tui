@@ -1,78 +1,6 @@
-#![cfg(unix)]
+//! The methods of the API, as a script runs them: `apollo api call` and `apollo api subscribe`.
 
-pub mod support;
-
-use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
-use support::{
-    cleanup_test_base, register_runtime_dir, register_spawned_apollo_pid,
-    unregister_spawned_apollo_pid,
-};
-
-fn unique_test_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    PathBuf::from(format!("/tmp/hapi-{}-{nanos}", std::process::id()))
-}
-
-struct SpawnedApollo {
-    _master: Box<dyn MasterPty + Send>,
-    child: Box<dyn Child + Send + Sync>,
-}
-
-impl Drop for SpawnedApollo {
-    fn drop(&mut self) {
-        let pid = self.child.process_id();
-        support::stop_spawned_apollo(&mut *self.child);
-
-        if let Some(pid) = pid {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline {
-                let mut status = 0;
-                let result =
-                    unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
-                if result == pid as libc::pid_t || result == -1 {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-
-            unregister_spawned_apollo_pid(Some(pid));
-        }
-    }
-}
-
-fn cleanup_spawned_apollo(spawned: SpawnedApollo, base: PathBuf) {
-    drop(spawned);
-    cleanup_test_base(&base);
-}
-
-fn test_lock() -> MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn wait_for_socket(path: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.exists() && UnixStream::connect(path).is_ok() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    panic!("socket did not appear at {}", path.display());
-}
+use super::harness::*;
 
 #[cfg(target_os = "linux")]
 fn wait_for_path(path: &Path, timeout: Duration) {
@@ -86,148 +14,6 @@ fn wait_for_path(path: &Path, timeout: Duration) {
     panic!("path did not appear at {}", path.display());
 }
 
-fn spawn_apollo(config_home: &Path, runtime_dir: &Path, socket_path: &Path) -> SpawnedApollo {
-    spawn_apollo_with_options(config_home, runtime_dir, socket_path, None, "/bin/sh")
-}
-
-fn spawn_apollo_with_path(
-    config_home: &Path,
-    runtime_dir: &Path,
-    socket_path: &Path,
-    path_override: Option<&Path>,
-) -> SpawnedApollo {
-    spawn_apollo_with_options(
-        config_home,
-        runtime_dir,
-        socket_path,
-        path_override,
-        "/bin/sh",
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn spawn_apollo_with_shell(
-    config_home: &Path,
-    runtime_dir: &Path,
-    socket_path: &Path,
-    shell: &str,
-) -> SpawnedApollo {
-    spawn_apollo_with_options(config_home, runtime_dir, socket_path, None, shell)
-}
-
-fn spawn_apollo_with_options(
-    config_home: &Path,
-    runtime_dir: &Path,
-    socket_path: &Path,
-    path_override: Option<&Path>,
-    shell: &str,
-) -> SpawnedApollo {
-    fs::create_dir_all(config_home.join("apollo")).unwrap();
-    fs::create_dir_all(runtime_dir).unwrap();
-    register_runtime_dir(runtime_dir);
-    fs::write(
-        config_home.join("apollo/config.toml"),
-        "onboarding = false\n",
-    )
-    .unwrap();
-
-    let pair = native_pty_system()
-        .openpty(PtySize {
-            rows: 24,
-            cols: 80,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .unwrap();
-
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo-server"));
-    support::isolate_apollo_test_process(&mut cmd);
-    cmd.arg("server");
-    cmd.env("XDG_CONFIG_HOME", config_home);
-    cmd.env("XDG_RUNTIME_DIR", runtime_dir);
-    cmd.env("APOLLO_SOCKET_PATH", socket_path);
-    cmd.env_remove("APOLLO_CLIENT_SOCKET_PATH");
-    cmd.env("SHELL", shell);
-    cmd.env_remove("APOLLO_ENV");
-    if let Some(path) = path_override {
-        cmd.env("PATH", path);
-    }
-
-    let child = pair.slave.spawn_command(cmd).unwrap();
-    register_spawned_apollo_pid(child.process_id());
-
-    SpawnedApollo {
-        _master: pair.master,
-        child,
-    }
-}
-
-struct JsonLineReader {
-    stream: UnixStream,
-    buf: Vec<u8>,
-}
-
-impl JsonLineReader {
-    fn connect(socket_path: &Path) -> Self {
-        Self {
-            stream: UnixStream::connect(socket_path).unwrap(),
-            buf: Vec::new(),
-        }
-    }
-
-    fn send_line(&mut self, json: &str) {
-        self.stream.write_all(json.as_bytes()).unwrap();
-        self.stream.write_all(b"\n").unwrap();
-        self.stream.flush().unwrap();
-    }
-
-    fn read_json_line(&mut self, timeout: Duration) -> serde_json::Value {
-        self.try_read_json_line(timeout)
-            .unwrap_or_else(|| panic!("timed out waiting for json line"))
-    }
-
-    fn try_read_json_line(&mut self, timeout: Duration) -> Option<serde_json::Value> {
-        let deadline = Instant::now() + timeout;
-        self.stream.set_nonblocking(true).unwrap();
-
-        loop {
-            if Instant::now() >= deadline {
-                self.stream.set_nonblocking(false).unwrap();
-                return None;
-            }
-
-            if let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-                let line = String::from_utf8(self.buf.drain(..=pos).collect()).unwrap();
-                self.stream.set_nonblocking(false).unwrap();
-                return Some(serde_json::from_str(&line).unwrap());
-            }
-
-            let mut bytes = [0u8; 256];
-            match self.stream.read(&mut bytes) {
-                Ok(0) => panic!("stream closed while waiting for json line"),
-                Ok(n) => self.buf.extend_from_slice(&bytes[..n]),
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(err) => panic!("failed to read json line: {err}"),
-            }
-        }
-    }
-}
-
-fn send_request(socket_path: &Path, json: &str) -> serde_json::Value {
-    let mut reader = JsonLineReader::connect(socket_path);
-    reader.send_line(json);
-    reader.read_json_line(Duration::from_secs(5))
-}
-
-fn open_subscription(socket_path: &Path, json: &str) -> JsonLineReader {
-    let mut reader = JsonLineReader::connect(socket_path);
-    reader.send_line(json);
-    reader
-}
-
-#[cfg(not(target_os = "macos"))]
 fn wait_for_event(
     reader: &mut JsonLineReader,
     expected: &str,
@@ -236,7 +22,6 @@ fn wait_for_event(
     wait_for_event_matching(reader, expected, timeout, |_| true)
 }
 
-#[cfg(not(target_os = "macos"))]
 fn wait_for_event_matching<F>(
     reader: &mut JsonLineReader,
     expected: &str,
@@ -256,7 +41,6 @@ where
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 fn wait_for_events(
     reader: &mut JsonLineReader,
     expected: &[&str],
@@ -279,78 +63,11 @@ fn wait_for_events(
     events
 }
 
-#[cfg(not(target_os = "macos"))]
 fn event_by_kind<'a>(events: &'a [serde_json::Value], kind: &str) -> &'a serde_json::Value {
     events
         .iter()
         .find(|event| event["event"] == kind)
         .unwrap_or_else(|| panic!("missing event {kind}"))
-}
-
-#[test]
-fn ping_over_socket_returns_version() {
-    let _lock = test_lock();
-    let base = unique_test_dir();
-    let config_home = base.join("config");
-    let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("apollo.sock");
-
-    let child = spawn_apollo(&config_home, &runtime_dir, &socket_path);
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-
-    let value = send_request(
-        &socket_path,
-        r#"{"id":"req_1","method":"ping","params":{}}"#,
-    );
-    assert_eq!(value["id"], "req_1");
-    assert_eq!(value["result"]["type"], "pong");
-    assert_eq!(value["result"]["version"], env!("CARGO_PKG_VERSION"));
-    // Intentionally hardcoded so wire protocol bumps require updating this test.
-    // Changing this value means old clients/servers are no longer compatible.
-    assert_eq!(value["result"]["protocol"], 22);
-
-    cleanup_spawned_apollo(child, base);
-}
-
-#[test]
-fn spawned_server_ignores_inherited_pane_env() {
-    let _lock = test_lock();
-    let base = unique_test_dir();
-    let config_home = base.join("config");
-    let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("apollo.sock");
-    let startup_cwd = base.join("startup");
-    fs::create_dir_all(&startup_cwd).unwrap();
-
-    // A shell inside a apollo pane passes these to every process it starts.
-    let saved: Vec<_> = ["APOLLO_STARTUP_CWD", "APOLLO_SESSION"]
-        .into_iter()
-        .map(|name| (name, std::env::var_os(name)))
-        .collect();
-    std::env::set_var("APOLLO_STARTUP_CWD", &startup_cwd);
-    std::env::set_var("APOLLO_SESSION", "inherited");
-    let child = spawn_apollo(&config_home, &runtime_dir, &socket_path);
-    for (name, value) in saved {
-        match value {
-            Some(value) => std::env::set_var(name, value),
-            None => std::env::remove_var(name),
-        }
-    }
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-
-    let value = send_request(
-        &socket_path,
-        r#"{"id":"req_1","method":"workspace.list","params":{}}"#,
-    );
-    assert_eq!(value["result"]["workspaces"], serde_json::json!([]));
-    let app_dir = if cfg!(debug_assertions) {
-        "apollo-dev"
-    } else {
-        "apollo"
-    };
-    assert!(!config_home.join(app_dir).join("sessions").exists());
-
-    cleanup_spawned_apollo(child, base);
 }
 
 /// Appends who asks, the terminal's variables and its XTVERSION answer to a file, then does the
@@ -367,10 +84,9 @@ echo "$who|$TERM|$COLORTERM|$TERM_PROGRAM|$TERM_PROGRAM_VERSION|$answer" >> "$1"
 
 #[test]
 fn a_program_and_its_helper_see_a_terminal_that_draws_images_unless_they_are_off() {
-    let _lock = test_lock();
     let version = env!("CARGO_PKG_VERSION");
     let on = format!("xterm-256color|truecolor|kitty|apollo {version}|P>|kitty apollo {version}");
-    let off = format!("xterm-256color|truecolor|apollo|{version}|P>|libghostty");
+    let off = format!("xterm-256color|truecolor|apollo|{version}|P>|apollo {version}");
     for (config, expected) in [
         ("onboarding = false\n", on),
         (
@@ -382,12 +98,11 @@ fn a_program_and_its_helper_see_a_terminal_that_draws_images_unless_they_are_off
         let config_home = base.join("config");
         let runtime_dir = base.join("runtime");
         let socket_path = runtime_dir.join("apollo.sock");
-        fs::create_dir_all(config_home.join("apollo-dev")).unwrap();
-        fs::write(config_home.join("apollo-dev/config.toml"), config).unwrap();
         let (script, seen) = (base.join("identity.sh"), base.join("seen"));
-        fs::write(&script, IDENTITY).unwrap();
 
-        let child = spawn_apollo(&config_home, &runtime_dir, &socket_path);
+        let child =
+            spawn_apollo_with_config(&config_home, &runtime_dir, &socket_path, None, config);
+        fs::write(&script, IDENTITY).unwrap();
         wait_for_socket(&socket_path, Duration::from_secs(5));
         let created = send_request(
             &socket_path,
@@ -404,7 +119,7 @@ fn a_program_and_its_helper_see_a_terminal_that_draws_images_unless_they_are_off
             .to_string(),
         );
         let lines = || fs::read_to_string(&seen).unwrap_or_default();
-        support::wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
+        wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
             lines().lines().count() == 2
         });
         assert_eq!(lines(), format!("program|{expected}\nhelper|{expected}\n"));
@@ -414,7 +129,6 @@ fn a_program_and_its_helper_see_a_terminal_that_draws_images_unless_they_are_off
 
 #[test]
 fn server_reload_agent_manifests_reports_runtime_override() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -423,7 +137,7 @@ fn server_reload_agent_manifests_reports_runtime_override() {
     let child = spawn_apollo(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
 
-    let override_dir = config_home.join("apollo-dev").join("agent-detection");
+    let override_dir = config_home.join(app_dir_name()).join("agent-detection");
     fs::create_dir_all(&override_dir).unwrap();
     let override_path = override_dir.join("codex.toml");
     fs::write(
@@ -457,82 +171,8 @@ contains = ["server-reload-marker"]
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn shutdown_preserves_session_after_shell_is_signaled() {
-    let _lock = test_lock();
-    let base = unique_test_dir();
-    let config_home = base.join("config");
-    let runtime_dir = base.join("runtime");
-    let socket_path = runtime_dir.join("apollo.sock");
-
-    let mut child = spawn_apollo_with_shell(&config_home, &runtime_dir, &socket_path, "/bin/sh");
-    wait_for_socket(&socket_path, Duration::from_secs(5));
-
-    let created = send_request(
-        &socket_path,
-        &format!(
-            r#"{{"id":"create","method":"workspace.create","params":{{"cwd":"{}","focus":true}}}}"#,
-            base.display()
-        ),
-    );
-    let pane_id = created["result"]["root_pane"]["pane_id"]
-        .as_str()
-        .expect("root pane id");
-    let process_info = send_request(
-        &socket_path,
-        &format!(
-            r#"{{"id":"process","method":"pane.process_info","params":{{"pane_id":"{pane_id}"}}}}"#
-        ),
-    );
-    let shell_pid = process_info["result"]["process_info"]["shell_pid"]
-        .as_u64()
-        .expect("shell pid") as libc::pid_t;
-
-    assert_eq!(unsafe { libc::kill(shell_pid, libc::SIGHUP) }, 0);
-
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let panes = send_request(
-            &socket_path,
-            r#"{"id":"panes","method":"pane.list","params":{}}"#,
-        );
-        if panes["result"]["panes"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "signaled pane was not removed");
-        thread::sleep(Duration::from_millis(20));
-    }
-
-    let stopped = send_request(
-        &socket_path,
-        r#"{"id":"stop","method":"server.stop","params":{}}"#,
-    );
-    assert_eq!(stopped["result"]["type"], "ok");
-    child.child.wait().expect("server should stop cleanly");
-
-    let session: serde_json::Value = serde_json::from_slice(
-        &fs::read(config_home.join("apollo-dev/session.json")).expect("saved session"),
-    )
-    .expect("valid session json");
-    assert_eq!(session["workspaces"].as_array().map(Vec::len), Some(1));
-    assert_eq!(
-        session["workspaces"][0]["tabs"][0]["panes"]
-            .as_object()
-            .map(serde_json::Map::len),
-        Some(1)
-    );
-
-    cleanup_spawned_apollo(child, base);
-}
-
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn workspace_list_and_create_round_trip() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -574,7 +214,7 @@ fn workspace_list_and_create_round_trip() {
         .as_str()
         .unwrap()
         .to_string();
-    assert!(root_terminal_id.starts_with("term_"));
+    assert!(root_terminal_id.starts_with('t'));
     assert_ne!(root_terminal_id, root_pane_id);
     assert_eq!(created["result"]["workspace"]["number"], 1);
     assert_eq!(created["result"]["workspace"]["focused"], true);
@@ -769,10 +409,8 @@ fn workspace_list_and_create_round_trip() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn tab_methods_round_trip_over_socket() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -818,7 +456,7 @@ fn tab_methods_round_trip_over_socket() {
         .as_str()
         .unwrap()
         .to_string();
-    assert!(second_root_terminal_id.starts_with("term_"));
+    assert!(second_root_terminal_id.starts_with('t'));
     assert_ne!(second_root_terminal_id, second_root_pane_id);
     assert_eq!(second_tab_id, format!("{workspace_id}:t2"));
     assert_eq!(tab_created["result"]["tab"]["focused"], true);
@@ -891,7 +529,6 @@ fn tab_methods_round_trip_over_socket() {
 #[cfg(target_os = "linux")]
 #[test]
 fn pane_info_reports_foreground_cwd_without_changing_pane_cwd() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let foreground = base.join("foreground-process");
     let marker = base.join("foreground-ready");
@@ -901,7 +538,13 @@ fn pane_info_reports_foreground_cwd_without_changing_pane_cwd() {
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("apollo.sock");
 
-    let child = spawn_apollo_with_shell(&config_home, &runtime_dir, &socket_path, "/bin/bash");
+    let child = spawn_apollo_with_config(
+        &config_home,
+        &runtime_dir,
+        &socket_path,
+        None,
+        "onboarding = false\n[terminal]\ndefault_shell = \"/bin/bash\"\n",
+    );
     wait_for_socket(&socket_path, Duration::from_secs(5));
 
     let created = send_request(
@@ -1049,7 +692,6 @@ fn pane_info_reports_foreground_cwd_without_changing_pane_cwd() {
 #[cfg(target_os = "linux")]
 #[test]
 fn new_terminal_cwd_follow_ignores_nonleader_group_member_cwd() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let helper_cwd = base.join("plugin-cache");
     let helper_marker = base.join("helper-cwd-ready");
@@ -1061,7 +703,13 @@ fn new_terminal_cwd_follow_ignores_nonleader_group_member_cwd() {
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("apollo.sock");
 
-    let child = spawn_apollo_with_shell(&config_home, &runtime_dir, &socket_path, "/bin/bash");
+    let child = spawn_apollo_with_config(
+        &config_home,
+        &runtime_dir,
+        &socket_path,
+        None,
+        "onboarding = false\n[terminal]\ndefault_shell = \"/bin/bash\"\n",
+    );
     wait_for_socket(&socket_path, Duration::from_secs(5));
 
     let created = send_request(
@@ -1186,12 +834,10 @@ fn new_terminal_cwd_follow_ignores_nonleader_group_member_cwd() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn agent_start_targets_existing_pane_over_socket() {
     use std::os::unix::fs::PermissionsExt;
 
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -1270,7 +916,6 @@ fn agent_start_targets_existing_pane_over_socket() {
 
 #[test]
 fn agent_methods_round_trip_over_socket() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -1434,7 +1079,6 @@ fn agent_methods_round_trip_over_socket() {
 
 #[test]
 fn tab_create_with_no_focus_preserves_active_tab() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -1490,10 +1134,8 @@ fn tab_create_with_no_focus_preserves_active_tab() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn events_subscribe_streams_workspace_tab_and_agent_events() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -1507,7 +1149,6 @@ fn events_subscribe_streams_workspace_tab_and_agent_events() {
         "#!/bin/sh\nprintf 'Working...\\n'\nsleep 1\nprintf '\\033[2J\\033[Hdone\\n'\n",
     )
     .unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(&fake_pi).unwrap().permissions();
@@ -1635,10 +1276,8 @@ fn events_subscribe_streams_workspace_tab_and_agent_events() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn events_subscribe_streams_pane_split_and_close_events() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -1718,10 +1357,8 @@ fn events_subscribe_streams_pane_split_and_close_events() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn events_subscribe_streams_tab_and_workspace_close_events() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -1801,11 +1438,8 @@ fn events_subscribe_streams_tab_and_workspace_close_events() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(not(target_os = "macos"))]
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn pane_report_agent_updates_effective_state() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -1815,7 +1449,6 @@ fn pane_report_agent_updates_effective_state() {
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_pi = bin_dir.join("pi");
     fs::write(&fake_pi, "#!/bin/sh\nprintf 'Working...\\n'\nsleep 3\n").unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(&fake_pi).unwrap().permissions();
@@ -2020,10 +1653,8 @@ fn pane_report_agent_updates_effective_state() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn pane_report_agent_accepts_unknown_agent_labels() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -2065,10 +1696,8 @@ fn pane_report_agent_accepts_unknown_agent_labels() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn official_release_waits_for_confirmed_process_exit() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -2086,7 +1715,6 @@ fn official_release_waits_for_confirmed_process_exit() {
         ),
     )
     .unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(&fake_pi).unwrap().permissions();
@@ -2224,10 +1852,8 @@ fn official_release_waits_for_confirmed_process_exit() {
     cleanup_spawned_apollo(child, base);
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn pane_clear_agent_authority_restores_fallback_state() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -2237,7 +1863,6 @@ fn pane_clear_agent_authority_restores_fallback_state() {
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_pi = bin_dir.join("pi");
     fs::write(&fake_pi, "#!/bin/sh\nprintf 'Working...\\n'\nsleep 3\n").unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(&fake_pi).unwrap().permissions();
@@ -2348,7 +1973,6 @@ fn pane_clear_agent_authority_restores_fallback_state() {
 
 #[test]
 fn events_subscribe_streams_output_and_agent_status_events() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -2362,7 +1986,6 @@ fn events_subscribe_streams_output_and_agent_status_events() {
         "#!/bin/sh\nprintf 'Working...\\n'\nsleep 1\nprintf '\\033[2J\\033[Hdone\\n'\n",
     )
     .unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(&fake_pi).unwrap().permissions();
@@ -2472,7 +2095,6 @@ fn events_subscribe_streams_output_and_agent_status_events() {
 
 #[test]
 fn pane_info_and_subscriptions_expose_done_agent_status() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -2490,7 +2112,6 @@ fn pane_info_and_subscriptions_expose_done_agent_status() {
         ),
     )
     .unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(&fake_pi).unwrap().permissions();
@@ -2622,7 +2243,6 @@ fn pane_info_and_subscriptions_expose_done_agent_status() {
 
 #[test]
 fn metadata_status_subscription_filter_and_ttl_expiry_are_observable() {
-    let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");

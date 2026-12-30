@@ -2,10 +2,14 @@ param(
     [Parameter(Mandatory = $true)]
     [string] $ExePath,
 
-    [string] $Session = "ci-windows-$([guid]::NewGuid().ToString('N'))"
+    # A name of core: 1 to 32 of a-z 0-9 - _ .
+    [string] $Session = "ci-windows-$([guid]::NewGuid().ToString('N').Substring(0, 16))"
 )
 
 $ErrorActionPreference = "Stop"
+
+# Opens a pane on a real apollo-core, which must be in PATH, while a broken conpty.dll comes
+# before everything else there.
 
 function Invoke-Checked {
     param([string] $Command, [string[]] $Arguments)
@@ -16,10 +20,6 @@ function Invoke-Checked {
 }
 
 $exe = (Resolve-Path $ExePath).Path
-$serverExe = Join-Path (Split-Path -Parent $exe) "apollo-server.exe"
-if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) {
-    throw "missing sibling server executable: $serverExe"
-}
 $fakeDir = Join-Path ([System.IO.Path]::GetTempPath()) "apollo-fake-conpty-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force $fakeDir | Out-Null
 
@@ -63,32 +63,14 @@ Invoke-Checked rustc @("--crate-type", "cdylib", "--edition", "2021", $fakeSourc
 
 $oldPath = $env:PATH
 $oldSession = $env:APOLLO_SESSION
-$oldSocket = $env:APOLLO_SOCKET_PATH
-$oldClientSocket = $env:APOLLO_CLIENT_SOCKET_PATH
 $env:PATH = "$fakeDir;$oldPath"
 $env:APOLLO_SESSION = $Session
-Remove-Item Env:APOLLO_SOCKET_PATH, Env:APOLLO_CLIENT_SOCKET_PATH -ErrorAction SilentlyContinue
 
-$server = $null
 try {
     Invoke-Checked $exe @("--version")
     & $exe --default-config | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "command failed with exit code $LASTEXITCODE`: $exe --default-config"
-    }
-
-    $server = Start-Process -FilePath $serverExe -ArgumentList "server" -PassThru -WindowStyle Hidden
-    $deadline = (Get-Date).AddSeconds(10)
-    do {
-        Start-Sleep -Milliseconds 250
-        $status = & $exe status server 2>&1
-        if ($LASTEXITCODE -eq 0 -and (($status -join "`n") -match "status: running")) {
-            break
-        }
-    } while ((Get-Date) -lt $deadline)
-
-    if ((Get-Date) -ge $deadline) {
-        throw "server did not become ready"
     }
 
     $savedErrorActionPreference = $ErrorActionPreference
@@ -130,20 +112,13 @@ try {
         throw "pane read did not include the smoke marker: $text"
     }
 } finally {
-    if ($null -ne $server) {
-        try {
-            $stopOutput = & $exe server stop 2>&1
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host "server stop during cleanup exited with $LASTEXITCODE`: $($stopOutput -join "`n")"
-            }
-        } catch {
-            Write-Host "server stop during cleanup failed: $($_.Exception.Message)"
+    try {
+        $stopOutput = & $exe server stop 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "server stop during cleanup exited with $LASTEXITCODE`: $($stopOutput -join "`n")"
         }
-        $null = $server.WaitForExit(10000)
-        $server.Refresh()
-        if (-not $server.HasExited) {
-            & taskkill.exe /PID $server.Id /T /F 2>&1 | Out-Null
-        }
+    } catch {
+        Write-Host "server stop during cleanup failed: $($_.Exception.Message)"
     }
     $global:LASTEXITCODE = 0
     $env:PATH = $oldPath
@@ -151,16 +126,6 @@ try {
         Remove-Item Env:APOLLO_SESSION -ErrorAction SilentlyContinue
     } else {
         $env:APOLLO_SESSION = $oldSession
-    }
-    if ($null -eq $oldSocket) {
-        Remove-Item Env:APOLLO_SOCKET_PATH -ErrorAction SilentlyContinue
-    } else {
-        $env:APOLLO_SOCKET_PATH = $oldSocket
-    }
-    if ($null -eq $oldClientSocket) {
-        Remove-Item Env:APOLLO_CLIENT_SOCKET_PATH -ErrorAction SilentlyContinue
-    } else {
-        $env:APOLLO_CLIENT_SOCKET_PATH = $oldClientSocket
     }
     Remove-Item -Recurse -Force $fakeDir -ErrorAction SilentlyContinue
 }
