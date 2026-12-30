@@ -542,11 +542,15 @@ impl ClientShellState {
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let request_id = format!("client-shell:{request_id}");
+        let boot_id = snapshot.boot_id.clone();
+        if changes_focus {
+            self.note_focus_request(&method, &request_id);
+        }
         self.pending_requests.insert(
             request_id.clone(),
             PendingEndpointRequest {
                 origin: None,
-                boot_id: snapshot.boot_id.clone(),
+                boot_id: boot_id.clone(),
                 method_name,
                 confirmation_workspace_id,
                 confirmation_detach_tab,
@@ -556,7 +560,7 @@ impl ClientShellState {
         outcome.actions.push(ClientShellAction::Endpoint {
             expected_generation: None,
             endpoint_id: self.active_endpoint_id.clone(),
-            boot_id: snapshot.boot_id.clone(),
+            boot_id,
             request: Box::new(crate::api::schema::Request {
                 id: request_id,
                 method,
@@ -668,6 +672,7 @@ impl ClientShellState {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };
+        self.note_opening_answer(request_id, result.as_ref().map_err(|_| ()));
         let owns_dialog = self
             .command_dialog_request
             .take_if(|id| id == request_id)

@@ -1189,6 +1189,7 @@ pub(crate) struct ClientShellState {
     pub(super) copy_feedback_deadline: Option<std::time::Instant>,
     pub(super) host_mouse_pixels: Option<crate::input::mouse::HostPixels>,
     pub(super) input_leases: ClientInputLeases,
+    pub(super) ahead: super::typing_ahead::TypingAhead,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
     // A prepared palette dialog is offered only until the next deliberate input.
@@ -1395,6 +1396,7 @@ impl ClientShellState {
             copy_feedback_deadline: None,
             host_mouse_pixels: None,
             input_leases: ClientInputLeases::default(),
+            ahead: Default::default(),
             popup_pending: false,
             popup_pending_deadline: None,
             command_dialog_request: None,
@@ -1574,6 +1576,7 @@ impl ClientShellState {
         self.selection_repaint_deadline = None;
         self.command_dialog_request = None;
         self.pending_requests.clear();
+        self.forget_opening();
         self.pane_scroll_in_flight.clear();
         self.pane_scroll_queued.clear();
         self.pane_scroll_targets.clear();

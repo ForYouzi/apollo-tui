@@ -267,6 +267,8 @@ fn foreign_preview_blocks_keyboard_actions_but_keeps_active_action_context() {
         matches!(create.actions.as_slice(), [ClientShellAction::Endpoint { endpoint_id: ClientEndpointId::Local, request, .. }]
         if matches!(&request.method, crate::api::schema::Method::WorkspaceCreate(params) if params.source_workspace_id.as_deref() == Some("ws_1")))
     );
+    // Until the workspace is there every key would wait for it.
+    state.forget_opening();
     preview_key(&mut state, b"\x1b");
     assert!(state.navigate_workspace_id.is_none());
     assert_eq!(state.active_endpoint_id, ClientEndpointId::Local);

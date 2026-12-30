@@ -83,6 +83,121 @@ fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
 }
 
 #[test]
+fn what_waits_for_a_new_pane_never_goes_to_another_machine_and_the_next_line_goes_whole() {
+    let (mut state, remote) = state_with_remote();
+    let opened = state.handle_input_bytes(b"\x02v");
+    assert!(matches!(&opened.actions[..], [ClientShellAction::Endpoint { .. }]));
+    assert!(state.handle_input_bytes(b"\x1b").requests.is_empty());
+    assert!(state.handle_input_bytes(b"half").requests.is_empty());
+    assert!(state.activate_endpoint_projection(&remote));
+    state.set_pane_surface(surface());
+    let left = state.typed_ahead(std::time::Instant::now()).unwrap();
+    assert!(state.handle_raw_events(left).requests.is_empty());
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    let typed = state.handle_input_bytes(b"ls\r");
+    let [ClientMessage::ClientShellPaneInput { events, .. }] = &typed.requests[..] else {
+        panic!("one line: {:?}", typed.requests);
+    };
+    assert_eq!(events.len(), 3, "{events:?}");
+}
+
+/// Types `a`, this and `b` while a split on another machine is on its way. Gives what goes out once
+/// it is there, or once it is known that it does not start.
+fn waits_on_another_machine(typed: &str, starts: bool) -> Vec<String> {
+    use crate::client::clipboard_images::{brings, endpoint_accepts_local_images};
+
+    let (mut state, remote) = state_with_remote();
+    assert!(state.activate_endpoint_projection(&remote));
+    assert!(endpoint_accepts_local_images(false, &remote, true));
+    let opened = state.handle_input_bytes(b"\x02v");
+    let [ClientShellAction::Endpoint { request, .. }] = &opened.actions[..] else {
+        panic!("a split: {:?}", opened.actions);
+    };
+    state.mode = ClientShellMode::Terminal;
+    for typed in ["a", typed, "b"] {
+        assert_eq!(state.clipboard_image_target(), None, "the old pane gets none");
+        assert!(state.handle_input_bytes(typed.as_bytes()).requests.is_empty());
+    }
+    assert!(state.typed_ahead(std::time::Instant::now()).is_none());
+
+    let crate::api::schema::ResponseResult::PaneInfo { mut pane } = pane_scroll_result(0, 0, 1)
+    else {
+        panic!("a pane");
+    };
+    pane.pane_id = "pane_new".into();
+    let answer = if starts {
+        Ok(crate::api::schema::ResponseResult::PaneInfo { pane })
+    } else {
+        Err(ClientShellEndpointError {
+            code: Some("denied".into()),
+            message: "no".into(),
+        })
+    };
+    state.handle_endpoint_result("remote-boot", &request.id, answer);
+    if starts {
+        let mut now = snapshot();
+        now.boot_id = "remote-boot".into();
+        now.revision = 2;
+        let mut new = now.panes[0].clone();
+        new.pane_id = "pane_new".into();
+        now.panes.push(new);
+        now.focused_pane_id = Some("pane_new".into());
+        state.set_endpoint_snapshot(&remote, Box::new(now));
+        let mut surface = surface();
+        surface.boot_id = "remote-boot".into();
+        surface.panes[0].pane_id = "pane_new".into();
+        surface.projection_revision = 2;
+        state.set_pane_surface(surface);
+    }
+    let key = Some((KeyCode::Char('v'), KeyModifiers::CONTROL));
+    let mut out = Vec::new();
+    let waited = state.typed_ahead(std::time::Instant::now());
+    for event in waited.unwrap_or_default() {
+        if let Some((target, what)) = brings(&state, &event, key) {
+            out.push(format!("{target:?} {what:?}"));
+            continue;
+        }
+        for request in state.handle_raw_events(vec![event]).requests {
+            if let ClientMessage::ClientShellPaneInput { pane_id, events } = request {
+                out.push(format!("{pane_id} {} key", events.len()));
+            }
+        }
+    }
+    // Nor does the rest of a dropped line bring anything.
+    assert_eq!(state.clipboard_image_target().is_some(), starts);
+    out
+}
+
+#[test]
+fn a_picture_waits_for_its_turn_in_the_new_pane_of_another_machine() {
+    // The key for it, and the empty paste that some terminals send for a picture.
+    for paste in ["\x16", "\x1b[200~\x1b[201~"] {
+        assert_eq!(
+            waits_on_another_machine(paste, true),
+            ["pane_new 1 key", r#"Pane("pane_new") Picture"#, "pane_new 1 key"]
+        );
+        assert!(waits_on_another_machine(paste, false).is_empty());
+    }
+}
+
+#[test]
+fn a_dropped_file_waits_for_its_turn_in_the_new_pane_of_another_machine() {
+    let file = if cfg!(windows) { "C:/Users/me/a.txt" } else { "/home/me/a.txt" };
+    let drop = format!("\x1b[200~{file}\x1b[201~");
+    let files = format!("Pane(\"pane_new\") Files({file:?})");
+    assert_eq!(
+        waits_on_another_machine(&drop, true),
+        ["pane_new 1 key", &files, "pane_new 1 key"]
+    );
+    assert!(waits_on_another_machine(&drop, false).is_empty());
+    // Other text is pasted as it is.
+    assert_eq!(
+        waits_on_another_machine("\x1b[200~some text\x1b[201~", true),
+        ["pane_new 1 key"; 3]
+    );
+}
+
+#[test]
 fn workspace_navigation_waits_for_the_target_presentation_fence() {
     use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry};
     use crate::client::endpoint_commands::EndpointCommands;

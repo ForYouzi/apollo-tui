@@ -378,3 +378,4 @@ mod start_agent;
 mod startup_overlays;
 mod tab_golden;
 mod tab_look;
+mod typing_ahead;

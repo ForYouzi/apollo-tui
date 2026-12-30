@@ -606,6 +606,9 @@ fn popup_command_blocks_underlying_input_until_surface_or_error() {
     );
     assert!(repaint);
     assert!(!state.popup_pending);
+    // What was for the popup goes nowhere, and the rest of its line neither.
+    assert!(state.typed_ahead(std::time::Instant::now()).is_none());
+    assert!(state.handle_input_bytes(b"!\r").requests.is_empty());
     assert!(matches!(
         &state.handle_input_bytes(b"p").requests[..],
         [ClientMessage::ClientShellPaneInput { .. }]

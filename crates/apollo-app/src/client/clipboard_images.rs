@@ -130,6 +130,37 @@ pub(super) fn dropped_text_in_events(
     }
 }
 
+/// What a key or a paste brings from this computer to the one of the pane.
+#[derive(Debug, PartialEq)]
+pub(super) enum Brings {
+    /// The picture in the clipboard, if one is there.
+    Picture,
+    Files(String),
+}
+
+/// The same for one key or paste that waited for its pane until now.
+pub(super) fn brings(
+    shell: &super::shell::ClientShellState,
+    event: &crate::raw_input::RawInputEvent,
+    key: Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
+) -> Option<(ClientClipboardImageTarget, Brings)> {
+    use crate::raw_input::RawInputEvent;
+    let what = match event {
+        RawInputEvent::Paste(text) if text.is_empty() => Brings::Picture,
+        RawInputEvent::Paste(text) if !named_paths(text).is_empty() => Brings::Files(text.clone()),
+        RawInputEvent::Key(pressed)
+            if pressed.kind == crossterm::event::KeyEventKind::Press
+                && key.is_some_and(|key| {
+                    crate::config::terminal_key_matches_combo(pressed, key)
+                }) =>
+        {
+            Brings::Picture
+        }
+        _ => return None,
+    };
+    Some((shell.clipboard_image_target()?, what))
+}
+
 #[cfg(unix)]
 fn bracketed_paste_payload(data: &[u8]) -> Option<&[u8]> {
     const START: &[u8] = b"\x1b[200~";

@@ -1433,9 +1433,7 @@ fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
     ));
     shell.handle_input_bytes(b"\x1b");
     let first = shell.handle_input_bytes(b"x");
-    assert!(
-        matches!(first.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1")
-    );
+    assert!(first.requests.is_empty(), "it is for the new pane");
     let (_, followup) = shell.handle_endpoint_result(
         "boot-1",
         &request.id,
@@ -1447,6 +1445,11 @@ fn a_late_palette_failure_does_not_take_the_next_key_from_the_pane() {
     assert!(followup.is_empty());
     let frame = shell.compose(106, 30).unwrap();
     present_shell_test_frame(&mut shell, frame);
+    let escape = shell.typed_ahead(std::time::Instant::now()).unwrap();
+    assert!(shell.handle_raw_events(escape).requests.is_empty());
+    assert_eq!(shell.mode, ClientShellMode::Terminal);
+    // The end of the line whose beginning was dropped.
+    assert!(shell.handle_input_bytes(b"\r").requests.is_empty());
     let next = shell.handle_input_bytes(b"y");
     assert!(
         matches!(next.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1"),
