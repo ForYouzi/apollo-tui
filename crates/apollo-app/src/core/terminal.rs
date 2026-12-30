@@ -9,6 +9,7 @@ use base64::Engine as _;
 use portable_pty::CommandBuilder;
 use serde_json::{json, Value};
 
+use super::typed::Typing;
 use super::{Core, CoreError, Stream, Viewer};
 use crate::shared::sync::{Clock as _, SystemClock};
 use crate::terminal_theme::{HostAppearance, RgbColor, TerminalTheme};
@@ -384,6 +385,7 @@ pub(crate) struct CoreTerminal {
     /// What the terminal has.
     grid: Arc<Mutex<Grid>>,
     attached: Mutex<Option<Attached>>,
+    typing: Arc<Typing>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -412,6 +414,7 @@ impl CoreTerminal {
                 leads: false,
             })),
             attached: Mutex::default(),
+            typing: Arc::default(),
         }
     }
 
@@ -446,6 +449,7 @@ impl CoreTerminal {
         });
         match self.part() {
             Part::Use => {
+                params["confirm_input"] = json!(true);
                 params["display"] = view.display();
                 params["resumed"] = json!(passive);
                 lock(&self.grid).leads = !passive;
@@ -454,14 +458,18 @@ impl CoreTerminal {
         }
         let picture = Arc::<Picture>::default();
         let (viewer, watched, grid) = ((self.viewer)(), picture.clone(), self.grid.clone());
-        let (_, stream) = self.core.open("terminal.attach", params, move |answer, _| {
+        let typing = self.typing.clone();
+        let show = move |answer: &Value, _: &Stream| -> Box<dyn Viewer> {
             Box::new(Watcher {
                 viewer,
                 grid,
                 picture: watched,
                 whole: answer["paint"] == "snapshot",
             })
-        })?;
+        };
+        let (_, stream) = self
+            .core
+            .open_to_type("terminal.attach", params, typing, show)?;
         *attached = Some(Attached { stream, picture });
         Ok(true)
     }
