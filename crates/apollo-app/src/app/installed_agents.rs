@@ -147,7 +147,9 @@ impl App {
                 json!({"if_front": shell}),
             );
             match typed.recv() {
-                Ok(done) => done.map_err(|error| error.to_string()),
+                Ok(done) => done
+                    .map(|_| ResponseResult::Ok {})
+                    .map_err(|error| error.to_string()),
                 Err(_) => Err("core did not answer".to_owned()),
             }
         });

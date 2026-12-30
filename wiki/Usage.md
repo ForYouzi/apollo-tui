@@ -178,7 +178,7 @@ Apollo asks the shell of your settings each time the list opens, so it knows the
 
 Right-click an agent that works and choose `Interrupt`, or press `prefix+shift+i` for the focused one. The agent stops what it does and waits for you, as if you had pressed its own key for this. There is no question first. The entry is only there while the agent works.
 
-In a script, run `apollo agent interrupt <target>`. An agent that reports its state gets `Esc`, any other `Ctrl+c`.
+In a script, run `apollo agent interrupt <target>`. Every agent gets `Esc`. The answer says as `outcome` what came of it: `stopped`, `exited`, `still_working`, or `unknown` when the agent was not seen working.
 
 ## Background agents
 
