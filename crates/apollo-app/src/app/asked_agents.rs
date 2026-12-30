@@ -113,7 +113,9 @@ impl App {
             let error = encode_error(request, "agent_busy", "another text is on its way");
             return drop(respond_to.send(error));
         }
-        let about = json!({"terminal": id.as_str(), "text": params.text});
+        // Whatever comes in front until core types it is not whom the text is for.
+        let front = self.core_and_front(&id).and_then(|(_, front)| front);
+        let about = json!({"terminal": id.as_str(), "text": params.text, "if_front": front});
         let events = self.event_tx.clone();
         let window = goes_on().then(|| self.messages.put(id.clone(), params.text));
         let failed = respond_to.clone();

@@ -430,6 +430,30 @@ fn a_program_that_is_no_agent_any_more_gets_no_text_from_the_field() {
 }
 
 #[test]
+fn a_message_goes_to_no_program_that_came_in_front_meanwhile() {
+    let Some((world, window, _, terminal)) = desk("child-box-front") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["sh", "-ic", "codex; exec sh -i"]);
+    window.wait_for("↳");
+    look_at(&world, &window, &child);
+    let of = |what: &str| world.call(what, json!({"terminal": child}));
+    let agent = of("terminal.get")["foreground"]["pid"].to_string();
+    window.types("echo fell\r");
+    window.wait_for("sending");
+    let ended = std::process::Command::new("kill")
+        .args(["-9", &agent])
+        .status();
+    assert!(ended.unwrap().success());
+    window.wait_without("sending");
+    window.wait_for("echo fell");
+    window.wait_for("not sent");
+    let screen = of("terminal.read");
+    let screen = screen["text"].as_str().unwrap();
+    assert!(!screen.contains("echo fell"), "{screen}");
+}
+
+#[test]
 fn a_message_waits_in_the_field_until_it_is_there() {
     let Some((world, window, _, terminal)) = desk("child-box-late") else {
         return;
