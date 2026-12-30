@@ -1,0 +1,26 @@
+{
+  "agent": "letta",
+  "argv": [
+    "letta"
+  ],
+  "conversation": "letta/conversation-1",
+  "folder": "",
+  "os": "macos",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "letta/conversation-1",
+    "label": "{\"agent\":\"letta\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[\"letta\",\"--conversation\",\"{conversation}\"]}",
+    "resume": [
+      "letta",
+      "--conversation",
+      "conversation-1"
+    ],
+    "start": [
+      "letta"
+    ],
+    "why": null
+  }
+}

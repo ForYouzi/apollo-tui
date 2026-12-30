@@ -1,0 +1,35 @@
+{
+  "agent": "codex",
+  "argv": [
+    "node",
+    "/usr/lib/node_modules/@openai/codex/bin/codex.js",
+    "resume",
+    "--last",
+    "-c",
+    "model=\"x\""
+  ],
+  "conversation": "codex/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+  "folder": "",
+  "os": "macos",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "codex/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+    "label": "{\"agent\":\"codex\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[\"codex\",\"resume\",\"{conversation}\",\"-c\",\"model=\\\"x\\\"\"]}",
+    "resume": [
+      "codex",
+      "resume",
+      "98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+      "-c",
+      "model=\"x\""
+    ],
+    "start": [
+      "codex",
+      "-c",
+      "model=\"x\""
+    ],
+    "why": null
+  }
+}

@@ -11,6 +11,7 @@ apollo 默认读取 `~/.config/apollo/config.toml`（macOS 和 Linux）或 `%APP
 ## 页面
 
 <!-- BEGIN GENERATED: pages -->
+- [智能体](Agents-zh-CN)
 - [配置](Configuration-zh-CN)
 - [开发指南](Development-zh-CN)
 - [安装](Install-zh-CN)

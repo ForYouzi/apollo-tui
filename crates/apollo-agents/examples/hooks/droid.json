@@ -1,0 +1,40 @@
+{
+  "agent": "droid",
+  "files": {
+    "/home/me/.factory/settings.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+  },
+  "folder": "/home/me/.factory",
+  "machine": {
+    "env": {},
+    "home": "/home/me",
+    "os": "linux"
+  },
+  "result": {
+    "install": {
+      "changed": {
+        "/home/me/.factory/settings.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]},\n      {\n        \"hooks\": [\n          {\n            \"command\": \"bash '/home/me/.factory/hooks/apollo-agent-state.sh' session\",\n            \"timeout\": 10,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+      },
+      "put": [
+        "/home/me/.factory/hooks/apollo-agent-state.sh"
+      ],
+      "removed": [],
+      "say": [
+        "installed droid integration hook to /home/me/.factory/hooks/apollo-agent-state.sh",
+        "ensured droid hooks at /home/me/.factory/settings.json"
+      ]
+    },
+    "remove": {
+      "changed": {
+        "/home/me/.factory/settings.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+      },
+      "put": [],
+      "removed": [
+        "/home/me/.factory/hooks/apollo-agent-state.sh"
+      ],
+      "say": [
+        "removed droid hook at /home/me/.factory/hooks/apollo-agent-state.sh",
+        "removed apollo droid hook entries from /home/me/.factory/settings.json"
+      ]
+    }
+  }
+}

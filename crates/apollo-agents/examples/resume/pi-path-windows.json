@@ -1,0 +1,26 @@
+{
+  "agent": "pi",
+  "argv": [
+    "pi"
+  ],
+  "conversation": "pi/C:\\Users\\me\\.pi\\a.jsonl",
+  "folder": "",
+  "os": "windows",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "pi/C:\\Users\\me\\.pi\\a.jsonl",
+    "label": "{\"agent\":\"pi\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[\"pi\",\"--session\",\"{conversation}\"]}",
+    "resume": [
+      "pi",
+      "--session",
+      "C:\\Users\\me\\.pi\\a.jsonl"
+    ],
+    "start": [
+      "pi"
+    ],
+    "why": null
+  }
+}

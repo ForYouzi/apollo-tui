@@ -1,0 +1,40 @@
+{
+  "agent": "cursor",
+  "files": {
+    "/home/me/.cursor/hooks.json": "{\n  \"version\": 1,\n  \"hooks\": {\"sessionStart\": [{\"command\": \"echo mine\"}]}\n}\n"
+  },
+  "folder": "/home/me/.cursor",
+  "machine": {
+    "env": {},
+    "home": "/home/me",
+    "os": "linux"
+  },
+  "result": {
+    "install": {
+      "changed": {
+        "/home/me/.cursor/hooks.json": "{\n  \"version\": 1,\n  \"hooks\": {\"sessionStart\": [{\"command\": \"echo mine\"},{\"command\":\"bash '/home/me/.cursor/apollo-agent-state.sh' session\"}]}\n}\n"
+      },
+      "put": [
+        "/home/me/.cursor/apollo-agent-state.sh"
+      ],
+      "removed": [],
+      "say": [
+        "installed cursor integration hook to /home/me/.cursor/apollo-agent-state.sh",
+        "updated cursor hooks at /home/me/.cursor/hooks.json"
+      ]
+    },
+    "remove": {
+      "changed": {
+        "/home/me/.cursor/hooks.json": "{\n  \"version\": 1,\n  \"hooks\": {\"sessionStart\": [{\"command\": \"echo mine\"}]}\n}\n"
+      },
+      "put": [],
+      "removed": [
+        "/home/me/.cursor/apollo-agent-state.sh"
+      ],
+      "say": [
+        "removed cursor hook at /home/me/.cursor/apollo-agent-state.sh",
+        "removed apollo cursor hook entries from /home/me/.cursor/hooks.json"
+      ]
+    }
+  }
+}

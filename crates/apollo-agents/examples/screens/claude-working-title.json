@@ -1,0 +1,11 @@
+{
+  "agent": "claude",
+  "progress": "",
+  "result": {
+    "rule": "osc_title_working",
+    "skip": false,
+    "state": "working"
+  },
+  "screen": "● Reading\n",
+  "title": "⠐ Fix the login"
+}

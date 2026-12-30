@@ -1,0 +1,40 @@
+{
+  "agent": "devin",
+  "files": {
+    "/home/me/.config/devin/config.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+  },
+  "folder": "/home/me/.config/devin",
+  "machine": {
+    "env": {},
+    "home": "/home/me",
+    "os": "linux"
+  },
+  "result": {
+    "install": {
+      "changed": {
+        "/home/me/.config/devin/config.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]},\n      {\n        \"hooks\": [\n          {\n            \"command\": \"bash '/home/me/.config/devin/apollo-agent-state.sh' session\",\n            \"timeout\": 10,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]}, {\"hooks\":[{\"command\":\"bash '/home/me/.config/devin/apollo-agent-state.sh' session\",\"timeout\":10,\"type\":\"command\"}]} ],\n    \"PermissionRequest\": [\n      {\n        \"hooks\": [\n          {\n            \"command\": \"bash '/home/me/.config/devin/apollo-agent-state.sh' session\",\n            \"timeout\": 10,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n    \"PostToolUse\": [\n      {\n        \"hooks\": [\n          {\n            \"command\": \"bash '/home/me/.config/devin/apollo-agent-state.sh' session\",\n            \"timeout\": 10,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n    \"PreToolUse\": [\n      {\n        \"hooks\": [\n          {\n            \"command\": \"bash '/home/me/.config/devin/apollo-agent-state.sh' session\",\n            \"timeout\": 10,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n    \"UserPromptSubmit\": [\n      {\n        \"hooks\": [\n          {\n            \"command\": \"bash '/home/me/.config/devin/apollo-agent-state.sh' session\",\n            \"timeout\": 10,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ]\n  },\n  \"last\": 1.0\n}\n"
+      },
+      "put": [
+        "/home/me/.config/devin/apollo-agent-state.sh"
+      ],
+      "removed": [],
+      "say": [
+        "installed devin integration hook to /home/me/.config/devin/apollo-agent-state.sh",
+        "ensured devin settings at /home/me/.config/devin/config.json"
+      ]
+    },
+    "remove": {
+      "changed": {
+        "/home/me/.config/devin/config.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+      },
+      "put": [],
+      "removed": [
+        "/home/me/.config/devin/apollo-agent-state.sh"
+      ],
+      "say": [
+        "removed devin hook at /home/me/.config/devin/apollo-agent-state.sh",
+        "removed apollo devin hook entries from /home/me/.config/devin/config.json"
+      ]
+    }
+  }
+}

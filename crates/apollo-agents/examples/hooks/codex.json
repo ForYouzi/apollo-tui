@@ -1,0 +1,44 @@
+{
+  "agent": "codex",
+  "files": {
+    "/home/me/.codex/config.toml": "# mine\nmodel = \"x\"\n\n[features]\n# keep\nother = true\n\n[tui]\ntheme = \"dark\"\n",
+    "/home/me/.codex/hooks.json": "{\"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  }}\n"
+  },
+  "folder": "/home/me/.codex",
+  "machine": {
+    "env": {},
+    "home": "/home/me",
+    "os": "linux"
+  },
+  "result": {
+    "install": {
+      "changed": {
+        "/home/me/.codex/config.toml": "# mine\nmodel = \"x\"\n\n[features]\nhooks = true\n# keep\nother = true\n\n[tui]\ntheme = \"dark\"\n",
+        "/home/me/.codex/hooks.json": "{\"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]},\n      {\n        \"hooks\": [\n          {\n            \"command\": \"bash '/home/me/.codex/apollo-agent-state.sh' session\",\n            \"timeout\": 10,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  }}\n"
+      },
+      "put": [
+        "/home/me/.codex/apollo-agent-state.sh"
+      ],
+      "removed": [],
+      "say": [
+        "installed codex integration hook to /home/me/.codex/apollo-agent-state.sh",
+        "ensured codex hooks at /home/me/.codex/hooks.json",
+        "ensured codex config at /home/me/.codex/config.toml"
+      ]
+    },
+    "remove": {
+      "changed": {
+        "/home/me/.codex/hooks.json": "{\"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  }}\n"
+      },
+      "put": [],
+      "removed": [
+        "/home/me/.codex/apollo-agent-state.sh"
+      ],
+      "say": [
+        "removed codex hook at /home/me/.codex/apollo-agent-state.sh",
+        "removed apollo codex hook entries from /home/me/.codex/hooks.json",
+        "left codex config unchanged at /home/me/.codex/config.toml"
+      ]
+    }
+  }
+}

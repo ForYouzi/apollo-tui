@@ -1,0 +1,11 @@
+{
+  "agent": "gemini",
+  "progress": "",
+  "result": {
+    "rule": "apply_or_allow_change",
+    "skip": false,
+    "state": "blocked"
+  },
+  "screen": "│ Allow execution of: 'cargo test'? │\n│ ● 1. Allow once │\n",
+  "title": ""
+}

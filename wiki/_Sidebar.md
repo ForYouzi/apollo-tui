@@ -9,6 +9,7 @@
 - [Configuration](Configuration)
 - [Keybindings](Keybindings)
 - [Remote](Remote)
+- [Agents](Agents)
 - [Layout](Layout)
 - [Teams](Teams)
 
@@ -30,6 +31,7 @@
 - [配置](Configuration-zh-CN)
 - [快捷键](Keybindings-zh-CN)
 - [远程](Remote-zh-CN)
+- [智能体](Agents-zh-CN)
 - [布局](Layout-zh-CN)
 - [团队](Teams-zh-CN)
 

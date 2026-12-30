@@ -1,0 +1,26 @@
+{
+  "agent": "devin",
+  "argv": [
+    "devin"
+  ],
+  "conversation": "devin/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+  "folder": "",
+  "os": "macos",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "devin/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+    "label": "{\"agent\":\"devin\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[\"devin\",\"--resume\",\"{conversation}\"]}",
+    "resume": [
+      "devin",
+      "--resume",
+      "98eb3f24-ff28-46d9-b8ef-923a94959ad1"
+    ],
+    "start": [
+      "devin"
+    ],
+    "why": null
+  }
+}

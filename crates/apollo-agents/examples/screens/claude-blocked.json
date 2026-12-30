@@ -1,0 +1,11 @@
+{
+  "agent": "claude",
+  "progress": "",
+  "result": {
+    "rule": "bash_permission_prompt",
+    "skip": false,
+    "state": "blocked"
+  },
+  "screen": "────────────────────────────────────────\n Bash command\n\n   cargo test\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for: cargo test\n   3. No\n\n Esc to cancel · Tab to amend\n",
+  "title": ""
+}

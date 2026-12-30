@@ -1,0 +1,20 @@
+{
+  "agent": "claude",
+  "argv": [
+    "claude.exe"
+  ],
+  "conversation": "claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+  "folder": "D:\\claude",
+  "os": "windows",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+    "label": "{\"agent\":\"claude\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[]}",
+    "resume": null,
+    "start": null,
+    "why": "an option or the place of its folder is not known"
+  }
+}

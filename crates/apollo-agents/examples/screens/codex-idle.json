@@ -1,0 +1,11 @@
+{
+  "agent": "codex",
+  "progress": "",
+  "result": {
+    "rule": "osc_title_idle",
+    "skip": false,
+    "state": "idle"
+  },
+  "screen": "• Done.\n\n› \n",
+  "title": "my project"
+}

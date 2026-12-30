@@ -1,0 +1,40 @@
+{
+  "agent": "mastracode",
+  "files": {
+    "/home/me/.mastracode/hooks.json": "{\"Stop\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n"
+  },
+  "folder": "/home/me/.mastracode",
+  "machine": {
+    "env": {},
+    "home": "/home/me",
+    "os": "linux"
+  },
+  "result": {
+    "install": {
+      "changed": {
+        "/home/me/.mastracode/hooks.json": "{\"Stop\": [{\"type\": \"command\", \"command\": \"echo mine\"},{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' idle\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"AgentEnd\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' idle\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"AgentStart\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' working\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"Interrupt\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' idle\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"PermissionRequest\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' blocked\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"PermissionResult\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' working\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"PreToolUse\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' working\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"SessionStart\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' session\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"SubagentEnd\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' working\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"SubagentStart\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' working\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}],\"UserPromptSubmit\": [{\"command\":\"bash '/home/me/.mastracode/hooks/apollo-agent-state.sh' working\",\"description\":\"Report MastraCode agent state to Apollo\",\"timeout\":10000,\"type\":\"command\"}]}\n"
+      },
+      "put": [
+        "/home/me/.mastracode/hooks/apollo-agent-state.sh"
+      ],
+      "removed": [],
+      "say": [
+        "installed mastracode integration hook to /home/me/.mastracode/hooks/apollo-agent-state.sh",
+        "ensured mastracode hooks at /home/me/.mastracode/hooks.json"
+      ]
+    },
+    "remove": {
+      "changed": {
+        "/home/me/.mastracode/hooks.json": "{\"Stop\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n"
+      },
+      "put": [],
+      "removed": [
+        "/home/me/.mastracode/hooks/apollo-agent-state.sh"
+      ],
+      "say": [
+        "removed mastracode hook at /home/me/.mastracode/hooks/apollo-agent-state.sh",
+        "removed apollo mastracode hook entries from /home/me/.mastracode/hooks.json"
+      ]
+    }
+  }
+}

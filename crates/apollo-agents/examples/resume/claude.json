@@ -1,0 +1,26 @@
+{
+  "agent": "claude",
+  "argv": [
+    "claude"
+  ],
+  "conversation": "claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+  "folder": "",
+  "os": "macos",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+    "label": "{\"agent\":\"claude\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[\"claude\",\"--resume\",\"{conversation}\"]}",
+    "resume": [
+      "claude",
+      "--resume",
+      "98eb3f24-ff28-46d9-b8ef-923a94959ad1"
+    ],
+    "start": [
+      "claude"
+    ],
+    "why": null
+  }
+}

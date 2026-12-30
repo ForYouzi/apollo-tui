@@ -1,0 +1,40 @@
+{
+  "agent": "letta",
+  "files": {
+    "/home/me/.letta/settings.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+  },
+  "folder": "/home/me/.letta",
+  "machine": {
+    "env": {},
+    "home": "/home/me",
+    "os": "linux"
+  },
+  "result": {
+    "install": {
+      "changed": {
+        "/home/me/.letta/settings.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]},\n      {\n        \"hooks\": [\n          {\n            \"command\": \"bash '/home/me/.letta/hooks/apollo-agent-session.sh' session\",\n            \"quiet\": true,\n            \"timeout\": 10000,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+      },
+      "put": [
+        "/home/me/.letta/hooks/apollo-agent-session.sh"
+      ],
+      "removed": [],
+      "say": [
+        "installed letta integration hook to /home/me/.letta/hooks/apollo-agent-session.sh",
+        "ensured letta settings at /home/me/.letta/settings.json"
+      ]
+    },
+    "remove": {
+      "changed": {
+        "/home/me/.letta/settings.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+      },
+      "put": [],
+      "removed": [
+        "/home/me/.letta/hooks/apollo-agent-session.sh"
+      ],
+      "say": [
+        "removed letta hook at /home/me/.letta/hooks/apollo-agent-session.sh",
+        "removed apollo letta hook entry from /home/me/.letta/settings.json"
+      ]
+    }
+  }
+}

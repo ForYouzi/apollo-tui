@@ -1,0 +1,25 @@
+{
+  "answer": {
+    "complete": true,
+    "processes": [
+      {
+        "argv": [
+          "-zsh"
+        ],
+        "foreground": true,
+        "group": 10,
+        "name": "-zsh",
+        "parent": 1,
+        "pid": 10,
+        "started_ms": 1798610951210
+      }
+    ]
+  },
+  "result": {
+    "agent": null,
+    "has_agent": false,
+    "idle_shell": "-zsh",
+    "pid": null,
+    "sight": "gone"
+  }
+}

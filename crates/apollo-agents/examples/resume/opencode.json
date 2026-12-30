@@ -1,0 +1,28 @@
+{
+  "agent": "opencode",
+  "argv": [
+    "opencode",
+    "--session",
+    "other"
+  ],
+  "conversation": "opencode/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+  "folder": "",
+  "os": "macos",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "opencode/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+    "label": "{\"agent\":\"opencode\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[\"opencode\",\"--session\",\"{conversation}\"]}",
+    "resume": [
+      "opencode",
+      "--session",
+      "98eb3f24-ff28-46d9-b8ef-923a94959ad1"
+    ],
+    "start": [
+      "opencode"
+    ],
+    "why": null
+  }
+}

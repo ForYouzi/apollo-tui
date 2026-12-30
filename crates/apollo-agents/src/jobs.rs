@@ -958,7 +958,7 @@ mod tests {
     }
 
     fn hermes_installer_capture() -> ForegroundJob {
-        hermes_installer_capture_from(include_str!("../examples/processes/hermes-installer.json"))
+        hermes_installer_capture_from(include_str!("testdata/hermes-installer.json"))
     }
 
     fn hermes_installer_capture_from(capture: &str) -> ForegroundJob {
@@ -999,9 +999,8 @@ mod tests {
 
     #[test]
     fn identify_agent_in_job_detects_newer_hermes_installer_capture() {
-        let mut job = hermes_installer_capture_from(include_str!(
-            "../examples/processes/hermes-installer-newer.json"
-        ));
+        let mut job =
+            hermes_installer_capture_from(include_str!("testdata/hermes-installer-newer.json"));
         assert_eq!(
             identify_agent_in_job(&job, &Elsewhere),
             Some((Agent::Hermes, "hermes".to_string()))
@@ -1027,9 +1026,8 @@ mod tests {
 
     #[test]
     fn newer_hermes_installer_rejects_non_entry_source_and_helper_modes() {
-        let job = hermes_installer_capture_from(include_str!(
-            "../examples/processes/hermes-installer-newer.json"
-        ));
+        let job =
+            hermes_installer_capture_from(include_str!("testdata/hermes-installer-newer.json"));
         let mut argv = job.processes.last().unwrap().argv.clone().unwrap();
         let original = argv[3].clone();
         for code in [

@@ -1,0 +1,11 @@
+{
+  "agent": "claude",
+  "progress": "",
+  "result": {
+    "rule": "live_prompt_box",
+    "skip": false,
+    "state": "idle"
+  },
+  "screen": "● Done.\n\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ? for shortcuts\n",
+  "title": ""
+}

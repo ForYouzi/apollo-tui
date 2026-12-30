@@ -141,6 +141,11 @@ impl Processes {
         ))
     }
 
+    /// Whether a process of the terminal has this number.
+    pub fn lives(&self, pid: u32) -> bool {
+        self.list.iter().any(|process| process.info.pid == pid)
+    }
+
     fn alive(&self, owner: &Owner) -> Option<&Process> {
         self.list
             .iter()

@@ -1,0 +1,39 @@
+{
+  "agent": "codex",
+  "argv": [
+    "codex",
+    "--sandbox",
+    "read-only",
+    "-a",
+    "never",
+    "go"
+  ],
+  "conversation": "codex/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+  "folder": "",
+  "os": "macos",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "codex/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+    "label": "{\"agent\":\"codex\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[\"codex\",\"resume\",\"{conversation}\",\"--sandbox\",\"read-only\",\"-a\",\"never\"]}",
+    "resume": [
+      "codex",
+      "resume",
+      "98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+      "--sandbox",
+      "read-only",
+      "-a",
+      "never"
+    ],
+    "start": [
+      "codex",
+      "--sandbox",
+      "read-only",
+      "-a",
+      "never"
+    ],
+    "why": null
+  }
+}

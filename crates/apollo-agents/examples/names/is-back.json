@@ -1,0 +1,44 @@
+{
+  "agents": [
+    {
+      "kind": "claude",
+      "label": "api",
+      "session": "one",
+      "terminal": "t1"
+    }
+  ],
+  "document": {
+    "dormant": {
+      "t1": {
+        "kind": "claude",
+        "name": "api",
+        "session": "one"
+      }
+    },
+    "live": {}
+  },
+  "labels": {
+    "t1": {
+      "apollo.name": "api",
+      "apollo.name-kind": "claude"
+    }
+  },
+  "now_ms": 1000,
+  "result": {
+    "document": {
+      "dormant": {},
+      "live": {
+        "api": {
+          "kind": "claude",
+          "label_before": "api",
+          "session": "one",
+          "terminal": "t1"
+        }
+      }
+    },
+    "labels_to_write": {},
+    "shown": {
+      "t1": "api"
+    }
+  }
+}

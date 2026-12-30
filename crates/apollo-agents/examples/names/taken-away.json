@@ -1,0 +1,42 @@
+{
+  "agents": [
+    {
+      "kind": "claude",
+      "label": "api",
+      "session": null,
+      "terminal": "t1"
+    }
+  ],
+  "document": {
+    "cleared": {
+      "t1": "api"
+    },
+    "dormant": {},
+    "live": {}
+  },
+  "labels": {
+    "t1": {
+      "apollo.name": "api",
+      "apollo.name-kind": "claude"
+    }
+  },
+  "now_ms": 1000,
+  "result": {
+    "document": {
+      "cleared": {
+        "t1": "api"
+      },
+      "dormant": {},
+      "live": {}
+    },
+    "labels_to_write": {
+      "t1": [
+        "",
+        ""
+      ]
+    },
+    "shown": {
+      "t1": null
+    }
+  }
+}

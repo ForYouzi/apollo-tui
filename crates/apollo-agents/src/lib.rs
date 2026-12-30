@@ -5,12 +5,15 @@
 //! on another system than this program, so paths are text and the system is a value ([`Os`]).
 
 mod agent;
+pub mod hooks;
 mod jobs;
 pub mod names;
 pub mod processes;
+pub mod resume;
 #[cfg(feature = "screen")]
 pub mod rules;
 
 pub use agent::{Agent, AgentState, Os};
 pub use jobs::*;
 pub use processes::is_shell;
+pub use resume::Conversation;

@@ -1,0 +1,37 @@
+{
+  "answer": {
+    "complete": true,
+    "processes": [
+      {
+        "argv": [
+          "-zsh"
+        ],
+        "foreground": false,
+        "group": 10,
+        "name": "-zsh",
+        "parent": 1,
+        "pid": 10,
+        "started_ms": 1798610951210
+      },
+      {
+        "argv": [
+          "node",
+          "/opt/homebrew/bin/copilot"
+        ],
+        "foreground": true,
+        "group": 20,
+        "name": "node",
+        "parent": 10,
+        "pid": 20,
+        "started_ms": 1798610951220
+      }
+    ]
+  },
+  "result": {
+    "agent": "copilot",
+    "has_agent": true,
+    "idle_shell": null,
+    "pid": 20,
+    "sight": "in front"
+  }
+}

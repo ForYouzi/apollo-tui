@@ -1,0 +1,42 @@
+{
+  "agent": "claude",
+  "files": {
+    "C:\\Users\\me\\.claude\\settings.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+  },
+  "folder": "C:\\Users\\me\\.claude",
+  "machine": {
+    "env": {
+      "USERPROFILE": "C:\\Users\\me"
+    },
+    "home": "C:\\Users\\me",
+    "os": "windows"
+  },
+  "result": {
+    "install": {
+      "changed": {
+        "C:\\Users\\me\\.claude\\settings.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]},\n      {\n        \"hooks\": [\n          {\n            \"command\": \"powershell -NoProfile -ExecutionPolicy Bypass -File \\\"C:\\\\Users\\\\me\\\\.claude\\\\hooks\\\\apollo-agent-state.ps1\\\" session\",\n            \"timeout\": 10,\n            \"type\": \"command\"\n          }\n        ],\n        \"matcher\": \"^(startup|resume|clear|compact|fork)$\"\n      }\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+      },
+      "put": [
+        "C:\\Users\\me\\.claude\\hooks\\apollo-agent-state.ps1"
+      ],
+      "removed": [],
+      "say": [
+        "installed claude integration hook to C:\\Users\\me\\.claude\\hooks\\apollo-agent-state.ps1",
+        "ensured claude settings at C:\\Users\\me\\.claude\\settings.json"
+      ]
+    },
+    "remove": {
+      "changed": {
+        "C:\\Users\\me\\.claude\\settings.json": "{\n  \"theme\": \"dark\",\n  \"model\" : \"best\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}\n    ],\n    \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]} ]\n  },\n  \"last\": 1.0\n}\n"
+      },
+      "put": [],
+      "removed": [
+        "C:\\Users\\me\\.claude\\hooks\\apollo-agent-state.ps1"
+      ],
+      "say": [
+        "removed claude hook at C:\\Users\\me\\.claude\\hooks\\apollo-agent-state.ps1",
+        "removed apollo claude hook entries from C:\\Users\\me\\.claude\\settings.json"
+      ]
+    }
+  }
+}

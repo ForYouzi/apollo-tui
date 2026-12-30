@@ -1,0 +1,11 @@
+{
+  "agent": "codex",
+  "progress": "",
+  "result": {
+    "rule": "osc_title_blocked",
+    "skip": false,
+    "state": "blocked"
+  },
+  "screen": "› run the tests\n\n  Allow command?\n  cargo test\n\n  1. Yes\n  2. No\n",
+  "title": "[ ! ] Action Required"
+}

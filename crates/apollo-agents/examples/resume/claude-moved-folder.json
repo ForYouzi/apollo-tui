@@ -1,0 +1,33 @@
+{
+  "agent": "claude",
+  "argv": [
+    "claude",
+    "--ide"
+  ],
+  "conversation": "claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+  "folder": "/home/me/other \"claude\"",
+  "os": "macos",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+    "label": "{\"agent\":\"claude\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[\"env\",\"CLAUDE_CONFIG_DIR=/home/me/other \\\"claude\\\"\",\"claude\",\"--ide\",\"--resume\",\"{conversation}\"]}",
+    "resume": [
+      "env",
+      "CLAUDE_CONFIG_DIR=/home/me/other \"claude\"",
+      "claude",
+      "--ide",
+      "--resume",
+      "98eb3f24-ff28-46d9-b8ef-923a94959ad1"
+    ],
+    "start": [
+      "env",
+      "CLAUDE_CONFIG_DIR=/home/me/other \"claude\"",
+      "claude",
+      "--ide"
+    ],
+    "why": null
+  }
+}

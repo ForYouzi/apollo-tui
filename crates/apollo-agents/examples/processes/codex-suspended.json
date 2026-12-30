@@ -1,0 +1,44 @@
+{
+  "answer": {
+    "complete": true,
+    "processes": [
+      {
+        "argv": [
+          "-zsh"
+        ],
+        "foreground": true,
+        "group": 10,
+        "name": "-zsh",
+        "parent": 1,
+        "pid": 10,
+        "started_ms": 1798610951210
+      },
+      {
+        "argv": [
+          "codex"
+        ],
+        "foreground": false,
+        "group": 20,
+        "name": "codex",
+        "parent": 10,
+        "pid": 20,
+        "started_ms": 1798610951220
+      }
+    ]
+  },
+  "known": {
+    "agent": "codex",
+    "owner": {
+      "group": 20,
+      "pid": 20,
+      "started_ms": 1798610951220
+    }
+  },
+  "result": {
+    "agent": null,
+    "has_agent": true,
+    "idle_shell": "-zsh",
+    "pid": null,
+    "sight": "behind"
+  }
+}

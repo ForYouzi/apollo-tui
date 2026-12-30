@@ -1,0 +1,32 @@
+{
+  "agent": "kilo",
+  "files": {},
+  "folder": "/home/me/.config/kilo",
+  "machine": {
+    "env": {},
+    "home": "/home/me",
+    "os": "linux"
+  },
+  "result": {
+    "install": {
+      "changed": {},
+      "put": [
+        "/home/me/.config/kilo/plugin/apollo-agent-state.js"
+      ],
+      "removed": [],
+      "say": [
+        "installed kilo integration plugin to /home/me/.config/kilo/plugin/apollo-agent-state.js"
+      ]
+    },
+    "remove": {
+      "changed": {},
+      "put": [],
+      "removed": [
+        "/home/me/.config/kilo/plugin/apollo-agent-state.js"
+      ],
+      "say": [
+        "removed kilo integration plugin at /home/me/.config/kilo/plugin/apollo-agent-state.js"
+      ]
+    }
+  }
+}
