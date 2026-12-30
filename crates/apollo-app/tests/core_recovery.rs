@@ -151,7 +151,8 @@ fn an_agent_that_ended_just_before_its_shell_goes_on_and_one_that_ended_before_d
     let Some(world) = Desk::new("last") else {
         return;
     };
-    let agent = "#!/bin/sh\necho \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile read -r word; do :; done\n";
+    let agent =
+        "#!/bin/sh\necho \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile read -r word; do :; done\n";
     std::fs::write(world.core.join("claude"), agent).unwrap();
     let left = world.workspace("one");
     let cut = world.split(&left, "two");

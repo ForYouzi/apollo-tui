@@ -282,7 +282,7 @@ esac
   test("CI budgets include Windows smoke and cache uploads without weakening checks", () => {
     const check = load("ci").jobs.check;
     expect(check["timeout-minutes"]).toBe(45);
-    expect(check.strategy.matrix.include.map((row: any) => row.os)).toEqual(["ubuntu-latest", "macos-latest", "windows-latest"]);
+    expect(check.strategy.matrix.os).toEqual(["ubuntu-latest", "windows-latest", "macos-latest"]);
     for (const [name, job] of Object.entries<any>(load("ci").jobs)) {
       expect(job["continue-on-error"], name).toBeUndefined();
       for (const s of job.steps) expect(s["continue-on-error"], `${name}: ${s.name}`).toBeUndefined();
