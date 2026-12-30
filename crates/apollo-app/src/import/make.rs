@@ -248,8 +248,8 @@ impl<'a, H: Host> Maker<'a, H> {
                 }
             }
             shown = true;
-            if let Err(error) = self.label_panes() {
-                tracing::warn!(%error, "the next import labels the imported panes");
+            if self.label_panes().is_err() {
+                tracing::debug!("the next import labels the imported panes");
             }
             // A core that started again can have the layout from before.
             if layout(self.host).is_ok_and(|(now, _)| has_any(&now, terminals)) {
@@ -347,8 +347,8 @@ impl<'a, H: Host> Maker<'a, H> {
             }
             Ok(())
         });
-        if let Err(error) = ended {
-            tracing::warn!(%error, "terminals of this import are left");
+        if ended.is_err() {
+            tracing::error!("terminals of this import are left");
         }
     }
 

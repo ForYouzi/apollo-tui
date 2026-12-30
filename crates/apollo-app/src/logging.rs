@@ -289,6 +289,12 @@ pub(crate) fn known(error: &(dyn std::error::Error + 'static)) -> String {
             Oversized { .. } | UnexpectedEof => error.to_string(),
         };
     }
+    if let Some(error) = error.downcast_ref::<crate::api::client::ApiClientError>() {
+        return match error {
+            crate::api::client::ApiClientError::Io(error) => known(error),
+            _ => "an answer is not readable".to_owned(),
+        };
+    }
     if let Some(error) = error.downcast_ref::<serde_json::Error>() {
         return format!(
             "not valid at line {}, column {}",
@@ -597,7 +603,7 @@ mod tests {
             ),
         ];
         let printing = wrong(r"\beprint(ln)?!|\bstderr\(\)");
-        let tests = wrong(r"(?m)^#\[cfg\([^\n]*\btest\b[^\n]*\]\nmod \w+ \{");
+        let tests = wrong(r"(?ms)^#\[cfg\([^\n]*\btest\b[^\n]*\]\nmod \w+ \{.*?^\}$");
         let mut found = Vec::new();
         for file in files {
             let name = file
@@ -610,8 +616,11 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(&file).unwrap();
-            let end = tests.find(&text).map_or(text.len(), |tests| tests.start());
-            let text = &text[..end];
+            // Its tests can stand anywhere, and the lines keep their numbers.
+            let text = tests.replace_all(&text, |tests: &regex::Captures| {
+                "\n".repeat(tests[0].matches('\n').count())
+            });
+            let text = text.as_ref();
             if !TALKERS.iter().any(|talker| name.starts_with(talker)) && printing.is_match(text) {
                 found.push(format!("{name}: prints"));
             }
