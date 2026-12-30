@@ -31,6 +31,13 @@ impl TerminalId {
     }
 }
 
+/// Take over an id that apollo-core gave, such as `t7`.
+impl From<&str> for TerminalId {
+    fn from(id: &str) -> Self {
+        Self(id.to_owned())
+    }
+}
+
 impl fmt::Display for TerminalId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
