@@ -6,13 +6,14 @@ use std::path::Path;
 use ratatui::layout::Direction;
 
 use super::layout::{
-    Closing, Detached, Extra, Layout, Pane, Plugin, Space, Split, Tab, Tree, Worktree,
+    Closing, Detached, Extra, Layout, Pane, Plugin, Space, Split, Spot, Tab, Tree, Worktree,
 };
 use super::unseen;
 use crate::app::state::AppState;
 use crate::layout::{Node, PaneId};
 use crate::workspace::{
     public_pane_id_for_number, public_tab_id_for_number, public_workspace_number, Workspace,
+    WorktreeSpaceMembership,
 };
 
 /// Write the state as the document that follows `last`, which this state must
@@ -63,6 +64,7 @@ pub(crate) fn capture(
         })
         .collect();
     unseen::put_back(all, &mut layout, &state.closed_whole);
+    end_starts_in(&state.closed_whole, last, &mut layout);
     let ids = state
         .workspaces
         .iter()
@@ -93,6 +95,22 @@ pub(crate) fn capture(
     layout
 }
 
+/// What somebody starts in a tab or workspace that was closed as a whole ends as soon as it runs.
+fn end_starts_in(closed: &HashSet<String>, last: &Layout, next: &mut Layout) {
+    let panes: HashSet<&str> = last
+        .panes()
+        .filter(|(space, tab, ..)| closed.contains(&space.id) || closed.contains(&tab.id))
+        .map(|(_, _, id, _)| id)
+        .collect();
+    for pending in next.pending.values_mut() {
+        pending.closed |= match &pending.to {
+            Some(Spot::NewTab { workspace, .. }) => closed.contains(workspace),
+            Some(Spot::Beside { pane, .. } | Spot::Again { pane }) => panes.contains(pane.as_str()),
+            Some(Spot::NewWorkspace { .. }) | None => false,
+        };
+    }
+}
+
 /// A program that this process ends now.
 pub(super) fn closing(since_ms: u64) -> Closing {
     Closing {
@@ -109,6 +127,19 @@ pub(super) fn detached_cwd(layout: &Layout, entry: &Detached) -> String {
         .clone()
         .or_else(|| Some(layout.space(entry.workspace.as_deref()?)?.cwd.clone()))
         .unwrap_or_else(|| "/".into())
+}
+
+impl From<&WorktreeSpaceMembership> for Worktree {
+    fn from(space: &WorktreeSpaceMembership) -> Self {
+        Self {
+            key: space.key.clone(),
+            label: space.label.clone(),
+            repo_root: text(&space.repo_root),
+            checkout_path: text(&space.checkout_path),
+            is_linked_worktree: space.is_linked_worktree,
+            extra: Extra::new(),
+        }
+    }
 }
 
 fn text(path: &Path) -> String {
@@ -183,15 +214,11 @@ fn capture_space(
         asked_for: old.and_then(|old| old.asked_for.clone()),
         cwd,
         worktree: workspace.worktree_space.as_ref().map(|space| Worktree {
-            key: space.key.clone(),
-            label: space.label.clone(),
-            repo_root: text(&space.repo_root),
-            checkout_path: text(&space.checkout_path),
-            is_linked_worktree: space.is_linked_worktree,
             extra: old
                 .and_then(|old| old.worktree.as_ref())
                 .map(|old| old.extra.clone())
                 .unwrap_or_default(),
+            ..space.into()
         }),
         next_tab: workspace
             .next_public_tab_number

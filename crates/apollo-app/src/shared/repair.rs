@@ -2,7 +2,7 @@
 //! `apollo-layout`; what only this program has is here.
 
 pub(crate) use apollo_layout::{
-    is_old, label_changes, missing_labels, start_labels, Labels, LiveTerminal, BY_LABEL, DETACHED_LABEL, LIMIT_MS, OP_LABEL, PANE_LABEL,
+    is_old, label_changes, missing_labels, start_labels, Labels, LiveTerminal, BY_LABEL, DETACHED_LABEL, FOR_SPACE_LABEL, LIMIT_MS, OP_LABEL, PANE_LABEL,
 };
 
 use super::layout::Layout;
