@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use crate::workspace::{GitSpaceMetadata, WorkspaceGitStatusSnapshot};
 
 use super::{
+    asked,
     config::{deps_current, read_config, stamp, upstream_full_ref, ConfigCtx, FileDep},
     discovery::{
         automatic_workspace_label, canonicalize_best_effort_path, fallback_label_from_cwd,
@@ -102,6 +103,22 @@ pub fn git_status_snapshot_for_cwd_with_demand(
     cached: Option<&GitStatusCacheEntry>,
     demand: GitStatusRefreshDemand,
 ) -> (WorkspaceGitStatusSnapshot, Option<GitStatusCacheEntry>) {
+    if asked::is_asked() {
+        let answer = asked::known(cwd).unwrap_or_default();
+        let space = answer.info.as_ref().map(git_space_metadata_from_info);
+        let auto_label = match &space {
+            Some(space) => automatic_workspace_label(cwd, &space.repo_root),
+            None => fallback_label_from_cwd(cwd),
+        };
+        let snapshot = WorkspaceGitStatusSnapshot {
+            auto_label,
+            branch: answer.branch.filter(|_| demand.branch || demand.ahead_behind),
+            ahead_behind: answer.ahead_behind.filter(|_| demand.ahead_behind),
+            space,
+        };
+        return (snapshot, None);
+    }
+
     if let Some(cached) = cached.filter(|entry| {
         entry.fingerprint.is_none()
             && entry
@@ -325,7 +342,7 @@ fn git_ahead_behind_between(
     let output =
         crate::git_process::run(&words.map(str::to_owned), crate::git_process::COUNT).ok()?;
 
-    if !output.success() {
+    if !output.succeeded() {
         return None;
     }
 
@@ -333,7 +350,7 @@ fn git_ahead_behind_between(
     parse_git_ahead_behind_output(&stdout)
 }
 
-fn parse_git_ahead_behind_output(stdout: &str) -> Option<(usize, usize)> {
+pub(super) fn parse_git_ahead_behind_output(stdout: &str) -> Option<(usize, usize)> {
     let mut parts = stdout.split_whitespace();
     let ahead = parts.next()?.parse().ok()?;
     let behind = parts.next()?.parse().ok()?;

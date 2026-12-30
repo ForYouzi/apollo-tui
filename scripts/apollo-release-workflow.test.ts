@@ -361,7 +361,7 @@ esac
     expect(named("Install pinned tmux").if).toBe(after("runner.os == 'macOS'"));
     const live = named("Standalone apollo acceptance");
     expect(live.if).toBe(after("runner.os == 'macOS'", "tmux"));
-    expect(live.run).toBe('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"');
+    expect(live.run).toBe('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$APOLLO_TEST_CORE"');
     const smoke = named("Smoke ConPTY pane");
     expect(smoke.if).toBe(after("matrix.kind == 'windows'"));
     expect(smoke.run).toContain("windows_smoke_conpty_path.ps1");

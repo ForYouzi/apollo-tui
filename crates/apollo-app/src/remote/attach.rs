@@ -196,23 +196,19 @@ impl SavedSshSetup {
     }
 
     pub(crate) fn running_sessions(&self) -> io::Result<Vec<String>> {
-        // A fresh host must still reach the normal installation approval.
-        if self.candidates.is_empty() {
+        // Without one, `prepare` says what to install.
+        let Ok(apollo) = find_ready_apollo(&self.ssh, &self.remote_apollo, &self.candidates)?
+        else {
             return Ok(Vec::new());
+        };
+        let output = self.ssh.shell_output(
+            &apollo.platform,
+            &apollo.executable.command(&["session", "list", "--json"]),
+        )?;
+        if output.status.code() == Some(255) {
+            return Err(command_failed("remote SSH connection failed", &output));
         }
-        let mut failure = String::new();
-        for candidate in &self.candidates {
-            let output = self.ssh.shell_output(
-                &candidate.platform,
-                &candidate.executable.command(&["session", "list", "--json"]),
-            )?;
-            if output.status.code() == Some(255) {
-                return Err(command_failed("remote SSH connection failed", &output));
-            }
-            if !output.status.success() {
-                failure = command_failed("remote session query failed", &output).to_string();
-                continue;
-            }
+        let failure = if output.status.success() {
             match serde_json::from_slice::<RemoteSessionListJson>(&output.stdout) {
                 Ok(list) => {
                     return Ok(list
@@ -224,9 +220,11 @@ impl SavedSshSetup {
                         .map(|session| session.name)
                         .collect())
                 }
-                Err(error) => failure = format!("invalid remote session list: {error}"),
+                Err(error) => format!("invalid remote session list: {error}"),
             }
-        }
+        } else {
+            command_failed("remote session query failed", &output).to_string()
+        };
         Err(io::Error::other(format!(
             "could not discover remote Apollo sessions: {failure}; specify --remote-session to continue"
         )))
@@ -371,15 +369,6 @@ impl RemoteExecutable {
         }
     }
 
-    fn session_args<'a>(session_name: &'a str, args: &[&'a str]) -> Vec<&'a str> {
-        let mut session_args = Vec::with_capacity(args.len() + 2);
-        if session_name != crate::session::DEFAULT_SESSION_NAME {
-            session_args.extend(["--session", session_name]);
-        }
-        session_args.extend_from_slice(args);
-        session_args
-    }
-
     fn status_client_command(&self) -> String {
         match self {
             Self::PosixShellPath(path) => format!(
@@ -395,12 +384,11 @@ impl RemoteExecutable {
     }
 
     fn bridge_command_with_idle_timeout(&self, session_name: &str, idle_timeout: bool) -> String {
-        let command = if idle_timeout {
-            &["remote-client-bridge", "--idle-timeout-v1"][..]
-        } else {
-            &["remote-client-bridge"][..]
-        };
-        let args = Self::session_args(session_name, command);
+        // Also the default one: a login there can have another session in its environment.
+        let mut args = vec!["--session", session_name, "remote-client-bridge"];
+        if idle_timeout {
+            args.push("--idle-timeout-v1");
+        }
         match self {
             Self::PosixShellPath(_) => {
                 posix_remote_output_command(&format!("exec {}", self.command(&args)))
@@ -1258,6 +1246,15 @@ pub(super) fn find_installed_remote_apollo(ssh: &RemoteSsh) -> io::Result<Remote
         .map_err(|missing| missing.error(ssh.target()))
 }
 
+/// What an Apollo that runs its commands in apollo-core prints for `remote-api-bridge --check`.
+/// v0.5 prints another version and has a server of its own, so no command may reach it.
+pub(super) const API_BRIDGE: &str = "apollo-api-bridge-v2";
+
+/// Says what to install there when no Apollo there took the check.
+fn no_api_bridge(ssh: &RemoteSsh, failure: io::Error) -> io::Error {
+    find_installed_remote_apollo(ssh).err().unwrap_or(failure)
+}
+
 pub(super) fn discover_remote_api_metadata(
     ssh: &RemoteSsh,
     session: &str,
@@ -1271,7 +1268,12 @@ pub(super) fn discover_remote_api_metadata(
         // re-expanded, so a WSL-backed Windows host is discovered correctly.
         let output = ssh.sh_output(&posix_remote_api_discovery_script(&platform, session))?;
         if !output.status.success() {
-            return Err(command_failed("remote binary discovery failed", &output));
+            let failure = command_failed("remote binary discovery failed", &output);
+            return Err(if output.status.code() == Some(255) {
+                failure
+            } else {
+                no_api_bridge(ssh, failure)
+            });
         }
         let metadata = crate::client::endpoint::SshMachineMetadata {
             os: platform.os.to_owned(),
@@ -1294,7 +1296,7 @@ pub(super) fn discover_remote_api_metadata(
             return Err(command_failed("remote SSH connection failed", &probe));
         }
         if probe.status.success()
-            && String::from_utf8_lossy(&probe.stdout).trim() == "apollo-api-bridge-v1"
+            && String::from_utf8_lossy(&probe.stdout).trim() == API_BRIDGE
         {
             return Ok(crate::client::endpoint::SshMachineMetadata {
                 os: "windows".into(),
@@ -1302,9 +1304,12 @@ pub(super) fn discover_remote_api_metadata(
             });
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "remote Apollo does not support machine API forwarding; update Apollo on this machine",
+    Err(no_api_bridge(
+        ssh,
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "remote Apollo does not support machine API forwarding; update Apollo on this machine",
+        ),
     ))
 }
 
@@ -1850,7 +1855,7 @@ for candidate in $candidates; do
         *) continue ;;
     esac
     [ -x "$candidate" ] || continue
-    if capability=$("$candidate" --session {session} remote-api-bridge --check </dev/null 2>/dev/null) && [ "$capability" = apollo-api-bridge-v1 ]; then
+    if capability=$("$candidate" --session {session} remote-api-bridge --check </dev/null 2>/dev/null) && [ "$capability" = {API_BRIDGE} ]; then
         printf '%s\n' "$candidate"
         exit 0
     fi
@@ -1872,7 +1877,7 @@ pub(super) fn cached_remote_api_command(
         let path = crate::platform::quote_powershell_arg(&metadata.executable);
         let session_arg = crate::platform::quote_powershell_arg(session);
         let probe = format!(
-            "$capability = & {path} --session {session_arg} remote-api-bridge --check 2>$null; if ($LASTEXITCODE -ne 0 -or $capability -ne 'apollo-api-bridge-v1') {{ [Console]::Error.WriteLine('{STALE_API_METADATA}'); exit 78 }}; "
+            "$capability = & {path} --session {session_arg} remote-api-bridge --check 2>$null; if ($LASTEXITCODE -ne 0 -or $capability -ne '{API_BRIDGE}') {{ [Console]::Error.WriteLine('{STALE_API_METADATA}'); exit 78 }}; "
         );
         return windows_powershell_script_command(&format!(
             "{probe}{}",
@@ -1885,7 +1890,7 @@ pub(super) fn cached_remote_api_command(
     let path = shell_quote(&metadata.executable);
     let session = shell_quote(session);
     let script = format!(
-        "if capability=$({path} --session {session} remote-api-bridge --check </dev/null 2>/dev/null) && [ \"$capability\" = apollo-api-bridge-v1 ]; then\n{}\nelse\n    printf '%s\\n' '{STALE_API_METADATA}' >&2\n    exit 78\nfi",
+        "if capability=$({path} --session {session} remote-api-bridge --check </dev/null 2>/dev/null) && [ \"$capability\" = {API_BRIDGE} ]; then\n{}\nelse\n    printf '%s\\n' '{STALE_API_METADATA}' >&2\n    exit 78\nfi",
         posix_remote_output_command(&format!(
             "exec {path} --session {session} remote-api-bridge <&3"
         )),
@@ -3818,7 +3823,7 @@ mod tests {
             )
             .expect("UTF-8 script");
             assert!(script.contains(&shell_quote(executable)), "{script}");
-            assert!(script.contains("apollo-api-bridge-v1"), "{script}");
+            assert!(script.contains(API_BRIDGE), "{script}");
             assert!(script.contains(STALE_API_METADATA), "{script}");
             assert!(script.contains("remote-api-bridge <&3"), "{script}");
         }
@@ -3837,13 +3842,15 @@ mod tests {
         let executable = directory.join("apollo");
         fs::write(
             &executable,
+            format!(
             "#!/bin/sh\n\
              if [ \"$1\" = \"--session\" ] && [ \"$3\" = \"remote-api-bridge\" ]; then\n\
-             \x20 if [ \"$4\" = \"--check\" ]; then printf 'apollo-api-bridge-v1\\n'; exit 0; fi\n\
+             \x20 if [ \"$4\" = \"--check\" ]; then printf '{API_BRIDGE}\\n'; exit 0; fi\n\
              \x20 cat\n\
              \x20 exit 23\n\
              fi\n\
-             exit 1\n",
+             exit 1\n"
+            ),
         )
         .unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
@@ -4210,7 +4217,7 @@ function Get-Process {
             remote_apollo
                 .executable
                 .bridge_command(crate::session::DEFAULT_SESSION_NAME),
-            "printf '\\n%s\\n' 'apollo-remote-output-ready:1'\nexec \"$HOME/.local/bin/apollo\" remote-client-bridge"
+            "printf '\\n%s\\n' 'apollo-remote-output-ready:1'\nexec \"$HOME/.local/bin/apollo\" --session default remote-client-bridge"
         );
     }
 
@@ -4227,7 +4234,7 @@ function Get-Process {
             remote_apollo
                 .executable
                 .bridge_command(crate::session::DEFAULT_SESSION_NAME),
-            "printf '\\n%s\\n' 'apollo-remote-output-ready:1'\nexec /usr/bin/apollo remote-client-bridge"
+            "printf '\\n%s\\n' 'apollo-remote-output-ready:1'\nexec /usr/bin/apollo --session default remote-client-bridge"
         );
     }
 
@@ -4245,7 +4252,7 @@ function Get-Process {
             remote_apollo
                 .executable
                 .bridge_command(crate::session::DEFAULT_SESSION_NAME),
-            "printf '\\n%s\\n' 'apollo-remote-output-ready:1'\nexec '/opt/apollo bin/apollo' remote-client-bridge"
+            "printf '\\n%s\\n' 'apollo-remote-output-ready:1'\nexec '/opt/apollo bin/apollo' --session default remote-client-bridge"
         );
     }
 
@@ -4341,7 +4348,7 @@ function Get-Process {
             remote_apollo
                 .executable
                 .bridge_command(crate::session::DEFAULT_SESSION_NAME),
-            "printf '\\n%s\\n' 'apollo-remote-output-ready:1'\nexec '/opt/apollo'\\''s/bin/apollo' remote-client-bridge"
+            "printf '\\n%s\\n' 'apollo-remote-output-ready:1'\nexec '/opt/apollo'\\''s/bin/apollo' --session default remote-client-bridge"
         );
     }
 

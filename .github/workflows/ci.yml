@@ -402,7 +402,7 @@ jobs:
 
       - name: Standalone apollo acceptance
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.tmux.outcome == 'success' }}
-        run: scripts/apollo-accept.sh "$PWD/target/debug/apollo" --apollo-server "$PWD/target/debug/apollo-server"
+        run: scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$APOLLO_TEST_CORE"
 
       - name: Clean up pinned tmux
         if: ${{ always() && runner.os == 'macOS' }}

@@ -1144,7 +1144,6 @@ fn rejected_palette_activation_notifies_without_capturing_input_or_sending_to_re
         .palette_recents
         .position(
             &id.storage_key(),
-            "remote-boot",
             "next_workspace",
             Some("ws_1")
         )

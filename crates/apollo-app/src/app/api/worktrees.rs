@@ -49,9 +49,17 @@ fn git_space(folder: &Path) -> Result<Option<crate::workspace::GitSpaceMetadata>
     })
 }
 
+/// Asks git at once about what a request needs: `folder` has to answer, the others may.
+fn ask_git(folder: Option<PathBuf>, others: &[PathBuf]) -> Result<(), ApiFailure> {
+    let _ = crate::workspace::ask_git(others, crate::git_process::QUESTION);
+    let folder: Vec<_> = folder.into_iter().collect();
+    crate::workspace::ask_git(&folder, crate::git_process::PATIENCE)
+        .map_err(|error| ApiFailure::new("repository_not_answering", error.to_string()))
+}
+
 fn absolute_user_path(path: &str) -> Result<PathBuf, ApiFailure> {
-    let path = crate::worktree::expand_tilde_path(path);
-    if path.is_absolute() {
+    let path = crate::place::place().expand_home(path);
+    if crate::place::place().is_absolute(&path) {
         Ok(path)
     } else {
         Err(ApiFailure::new(
@@ -185,6 +193,19 @@ impl App {
                 already_open: already_open.is_some(),
             },
         )
+    }
+
+    /// The folders of workspaces of which nobody knows the repository yet.
+    fn unknown_git_folders(&self) -> Vec<PathBuf> {
+        self.state
+            .workspaces
+            .iter()
+            .filter(|ws| ws.worktree_space().is_none() && ws.git_space().is_none())
+            .filter_map(|ws| {
+                ws.resolved_identity_cwd_from(&self.state.terminals, &self.terminal_runtimes)
+            })
+            .filter(|folder| crate::workspace::is_git_unknown(folder))
+            .collect()
     }
 
     fn resolve_worktree_source(

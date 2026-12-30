@@ -16,12 +16,14 @@ use super::typed::{Program, Typing};
 /// The protocol generation of core that Apollo speaks.
 pub(crate) const GENERATION: u32 = 1;
 /// What Apollo calls. A core without one of them is too old.
-const METHODS: [&str; 30] = [
+const METHODS: [&str; 32] = [
     "doc.get",
     "doc.list",
     "doc.set",
     "events.emit",
     "events.subscribe",
+    "file.read",
+    "file.stat",
     "machine.exec",
     "machine.list",
     "network.status",
@@ -328,7 +330,7 @@ fn check(hello: &Value) -> Result<(), CoreError> {
 }
 
 impl Core {
-    pub(super) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
+    pub(crate) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
         let (line, reader, hello) = dial(&mut command)?;
         let core = Arc::new(Self {
             command: Mutex::new(command),
