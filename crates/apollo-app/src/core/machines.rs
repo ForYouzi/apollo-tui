@@ -1,6 +1,7 @@
 //! The other machines. The core of this computer knows them, dials them and keeps the list, which
 //! the Apollo app shows too. A process that works on one talks to the core there.
 
+use std::io::IsTerminal as _;
 use std::process::Command;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -10,7 +11,9 @@ use serde_json::{json, Value};
 
 use super::find::{command as connect_here, program};
 use super::{Core, CoreError, Viewer};
+use crate::config::LoadedConfig;
 use crate::place::{Facts, Place};
+use crate::session::DEFAULT_SESSION_NAME;
 
 /// How long core may dial a machine before it answers.
 const DIAL: Duration = Duration::from_secs(70);
@@ -70,6 +73,12 @@ impl Machine {
         Some(CoreError::new(state, message))
     }
 
+    /// Whether it is this session there. No name means the default one.
+    fn uses(&self, session: Option<&str>) -> bool {
+        let named = |name: Option<&str>| name.unwrap_or(DEFAULT_SESSION_NAME).to_owned();
+        named(self.session.as_deref()) == named(session)
+    }
+
     fn is_too_old(&self) -> String {
         format!(
             "apollo-core on {} is too old; update it with: apollo-core machine update {0}",
@@ -114,38 +123,112 @@ pub(crate) fn list(core: &Core) -> Result<Vec<Machine>, CoreError> {
     Ok(machines)
 }
 
+/// A machine to add.
+#[derive(Clone, Copy)]
+pub(crate) struct New<'a> {
+    pub(crate) target: &'a str,
+    pub(crate) name: Option<&'a str>,
+    pub(crate) session: Option<&'a str>,
+    /// Stays out of the lists.
+    pub(crate) temporary: bool,
+}
+
+type Same = fn(&str, &str) -> bool;
+
+fn known(core: &Core, new: New<'_>, is_same: Same) -> Result<Option<Machine>, CoreError> {
+    Ok(all(core)?.into_iter().find(|machine| {
+        !machine.via && machine.uses(new.session) && is_same(&machine.target, new.target)
+    }))
+}
+
 /// The machine at this address. Core adds it if it is new, and asks in this terminal what `ssh`
-/// asks. It stays out of the lists, as nobody saved it.
+/// asks. It stays out of the lists then, as nobody saved it.
 pub(crate) fn reach(
     core: &Core,
     target: &str,
     session: Option<&str>,
-    is_same: impl Fn(&str, &str) -> bool,
+    is_same: Same,
 ) -> std::io::Result<Machine> {
-    let known = |machines: Vec<Machine>| {
-        machines.into_iter().find(|machine| {
-            !machine.via
-                && machine.session.as_deref() == session
-                && is_same(&machine.target, target)
-        })
+    let new = New {
+        target,
+        name: None,
+        session,
+        temporary: true,
     };
-    if let Some(machine) = known(all(core)?) {
-        if machine.paused {
-            turn(core, &machine.name, true)?;
+    let machine = match known(core, new, is_same)? {
+        Some(machine) => machine,
+        None => match add_here(core, new, is_same) {
+            Ok(machine) => machine,
+            Err(error) => match listed(&error) {
+                Some(id) => find(core, id)?,
+                None => return Err(error),
+            },
+        },
+    };
+    if machine.paused {
+        turn(core, &machine.name, true)?;
+    }
+    match reached(core, &machine.id) {
+        Err(error) if error.kind == "needs_login" && in_this_terminal(&["login", &machine.name])? => {
+            Ok(reached(core, &machine.id)?)
         }
-        return Ok(reached(core, &machine.id)?);
+        reached => Ok(reached?),
     }
-    let mut arguments = vec!["add", "--hidden"];
-    if let Some(session) = session {
-        arguments.extend(["--session", session]);
+}
+
+/// Adds a machine, and asks in this terminal if `ssh` needs a person or core is missing there.
+pub(crate) fn add_here(core: &Core, new: New<'_>, is_same: Same) -> std::io::Result<Machine> {
+    let params = json!({"target": new.target, "name": new.name, "session": new.session,
+                        "temporary": new.temporary});
+    let error = match core.call_for("machine.add", params, DIAL) {
+        Ok(machine) => return Machine::read(&machine),
+        Err(error) => explain(core, new.target, error),
+    };
+    let is_final = ["already_added", "name_taken", "invalid_params", "denied"];
+    if is_final.contains(&error.kind.as_str()) || !std::io::stdin().is_terminal() {
+        return Err(error.into());
     }
-    arguments.extend(["--", target]);
+    let mut arguments = vec!["add"];
+    if new.temporary {
+        arguments.push("--hidden");
+    }
+    for (option, value) in [("--name", new.name), ("--session", new.session)] {
+        if let Some(value) = value {
+            arguments.extend([option, value]);
+        }
+    }
+    arguments.extend(["--", new.target]);
     if !in_this_terminal(&arguments)? {
-        return Err(std::io::Error::other(format!("cannot use {target}")));
+        return Err(std::io::Error::other(format!("{} was not added", new.target)));
     }
-    let added = known(all(core)?)
-        .ok_or_else(|| std::io::Error::other(format!("{target} was not added")))?;
-    Ok(reached(core, &added.id)?)
+    known(core, new, is_same)?
+        .ok_or_else(|| std::io::Error::other(format!("{} was not added", new.target)))
+}
+
+/// Says which machine it is when core has the one at this address already. Its own words are about
+/// copies of disks.
+pub(crate) fn explain(core: &Core, target: &str, error: CoreError) -> CoreError {
+    if error.kind != "already_added" {
+        return error;
+    }
+    let is_named = |machine: &Machine| {
+        let after = error.message.rsplit(" as ").next().unwrap_or_default();
+        after == machine.name || after.starts_with(&format!("{}'s core", machine.name))
+    };
+    let machine = all(core).unwrap_or_default().into_iter().find(is_named);
+    let Some(machine) = machine else {
+        return CoreError::new("already_added", format!("{target} is in the list already"));
+    };
+    let message = format!("{target} is the machine '{}', which is here already", machine.name);
+    CoreError {
+        data: json!({"machine": machine.id}),
+        ..CoreError::new("already_added", message)
+    }
+}
+
+/// The machine that [`explain`] found.
+pub(crate) fn listed(error: &std::io::Error) -> Option<&str> {
+    CoreError::inside(error)?.data["machine"].as_str()
 }
 
 /// The machine once its line is up, which takes a moment after it was added or after core started.
@@ -164,24 +247,24 @@ pub(crate) fn make_room(
     core: &Core,
     target: &str,
     session: Option<&str>,
-    is_same: impl Fn(&str, &str) -> bool,
+    is_same: Same,
 ) -> Result<(), CoreError> {
     let hidden = all(core)?.into_iter().find(|machine| {
         machine.temporary
             && !machine.via
-            && machine.session.as_deref() == session
+            && machine.uses(session)
             && is_same(&machine.target, target)
     });
     hidden.map_or(Ok(()), |machine| remove(core, &machine.name))
 }
 
 /// Runs `apollo-core machine <arguments>`, which asks in this terminal and says there what is
-/// wrong.
+/// wrong. What it prints goes beside the output of this command.
 pub(crate) fn in_this_terminal(arguments: &[&str]) -> std::io::Result<bool> {
     let status = program(None)?
         .arg("machine")
         .args(arguments)
-        .stdout(std::process::Stdio::null())
+        .stdout(std::io::stderr())
         .status()?;
     Ok(status.success())
 }
@@ -256,7 +339,7 @@ pub(crate) fn move_to(
             new
         }
         // The new address leads to the same core, which can be in the list only once.
-        Err(error) if CoreError::inside(&error).is_some_and(|e| e.kind == "already_added") => {
+        Err(error) if listed(&error) == Some(&old.id) => {
             remove(core, &old.name)?;
             add(name, session).inspect_err(|_| {
                 let how = if old.via { "via" } else { "target" };
@@ -376,11 +459,15 @@ pub(crate) fn ask_settings_ahead(core: &Core) {
     core.send_ahead(elsewhere().and_then(|_| settings_file(core)));
 }
 
-/// The settings of Apollo there, if it has some.
-pub(crate) fn settings(core: &Core) -> Option<String> {
-    let (method, params) = settings_file(core)?;
-    let answer = core.call(method, params).ok()?;
-    answer["text"].as_str().map(str::to_owned)
+/// The settings for this process, which on another machine has some of those there.
+pub(crate) fn with_settings(here: LoadedConfig) -> LoadedConfig {
+    let (Some(machine), Some(core)) = (elsewhere(), super::active()) else {
+        return here;
+    };
+    let there = settings_file(core)
+        .and_then(|(method, params)| core.call(method, params).ok())
+        .and_then(|answer| answer["text"].as_str().map(str::to_owned));
+    crate::config::for_machine(here, &machine.name, &there.unwrap_or_default())
 }
 
 /// The connection to the core that this process works with.

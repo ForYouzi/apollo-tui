@@ -78,7 +78,9 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 Apollo itself is not needed there. If it is installed, a window on your computer does not start it.
 
-Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. When the connection is lost, saved machines connect again by themselves, and the programs run on meanwhile. A window started with `--remote` ends and shows the command that opens it again.
+Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. Shells, start folders, scrollback, worktree folders and key commands there follow the Apollo config of that machine: `[terminal]`, `[session]`, `[worktrees]`, `[advanced]` and `[keys]`. Without one, they have the defaults, such as the login shell there. Colors, sounds and the sidebar are those of your computer.
+
+When the connection is lost, saved machines connect again by themselves, and the programs run on meanwhile. A window started with `--remote` ends and shows the command that opens it again.
 
 If something is missing, Apollo says so and shows what to do:
 
@@ -98,4 +100,4 @@ The window and the commands for a machine use the same session: the one you name
 - A pane whose program ended while nobody was connected closes when the next window comes.
 - `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
 - `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.
-- Without `--session`, `apollo --remote` opens the default session there. It does not ask which one.
+- Without a session name, `apollo --remote` and `apollo machine add` use the default session there. They do not ask which one.

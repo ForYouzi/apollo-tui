@@ -21,19 +21,25 @@ mod terminal_screen;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Runs the command on the computer `there` and notes it. Only the address `box` exists.
+/// Runs the command on the computer `there` and notes it. Only the addresses `box` and `crate`
+/// exist. With a file `locked` it wants a person, whose login takes that file away.
 const SSH: &str = r#"#!/bin/sh
-host=
+host= person=
 while [ $# -gt 0 ]; do
     case "$1" in
+        BatchMode=no) person=1; shift ;;
         -G) exit 0 ;;
         -O) exit 255 ;;
-        -[BbcDEeFIiJLlmoPpQRSWw]) shift 2 ;;
+        -o) shift ;;
+        -[BbcDEeFIiJLlmPpQRSWw]) shift 2 ;;
+        *=*) shift ;;
         -*) shift ;;
         *) [ -z "$host" ] || break; host=$1; shift ;;
     esac
 done
-[ "$host" = box ] || { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
+[ "$host" = box ] || [ "$host" = crate ] || { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
+[ -z "$person" ] || rm -f 'ROOT/locked'
+[ ! -e 'ROOT/locked' ] || { echo "you@$host: Permission denied (publickey,password)." >&2; exit 255; }
 printf '%s\n' "$*" >>'ROOT/ssh.log'
 cd 'ROOT/there/h' || exit 255
 # No exec: when a connection breaks, its program there only sees the end of its input.
@@ -597,9 +603,187 @@ fn a_window_can_use_the_keys_of_the_other_machine() {
     let mut window = world.window(&["--remote", "box", "--remote-keybindings", "server"]);
     window.see("$");
     window.press("\x07c");
-    wait("the new tab", || {
-        (world.panes("there").len() == 2).then_some(())
+    let tabs = |count: usize| {
+        wait("the new tab", || {
+            (world.panes("there").len() == count).then_some(())
+        });
+    };
+    tabs(2);
+
+    // Everybody reads the settings again, and the keys of there stay.
+    world.add_machine();
+    let mut window = world.window(&["--remote", "box", "--remote-keybindings", "server"]);
+    window.see("#2");
+    world.says(&["--machine", "office", "server", "reload-config"]);
+    std::thread::sleep(Duration::from_millis(500));
+    window.press("\x07c");
+    tabs(3);
+}
+
+impl World {
+    fn configure(&self, computer: &str, text: &str) {
+        for folder in ["apollo", "apollo-dev"] {
+            let folder = self.path(computer).join("c").join(folder);
+            let text = format!("onboarding = false\n{text}");
+            std::fs::write(folder.join("config.toml"), text).unwrap();
+        }
+    }
+
+    /// Runs a line in a pane there, and gives what is in the file `made` after it.
+    fn makes(&self, pane: &str, line: &str) -> String {
+        let made = self.path("there/h/made");
+        let _ = std::fs::remove_file(&made);
+        let line = format!("{line} >~/part; mv ~/part ~/made");
+        self.says(&["--machine", "office", "pane", "run", pane, &line]);
+        wait("what the line made", || made.exists().then_some(()));
+        std::fs::read_to_string(made).unwrap().trim().to_owned()
+    }
+}
+
+fn pane_of(made: &Value) -> &str {
+    made["result"]["root_pane"]["pane_id"].as_str().unwrap()
+}
+
+#[test]
+fn shells_and_folders_there_come_from_the_settings_there() {
+    let Some(world) = World::new("set") else {
+        return;
+    };
+    let folder = world.path("there/h/work");
+    std::fs::create_dir(&folder).unwrap();
+    world.configure("here", "[terminal]\ndefault_shell = \"/nowhere/fish\"\n");
+    world.add_machine();
+    let office = ["--machine", "office"];
+    let create = ["workspace", "create"];
+    let made = world.json(&[&office[..], &create[..]].concat());
+    assert_ne!(
+        world.makes(pane_of(&made), "echo $0"),
+        "",
+        "its login shell"
+    );
+
+    let settings = format!(
+        "[terminal]\ndefault_shell = \"/bin/bash\"\nnew_cwd = \"{}\"\n",
+        folder.display()
+    );
+    world.configure("there", &settings);
+    let made = world.json(&[&office[..], &create[..]].concat());
+    let shell = world.makes(pane_of(&made), "echo $BASH; pwd");
+    assert!(shell.starts_with("/bin/bash\n"), "{shell}");
+    assert!(shell.ends_with("/work"), "{shell}");
+}
+
+#[test]
+fn a_new_tab_beside_a_folder_that_is_gone_starts_at_home() {
+    let Some(world) = World::new("gone") else {
+        return;
+    };
+    world.add_machine();
+    let folder = world.path("there/h/old");
+    std::fs::create_dir(&folder).unwrap();
+    let office = ["--machine", "office"];
+    let at = folder.to_str().unwrap();
+    let made = world.json(&[&office[..], &["workspace", "create", "--cwd", at]].concat());
+    // Its shell stays in the folder that is no more.
+    assert!(world.makes(pane_of(&made), "pwd").ends_with("/old"));
+    std::fs::remove_dir(&folder).unwrap();
+    let made = world.json(&[&office[..], &["tab", "create"]].concat());
+    assert!(world.makes(pane_of(&made), "pwd").ends_with("/h"));
+
+    let asked = [&office[..], &["tab", "create", "--cwd", at]].concat();
+    assert!(!world.run(&asked).status.success(), "somebody asked for it");
+}
+
+#[test]
+fn a_machine_is_known_by_all_its_addresses_and_its_default_session() {
+    let Some(world) = World::new("addr") else {
+        return;
+    };
+    world.says(&["machine", "add", "box", "--label", "office"]);
+    let id = world.machine_id();
+    let create = [
+        "--machine",
+        "office",
+        "workspace",
+        "create",
+        "--label",
+        "faraway",
+    ];
+    world.says(&create);
+    for remote in [
+        &["--remote", "box"][..],
+        &["--remote", "box", "--session", "default"],
+        // The same machine by another address, which nobody saved.
+        &["--remote", "crate"],
+    ] {
+        let window = world.window(remote);
+        window.sees("faraway");
+    }
+    let again = world.fails(&["machine", "add", "crate", "--label", "second"]);
+    assert!(again.contains("'office'"), "{again}");
+    assert!(!again.contains("core.json"), "{again}");
+
+    world.says(&["machine", "edit", "office", "--target", "crate"]);
+    let list = world.json(&["machine", "list", "--json"]);
+    assert_eq!(list[0]["target"], "crate", "{list}");
+    assert_eq!(list[0]["id"], id.as_str());
+    assert_eq!(list.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_window_signs_in_again_when_the_login_is_over() {
+    let Some(world) = World::new("sign") else {
+        return;
+    };
+    drop({
+        let window = world.window(&["--remote", "box"]);
+        window.see("$");
+        window
     });
+    std::fs::write(world.path("locked"), "").unwrap();
+    signal(&world.bridges(), libc::SIGKILL);
+    let window = world.window(&["--remote", "box"]);
+    window.see("$");
+    assert!(!world.path("locked").exists(), "a person was asked");
+}
+
+#[test]
+fn a_worktree_that_git_forgot_there_is_removed_there() {
+    let Some(world) = World::new("tree") else {
+        return;
+    };
+    world.add_machine();
+    let repository = world.path("there/h/repo");
+    let git = |arguments: &[&str]| {
+        let done = Command::new("git")
+            .env_clear()
+            .envs(world.environment("there"))
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.invalid"])
+            .args(["-C", repository.to_str().unwrap()])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{arguments:?}: {done:?}");
+    };
+    std::fs::create_dir(&repository).unwrap();
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let office = ["--machine", "office"];
+    let at = repository.to_str().unwrap();
+    world.says(&[&office[..], &["workspace", "create", "--cwd", at]].concat());
+    let checkout = world.path("there/h/side");
+    let create = [
+        "worktree", "create", "--cwd", at, "--branch", "side", "--path",
+    ];
+    let made = world.json(&[&office[..], &create, &[checkout.to_str().unwrap()]].concat());
+    let workspace = made["result"]["workspace"]["workspace_id"]
+        .as_str()
+        .unwrap();
+    std::fs::remove_dir_all(repository.join(".git/worktrees/side")).unwrap();
+    assert!(checkout.join(".git").exists());
+    let remove = ["worktree", "remove", "--workspace", workspace, "--force"];
+    world.says(&[&office[..], &remove].concat());
+    assert!(!checkout.exists());
 }
 
 #[test]

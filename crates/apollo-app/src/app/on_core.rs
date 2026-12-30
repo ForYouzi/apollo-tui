@@ -586,12 +586,26 @@ impl App {
         }
     }
 
+    /// A person asked for a new pane beside one whose folder is gone.
+    fn tell_left_folder(&mut self) {
+        if let Some(folder) = crate::core::take_left_folder() {
+            self.state.toast = Some(crate::app::state::ToastNotification {
+                kind: crate::app::state::ToastKind::NeedsAttention,
+                title: "started in the home folder".to_owned(),
+                context: format!("{} is gone", folder.display()),
+                position: None,
+                target: None,
+            });
+        }
+    }
+
     /// Tells core what this turn of the main loop did.
     pub(crate) fn sync_core(&mut self) {
         if self.on_core.is_none() {
             return;
         }
         self.send_events();
+        self.tell_left_folder();
         let changed = self.write_changed_layout();
         self.tell_window(changed);
         self.tell_looked_at();

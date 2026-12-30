@@ -5,8 +5,6 @@
 //!
 //! `run`, `read_text`, `stat` and `make_folder` can take a trip to the other machine, so they are
 //! never called on the thread that draws. The path verbs only look at the text of a path.
-// Until the engine of another machine calls `work_at`.
-#![allow(dead_code)]
 
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -24,6 +22,7 @@ use crate::core::Core;
 /// How long core's answer may take longer than the program it runs.
 const ANSWER: Duration = Duration::from_secs(20);
 const MAKE_FOLDER: Duration = Duration::from_secs(10);
+const REMOVE_FOLDER: Duration = Duration::from_secs(120);
 
 /// What a machine says about itself. It does not change while an engine runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -267,6 +266,39 @@ impl Place {
             "could not make the folder {path}: {}",
             said.trim()
         )))
+    }
+
+    /// Removes a folder with all that is in it.
+    pub(crate) fn remove_folder(&self, path: &Path) -> io::Result<()> {
+        let Self::There { facts, .. } = self else {
+            return std::fs::remove_dir_all(path);
+        };
+        if !self.is_absolute(path) || self.parent(path).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is no folder to remove", path.display()),
+            ));
+        }
+        let path = text(path);
+        let windows = [
+            "powershell.exe",
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[System.IO.Directory]::Delete($env:APOLLO_FOLDER, $true)",
+        ];
+        let unix = ["rm", "-rf", "--", path.as_str()];
+        let ended = self.run(&Run {
+            argv: if facts.is_windows() { &windows } else { &unix },
+            env: &[("APOLLO_FOLDER", path.as_str())],
+            limit: REMOVE_FOLDER,
+            ..Run::default()
+        })?;
+        if ended.succeeded() {
+            return Ok(());
+        }
+        Err(io::Error::other(ended.failure("removing the folder")))
     }
 
     /// The path without links. There it stays as it is: git and shells give such paths anyway.

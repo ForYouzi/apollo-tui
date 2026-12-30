@@ -271,7 +271,11 @@ impl Setup {
             }
             added => added,
         };
-        Machine::read(&added?)
+        let explain = |error| match machines::home() {
+            Ok(core) => machines::explain(&core, target, error),
+            Err(_) => error,
+        };
+        Machine::read(&added.map_err(explain)?)
     }
 
     fn agree_to(&self, command: &str) -> io::Result<()> {

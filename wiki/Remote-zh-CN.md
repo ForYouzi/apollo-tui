@@ -78,7 +78,9 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 那里不需要 Apollo。即使已经安装，你电脑上的窗口也不会启动它。
 
-一台机器的工作区、标签页和名称保存在它自己的 core 中。无论窗口在哪里运行，同一台机器的每个窗口都显示相同的内容。连接中断后，已保存的机器会自动重新连接，那里的程序在此期间继续运行。用 `--remote` 启动的窗口会结束，并显示重新打开它的命令。
+一台机器的工作区、标签页和名称保存在它自己的 core 中。无论窗口在哪里运行，同一台机器的每个窗口都显示相同的内容。那里的 shell、起始目录、回滚、工作树目录和按键命令遵循那台机器的 Apollo 配置：`[terminal]`、`[session]`、`[worktrees]`、`[advanced]` 和 `[keys]`。没有配置时使用默认值，例如那里的登录 shell。颜色、声音和侧栏以你的电脑为准。
+
+连接中断后，已保存的机器会自动重新连接，那里的程序在此期间继续运行。用 `--remote` 启动的窗口会结束，并显示重新打开它的命令。
 
 如果缺少什么，Apollo 会说明原因和处理方法：
 
@@ -98,4 +100,4 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 - 如果某个窗格的程序在无人连接时结束，该窗格会在下一个窗口打开时关闭。
 - `apollo --machine <name> server stop` 会结束那里属于 Apollo 的终端。那里的 core 继续运行。
 - `[remote]` 下的 `manage_ssh_config` 不再起作用。由 core 运行 `ssh`，所有连接共用一次登录。
-- 不带 `--session` 时，`apollo --remote` 会打开那里的默认会话，不再询问是哪一个。
+- 不指定会话名称时，`apollo --remote` 和 `apollo machine add` 使用那里的默认会话，不再询问是哪一个。
