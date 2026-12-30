@@ -196,7 +196,7 @@ impl<'a, H: Host> Maker<'a, H> {
 
     /// What is known about the agent of a pane, as the agent itself would have told it.
     fn tell_about_agent(&self, terminal: &str, new: &NewTerminal) -> Result<(), String> {
-        if self.resumes && (new.session.is_some() || new.resume.is_some()) {
+        if self.resumes && new.agent().is_some() {
             change(self.host, &conversation::document(terminal), |value| {
                 value["terminal"] = json!(terminal);
                 value["incarnation"] = json!(0);
@@ -212,7 +212,7 @@ impl<'a, H: Host> Maker<'a, H> {
                     });
                 }
                 // Without them no agent comes back.
-                conversation::note_options(value, Some(new.start.clone()));
+                conversation::note_options(value, new.start.clone());
             })?;
         }
         if let Some(name) = &new.name {
