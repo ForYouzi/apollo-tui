@@ -277,7 +277,7 @@ fn check(hello: &Value) -> Result<(), CoreError> {
         let methods = hello["methods"].as_array();
         methods.is_some_and(|methods| methods.iter().any(|known| known == method))
     };
-    if generation == u64::from(GENERATION) && METHODS.iter().all(|method| has(method)) {
+    if generation == u64::from(GENERATION) && METHODS.iter().all(has) {
         return Ok(());
     }
     Err(CoreError::new(
