@@ -61,22 +61,6 @@ struct Arrangement {
     before: Value,
     /// The process of every terminal.
     programs: Vec<(Value, Value)>,
-    /// Whether the pane that had the focus in its tab has to have it again.
-    with_focus: bool,
-}
-
-/// The same without the focus.
-fn no_focus(seen: &Value) -> Value {
-    match seen {
-        Value::Object(fields) => fields
-            .iter()
-            .filter(|(name, _)| !["focused", "focused_pane_id"].contains(&name.as_str()))
-            .map(|(name, value)| (name.clone(), no_focus(value)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        Value::Array(all) => all.iter().map(no_focus).collect(),
-        other => other.clone(),
-    }
 }
 
 impl Arrangement {
@@ -162,7 +146,6 @@ impl Arrangement {
             window: None,
             before: Value::Null,
             programs: Vec::new(),
-            with_focus: true,
         };
         all.world.until("both agents told their conversation", || {
             let agents = all.world.json(&["agent", "list"])["result"]["agents"].take();
@@ -253,7 +236,7 @@ impl Arrangement {
         let end = std::time::Instant::now() + Duration::from_secs(40);
         loop {
             let now = self.seen();
-            if now == self.before || !self.with_focus && no_focus(&now) == no_focus(&self.before) {
+            if now == self.before {
                 return;
             }
             if std::time::Instant::now() < end {
@@ -378,11 +361,15 @@ fn everything_is_there_after_core_and_its_holder_were_killed() {
 }
 
 /// The programs in the panes end first, as when a computer shuts down, then core.
-fn everything_is_there_after_a_shutdown(name: &str, shell: &str, with_focus: bool) {
+fn everything_is_there_after_a_shutdown(name: &str, shell: &str) {
+    after_a_shutdown(name, shell, Duration::ZERO);
+}
+
+/// `pause` is between the ends of two programs.
+fn after_a_shutdown(name: &str, shell: &str, pause: Duration) {
     let Some(mut all) = Arrangement::new(name, shell) else {
         return;
     };
-    all.with_focus = with_focus;
     let (core, mut below) = all.world.processes();
     below.push(core);
     let programs: Vec<u64> = all
@@ -393,6 +380,7 @@ fn everything_is_there_after_a_shutdown(name: &str, shell: &str, with_focus: boo
     for pid in &programs {
         signal(*pid, libc::SIGTERM);
         signal(*pid, libc::SIGHUP);
+        std::thread::sleep(pause);
     }
     signal(all.window().child.process_id().unwrap(), libc::SIGHUP);
     all.world.until("the programs end", || {
@@ -411,24 +399,24 @@ fn everything_is_there_after_a_shutdown(name: &str, shell: &str, with_focus: boo
 
 #[test]
 fn everything_is_there_after_a_shutdown_with_bash() {
-    everything_is_there_after_a_shutdown("offb", "/bin/bash", true);
+    everything_is_there_after_a_shutdown("offb", "/bin/bash");
 }
 
 #[test]
 fn everything_is_there_after_a_shutdown_with_dash() {
-    everything_is_there_after_a_shutdown("offd", "/bin/dash", true);
+    everything_is_there_after_a_shutdown("offd", "/bin/dash");
 }
 
 /// This shell ends with an exit code when its terminal goes, as if a person had typed `exit`.
 #[test]
 fn everything_is_there_after_a_shutdown_with_zsh() {
-    everything_is_there_after_a_shutdown("offz", "/bin/zsh", false);
+    everything_is_there_after_a_shutdown("offz", "/bin/zsh");
 }
 
+/// The window sees each of them end, first the pane beside the zoomed one.
 #[test]
-#[ignore = "a pane that is put back has not the focus it had"]
-fn the_focus_of_a_tab_is_there_too_after_a_shutdown_with_zsh() {
-    everything_is_there_after_a_shutdown("offf", "/bin/zsh", true);
+fn everything_is_there_after_a_slow_shutdown() {
+    after_a_shutdown("offs", "/bin/zsh", Duration::from_millis(300));
 }
 
 /// Every process below `root`, and itself.
