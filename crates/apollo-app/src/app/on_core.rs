@@ -477,7 +477,8 @@ impl App {
             .map(|(_, _, _, pane)| TerminalId::from(pane.terminal.as_str()))
             .collect();
         for terminal in ended {
-            if let Some(pane_id) = crate::shared::apply::pane_of_terminal(&self.state, &terminal) {
+            // The change reads the layout anew: the pane can have another program there.
+            if let Some(pane_id) = self.note_ended(&terminal) {
                 self.handle_internal_event(AppEvent::PaneDied {
                     pane_id,
                     exit_reason: crate::platform::ChildExitReason::Exited,

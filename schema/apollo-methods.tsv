@@ -44,7 +44,7 @@ agent.send_keys	agent send-keys	stays	tests/cli/api.rs::agent_methods_round_trip
 agent.rename	agent rename	stays	tests/core_agents.rs::a_name_is_back_with_its_agent
 agent.view.set	api call	stays	tests/core_windows.rs::a_view_of_the_agents_reaches_an_open_window_and_goes_again
 agent.view.clear	api call	stays	tests/core_windows.rs::a_view_of_the_agents_reaches_an_open_window_and_goes_again
-agent.focus	agent focus	stays	tests/core_agents.rs::an_agent_in_the_background_goes_on_and_comes_back
+agent.focus	agent focus	stays	tests/core_agents.rs::a_command_that_goes_to_an_agent_has_seen_its_work
 agent.start	agent start	stays	tests/core_agents.rs::an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_ready
 agent.prompt	agent prompt	stays	tests/core_agents.rs::a_prompt_is_typed_as_each_agent_needs_it_and_waits_for_its_turn
 agent.wait	agent wait	stays	tests/core_agents.rs::a_command_waits_for_an_agent_that_only_shows_how_it_is

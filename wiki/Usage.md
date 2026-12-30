@@ -171,7 +171,7 @@ Saved sessions preserve detached agents alongside open workspaces, including whe
 
 ### Agents without a window
 
-Agents run on, and commands about them work, when no window is open. `apollo agent list`, `get`, `read`, `prompt`, `wait`, `start`, `rename`, `detach`, `reattach` and `stop` need no window, and neither do the reports of hooks. `apollo agent focus` needs one: without a window it says so and exits with 1.
+Agents run on, and commands about them work, when no window is open. `apollo agent list`, `get`, `read`, `prompt`, `wait`, `start`, `rename`, `detach`, `reattach` and `stop` need no window, and neither do the reports of hooks. Without a window, `apollo agent focus` changes where the next window opens, and the agent counts as seen.
 
 The first window or command starts a helper: `apollo helper` in a terminal of core named `tui-helper`. It finds out which agents run, and reads the screen of those that do not report their state. Only one process does that at a time. When it ends, a window takes over within 15 seconds, or the next command starts the helper again. The helper is in no list of panes, and `apc ls` shows it.
 

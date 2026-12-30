@@ -217,6 +217,8 @@ pub struct TerminalState {
     pub launch_argv: Option<Vec<String>>,
     pub respawn_shell_on_exit: bool,
     recent_agent_process_exit: Option<RecentAgentProcessExit>,
+    /// An agent whose hook took back what it said. It may still be there.
+    unclear_agent: Option<String>,
     agent_process_acquisition_pending: bool,
     pub pending_agent_resume_plan: Option<crate::agent_resume::AgentResumePlan>,
     pub restore_error: Option<String>,
@@ -269,6 +271,7 @@ impl TerminalState {
             launch_argv: None,
             respawn_shell_on_exit: false,
             recent_agent_process_exit: None,
+            unclear_agent: None,
             agent_process_acquisition_pending: false,
             pending_agent_resume_plan: None,
             restore_error: None,
