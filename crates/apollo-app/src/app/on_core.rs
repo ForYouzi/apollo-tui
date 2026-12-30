@@ -17,7 +17,7 @@ use super::shared_events::{of_write, SharedEvents, TOPIC as EVENT_TOPIC};
 use super::window_title::TITLE;
 use super::windows::{Windows, ASK_TOPIC, REPLY_TOPIC, WINDOW};
 use super::App;
-use crate::api::schema::Method;
+use crate::api::schema::{LayoutSetSplitRatioParams, Method};
 use crate::app::state::AppState;
 use crate::core::sessions::STOP_TOPIC;
 use crate::core::{Asked, Core, CoreError, Viewer};
@@ -55,8 +55,10 @@ pub(crate) struct OnCore {
     me: String,
     /// The state changed since it was last compared with the layout.
     changed: bool,
-    /// When a border that a person drags was last written, and is written again.
-    dragged: Option<Instant>,
+    /// What waits is not written before this.
+    write_at: Option<Instant>,
+    /// The last step of a border that a person drags, until it is written.
+    dragged: Option<LayoutSetSplitRatioParams>,
     events: SharedEvents,
     windows: Windows,
     pub(super) agents: Agents,
@@ -94,6 +96,8 @@ const REPAIR_EVERY: Duration = Duration::from_secs(30);
 
 /// How often a border that a person drags is written.
 const DRAG_EVERY: Duration = Duration::from_millis(100);
+/// How long to wait after a write that failed.
+const WRITE_AGAIN: Duration = Duration::from_secs(1);
 
 pub(crate) struct Documents {
     core: Arc<Core>,
@@ -387,6 +391,7 @@ impl App {
             shared: shared.clone(),
             me: me.clone(),
             changed: false,
+            write_at: None,
             dragged: None,
             events: SharedEvents::default(),
             windows: Windows::default(),
@@ -710,18 +715,32 @@ impl App {
         let Some(on) = &mut self.on_core else {
             return false;
         };
-        if on.dragged.is_some_and(|at| Instant::now() < at) || !std::mem::take(&mut on.changed) {
+        let now = Instant::now();
+        if on.write_at.is_some_and(|at| now < at) || !std::mem::take(&mut on.changed) {
             return false;
         }
-        // The next step waits for a pause too.
-        on.dragged = on.dragged.map(|_| Instant::now() + DRAG_EVERY);
+        // The next step of a border waits for a pause too.
+        let step = on.dragged.take();
+        on.write_at = step.is_some().then(|| now + DRAG_EVERY);
         let (last, _) = on.shared.layout();
         let hidden = self.hidden_panes();
-        if crate::shared::capture::capture(&self.state, &last, &hidden, 0) != last {
-            if let Err(ChangeError::Store(_) | ChangeError::Busy) = self.change_layout(|_| ()) {
-                // Core is away, or others wrote all the time: the next turn tries again.
-                self.note_state_change();
+        let differs = || crate::shared::capture::capture(&self.state, &last, &hidden, 0) != last;
+        if step.is_none() && !differs() {
+            return true;
+        }
+        let written = self.change_layout(|app| {
+            // Somebody else can have written meanwhile, and the state has the old place again.
+            if let Some(step) = step.clone() {
+                app.handle_layout_set_split_ratio(String::new(), step);
             }
+        });
+        if let (Err(ChangeError::Store(_) | ChangeError::Busy), Some(on)) =
+            (written, &mut self.on_core)
+        {
+            // Core is away, or others wrote all the time.
+            on.dragged = step;
+            on.write_at = Some(Instant::now() + WRITE_AGAIN);
+            on.changed = true;
         }
         true
     }
@@ -782,9 +801,11 @@ impl App {
             Ok(request) => request,
             Err(answer) => return answer,
         };
-        if matches!(request.method, Method::LayoutSetSplitRatio(_)) && self.is_dragged_on() {
-            self.note_state_change();
-            return answer(self, request);
+        if let Method::LayoutSetSplitRatio(step) = &request.method {
+            if self.is_dragged_on(step) {
+                self.note_state_change();
+                return answer(self, request);
+            }
         }
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
@@ -793,21 +814,23 @@ impl App {
 
     /// Whether a border moved a moment ago. A window draws every step of it, and writes it with a
     /// pause in between.
-    fn is_dragged_on(&mut self) -> bool {
+    fn is_dragged_on(&mut self, step: &LayoutSetSplitRatioParams) -> bool {
         let Some(on) = self.on_core.as_mut().filter(|_| crate::engine::has_window()) else {
             return false;
         };
         let now = Instant::now();
-        if on.dragged.is_some_and(|at| now < at) {
+        if on.write_at.is_some_and(|at| now < at) {
+            on.dragged = Some(step.clone());
             return true;
         }
-        on.dragged = Some(now + DRAG_EVERY);
+        on.dragged = None;
+        on.write_at = Some(now + DRAG_EVERY);
         false
     }
 
-    /// When a border that moved on is written.
-    pub(super) fn drag_deadline(&self) -> Option<Instant> {
-        self.on_core.as_ref().filter(|on| on.changed)?.dragged
+    /// When what waits is written.
+    pub(super) fn write_deadline(&self) -> Option<Instant> {
+        self.on_core.as_ref().filter(|on| on.changed)?.write_at
     }
 
     /// Somebody started a program for a workspace or a tab. It gets its pane at once, and keeps it
@@ -827,8 +850,12 @@ impl App {
         if record["state"] != "live" || !record["labels"][PANE_LABEL].is_null() {
             return;
         }
-        if record["keep"] != true {
-            core.post("terminal.keep", json!({"terminal": terminal, "keep": true}));
+        // Like every pane it stays when whoever started it ends.
+        if record["keep"] != true || record["die_with_parent"] == true {
+            core.post(
+                "terminal.keep",
+                json!({"terminal": terminal, "keep": true, "outlive_parent": true}),
+            );
         }
         if let Err(error) = self.repair_layout() {
             crate::logging::failing!(
@@ -1100,7 +1127,7 @@ impl App {
             "created" if data["pid"].is_number() && data["cols"].is_number() => {
                 on.created.insert(terminal.to_owned(), data.clone());
             }
-            "finished" | "removed" | "lost" | "size" | "restarted" => {
+            "finished" | "removed" | "lost" | "size" | "title" | "restarted" => {
                 on.created.remove(terminal);
             }
             _ => {}

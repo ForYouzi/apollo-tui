@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::typed::{Program, Typing};
 
 /// The protocol generation of core that Apollo speaks.
-pub(crate) const GENERATION: u32 = 1;
+pub(crate) const GENERATION: u32 = 2;
 /// What Apollo calls. A core without one of them is too old.
 const METHODS: [&str; 39] = [
     "doc.get",
