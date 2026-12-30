@@ -1017,7 +1017,7 @@ fn apollo_tree_acknowledged_done_with_same_sequence_resets_elapsed_clock_on_real
     let id = ClientEndpointId::Local;
     let mut snap = s.snapshot.clone().unwrap();
     let pane = "alpha-child";
-    for (revision, status) in [(2, AgentStatus::Working), (3, AgentStatus::Idle)] {
+    for (revision, status) in [(2, AgentStatus::Working), (3, AgentStatus::Done)] {
         snap.revision = revision;
         snap.agents[1].agent_status = status;
         snap.agents[1].state_change_seq += 1;

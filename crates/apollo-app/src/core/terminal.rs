@@ -39,7 +39,7 @@ impl Attach {
         if let Some(appearance) = self.appearance {
             display["appearance"] = json!(appearance_fact(appearance));
         }
-        display["graphics"] = json!(crate::kitty_graphics::is_enabled());
+        display["graphics"] = json!(crate::kitty_graphics::are_shown());
         if self.cell.0 > 0 && self.cell.1 > 0 {
             display["cell"] = json!([self.cell.0, self.cell.1]);
         }
@@ -83,6 +83,10 @@ pub(crate) struct Launch<'a> {
     pub(crate) temporary: bool,
 }
 
+/// What a person set in the shell that this window started from, for the programs that only this
+/// window has. Core starts programs with a clean login environment.
+const OWN_VARIABLES: [&str; 3] = ["PATH", "EDITOR", "VISUAL"];
+
 /// Starts a program in a new terminal and gives its record.
 pub(crate) fn run(
     core: &Arc<Core>,
@@ -96,7 +100,16 @@ pub(crate) fn run(
         .iter()
         .map(|arg| text(arg))
         .collect();
-    let env: BTreeMap<_, _> = launch.command.iter_extra_env_as_str().collect();
+    let own: Vec<_> = OWN_VARIABLES
+        .into_iter()
+        .filter(|_| launch.temporary)
+        .filter_map(|name| Some((name, std::env::var(name).ok()?)))
+        .collect();
+    let env: BTreeMap<_, _> = own
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .chain(launch.command.iter_extra_env_as_str())
+        .collect();
     let unset: Vec<_> = launch
         .unset
         .iter()
@@ -527,6 +540,10 @@ impl CoreTerminal {
         Ok(answer["cleared"] == true)
     }
 
+    pub(crate) fn graphics(&self, shown: bool) {
+        self.tell(&json!({"graphics": shown}));
+    }
+
     /// Types text, a pause and Enter as one input, with nothing in between. The answer comes when
     /// all of it went in.
     pub(crate) fn submit(
@@ -535,30 +552,7 @@ impl CoreTerminal {
         enter: bytes::Bytes,
         pause: Duration,
     ) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
-        let data =
-            |bytes: &[u8]| json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)});
-        let mut steps = Vec::new();
-        if !text.is_empty() {
-            steps.push(data(&text));
-        }
-        if !pause.is_zero() {
-            steps.push(json!({"pause_ms": pause.as_millis() as u64}));
-        }
-        if !enter.is_empty() {
-            steps.push(data(&enter));
-        }
-        let params = json!({"terminal": self.id, "steps": steps});
-        let core = self.core.clone();
-        let (done, answer) = std::sync::mpsc::channel();
-        let failed = done.clone();
-        let typing = crate::thread_spawn::spawn_named("apollo-core-type", move || {
-            let written = core.call("terminal.write", params);
-            let _ = done.send(written.map(drop).map_err(Into::into));
-        });
-        if let Err(error) = typing {
-            let _ = failed.send(Err(error));
-        }
-        answer
+        type_steps(&self.core, &self.id, &text, &enter, pause, json!({}))
     }
 
     /// Ends the program and forgets the terminal.
@@ -567,13 +561,54 @@ impl CoreTerminal {
     }
 }
 
+/// Types text, a pause and Enter as one input. `conditions` are those of `terminal.write`. The
+/// answer comes when all of it went in.
+pub(crate) fn type_steps(
+    core: &Arc<Core>,
+    id: &str,
+    text: &[u8],
+    enter: &[u8],
+    pause: std::time::Duration,
+    conditions: Value,
+) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
+    let data = |bytes: &[u8]| {
+        json!({"data": base64::engine::general_purpose::STANDARD.encode(bytes)})
+    };
+    let mut steps = Vec::new();
+    if !text.is_empty() {
+        steps.push(data(text));
+    }
+    if !pause.is_zero() {
+        steps.push(json!({"pause_ms": pause.as_millis() as u64}));
+    }
+    if !enter.is_empty() {
+        steps.push(data(enter));
+    }
+    let mut params = conditions;
+    params["terminal"] = json!(id);
+    params["steps"] = json!(steps);
+    let core = core.clone();
+    let (done, answer) = std::sync::mpsc::channel();
+    let failed = done.clone();
+    let typing = crate::thread_spawn::spawn_named("apollo-core-type", move || {
+        let written = core.call("terminal.write", params);
+        let _ = done.send(written.map(drop).map_err(Into::into));
+    });
+    if let Err(error) = typing {
+        let _ = failed.send(Err(error));
+    }
+    answer
+}
+
 /// Ends the program of a terminal and forgets the terminal. `ended` hears whether it is gone.
 pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce(bool) + Send + 'static) {
     let (core, id) = (core.clone(), id.to_owned());
+    // Sent before the lease of the layout is given back, so the terminal can't move in between.
+    let asked = core.ask("terminal.kill", json!({"terminal": id}));
     // Core asks the program first; nobody has to wait for that.
     let ending = crate::thread_spawn::spawn_named("apollo-core-kill", move || {
         let terminal = json!({"terminal": id});
-        let gone = match core.call("terminal.kill", terminal.clone()) {
+        let gone = match asked.and_then(|asked| core.hear(&asked)) {
             // Core gives up on a program that doesn't end, and says so in the record.
             Ok(record) if record["state"] == "finished" => {
                 let _ = core.call("terminal.rm", terminal);

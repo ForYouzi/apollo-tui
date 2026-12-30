@@ -93,19 +93,53 @@ impl HeadlessServer {
         let agent = known_agent
             .map(crate::detect::agent_label)
             .map(str::to_owned);
-        self.send_to_client_shells(ServerMessage::SemanticNotification(
-            protocol::SemanticNotification {
-                kind: semantic_kind,
-                title: format!("{agent_label} {event_text}"),
-                body: non_empty_body(&context),
-                sound,
-                agent,
-                workspace_id: Some(workspace_id),
-                tab_id: Some(tab_id),
-                pane_id: Some(public_pane_id),
-                position: None,
+        let message = protocol::SemanticNotification {
+            kind: semantic_kind,
+            title: format!("{agent_label} {event_text}"),
+            body: non_empty_body(&context),
+            sound,
+            agent,
+            workspace_id: Some(workspace_id),
+            tab_id: Some(tab_id),
+            pane_id: Some(public_pane_id),
+            position: None,
+        };
+        if self.app.acts_for_all(None) {
+            self.send_to_client_shells(ServerMessage::SemanticNotification(message))
+        } else {
+            self.show_without_alert(message)
+        }
+    }
+
+    /// Shows a message on this screen while another window calls the person.
+    pub(super) fn show_without_alert(&mut self, message: protocol::SemanticNotification) -> bool {
+        self.app.state.toast_config.delivery == config::ToastDelivery::Apollo
+            && self.send_to_client_shells(ServerMessage::SemanticNotification(
+                protocol::SemanticNotification {
+                    sound: None,
+                    ..message
+                },
+            ))
+    }
+
+    /// A program rang the bell or wrote to the clipboard. One window does it for all.
+    pub(super) fn act_on_effect(&mut self, terminal: &str, effect: &serde_json::Value) {
+        let id = crate::terminal::TerminalId::of_core(terminal);
+        if !self.app.shows_effects_of(&id) {
+            return;
+        }
+        let message = match effect["kind"].as_str() {
+            Some("bell") => ServerMessage::TerminalBell { count: 1 },
+            Some("clipboard") => match effect["data"].as_str() {
+                Some(data) => ServerMessage::Clipboard {
+                    data: data.to_owned(),
+                },
+                None => return,
             },
-        ))
+            // A pane's own notifications are not shown.
+            _ => return,
+        };
+        self.send_to_foreground_client(message);
     }
 
     pub(super) fn forward_pane_state_update_notifications_to_clients(
@@ -262,20 +296,24 @@ impl HeadlessServer {
                 Some(protocol::SemanticNotificationSound::Request)
             }
         };
-        let shown = self.send_to_client_shells(ServerMessage::SemanticNotification(
-            protocol::SemanticNotification {
-                kind: protocol::SemanticNotificationKind::Custom,
-                title,
-                body,
-                sound,
-                agent: None,
-                workspace_id: None,
-                tab_id: None,
-                pane_id: None,
-                position: params.position,
-            },
-        ));
+        let message = protocol::SemanticNotification {
+            kind: protocol::SemanticNotificationKind::Custom,
+            title,
+            body,
+            sound,
+            agent: None,
+            workspace_id: None,
+            tab_id: None,
+            pane_id: None,
+            position: params.position,
+        };
+        let shown =
+            self.send_to_client_shells(ServerMessage::SemanticNotification(message.clone()));
         if shown {
+            self.app.tell_others(
+                crate::app::on_core::NOTIFY_TOPIC,
+                serde_json::json!(message),
+            );
             self.app.mark_api_notification_shown(Instant::now());
         }
         notification_show_result(
@@ -298,13 +336,18 @@ impl HeadlessServer {
     /// in the headless server — use this method instead.
     ///
     /// Returns true if the event changed visual state (requiring a re-render).
-    pub(super) fn handle_internal_event_with_forwarding(&mut self, mut ev: AppEvent) -> bool {
+    pub(super) fn handle_internal_event_with_forwarding(&mut self, ev: AppEvent) -> bool {
         if self.host_shutdown_requested() {
             return false;
         }
         if let AppEvent::Core(news) = ev {
             return self.handle_core_news(news);
         }
+        let mut ev = Some(ev);
+        if let Some(changed) = self.finish_worktree_command(&mut ev) {
+            return changed;
+        }
+        let Some(mut ev) = ev else { return false };
         let focus_response = match &mut ev {
             AppEvent::WorktreeAddFinished(result) => result
                 .api_request
@@ -675,6 +718,7 @@ impl HeadlessServer {
                         .app
                         .pending_worktree_remove_runtime_exits
                         .contains_key(&pane_id_val)
+                    && !self.app.is_pane_held(pane_id_val)
                 {
                     if let Some(update) = self
                         .app

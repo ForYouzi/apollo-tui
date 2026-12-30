@@ -2255,7 +2255,15 @@ fn run_on_core(
         crate::core::run(core, &launch, view)
     };
     if temporary {
-        return Ok(run([(crate::shared::repair::POPUP_LABEL, "1".to_owned())].into())?);
+        let record = run([
+            (crate::shared::repair::POPUP_LABEL, "1".to_owned()),
+            (crate::shared::repair::WINDOW_LABEL, crate::engine::mark()),
+        ]
+        .into())?;
+        if let Some(id) = record["address"].as_str() {
+            crate::engine::owns(id);
+        }
+        return Ok(record);
     }
     let Some(pane) = cmd
         .get_env(crate::integration::APOLLO_PANE_ID_ENV_VAR)
@@ -2410,6 +2418,9 @@ impl crate::core::Viewer for PaneViewer {
             return;
         }
         let ended = matches!(reason["reason"].as_str(), Some("exited" | "killed" | "removed"));
+        if ended && self.temporary {
+            crate::engine::owns_no_more(self.id.as_str());
+        }
         if !self.temporary && crate::engine::shared().is_some() {
             let id = self.id.clone();
             let news = if ended { CoreNews::Ended(id) } else { CoreNews::Lost(id) };
@@ -3084,6 +3095,13 @@ impl PaneRuntime {
         self.terminal.apply_host_terminal_theme(theme);
     }
 
+    /// Tells core whether this pane's images are shown.
+    pub(crate) fn apply_host_graphics(&self) {
+        if let PaneRuntimeIo::Core(terminal) = &self.io {
+            terminal.graphics(crate::kitty_graphics::are_shown());
+        }
+    }
+
     pub fn apply_host_terminal_appearance(
         &self,
         appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -3678,7 +3696,10 @@ impl PaneRuntime {
                 content_seq.fetch_add(1, Ordering::Release);
                 drop(_content_write_guard);
                 compression_wake.wake();
-                publish_terminal_bells(pane_id, result.terminal_bells, &events);
+                // Core tells about bells and the clipboard once, and not again after a paint.
+                if !shown_by_core {
+                    publish_terminal_bells(pane_id, result.terminal_bells, &events);
+                }
                 if agent_detection == AgentDetection::Enabled {
                     if !shown_by_core {
                         terminal.queue_program_status_reports(result.program_status_reports);
@@ -3704,7 +3725,7 @@ impl PaneRuntime {
                 if let Some(cwd) = result.reported_cwd.clone() {
                     publish_reported_cwd(pane_id, cwd, &reported_cwd, &events);
                 }
-                for content in result.clipboard_writes {
+                for content in result.clipboard_writes.into_iter().filter(|_| !shown_by_core) {
                     if let Err(err) = events.try_send(AppEvent::ClipboardWrite { content }) {
                         warn!(
                             pane = pane_id.raw(),
@@ -4451,7 +4472,13 @@ impl PaneRuntime {
         if let PaneRuntimeIo::Core(terminal) = &self.io {
             terminal.resize(cols, rows, (cell_width_px, cell_height_px));
             if !terminal.leads() {
-                // The screen keeps the size that the terminal has.
+                // The screen keeps the size that the terminal has. A cell is as large as in this
+                // window.
+                let _guard = self
+                    .content_write_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.terminal.resize_cells(cell_width_px, cell_height_px);
                 return;
             }
         }

@@ -191,6 +191,13 @@ struct Open {
 const NOWHERE: u32 = 0;
 const CLOSED: u32 = u32::MAX;
 
+/// A call that is on its way.
+pub(crate) struct Asked {
+    method: &'static str,
+    id: u64,
+    answer: Receiver<Reply>,
+}
+
 struct Waiting {
     reply: Sender<Reply>,
     /// Receives the channel that the answer opens.
@@ -373,6 +380,16 @@ impl Core {
     pub(crate) fn call_on(&self, connection: u64, method: &str, params: Value) -> Reply {
         let (id, answer) = self.send(Way::Calls(Some(connection)), method, params, None)?;
         self.wait(method, id, &answer, CALL_TIMEOUT)
+    }
+
+    /// Sends a call now; [`Self::hear`] waits for what comes of it.
+    pub(crate) fn ask(&self, method: &'static str, params: Value) -> Result<Asked, CoreError> {
+        let (id, answer) = self.send_call(method, params, None)?;
+        Ok(Asked { method, id, answer })
+    }
+
+    pub(crate) fn hear(&self, asked: &Asked) -> Reply {
+        self.wait(asked.method, asked.id, &asked.answer, CALL_TIMEOUT)
     }
 
     fn wait(&self, method: &str, id: u64, answer: &Receiver<Reply>, timeout: Duration) -> Reply {
@@ -773,13 +790,16 @@ impl Stream {
 
     /// Changed colors, cell size and the like: `Display` of core's schema.
     pub(crate) fn facts(&self, facts: &Value) {
-        for (name, fact) in facts.as_object().into_iter().flatten() {
+        {
+            // They count on the next connection too.
             let mut params = lock(&self.params);
-            if name == "size" {
-                params["cols"] = fact["cols"].clone();
-                params["rows"] = fact["rows"].clone();
-            } else {
-                params["display"][name] = fact.clone();
+            for (name, fact) in facts.as_object().into_iter().flatten() {
+                if name == "size" {
+                    params["cols"] = fact["cols"].clone();
+                    params["rows"] = fact["rows"].clone();
+                } else {
+                    params["display"][name] = fact.clone();
+                }
             }
         }
         let _ = self.write(FACTS, facts.to_string().as_bytes());

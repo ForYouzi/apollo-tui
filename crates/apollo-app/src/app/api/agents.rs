@@ -71,7 +71,8 @@ impl App {
     pub(super) fn handle_agent_resolve(&mut self, id: String, target: AgentTarget) -> String {
         self.reconcile_managed_agent_target(&target.target);
         let exact_aliases: Vec<_> = self.state.terminals.values()
-            .filter(|terminal| terminal.agent_name.as_deref() == Some(target.target.as_str()))
+            .filter(|terminal| terminal.agent_name.as_deref() == Some(target.target.as_str())
+                && !super::super::terminal_targets::is_id(&target.target))
             .map(|terminal| terminal.id.clone()).collect();
         let terminal_id = match exact_aliases.as_slice() {
             [only] => only.to_string(),
@@ -85,6 +86,7 @@ impl App {
             },
             _ => return encode_error(id, "ambiguous_target", "multiple agents own this alias"),
         };
+        self.recognize_agent(&crate::terminal::TerminalId::from(terminal_id.as_str()));
         let Some(terminal) = self.state.terminals.get(terminal_id.as_str()) else {
             return encode_error(id, "session_unavailable", "agent terminal is unavailable");
         };
@@ -98,6 +100,7 @@ impl App {
 
     pub(super) fn handle_agent_validate(&mut self, id: String, params: crate::api::schema::AgentValidateParams) -> String {
         self.reconcile_due_managed_agents(std::time::Instant::now());
+        self.recognize_agent(&crate::terminal::TerminalId::from(params.identity.terminal_id.as_str()));
         let valid = self.state.terminals.get(params.identity.terminal_id.as_str())
             .and_then(|terminal| terminal.verified_agent_identity(&self.agent_server_id))
             .is_some_and(|identity| identity == params.identity);
@@ -107,10 +110,18 @@ impl App {
 
     pub(super) fn handle_agent_report_session_name(&mut self, id: String, params: crate::api::schema::AgentReportSessionNameParams) -> String {
         self.reconcile_due_managed_agents(std::time::Instant::now());
-        let Some(terminal) = self.state.terminals.get_mut(params.identity.terminal_id.as_str()) else {
+        let terminal_id = crate::terminal::TerminalId::from(params.identity.terminal_id.as_str());
+        if !self.state.terminals.contains_key(&terminal_id) {
             return encode_error(id, "stale_identity", "recipient terminal no longer exists");
-        };
-        if let Err(code) = terminal.report_native_session_name(&params.identity, &self.agent_server_id, params.seq, params.name) {
+        }
+        self.recognize_agent(&terminal_id);
+        let server = self.agent_server_id.clone();
+        let mut reported = Ok(());
+        self.change_agent(&terminal_id, |terminal| {
+            reported = terminal.report_native_session_name(
+                &params.identity, &server, params.seq, params.name.clone());
+        });
+        if let Err(code) = reported {
             return encode_error(id, code, "native session name report rejected");
         }
         encode_success(id, ResponseResult::Ok {})
@@ -127,6 +138,9 @@ impl App {
     }
 
     pub(super) fn handle_agent_focus(&mut self, id: String, target: AgentTarget) -> String {
+        if crate::engine::role() == Some(crate::engine::Role::Command) && !self.points_window() {
+            return encode_error(id, "no_window", "no Apollo window is open; run `apollo` first");
+        }
         let agent = match self.focus_agent_target(&target.target) {
             Ok(agent) => agent,
             Err(err) => return encode_error_body(id, self.agent_target_error_body(err)),
@@ -260,7 +274,7 @@ impl App {
         let Some(runtime) = self.lookup_runtime_sender(resolved.ws_idx, resolved.pane_id) else {
             return Err(agent_not_found(id, &params.target));
         };
-        if !super::super::agents::runtime_hosts_agent(runtime, expected_agent) {
+        if !self.hosts_agent(&terminal_id, runtime, expected_agent) {
             return Err(encode_error(
                 id,
                 "agent_not_ready",
@@ -277,6 +291,7 @@ impl App {
             id,
             ws_idx: resolved.ws_idx,
             pane_id: resolved.pane_id,
+            terminal_id,
             expected_agent,
             agent,
         })
@@ -298,6 +313,7 @@ impl App {
             id,
             ws_idx,
             pane_id,
+            terminal_id,
             expected_agent,
             agent,
         } = validated;
@@ -311,14 +327,18 @@ impl App {
             .and_then(|wait| wait.submission_deadline);
         #[cfg(not(windows))]
         let submit_deadline = None;
+        let mut focus = Vec::new();
         if expected_agent == crate::detect::Agent::GithubCopilot {
             // Copilot ignores synthetic Enter after focus loss until it receives focus gained.
-            let focus = match crate::ghostty::encode_focus(crate::ghostty::FocusEvent::Gained) {
-                Ok(focus) => focus,
+            focus = match crate::ghostty::encode_focus(crate::ghostty::FocusEvent::Gained) {
+                Ok(focus) => focus.to_vec(),
                 Err(err) => {
                     return Err(encode_error(id, "agent_prompt_failed", err.to_string()));
                 }
             };
+        }
+        if self.on_core.is_none() && !focus.is_empty() {
+            let focus = std::mem::take(&mut focus);
             if let Err(err) = runtime.try_send_bytes(Bytes::from(focus)) {
                 return Err(encode_error(id, "agent_prompt_failed", err.to_string()));
             }
@@ -333,6 +353,19 @@ impl App {
         } else {
             text
         };
+        if let Some((core, front)) = self.core_and_front(&terminal_id) {
+            // As one piece, and only while the agent is there and not blocked.
+            let steps = [focus, text.to_vec()].concat();
+            let completion = crate::core::type_steps(
+                &core,
+                terminal_id.as_str(),
+                &steps,
+                &enter,
+                AGENT_PROMPT_SUBMIT_DELAY,
+                serde_json::json!({"if_front": front, "if_not_blocked": true}),
+            );
+            return Ok((id, agent, completion));
+        }
         let completion = runtime
             .queue_user_input_submission(
                 Bytes::from(text),
@@ -470,13 +503,14 @@ impl App {
             .workspaces
             .get(resolved.ws_idx)
             .and_then(|workspace| workspace.terminal_id(resolved.pane_id))
+            .cloned()
         else {
             return agent_not_found(id, &params.target);
         };
         let Some(expected_agent) = self
             .state
             .terminals
-            .get(terminal_id)
+            .get(&terminal_id)
             .and_then(|terminal| terminal.effective_known_agent())
         else {
             return agent_not_ready(id, &params.target);
@@ -484,7 +518,7 @@ impl App {
         let Some(runtime) = self.lookup_runtime_sender(resolved.ws_idx, resolved.pane_id) else {
             return agent_not_found(id, &params.target);
         };
-        if !super::super::agents::runtime_hosts_agent(runtime, expected_agent) {
+        if !self.hosts_agent(&terminal_id, runtime, expected_agent) {
             return agent_not_ready(id, &params.target);
         }
         let encoded = match super::super::api_helpers::encode_api_keys(runtime, &params.keys) {
@@ -917,6 +951,7 @@ struct ValidatedAgentPrompt {
     id: String,
     ws_idx: usize,
     pane_id: crate::layout::PaneId,
+    terminal_id: crate::terminal::TerminalId,
     expected_agent: crate::detect::Agent,
     agent: crate::api::schema::AgentInfo,
 }

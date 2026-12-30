@@ -153,6 +153,11 @@ impl App {
         self.followed = followed;
     }
 
+    /// A terminal has a program again: whatever failed before doesn't count.
+    pub(super) fn follow_at_once(&mut self, terminal: &TerminalId) {
+        self.followed.failed.remove(terminal);
+    }
+
     /// Follows a pane that gets the focus. Its screen says whether the program wants to know that.
     pub(super) fn follow_focused_pane(&self, runtime: &TerminalRuntime) {
         let Some(terminal) = runtime.shared_terminal() else {

@@ -20,8 +20,12 @@ impl HeadlessServer {
                     exit_reason: crate::platform::ChildExitReason::Exited,
                 })
             }),
-            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) | CoreNews::Folder(..) => {
+            CoreNews::Reply(_) | CoreNews::Event(_) | CoreNews::Gone(_) => {
                 self.app.handle_core_news(news);
+                false
+            }
+            CoreNews::Terminal(terminal, kind, effect) if kind == "effect" => {
+                self.act_on_effect(&terminal, &effect);
                 false
             }
             CoreNews::Document(_)
@@ -30,18 +34,19 @@ impl HeadlessServer {
             | CoreNews::Processes(..) => {
                 let told = matches!(news, CoreNews::Document(_));
                 self.sync_foreground_client_state();
+                let view = self.app.state.agent_view_override.clone();
                 self.app.handle_core_news(news);
                 if told {
                     self.keep_control(true);
                 }
-                self.tell_agent_updates()
+                let another_view = self.app.state.agent_view_override != view;
+                self.tell_agent_updates() || another_view
             }
             CoreNews::Layout
             | CoreNews::Missed
             | CoreNews::Reconnected
             | CoreNews::Lost(_)
-            | CoreNews::Recovered(..)
-            | CoreNews::Restarted(_) => {
+            | CoreNews::Recovered(..) => {
                 let focus_before = self.shell_focus_targets();
                 let focused_tabs_before = self.focused_shell_tabs();
                 self.app.handle_core_news(news);
@@ -84,6 +89,40 @@ impl HeadlessServer {
         let (proxy, answer) = std::sync::mpsc::channel();
         let respond_to = std::mem::replace(&mut message.respond_to, proxy);
         let changed = self.answer_public_request(message);
+        self.answer_when_shown(answer, respond_to);
+        changed
+    }
+
+    /// Ends what a command asked of `git`: `None` when the event is no such thing. The window may
+    /// look elsewhere by now.
+    pub(super) fn finish_worktree_command(&mut self, event: &mut Option<AppEvent>) -> Option<bool> {
+        if crate::engine::role() != Some(crate::engine::Role::Command) {
+            return None;
+        }
+        let respond_to = match event.as_mut()? {
+            AppEvent::WorktreeAddFinished(result) => &mut result.api_request.as_mut()?.respond_to,
+            AppEvent::WorktreeRemoveFinished(result) => {
+                &mut result.api_request.as_mut()?.respond_to
+            }
+            AppEvent::WorktreeReadFinished(result) => &mut result.respond_to,
+            _ => return None,
+        };
+        let (proxy, answer) = std::sync::mpsc::channel();
+        let respond_to = std::mem::replace(respond_to, proxy);
+        self.app.find_place();
+        let changed = self
+            .app
+            .handle_internal_event_with_render_impact(event.take()?);
+        self.answer_when_shown(answer, respond_to);
+        Some(changed)
+    }
+
+    /// Gives the answer to a command when the window shows what the command put in front.
+    fn answer_when_shown(
+        &mut self,
+        answer: std::sync::mpsc::Receiver<String>,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) {
         self.app.tell_focus_of_command();
         self.app.sync_core();
         let (there, followed) = std::sync::mpsc::channel();
@@ -100,6 +139,5 @@ impl HeadlessServer {
         if let Err(error) = waiting {
             warn!(%error, "could not answer a command");
         }
-        changed
     }
 }

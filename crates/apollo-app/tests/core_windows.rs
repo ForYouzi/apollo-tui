@@ -511,10 +511,33 @@ fn a_machine_that_is_down_does_not_hold_up_the_local_one() {
             window.types(&format!("{CONTROL}b"));
             window.wait_for("Local");
             window.types("\x1b");
+            // Together with a letter it would be another key.
+            std::thread::sleep(std::time::Duration::from_millis(300));
             window.types("echo here''with\r");
             window.wait_for("herewith");
             assert!(!window.shows("Local: connecting"), "{}", window.screen());
             assert!(!window.shows("Local: reconnecting"), "{}", window.screen());
         }
     }
+}
+
+#[test]
+fn a_view_of_the_agents_reaches_an_open_window_and_goes_again() {
+    let Some(world) = World::new("view") else {
+        return;
+    };
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    window.types(&format!("{CONTROL}b"));
+    window.wait_for("Local");
+    let view = serde_json::json!({
+        "source": "demo", "label": "waiting",
+        "filter": {"op": "eq", "field": "status", "value": "blocked"},
+    });
+    let set = world.json(&["api", "call", "agent.view.set", &view.to_string()]);
+    assert_eq!(set["result"]["active"], true);
+    window.wait_for("waiting");
+    let cleared = world.json(&["api", "call", "agent.view.clear", "{}"]);
+    assert_eq!(cleared["result"]["active"], false);
+    window.wait_without("waiting");
 }

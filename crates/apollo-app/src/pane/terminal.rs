@@ -349,6 +349,13 @@ impl PaneTerminal {
             .resize(rows, cols, cell_width_px, cell_height_px)
     }
 
+    /// The same grid with cells of another size.
+    pub(crate) fn resize_cells(&self, width: u32, height: u32) {
+        if let Some((cols, rows)) = self.dimensions() {
+            let _ = self.resize(rows, cols, width, height);
+        }
+    }
+
     /// Another grid with the cells as large as now.
     pub(crate) fn resize_grid(&self, rows: u16, cols: u16) {
         let cell = self.ghostty.core.lock().ok().and_then(|core| {

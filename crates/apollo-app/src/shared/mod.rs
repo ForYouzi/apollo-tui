@@ -13,6 +13,8 @@
 //! | nothing | pending | a change | the pane id is used up, and `pending` has it |
 //! | pending | placed | the same change | the pane is there and `pending` has it no more, in one write |
 //! | pending | placed | a repair, after 60 s | the same; the label `tui.op` tells which terminal it is |
+//! | placed | held | who removes its worktree | `pending` has the pane, which stays; then its program ends |
+//! | held | placed, closing | the same, or a repair after 60 s | a new terminal in the pane, or the pane is gone |
 //! | placed | placed elsewhere, detached | a change | the new place, with the same terminal |
 //! | placed, detached | closing | a change | the pane is gone and `closing` has the terminal, in one write |
 //! | closing | gone | who closed it, or a repair after 60 s | `closing` has it, and no pane does |
