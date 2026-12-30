@@ -168,9 +168,12 @@ impl Desk {
         let name = format!("tui.agent.{}", self.terminal(pane));
         let session = json!({"kind": "id", "value": session, "source": "apollo:claude"});
         let owner = json!({"pid": 1, "started_ms": started_ms});
+        let options =
+            json!({"session": session["value"], "started_ms": started_ms, "argv": ["claude"]});
         self.put(
             &name,
-            json!({"kind": "claude", "incarnation": 1, "session": session, "owner": owner}),
+            json!({"kind": "claude", "incarnation": 1, "session": session, "owner": owner,
+                   "options": options}),
         );
     }
 

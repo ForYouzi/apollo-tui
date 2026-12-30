@@ -10,10 +10,12 @@ use serde_json::{json, Value};
 
 use super::on_core::{Documents, Lines};
 use super::App;
+use crate::agent_resume::options;
 use crate::core::{Core, CoreError, Viewer};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
-use crate::shared::conversation::{decide, Candidate, Conversation, PREFIX};
+use crate::shared::conversation::{self, decide, without_options, Candidate, Conversation, PREFIX};
+use crate::shared::sync::{SetError, Store};
 use crate::terminal::TerminalId;
 
 const NO_FOLDER: &str =
@@ -444,7 +446,43 @@ fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, Strin
     for lost in &decision.lost {
         forget(core, lost);
     }
-    Ok(decision.keeps)
+    let mut keeps = decision.keeps;
+    if let (Some(conversation), Some(home)) = (&mut keeps, std::env::home_dir()) {
+        options::leave_out_empty(&mut conversation.plan, &home);
+    }
+    Ok(keeps)
+}
+
+/// Notes with what options the agent of a document was started, as long as it runs: nobody can
+/// tell later.
+fn note_options(core: &Arc<Core>, terminal: &str, document: &str) -> Result<(), String> {
+    let store = Documents::new(core.clone());
+    let (mut value, version) = store.get(document)?;
+    let Some((agent, pid, started_ms)) = without_options(&value) else {
+        return Ok(());
+    };
+    let processes = core
+        .call("terminal.processes", json!({"terminal": terminal}))
+        .map_err(|error| error.to_string())?;
+    let argv = processes["processes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|process| process["pid"] == pid && process["started_ms"] == started_ms)
+        .and_then(|process| serde_json::from_value::<Vec<String>>(process["argv"].clone()).ok());
+    let folder = options::folder_variable(agent)
+        .zip(u32::try_from(pid).ok())
+        .and_then(|(name, pid)| crate::platform::process_variable(pid, name));
+    let (Some(argv), Some(folder)) = (argv, folder) else {
+        return Err("its process can't be read".into());
+    };
+    let start = options::start_again(agent, &argv, &folder);
+    conversation::note_options(&mut value, start);
+    match store.set(document, value, version, &[]) {
+        // Who wrote meanwhile brings the document here again.
+        Ok(_) | Err(SetError::Conflict) => Ok(()),
+        Err(SetError::Failed(why)) => Err(why),
+    }
 }
 
 /// The same, also when core goes away meanwhile: without an answer the conversation would be lost.
@@ -528,6 +566,9 @@ impl Agents {
             return;
         };
         let conversation = if self.resumes.load(Ordering::Relaxed) {
+            if let Err(error) = note_options(&self.core, terminal, document) {
+                tracing::info!(%error, terminal, "how an agent was started is not known");
+            }
             agree(&self.core, terminal)
         } else {
             Ok(None)
@@ -573,6 +614,8 @@ impl Agents {
                     crate::logging::terminal(terminal),
                     crate::logging::known(&error)
                 );
+                // An earlier one must not come instead.
+                forget(&self.core, terminal);
             }
         }
     }

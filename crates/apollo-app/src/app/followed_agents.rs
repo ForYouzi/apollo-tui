@@ -636,7 +636,7 @@ impl App {
             .map(|(terminal, (agent, version))| {
                 let mut agent = agent.clone();
                 if let Some(ended) = &mut agent.ended {
-                    (ended.session, ended.resume) = (None, None);
+                    (ended.session, ended.resume, ended.owner) = (None, None, None);
                 }
                 (TerminalId::of_core(terminal), agent, *version)
             })

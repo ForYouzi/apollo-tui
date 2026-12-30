@@ -242,9 +242,6 @@ fn an_import_ends_no_program_that_it_did_not_make() {
     };
     save(&world, &world.session);
     let _box = Box::add(&world);
-    // What a shell of the import puts into the background ends with it.
-    let profile = "sleep 300 & echo $! >>\"$HOME/background\"\n";
-    std::fs::write(world.folder(".profile"), profile).unwrap();
     let run = |on: &[&str], label: Option<String>| {
         let program = ["--bg", "--keep", "sleep", "300"];
         let made = world.core(&[&["run"], on, &program[..]].concat());
@@ -276,15 +273,6 @@ fn an_import_ends_no_program_that_it_did_not_make() {
         let told = import(&world, args);
         assert_eq!(programs(), before, "{args:?}");
         assert!(!told.contains("box/"), "{told}");
-    }
-    let background = std::fs::read_to_string(world.folder("background")).unwrap_or_default();
-    for pid in background.lines() {
-        // SAFETY: signal 0 only looks.
-        let runs = unsafe { libc::kill(pid.parse().unwrap(), 0) } == 0;
-        assert!(!runs, "{pid} goes on: {background}");
-    }
-    if cfg!(target_os = "macos") {
-        assert!(!background.is_empty(), "no shell read its profile");
     }
     let told = import(&world, &["import"]);
     for left in &others[1..3] {

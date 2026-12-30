@@ -211,6 +211,8 @@ impl<'a, H: Host> Maker<'a, H> {
                         "source": resume.source, "agent": resume.agent, "argv": resume.argv,
                     });
                 }
+                // Without them no agent comes back.
+                conversation::note_options(value, Some(new.start.clone()));
             })?;
         }
         if let Some(name) = &new.name {

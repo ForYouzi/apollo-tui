@@ -526,6 +526,7 @@ impl TerminalState {
                 at_ms: clock::ms(exit.observed_at),
                 session: before.session.clone(),
                 resume: before.resume.clone(),
+                owner: before.owner,
             })
         });
         next.unclear = self
