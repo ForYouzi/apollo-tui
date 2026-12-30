@@ -191,16 +191,19 @@ fn variables_are_those_of_programs_there() {
     let path = std::env::var("PATH").unwrap();
     let argv: Vec<String> = std::env::args().collect();
     let variable = |name| place().process_variable(mine, name, &argv);
-    assert_eq!(variable("PATH"), Some(path));
+    assert_eq!(variable("PATH"), Some(path.clone()));
     assert_eq!(variable("NOT_SET"), Some(String::new()));
     if cfg!(target_os = "macos") {
-        // The system hides the variables of its own programs.
+        // The system hides the variables of its own programs, unless its protection is off.
         let mut hidden = Command::new("/bin/sleep").arg("60").spawn().unwrap();
         let argv = ["/bin/sleep", "60"].map(str::to_owned);
         let found = place().process_variable(hidden.id(), "PATH", &argv);
         hidden.kill().unwrap();
         hidden.wait().unwrap();
-        assert_eq!(found, None);
+        let protection = Command::new("/usr/bin/csrutil").arg("status").output().unwrap();
+        let protection = String::from_utf8_lossy(&protection.stdout).into_owned();
+        let is_off = protection.contains("status: disabled");
+        assert_eq!(found, is_off.then_some(path), "{protection}");
     }
     let here = Place::here().variables(&["CLAUDE_CONFIG_DIR", "NOT_SET"]).unwrap();
     assert_eq!(here.into_values().collect::<Vec<_>>(), ["/of/this/computer"]);

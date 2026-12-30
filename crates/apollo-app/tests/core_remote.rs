@@ -1300,7 +1300,9 @@ fn a_path_printed_on_the_other_machine_opens_there() {
         let list = world.json(&["--machine", "office", "pane", "list"]);
         let panes = list["result"]["panes"].as_array().unwrap().clone();
         let mut folders = panes.iter().filter_map(|pane| pane["cwd"].as_str());
-        folders.any(|cwd| cwd.ends_with("there/h/proj")).then_some(())
+        folders
+            .any(|cwd| cwd.ends_with("there/h/proj"))
+            .then_some(())
     };
     assert!(folder().is_none());
     let screen = window.shown();
