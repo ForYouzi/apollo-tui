@@ -678,6 +678,31 @@ fn shells_and_folders_there_come_from_the_settings_there() {
 }
 
 #[test]
+fn settings_there_that_nobody_can_read_are_told_once() {
+    let Some(world) = World::new("deny") else {
+        return;
+    };
+    for folder in ["apollo", "apollo-dev"] {
+        let config = world.path("there/c").join(folder).join("config.toml");
+        std::fs::set_permissions(config, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let window = world.remote_window(&[]);
+    window.sees("the settings there can't be read");
+    let told = || -> Vec<String> {
+        let logs = ["apollo", "apollo-dev"].map(|app| {
+            let log = world.path("here/s").join(app).join("apollo.log");
+            std::fs::read_to_string(log).unwrap_or_default()
+        });
+        let all = logs.concat();
+        let lines = all.lines().filter(|line| {
+            line.contains("error tui") && line.contains("cannot read the settings of a machine")
+        });
+        lines.map(str::to_owned).collect()
+    };
+    assert_eq!(told().len(), 1, "{:?}", told());
+}
+
+#[test]
 fn a_new_tab_beside_a_folder_that_is_gone_starts_at_home() {
     let Some(world) = World::new("gone") else {
         return;
@@ -733,6 +758,54 @@ fn a_machine_is_known_by_all_its_addresses_and_its_default_session() {
     assert_eq!(list[0]["target"], "crate", "{list}");
     assert_eq!(list[0]["id"], id.as_str());
     assert_eq!(list.as_array().unwrap().len(), 1);
+}
+
+/// The session of the saved machine.
+fn session_of(world: &World) -> String {
+    let list = world.json(&["machine", "list", "--json"]);
+    list[0]["session"].as_str().unwrap_or("default").to_owned()
+}
+
+#[test]
+fn a_person_chooses_a_session_when_more_than_one_runs_there() {
+    let Some(world) = World::new("many") else {
+        return;
+    };
+    let runs = |session: &str| {
+        let made = world
+            .command("there", "apollo-core")
+            .args(["run", "--bg", "sleep", "300"])
+            .env("APC_SESSION", session)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    };
+    let added = |keys: Option<&str>| {
+        let mut window = world.window(&["machine", "add", "box"]);
+        if let Some(keys) = keys {
+            window.see("Enter confirm");
+            window.press(keys);
+        }
+        window.see("It is ready");
+        let session = session_of(&world);
+        world.says(&["machine", "remove", &world.machine_id()]);
+        session
+    };
+    assert_eq!(added(None), "default");
+    runs("work");
+    assert_eq!(added(None), "work", "the only one with a program");
+    runs("home");
+    let first = added(Some("\r"));
+    let second = added(Some("\x1b[B\r"));
+    let mut both = [first, second];
+    both.sort();
+    assert_eq!(both, ["home", "work"]);
+
+    let mut window = world.window(&["machine", "add", "box"]);
+    window.see("Enter confirm");
+    window.press("\x1b");
+    window.see("no session was chosen");
+    assert_eq!(world.json(&["machine", "list", "--json"]), json!([]));
 }
 
 #[test]
@@ -1072,6 +1145,175 @@ fn a_person_types_on_in_the_same_shell_after_the_connection_came_back() {
     assert!(world.panes("here").len() <= 1, "nothing was typed here");
 }
 
+/// A person types on without a pause while the connection of `window` breaks and comes back.
+fn every_line_typed_arrives_once(world: &World, mut window: Window, breaks: fn(&World)) {
+    window.types_until("echo rea''dy", "ready", PATIENCE);
+    let file = world.path("there/h/typed");
+    window.press(&format!("cat >'{}'\r", file.display()));
+    wait("cat there", || file.exists().then_some(()));
+    let panes = world.panes("there").len();
+
+    let line = |number: usize| format!("line {number} of forty");
+    std::thread::scope(|scope| {
+        for number in 1..=40 {
+            window.press(&format!("{}\r", line(number)));
+            if number == 15 {
+                scope.spawn(|| breaks(world));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+
+    let expected: Vec<_> = (1..=40).map(line).collect();
+    let typed = || std::fs::read_to_string(&file).unwrap();
+    let end = Instant::now() + PATIENCE;
+    while !typed().ends_with("line 40 of forty\n") {
+        let gone = window.child.try_wait().unwrap();
+        let what = format!("{gone:?} {:?}\n{}", typed(), window.shown());
+        assert!(gone.is_none() && Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let typed = typed();
+    assert_eq!(typed.lines().collect::<Vec<_>>(), expected);
+    assert!(
+        window.child.try_wait().unwrap().is_none(),
+        "the window stays"
+    );
+    assert_eq!(world.panes("there").len(), panes, "{}", window.shown());
+}
+
+fn core_there_restarts(world: &World) {
+    let before = world.core_pid("there");
+    let output = world
+        .command("there", "apollo-core")
+        .args(["--json", "server", "restart"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(world.core_pid("there"), before);
+}
+
+fn the_line_is_cut(world: &World) {
+    world.signal_bridges(libc::SIGKILL);
+}
+
+/// A window with a saved machine in front.
+fn on_a_saved_machine(world: &World) -> Window {
+    world.add_machine();
+    world.workspace(&["--machine", "office"], "faraway");
+    world.select_machine();
+    let mut window = world.window(&[]);
+    window.sees("faraway");
+    window.goes_to("faraway", PATIENCE);
+    window
+}
+
+#[test]
+fn typing_goes_on_while_core_on_a_saved_machine_restarts() {
+    if let Some(world) = World::new("trs") {
+        let window = on_a_saved_machine(&world);
+        every_line_typed_arrives_once(&world, window, core_there_restarts);
+    }
+}
+
+#[test]
+fn typing_goes_on_while_the_line_to_a_saved_machine_is_cut() {
+    if let Some(world) = World::new("tcs") {
+        let window = on_a_saved_machine(&world);
+        every_line_typed_arrives_once(&world, window, the_line_is_cut);
+    }
+}
+
+#[test]
+fn typing_goes_on_in_a_remote_window_while_core_there_restarts() {
+    if let Some(world) = World::new("trr") {
+        let window = world.remote_window(&[]);
+        every_line_typed_arrives_once(&world, window, core_there_restarts);
+    }
+}
+
+#[test]
+fn typing_goes_on_in_a_remote_window_while_the_line_is_cut() {
+    if let Some(world) = World::new("tcr") {
+        let window = world.remote_window(&[]);
+        every_line_typed_arrives_once(&world, window, the_line_is_cut);
+    }
+}
+
+#[test]
+fn a_remote_window_waits_for_a_machine_that_is_away_for_long() {
+    let Some(world) = World::new("awy") else {
+        return;
+    };
+    let mut window = world.remote_window(&[]);
+    window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
+
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    let away = "ssh: connect to host box port 22: Connection refused";
+    world.program(
+        "here/bin/ssh",
+        &format!("#!/bin/sh\necho '{away}' >&2\nexit 255\n"),
+    );
+    world.signal_bridges(libc::SIGKILL);
+    let back = Instant::now() + Duration::from_secs(15);
+    window.sees_within("reconnecting", Duration::from_secs(14));
+    while Instant::now() < back {
+        let ended = window.child.try_wait().unwrap();
+        assert!(ended.is_none(), "{ended:?}:\n{}", window.shown());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        window.shown().contains("reconnecting"),
+        "{}",
+        window.shown()
+    );
+
+    world.program("here/bin/ssh", &ssh);
+    window.types_until("echo back-$kept", "back-alive", PATIENCE);
+    wait("the end of the message", || {
+        (!window.shown().contains("reconnecting")).then_some(())
+    });
+}
+
+/// Stops the session here, as a person does in another terminal. Nobody may start it again.
+fn core_here_stays_stopped(world: &World) {
+    let output = world.run(&["server", "stop"]);
+    assert!(output.status.success(), "{output:?}");
+    wait("the end of core here", || {
+        (!world.runs("here")).then_some(())
+    });
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        assert!(!world.runs("here"), "somebody started core here again");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_remote_window_outlives_the_session_here_and_does_not_start_it_again() {
+    let Some(world) = World::new("srr") else {
+        return;
+    };
+    let mut window = world.remote_window(&[]);
+    window.types_until("echo rea''dy", "ready", PATIENCE);
+    // Its line needs no core here until it is lost.
+    core_here_stays_stopped(&world);
+    window.types_until("echo go''es-on", "goes-on", PATIENCE);
+    signal(&world.bridges(), libc::SIGKILL);
+    wait("the end of the window", || window.child.try_wait().unwrap());
+    assert!(!world.runs("here"), "somebody started core here again");
+    assert_eq!(world.panes("there").len(), 1, "the program there goes on");
+}
+
+#[test]
+fn a_window_on_a_saved_machine_does_not_start_a_stopped_core_here_again() {
+    let Some(world) = World::new("srs") else {
+        return;
+    };
+    let _window = on_the_other_machine(&world);
+    core_here_stays_stopped(&world);
+}
+
 impl Window {
     /// Clicks on a workspace of [`World::workspace`] until it is in front.
     fn goes_to(&mut self, label: &str, patience: Duration) {
@@ -1265,13 +1507,28 @@ fn a_machine_that_hangs_does_not_hold_up_this_one() {
     };
     let mut window = on_the_other_machine(&world);
 
+    // Only the connection hangs: another one works, and the machine was never away.
     let stopped = GoOn(world.signal_bridges(libc::SIGSTOP));
     window.goes_to("nearby", SOON);
     window.types_until("echo he''llo", "hello", SOON);
+    window.goes_to("faraway", SOON);
+    window.types_until("echo again-$kept", "again-alive", PATIENCE);
+    drop(stopped);
+
+    // Nothing gets through any more, and nothing says so.
+    let ssh = std::fs::read_to_string(world.path("here/bin/ssh")).unwrap();
+    world.program("here/bin/ssh", "#!/bin/sh\nwhile :; do sleep 1; done\n");
+    let line = world.path("here/bin/ssh").display().to_string();
+    let mut all = pids(&line);
+    signal(&all, libc::SIGSTOP);
+    all.extend(world.signal_bridges(libc::SIGSTOP));
+    let stopped = GoOn(all);
+    window.goes_to("nearby", SOON);
     window.sees_within("reconnecting", Duration::from_secs(40));
     window.types_until("echo still-he''llo", "still-hello", SOON);
 
     // It answers again: the shell there is the same.
+    world.program("here/bin/ssh", &ssh);
     drop(stopped);
     let end = Instant::now() + PATIENCE;
     while window.shown().contains("reconnecting") {

@@ -1,3 +1,6 @@
+mod sessions;
+
+use std::io::IsTerminal as _;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -319,7 +322,8 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         session: add.session.as_deref(),
         temporary: false,
     };
-    let machine = match machines::add_here(&core, new, crate::remote::same_target) {
+    let added = machines::add_here(&core, new, crate::remote::same_target);
+    let machine = match added.and_then(|machine| choose_session(&core, new, machine)) {
         Ok(machine) => machine,
         Err(error) => {
             eprintln!("error: {error}");
@@ -329,6 +333,26 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     println!("Saved SSH machine {}. It is ready.", machine.id);
     println!("Open Apollo clients connect automatically.");
     Ok(0)
+}
+
+/// Without a name for the session, the one that runs there already, if a person can choose.
+fn choose_session(core: &Core, new: New<'_>, machine: Machine) -> std::io::Result<Machine> {
+    let person = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    if new.session.is_some() || !person {
+        return Ok(machine);
+    }
+    let chosen = sessions::choose(&machines::sessions(core, &machine), new.target);
+    if chosen.as_ref().is_ok_and(|session| machine.uses(Some(session))) {
+        return Ok(machine);
+    }
+    // Core can't change the session of a machine.
+    machines::remove(core, &machine.name)?;
+    let other = New {
+        name: Some(&machine.name),
+        session: Some(&chosen?),
+        ..new
+    };
+    machines::add_here(core, other, crate::remote::same_target)
 }
 
 const EDIT_USAGE: &str =

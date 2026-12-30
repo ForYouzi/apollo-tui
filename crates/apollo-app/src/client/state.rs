@@ -78,6 +78,8 @@ pub(super) struct ClientState {
     /// During a source-off-first handoff the currently blitted frame remains authoritative until
     /// an acknowledged target snapshot/surface pair commits.
     pub(super) presentation_frozen: bool,
+    /// When keys for a pane were dropped last whose line did not end yet.
+    pub(super) dropped_line: Option<std::time::Instant>,
     /// Latest explicit Local selection awaiting this client's replacement Local connection.
     pub(super) deferred_local_activation: Option<endpoint::EndpointActivationIntent>,
     pub(super) draw_host_cursor: bool,
@@ -159,6 +161,7 @@ impl ClientState {
             redraw_on_focus_gained: false,
             repaint_pending: false,
             presentation_frozen: false,
+            dropped_line: None,
             deferred_local_activation: None,
             draw_host_cursor: false,
             detached_process_children: Vec::new(),

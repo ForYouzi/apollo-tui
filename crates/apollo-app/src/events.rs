@@ -108,6 +108,8 @@ pub(crate) enum CoreNews {
     Terminals(Box<serde_json::Value>),
     /// Some news were lost.
     Missed,
+    /// The machine of this process is out of reach for some time already.
+    Away,
     /// Nobody told what this version of the layout means.
     Silent(u64),
     /// The connection was lost and is back, perhaps to a core that started again.

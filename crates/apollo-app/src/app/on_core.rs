@@ -417,6 +417,10 @@ impl App {
             repair_at: Instant::now() + REPAIR_EVERY,
         });
         let window = crate::engine::role() == Some(Role::Window);
+        let events = self.event_tx.clone();
+        crate::core::machines::when_away(move || {
+            let _ = events.blocking_send(AppEvent::Core(CoreNews::Away));
+        });
         // Listen first: what changes after the first read is told.
         let news = News {
             events: self.event_tx.clone(),
@@ -963,7 +967,7 @@ impl App {
                 Ok(())
             }
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) => return,
+            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) | CoreNews::Away => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;
