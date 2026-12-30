@@ -161,6 +161,17 @@ pub(crate) fn guided_sign_in(machine: &Machine) -> i32 {
     })
 }
 
+/// Runs `apollo-core machine <arguments>`, which asks in this terminal and says there what is
+/// wrong. What it prints goes beside the output of this command.
+pub(crate) fn machine_in_this_terminal(arguments: &[&str]) -> io::Result<bool> {
+    let status = crate::core::command()?
+        .arg("machine")
+        .args(arguments)
+        .stdout(io::stderr())
+        .status()?;
+    Ok(status.success())
+}
+
 fn run(target: &str, steps: impl FnOnce(&Setup) -> io::Result<(String, String)>) -> i32 {
     let (sender, messages) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));

@@ -210,7 +210,7 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
         eprintln!("reconnect requires an interactive terminal; use apollo machine status for noninteractive checks");
         return Ok(2);
     }
-    if !machines::in_this_terminal(&["login", &machine.name])? {
+    if !crate::remote::machine_in_this_terminal(&["login", &machine.name])? {
         return Ok(1);
     }
     println!("Machine {} is reachable.", machine.id);

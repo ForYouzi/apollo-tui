@@ -27,12 +27,10 @@ const SSH: &str = r#"#!/bin/sh
 host= person=
 while [ $# -gt 0 ]; do
     case "$1" in
-        BatchMode=no) person=1; shift ;;
         -G) exit 0 ;;
         -O) exit 255 ;;
-        -o) shift ;;
+        -o) [ "$2" != BatchMode=no ] || person=1; shift 2 ;;
         -[BbcDEeFIiJLlmPpQRSWw]) shift 2 ;;
-        *=*) shift ;;
         -*) shift ;;
         *) [ -z "$host" ] || break; host=$1; shift ;;
     esac

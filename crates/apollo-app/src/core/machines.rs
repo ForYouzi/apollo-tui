@@ -169,7 +169,7 @@ pub(crate) fn reach(
         turn(core, &machine.name, true)?;
     }
     match reached(core, &machine.id) {
-        Err(error) if error.kind == "needs_login" && in_this_terminal(&["login", &machine.name])? => {
+        Err(error) if error.kind == "needs_login" && crate::remote::machine_in_this_terminal(&["login", &machine.name])? => {
             Ok(reached(core, &machine.id)?)
         }
         reached => Ok(reached?),
@@ -198,7 +198,7 @@ pub(crate) fn add_here(core: &Core, new: New<'_>, is_same: Same) -> std::io::Res
         }
     }
     arguments.extend(["--", new.target]);
-    if !in_this_terminal(&arguments)? {
+    if !crate::remote::machine_in_this_terminal(&arguments)? {
         return Err(std::io::Error::other(format!("{} was not added", new.target)));
     }
     known(core, new, is_same)?
@@ -256,17 +256,6 @@ pub(crate) fn make_room(
             && is_same(&machine.target, target)
     });
     hidden.map_or(Ok(()), |machine| remove(core, &machine.name))
-}
-
-/// Runs `apollo-core machine <arguments>`, which asks in this terminal and says there what is
-/// wrong. What it prints goes beside the output of this command.
-pub(crate) fn in_this_terminal(arguments: &[&str]) -> std::io::Result<bool> {
-    let status = program(None)?
-        .arg("machine")
-        .args(arguments)
-        .stdout(std::io::stderr())
-        .status()?;
-    Ok(status.success())
 }
 
 /// Also the temporary ones.
