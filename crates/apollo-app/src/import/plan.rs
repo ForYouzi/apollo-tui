@@ -324,7 +324,11 @@ impl Maker<'_> {
             workspace: workspace.clone(),
             tab_name: old.origin_tab_label.clone(),
             since_ms: old.detached_at_unix_ms,
+            app: None,
             label: old.pane.label.clone(),
+            // v0.5.8 did not keep what its pane was.
+            right_click: Pane::default().right_click,
+            plugin: None,
             cwd: Some(text(&old.pane.cwd)),
             argv: None,
             resume: None,
