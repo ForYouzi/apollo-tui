@@ -242,10 +242,7 @@ impl App {
     }
 
     pub(crate) fn custom_command_env(&self) -> (Vec<(String, String)>, Option<std::path::PathBuf>) {
-        let mut env = vec![(
-            crate::api::SOCKET_PATH_ENV_VAR.to_string(),
-            crate::api::socket_path().display().to_string(),
-        )];
+        let mut env: Vec<_> = crate::api::socket_env().into_iter().collect();
         if let Ok(current_exe) = std::env::current_exe() {
             env.push((
                 "APOLLO_BIN_PATH".to_string(),

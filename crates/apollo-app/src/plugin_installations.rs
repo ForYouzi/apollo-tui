@@ -2,12 +2,11 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use crate::api::schema::InstalledPluginInfo;
 
 const LEASE_FILE: &str = ".in-use";
-pub(crate) type Leases = HashMap<PathBuf, Arc<File>>;
+pub(crate) type Leases = HashMap<PathBuf, File>;
 
 pub(crate) fn create_lease(installation: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -20,8 +19,7 @@ pub(crate) fn create_lease(installation: &Path) -> io::Result<File> {
 }
 
 fn lease_path(path: &Path) -> Option<PathBuf> {
-    let root = crate::plugin_paths::managed_plugins_dir()
-        .join("github-installations")
+    let root = crate::plugin_paths::installations_dir()
         .canonicalize()
         .ok()?;
     let path = path.canonicalize().ok()?;
@@ -30,9 +28,9 @@ fn lease_path(path: &Path) -> Option<PathBuf> {
     (components.next()?.as_os_str() == "checkout").then_some(installation)
 }
 
-pub(crate) fn command_lease(leases: &Leases, plugin: &InstalledPluginInfo) -> Option<Arc<File>> {
-    let installation = lease_path(Path::new(&plugin.plugin_root))?;
-    leases.get(&installation).cloned()
+/// The file to lock while something uses the files of this plugin.
+pub(crate) fn lease_file(plugin: &InstalledPluginInfo) -> Option<PathBuf> {
+    lease_path(Path::new(&plugin.plugin_root)).map(|installation| installation.join(LEASE_FILE))
 }
 
 // The caller holds the registry lock, preventing cleanup between registry
@@ -54,7 +52,7 @@ fn retain_checkout(leases: &mut Leases, checkout: &Path) -> io::Result<()> {
         Err(err) => return Err(err),
     };
     file.lock_shared()?;
-    leases.insert(installation, Arc::new(file));
+    leases.insert(installation, file);
     Ok(())
 }
 
@@ -73,7 +71,7 @@ pub(crate) fn load(leases: &mut Leases) -> io::Result<Vec<InstalledPluginInfo>> 
 
 // Unreadable entries are skipped and reported so callers can stay conservative.
 fn installations(errors: &mut Vec<io::Error>) -> Vec<PathBuf> {
-    let root = crate::plugin_paths::managed_plugins_dir().join("github-installations");
+    let root = crate::plugin_paths::installations_dir();
     let plugins = match std::fs::read_dir(root) {
         Ok(plugins) => plugins,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Vec::new(),
@@ -140,7 +138,7 @@ fn retain_startup_installation(
     }
     // Also retain generations held by the outgoing server during handoff.
     file.lock_shared()?;
-    leases.insert(installation, Arc::new(file));
+    leases.insert(installation, file);
     Ok(())
 }
 
@@ -298,7 +296,8 @@ mod tests {
             let mut second_server = Leases::new();
             load(&mut first_server).unwrap();
             load(&mut second_server).unwrap();
-            let command = command_lease(&first_server, &old).unwrap();
+            let command = File::open(lease_file(&old).unwrap()).unwrap();
+            command.lock_shared().unwrap();
             crate::persist::plugin_registry::update(|entries| *entries = vec![registered]).unwrap();
             drop(first_server);
             cleanup().unwrap();
@@ -411,7 +410,7 @@ mod tests {
 
             // Corrupt registry contents disable plugins, not the server. The
             // startup scan needs serialization, not registry deserialization.
-            let registry = crate::config::config_dir().join("plugins.json");
+            let registry = crate::plugin_paths::managed_plugins_dir().join("registry.json");
             std::fs::write(&registry, "not json").unwrap();
             let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let app = crate::app::App::try_new(

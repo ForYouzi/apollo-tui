@@ -79,7 +79,8 @@ impl App {
         }
 
         for (ws_idx, pane_id) in publish {
-            self.emit_pane_updated(ws_idx, pane_id);
+            // Every process that shows the pane sees its title.
+            self.telling_only_here(|app| app.emit_pane_updated(ws_idx, pane_id));
         }
 
         changes
