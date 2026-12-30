@@ -148,7 +148,6 @@ impl World {
             .unwrap_or_else(|error| panic!("{method}: {error}"))
     }
 
-    /// Calls a method of core, which may refuse.
     /// All that is known about a terminal, for the message of a test that fails: what core says, its
     /// screen, and its processes as the system lists them.
     pub fn about_terminal(&self, address: &str) -> String {
@@ -179,13 +178,24 @@ impl World {
             .filter(|line| number(line, 0).is_some_and(|pid| tree.contains(&pid)))
             .collect();
         let env = system("readlink -f /usr/bin/env; /usr/bin/env --version 2>&1 | head -1");
+        // What the shell in the pane would start, if it is in front.
+        let sees = self.root.join(format!("sees-{address}"));
+        let line = format!(
+            r#"{{ echo "PATH=$PATH"; type node; readlink -f /bin/bash; bash --version | head -1; }} >'{}' 2>&1"#,
+            sees.display()
+        );
+        let program = self.core.join("apollo-core");
+        let _ = self.command(program, &["send", address, &line]).output();
+        std::thread::sleep(Duration::from_secs(1));
+        let sees = std::fs::read_to_string(sees).unwrap_or_else(|_| "it doesn't answer".into());
         format!(
             "core: {record:?}\nits processes: {processes:?}\nits screen: {screen}\n\
-             pid ppid pgid tpgid comm args\n{}\nenv: {env}",
+             pid ppid pgid tpgid comm args\n{}\nenv: {env}\nits shell: {sees}",
             tree.join("\n")
         )
     }
 
+    /// Calls a method of core, which may refuse.
     pub fn try_call(&self, method: &str, params: Value) -> Result<Value, Value> {
         let mut connection = self
             .command(self.core.join("apollo-core"), &["connect"])
