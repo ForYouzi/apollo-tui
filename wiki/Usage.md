@@ -179,7 +179,7 @@ apollo agent reattach <target> [--workspace <id>] [--tab <id> --split right|down
 apollo agent stop <target>
 ```
 
-In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach`, `Interrupt` or `Stop`.
+In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach`, `Rename agent`, `Interrupt` or `Stop`.
 
 Saved sessions preserve detached agents alongside open workspaces, including when every tab has been closed. Live hooks and status updates continue reaching detached agents until they are reattached or stopped.
 

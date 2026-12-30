@@ -343,8 +343,12 @@ impl App {
         let (terminal_id, pane) = match self.resolve_agent_target(target) {
             Ok(resolved) => (resolved.terminal_id, Some((resolved.ws_idx, resolved.pane_id))),
             Err(error) => {
-                let child = self.child_target(target);
-                (child.ok_or(AgentRenameError::Target(error))?.to_string(), None)
+                let detached = || {
+                    let at = self.resolve_detached_agent_index(target).ok()?;
+                    Some(self.state.detached_terminals[at].terminal_id.clone())
+                };
+                let id = self.child_target(target).or_else(detached);
+                (id.ok_or(AgentRenameError::Target(error))?.to_string(), None)
             }
         };
         if let Some(value) = name.as_deref() {
@@ -386,7 +390,13 @@ impl App {
                 }
                 self.agent_info(ws_idx, pane_id)
             }
-            None => self.child_info(&crate::terminal::TerminalId::of_core(&terminal_id)),
+            None => {
+                let id = crate::terminal::TerminalId::of_core(&terminal_id);
+                self.child_info(&id).or_else(|| {
+                    let mut detached = self.state.detached_terminals.iter();
+                    self.info_of_detached(detached.find(|detached| detached.terminal_id == id)?)
+                })
+            }
         };
         info.ok_or_else(|| {
             AgentRenameError::Target(TerminalTargetError::NotFound {
@@ -787,11 +797,10 @@ impl App {
             let Some(term) = self.state.terminals.get(&detached.terminal_id) else {
                 continue;
             };
-            if has_it(term) {
-                let home = detached.origin_workspace_id.clone();
-                let mut info =
-                    self.info_without_pane(term, home.unwrap_or_else(|| "detached".into()));
-                info.agent_status = super::api_helpers::pane_agent_status(term.state, detached.seen);
+            if !has_it(term) {
+                continue;
+            }
+            if let Some(mut info) = self.info_of_detached(detached) {
                 info.tab_id = "detached".into();
                 info.pane_id = detached
                     .origin_public_pane_id
@@ -810,6 +819,18 @@ impl App {
     }
 
     /// What is known about an agent that no pane shows. Its terminal stands in for the pane.
+    fn info_of_detached(
+        &self,
+        detached: &crate::app::state::DetachedTerminalState,
+    ) -> Option<crate::api::schema::AgentInfo> {
+        let term = self.state.terminals.get(&detached.terminal_id)?;
+        let home = detached.origin_workspace_id.clone();
+        let mut info = self.info_without_pane(term, home.unwrap_or_else(|| "detached".into()));
+        info.name = self.shown_name(&term.id);
+        info.agent_status = super::api_helpers::pane_agent_status(term.state, detached.seen);
+        Some(info)
+    }
+
     pub(super) fn info_without_pane(
         &self,
         term: &crate::terminal::TerminalState,

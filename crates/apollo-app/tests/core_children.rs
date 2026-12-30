@@ -130,6 +130,19 @@ fn list(window: &Window) -> Vec<String> {
     rows.map(|(_, row)| row.trim_end().to_owned()).collect()
 }
 
+/// Clicks on `text` in the list, or in the menu over it.
+fn click(window: &Window, button: u8, text: &str) {
+    let screen = window.screen();
+    let at = screen.lines().enumerate().find_map(|(y, line)| {
+        let (tab, row) = line.split_once('│')?;
+        let x = tab.chars().count() + 1 + row.split_once(text)?.0.chars().count();
+        Some((x + 1, y + 1))
+    });
+    let (x, y) = at.unwrap_or_else(|| panic!("no {text} on:\n{screen}"));
+    let at = format!("\x1b[<{button};{x};{y}");
+    window.types(&format!("{at}M{at}m"));
+}
+
 fn agents_listed(world: &World) -> Vec<Value> {
     world.result(&["agent", "list"])["agents"]
         .as_array()
@@ -298,6 +311,42 @@ fn a_child_can_be_interrupted_named_and_ended() {
     assert!(world.run(&["agent", "stop", &child]).status.success());
     wait_until("it ended", || has_ended(&world, &child));
     window.wait_without("↳");
+}
+
+#[test]
+fn an_agent_without_a_pane_gets_its_name_in_the_window() {
+    let Some((world, window, pane, terminal)) = desk("child-rename") else {
+        return;
+    };
+    let child = started(&world, &terminal, &["--name", "given", "codex"]);
+    let rename = |from: &str, name: &str| {
+        window.wait_for(from);
+        click(&window, 2, from);
+        window.wait_for("Rename agent");
+        click(&window, 0, "Rename agent");
+        window.wait_for("rename agent");
+        // The field has the name of now.
+        window.types(&format!("{}{name}\r", "\x7f".repeat(12)));
+        window.wait_without("rename agent");
+    };
+    let named = |name: &str| {
+        wait_until(name, || list(&window).iter().any(|row| row.contains(name)));
+    };
+    rename("given", "tests");
+    named("tests");
+    // Without a name of its own it has the one of its starter again.
+    rename("tests", "");
+    named("given");
+
+    assert!(world
+        .run(&["workspace", "create", "--no-focus"])
+        .status
+        .success());
+    assert!(world.run(&["agent", "detach", &pane]).status.success());
+    window.wait_for("BACKGROUND");
+    rename("claude", "boss");
+    named("boss");
+    assert!(!has_ended(&world, &child));
 }
 
 #[test]

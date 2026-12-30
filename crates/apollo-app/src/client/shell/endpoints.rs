@@ -726,7 +726,7 @@ impl ClientShellState {
             std::time::Instant::now(),
         );
         if endpoint_id.is_local() {
-            self.check_rename_snapshot(&snapshot, generation);
+            self.check_rename_snapshot(&snapshot, facts.as_ref(), generation);
         }
         let previous = self.endpoints[index].snapshot.as_deref();
         let facts_changed = self.endpoints[index].facts.as_deref() != facts.as_ref();

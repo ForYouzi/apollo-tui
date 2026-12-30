@@ -82,7 +82,10 @@ impl ClientContextMenuOverlay {
                 vec![item("Rename machine", Action::RenameMachine)]
             }
             ClientContextMenuTarget::DetachedAgent { works, .. } => {
-                let mut items = vec![item("Reattach", Action::ReattachDetachedAgent)];
+                let mut items = vec![
+                    item("Reattach", Action::ReattachDetachedAgent),
+                    item("Rename agent", Action::RenameAgent),
+                ];
                 if *works {
                     items.push(item("Interrupt", Action::Interrupt));
                 }
@@ -500,6 +503,9 @@ impl ClientShellState {
                 match action {
                     ClientContextMenuAction::ReattachDetachedAgent => {
                         self.request_reattach_detached_agent(terminal_id, outcome);
+                    }
+                    ClientContextMenuAction::RenameAgent => {
+                        self.open_agent_rename_for(&endpoint_id, &terminal_id, outcome);
                     }
                     ClientContextMenuAction::StopDetachedAgent => {
                         self.request_stop_detached_agent(terminal_id, outcome);
