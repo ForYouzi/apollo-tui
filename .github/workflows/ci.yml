@@ -72,7 +72,7 @@ jobs:
       - name: Wiki publisher
         run: bash scripts/test-publish-wiki.sh
 
-  # Linting needs no Apple tools, so it does not use a scarce macOS runner.
+  # Linting needs no Apple tools, so it needs no Mac.
   macos-lint:
     name: macos lint
     runs-on: ubuntu-latest
@@ -112,13 +112,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # `just mac-proof` checks a commit on a Mac.
+        os: [ubuntu-latest, windows-latest]
         include:
           - kind: unix
           - os: windows-latest
             kind: windows
     runs-on: ${{ matrix.os }}
-    # macOS builds and Windows checks + smoke + cache uploads need more than 20 minutes.
+    # Windows checks + smoke + cache uploads need more than 20 minutes.
     timeout-minutes: 45
     env:
       APOLLO_BUILD_COMMIT_OVERRIDE: ${{ github.sha }}
@@ -341,80 +342,6 @@ jobs:
         env:
           APOLLO_TEST_BIN_DIR: ${{ github.workspace }}/target/debug
         run: python3 -m unittest scripts.test_apollo_install
-
-      - name: Install pinned tmux
-        id: tmux
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.program.outcome == 'success' }}
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          root="$(cd "$RUNNER_TEMP" && pwd -P)"
-          prefix="$(mktemp -d "$root/apollo-ci-tmux.XXXXXX")"
-          smoke=''
-          published=0
-          cleanup() {
-            if [ -n "$smoke" ]; then
-              env -u TMUX TMUX_TMPDIR="$smoke" "$prefix/tmux" -f /dev/null -S "$smoke/s" kill-server >/dev/null 2>&1 || true
-              rm -rf "$smoke"
-            fi
-            rm -f "$prefix/archive.tar.gz"
-            if [ "$published" != 1 ]; then rm -rf "$prefix"; fi
-          }
-          trap cleanup EXIT
-          trap 'exit 130' INT TERM HUP
-          # Official upstream build; never use Homebrew's moving dependencies.
-          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 \
-            --connect-timeout 20 --max-time 120 --max-filesize 16777216 \
-            'https://github.com/tmux/tmux-builds/releases/download/v3.8a/tmux-3.8a-macos-arm64.tar.gz' \
-            --output "$prefix/archive.tar.gz"
-          printf '%s  %s\n' '548ea629c0439c44d8fdae413af509aa26e1ede9fc579fd9bdd731ef7d918aa9' "$prefix/archive.tar.gz" | shasum -a 256 -c -
-          python3 -I - "$prefix" <<'PYTMUX'
-          import pathlib, sys, tarfile
-          root = pathlib.Path(sys.argv[1])
-          limit = 16 * 1024 * 1024
-          with tarfile.open(root / "archive.tar.gz", "r:gz") as archive:
-              members = archive.getmembers()
-              if len(members) != 1 or members[0].name != "tmux" or not members[0].isreg() or not 0 < members[0].size <= limit:
-                  sys.exit("unexpected tmux archive contents")
-              data = archive.extractfile(members[0]).read(limit + 1)
-              if len(data) != members[0].size or len(data) > limit:
-                  sys.exit("invalid tmux binary size")
-              with (root / "tmux").open("xb") as binary:
-                  binary.write(data)
-          PYTMUX
-          [ -f "$prefix/tmux" ] && [ ! -L "$prefix/tmux" ]
-          chmod 755 "$prefix/tmux"
-          [ "$(file -b "$prefix/tmux")" = 'Mach-O 64-bit executable arm64' ]
-          [ "$("$prefix/tmux" -V)" = 'tmux 3.8a' ]
-          # Keep the private socket below macOS's Unix socket path limit.
-          smoke="$(mktemp -d /tmp/apollo-tmux-smoke.XXXXXX)"
-          tm() { env -u TMUX TMUX_TMPDIR="$smoke" "$prefix/tmux" -f /dev/null -S "$smoke/s" "$@"; }
-          tm new-session -d -s bootstrap -x 80 -y 24 /bin/sh
-          [ "$(tm display-message -p '#{version}:#{session_name}:#{window_width}x#{window_height}')" = '3.8a:bootstrap:80x24' ]
-          printf -v signal '%q -S %q wait-for -S ready' "$prefix/tmux" "$smoke/s"
-          tm send-keys -t bootstrap "printf 'APOLLO_CI_TMUX_OK\n'; $signal" Enter
-          tm wait-for ready
-          tm capture-pane -p -t bootstrap | grep -Fx APOLLO_CI_TMUX_OK
-          printf 'APOLLO_CI_TMUX_DIR=%s\n' "$prefix" >> "$GITHUB_ENV"
-          printf '%s\n' "$prefix" >> "$GITHUB_PATH"
-          published=1
-
-      - name: Standalone apollo acceptance
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.tmux.outcome == 'success' }}
-        run: scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$APOLLO_TEST_CORE"
-
-      - name: Clean up pinned tmux
-        if: ${{ always() && runner.os == 'macOS' }}
-        run: |
-          set -euo pipefail
-          prefix="${APOLLO_CI_TMUX_DIR:-}"
-          [ -n "$prefix" ] || exit 0
-          root="$(cd "$RUNNER_TEMP" && pwd -P)"
-          case "/$prefix/" in */../*|*/./*) echo 'unsafe tmux cleanup path' >&2; exit 1 ;; esac
-          [ ! -L "$prefix" ] || { echo 'tmux prefix is a symlink' >&2; exit 1; }
-          case "$prefix" in "$root"/apollo-ci-tmux.?*) ;; *) echo 'tmux prefix is outside runner temp' >&2; exit 1 ;; esac
-          [ "${prefix%/*}" = "$root" ] || { echo 'unexpected nested tmux prefix' >&2; exit 1; }
-          rm -rf "$prefix"
 
       - name: Smoke ConPTY pane
         if: ${{ !cancelled() && matrix.kind == 'windows' && steps.program.outcome == 'success' }}
