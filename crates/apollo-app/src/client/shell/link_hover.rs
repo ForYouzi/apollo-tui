@@ -335,9 +335,9 @@ impl ClientShellState {
             };
             outcome.repaint = !regions.is_empty();
             self.link_hover = Some(LinkHover {
-                target,
                 asks: (was_url && regions.is_empty() && self.follows_paths(&target.pane_id))
                     .then_some(Asks::Path),
+                target,
                 regions,
             });
         }

@@ -1,4 +1,5 @@
 use super::*;
+use bytes::Bytes;
 
 mod event_fairness;
 mod native_graphics;
@@ -192,6 +193,8 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         server_stop,
         server_event_rx,
         server_event_tx,
+        copies: Vec::new(),
+        last_copy: 0,
     }
 }
 

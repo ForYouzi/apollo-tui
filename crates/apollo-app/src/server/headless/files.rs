@@ -11,7 +11,7 @@ use super::{
     apply_client_pane_input_events, apply_client_popup_input_events, paste_payload_for_runtime,
     ClientConnection, ClientConnectionMode, HeadlessServer,
 };
-use crate::client::clipboard_images::named_paths;
+use crate::client::named_paths;
 use crate::core::Core;
 use crate::logging::known;
 use crate::place::place;

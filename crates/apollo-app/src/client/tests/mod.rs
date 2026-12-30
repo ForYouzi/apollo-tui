@@ -342,7 +342,6 @@ fn clipboard_image_paste_bridge_triggers_on_configured_key_and_empty_paste() {
 #[cfg(unix)]
 #[test]
 fn only_a_paste_that_is_nothing_but_full_paths_can_be_a_drop() {
-    use crate::client::clipboard_images::named_paths;
     let paths = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
     let both = paths(&["/w/notes.txt", "/w/it's a plan.pdf"]);
     for (typed, readings) in [

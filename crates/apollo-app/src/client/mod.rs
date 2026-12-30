@@ -15,7 +15,7 @@
 mod attach;
 mod catalog_reload;
 mod clipboard_forwarding;
-pub(crate) mod clipboard_images;
+mod clipboard_images;
 mod config_reload;
 #[cfg(unix)]
 mod direct_graphics;
@@ -28,7 +28,7 @@ mod frame_output;
 mod frame_output_tests;
 mod handshake;
 mod host_cwd;
-pub(crate) mod host_links;
+mod host_links;
 mod image_files;
 mod input;
 mod loop_config;
@@ -122,6 +122,8 @@ use attach::direct_attach_pixel_mouse;
 use attach::AttachEscapeState;
 #[cfg(unix)]
 use attach::{write_attach_semantic_action, AttachInputAction};
+pub(crate) use clipboard_images::named_paths;
+pub(crate) use host_links::{never_stat, path_in_word};
 use clipboard_images::{
     client_remote_image_paste_key, endpoint_accepts_local_images, write_remote_image_to_server,
 };

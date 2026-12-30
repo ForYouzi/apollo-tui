@@ -30,7 +30,6 @@ use ratatui::layout::Rect;
 use tokio::sync::mpsc;
 
 use base64::Engine;
-use bytes::Bytes;
 
 use crate::api;
 use crate::app;

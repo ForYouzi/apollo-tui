@@ -5,7 +5,7 @@ use std::sync::mpsc::Sender;
 use super::responses::{encode_error, encode_success};
 use crate::api::schema::{PaneLinkActivateParams, ResponseResult};
 use crate::app::App;
-use crate::client::host_links::{never_stat, path_in_word};
+use crate::client::{never_stat, path_in_word};
 use crate::ghostty::LinkTarget;
 use crate::place::{place, Kind};
 
