@@ -544,7 +544,7 @@ mod native {
         }
 
         pub(super) fn remove_created(&self, file: &File) {
-            let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+            let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
             // SAFETY: mark the actual created handle for deletion, never a name.
             // Drop closes that handle even when another handle delays deletion.
             unsafe {
