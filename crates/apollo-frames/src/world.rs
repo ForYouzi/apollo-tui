@@ -74,10 +74,20 @@ cd 'REMOTE' || exit 255
 exec /usr/bin/env -i ENVIRONMENT /bin/sh -c "$*"
 "#;
 
-/// Where `apollo-core` is, for a build that runs on it: `APOLLO_FRAMES_CORE`.
+/// Where `apollo-core` is: `APOLLO_FRAMES_CORE`, else in `PATH`. Without it, and with
+/// `APOLLO_OLD_SERVER`, the programs run in apollo-server, as those of v0.5.8 do.
 fn core_folder() -> Option<String> {
-    std::env::var("APOLLO_FRAMES_CORE").ok()
+    if std::env::var_os(OLD_SERVER).is_some() {
+        return None;
+    }
+    std::env::var("APOLLO_FRAMES_CORE").ok().or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .find(|folder| folder.join("apollo-core").is_file())
+            .map(|folder| folder.to_string_lossy().into_owned())
+    })
 }
+
+const OLD_SERVER: &str = "APOLLO_OLD_SERVER";
 
 fn io(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     move |error| format!("{what}: {error}")
@@ -205,7 +215,7 @@ impl World {
             ("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 2".into()),
         ]
         .into_iter()
-        .chain(core_folder().map(|_| ("APOLLO_ON_CORE", "1".into())))
+        .chain(core_folder().is_none().then(|| (OLD_SERVER, "1".into())))
         .collect()
     }
 
@@ -325,6 +335,9 @@ impl World {
 
     /// Ends the server and every program in it.
     pub fn stop_server(&mut self) {
+        if core_folder().is_some() {
+            self.core_server("stop", self.environment());
+        }
         if let Some(mut server) = self.server.take() {
             let _ = self.cli(&["server", "stop"]);
             let end = Instant::now() + Duration::from_secs(5);

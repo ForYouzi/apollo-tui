@@ -73,9 +73,30 @@ pub(crate) struct WorktreeReadData {
     pub entries: Vec<crate::worktree::ExistingWorktree>,
 }
 
+/// What this process hears from core.
+#[derive(Debug)]
+pub enum CoreNews {
+    /// The shared layout has another version.
+    Layout,
+    /// Some news were lost, or the connection was.
+    Missed,
+    /// An event for the subscribers of all processes.
+    Event(Box<serde_json::Value>),
+    /// Another process asks a window for something.
+    Ask(Box<serde_json::Value>),
+    /// A window answers.
+    Reply(Box<serde_json::Value>),
+    /// Another process tells all others something: the topic, and its data.
+    Told(String, Box<serde_json::Value>),
+    /// The program of this terminal was lost; the terminal waits.
+    Lost(crate::terminal::TerminalId),
+}
+
 /// An event from a background task to the main loop.
 #[derive(Debug)]
 pub enum AppEvent {
+    /// Core told something.
+    Core(CoreNews),
     /// A pane's child process exited.
     PaneDied {
         pane_id: PaneId,

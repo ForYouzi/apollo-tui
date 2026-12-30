@@ -66,7 +66,6 @@ impl World {
             ("XDG_RUNTIME_DIR", path("r")),
             ("PATH", format!("{}:/usr/bin:/bin", self.core.display())),
             ("APC_SESSION", self.session.clone()),
-            ("APOLLO_ON_CORE", "1".into()),
             ("SHELL", "/bin/sh".into()),
             ("TERM", "xterm-256color".into()),
         ]
@@ -228,8 +227,15 @@ fn api_call_prints_the_answer_or_the_error_of_a_method() {
     ]);
     assert_eq!(made["result"]["type"], "workspace_created");
     assert_eq!(made["result"]["workspace"]["label"], "by script");
+    // Another process answers about the pane that the first one made.
+    let pane = json!({"pane_id": made["result"]["root_pane"]["pane_id"]}).to_string();
+    let edges = world.json(&["api", "call", "pane.edges", &pane]);
+    assert_eq!(edges["result"]["type"], "pane_edges", "{edges}");
     let listed = world.json(&["api", "call", "session.snapshot"]);
-    assert_eq!(listed["result"]["type"], "session_snapshot");
+    let workspaces = listed["result"]["snapshot"]["workspaces"]
+        .as_array()
+        .unwrap();
+    assert_eq!(workspaces.len(), 1, "{listed}");
 
     let (code, said) = world.fails(&["api", "call", "pane.edges", r#"{"pane_id":"w99:p1"}"#]);
     assert_eq!((code, error_of(&said)), (1, json!("pane_not_found")));
@@ -275,6 +281,13 @@ fn api_subscribe_runs_until_its_output_closes() {
     output.read_line(&mut line).unwrap();
     let first: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(first["result"]["type"], "subscription_started");
+    world.create_workspace();
+    line.clear();
+    while !line.contains("workspace_created") && !line.contains("workspace.created") {
+        line.clear();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0, "the events ended");
+        let _: Value = serde_json::from_str(&line).unwrap();
+    }
     drop(output);
     assert!(
         ends(&mut events).success(),
@@ -491,9 +504,11 @@ fn session_delete_leaves_what_other_programs_have_in_it() {
         return;
     };
     world.create_workspace();
-    for name in ["tui.layout", "apollo-app"] {
-        world.call("doc.set", json!({"name": name, "value": {}, "version": 0}));
-    }
+    // The workspace made `tui.layout` already.
+    world.call(
+        "doc.set",
+        json!({"name": "apollo-app", "value": {}, "version": 0}),
+    );
     let name = world.session.as_str();
     assert!(world.run(&["session", "stop", name]).status.success());
     let deleted = world.run(&["session", "delete", name]);

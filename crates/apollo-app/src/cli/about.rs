@@ -71,7 +71,7 @@ fn count(client: &ApiClient, probe: Duration, runtime: &mut Runtime) {
 // one-shot CLI process: the caller exits even if the OS has not returned yet.
 fn local_runtime() -> Option<Runtime> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let on_core = crate::core::enabled();
+    let on_core = crate::core::in_use();
     std::thread::Builder::new()
         .spawn(move || {
             let _ = tx.send(if on_core {

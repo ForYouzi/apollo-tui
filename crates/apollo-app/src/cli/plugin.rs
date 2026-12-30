@@ -1348,7 +1348,7 @@ fn is_connection_error(err: &std::io::Error) -> bool {
 
 /// Without a running core, plugins are changed in their file, which the next start reads.
 fn send_plugin_request(method: Method) -> std::io::Result<serde_json::Value> {
-    if crate::core::enabled()
+    if crate::core::in_use()
         && !super::target::is_remote()
         && !crate::core::sessions::is_running()?
     {

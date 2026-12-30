@@ -1,0 +1,357 @@
+//! `AppState` to document.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use ratatui::layout::Direction;
+
+use super::layout::{
+    Detached, Extra, Layout, Pane, Plugin, Space, Split, Tab, Tree, Worktree,
+};
+use crate::app::state::AppState;
+use crate::layout::{Node, PaneId};
+use crate::workspace::{
+    public_pane_id_for_number, public_tab_id_for_number, public_workspace_number, Workspace,
+};
+
+/// Write the state as the document that follows `last`, which this state must
+/// have applied. What the state doesn't hold comes from `last`: counters,
+/// `pending`, `closing` and unknown fields. A terminal that `last` names and
+/// the state no longer has goes into `closing`. The panes in `hidden` belong
+/// to this window alone and stay out.
+pub(crate) fn capture(
+    state: &AppState,
+    last: &Layout,
+    hidden: &HashSet<PaneId>,
+    now_ms: u64,
+) -> Layout {
+    let mut layout = last.clone();
+    layout.workspaces = state
+        .workspaces
+        .iter()
+        .filter_map(|workspace| capture_space(state, workspace, last, hidden))
+        .collect();
+    layout.detached = state
+        .detached_terminals
+        .iter()
+        .map(|detached| {
+            let terminal = detached.terminal_id.as_str();
+            let old = last.detached.iter().find(|old| old.terminal == terminal);
+            let known = state.terminals.get(&detached.terminal_id);
+            // An entry without a folder stays so while it means the same.
+            let implied = old
+                .filter(|old| old.cwd.is_none())
+                .map(|old| detached_cwd(last, old));
+            Detached {
+                terminal: terminal.to_owned(),
+                pane: detached.origin_public_pane_id.clone(),
+                workspace: detached.origin_workspace_id.clone(),
+                tab_name: detached.origin_tab_label.clone(),
+                since_ms: detached.detached_at_unix_ms,
+                label: known.and_then(|terminal| terminal.manual_label.clone()),
+                cwd: known
+                    .map(|terminal| text(&terminal.cwd))
+                    .filter(|cwd| implied.as_ref() != Some(cwd)),
+                argv: known.and_then(|terminal| terminal.launch_argv.clone()),
+                extra: old.map(|old| old.extra.clone()).unwrap_or_default(),
+            }
+        })
+        .collect();
+    let ids = state
+        .workspaces
+        .iter()
+        .filter_map(|workspace| public_workspace_number(&workspace.id));
+    layout.next_ws = layout.next_ws.max(ids.max().unwrap_or(0) + 1);
+
+    let gone: Vec<String> = {
+        let left = layout.terminals();
+        let mut gone: Vec<_> = last
+            .terminals()
+            .into_iter()
+            .filter(|terminal| !left.contains(terminal))
+            .map(str::to_owned)
+            .collect();
+        gone.sort();
+        gone
+    };
+    for terminal in gone {
+        layout.closing.entry(terminal).or_insert(now_ms);
+    }
+    capture_moved(state, last, &mut layout);
+    layout
+}
+
+/// The folder that a detached agent without one gets: its workspace's.
+pub(super) fn detached_cwd(layout: &Layout, entry: &Detached) -> String {
+    entry
+        .cwd
+        .clone()
+        .or_else(|| Some(layout.space(entry.workspace.as_deref()?)?.cwd.clone()))
+        .unwrap_or_else(|| "/".into())
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The public ids of the panes of a workspace, without the hidden ones.
+fn pane_names(workspace: &Workspace, hidden: &HashSet<PaneId>) -> HashMap<PaneId, String> {
+    workspace
+        .public_pane_numbers
+        .iter()
+        .filter(|(pane, _)| !hidden.contains(pane))
+        .map(|(pane, number)| (*pane, public_pane_id_for_number(&workspace.id, *number)))
+        .collect()
+}
+
+fn capture_space(
+    state: &AppState,
+    workspace: &Workspace,
+    last: &Layout,
+    hidden: &HashSet<PaneId>,
+) -> Option<Space> {
+    let old = last.space(&workspace.id);
+    let cwd = text(&workspace.identity_cwd);
+    let names = pane_names(workspace, hidden);
+    let tabs: Vec<Tab> = workspace
+        .tabs
+        .iter()
+        .filter_map(|tab| {
+            let id = public_tab_id_for_number(&workspace.id, tab.number);
+            let mut layout = tree(tab.layout.root(), &names)?;
+            let old = old.and_then(|old| old.tabs.iter().find(|old| old.id == id));
+            if let Some(old) = old {
+                keep_tree_extra(&old.layout, &mut layout);
+            }
+            let panes = tab
+                .panes
+                .iter()
+                .filter_map(|(pane_id, pane)| {
+                    let name = names.get(pane_id)?.clone();
+                    let entry = capture_pane(state, *pane_id, pane, &name, &cwd, last);
+                    Some((name, entry))
+                })
+                .collect();
+            let root = names
+                .get(&tab.root_pane)
+                .cloned()
+                .unwrap_or_else(|| layout.panes()[0].to_owned());
+            Some(Tab {
+                id,
+                name: tab.custom_name.clone(),
+                root,
+                layout,
+                panes,
+                extra: old.map(|old| old.extra.clone()).unwrap_or_default(),
+            })
+        })
+        .collect();
+    if tabs.is_empty() {
+        return None;
+    }
+    Some(Space {
+        id: workspace.id.clone(),
+        name: workspace.custom_name.clone(),
+        cwd,
+        worktree: workspace.worktree_space.as_ref().map(|space| Worktree {
+            key: space.key.clone(),
+            label: space.label.clone(),
+            repo_root: text(&space.repo_root),
+            checkout_path: text(&space.checkout_path),
+            is_linked_worktree: space.is_linked_worktree,
+            extra: old
+                .and_then(|old| old.worktree.as_ref())
+                .map(|old| old.extra.clone())
+                .unwrap_or_default(),
+        }),
+        next_tab: workspace
+            .next_public_tab_number
+            .max(old.map_or(1, |old| old.next_tab)),
+        next_pane: workspace
+            .next_public_pane_number
+            .max(old.map_or(1, |old| old.next_pane)),
+        tabs,
+        extra: old.map(|old| old.extra.clone()).unwrap_or_default(),
+    })
+}
+
+fn capture_pane(
+    state: &AppState,
+    pane_id: PaneId,
+    pane: &crate::pane::PaneState,
+    name: &str,
+    space_cwd: &str,
+    last: &Layout,
+) -> Pane {
+    let terminal_id = &pane.attached_terminal_id;
+    let known = state.terminals.get(terminal_id);
+    // A pane that moved has a new id, but still its terminal.
+    let old = last
+        .panes()
+        .find(|(_, _, _, old)| old.terminal == terminal_id.as_str())
+        .or_else(|| last.panes().find(|(_, _, id, _)| *id == name));
+    let mut entry = Pane::new(terminal_id.to_string());
+    if let Some((old_space, _, _, old)) = old {
+        entry.extra = old.extra.clone();
+        // Keep a value this version doesn't know while it means the same.
+        if (old.right_click == "pane") == pane.right_click_passthrough {
+            entry.right_click = old.right_click.clone();
+        } else if pane.right_click_passthrough {
+            entry.right_click = "pane".into();
+        }
+        entry.cwd = old.cwd.clone();
+        if entry.cwd.is_none() && old_space.cwd != space_cwd {
+            entry.cwd = Some(old_space.cwd.clone());
+        }
+    } else if pane.right_click_passthrough {
+        entry.right_click = "pane".into();
+    }
+    if let Some(terminal) = known {
+        let cwd = text(&terminal.cwd);
+        if entry.cwd.as_deref().unwrap_or(space_cwd) != cwd {
+            entry.cwd = Some(cwd);
+        }
+        entry.label = terminal.manual_label.clone();
+        entry.argv = terminal.launch_argv.clone();
+    }
+    entry.plugin = state.plugin_panes.get(&pane_id).map(|record| Plugin {
+        plugin_id: record.plugin_id.clone(),
+        entrypoint: record.entrypoint.clone(),
+        extra: old
+            .and_then(|(_, _, _, old)| old.plugin.as_ref())
+            .filter(|old| old.plugin_id == record.plugin_id)
+            .map(|old| old.extra.clone())
+            .unwrap_or_default(),
+    });
+    entry
+}
+
+fn tree(node: &Node, names: &HashMap<PaneId, String>) -> Option<Tree> {
+    match node {
+        Node::Pane(pane) => names.get(pane).cloned().map(Tree::leaf),
+        Node::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } => match (tree(first, names), tree(second, names)) {
+            (Some(first), Some(second)) => Some(Tree::Split {
+                split: match direction {
+                    Direction::Horizontal => Split::Right,
+                    Direction::Vertical => Split::Down,
+                },
+                ratio: *ratio,
+                first: Box::new(first),
+                second: Box::new(second),
+                extra: Extra::new(),
+            }),
+            (one, other) => one.or(other),
+        },
+    }
+}
+
+/// Copy the unknown fields of a tree. A leaf is found by its pane, and a split
+/// as the one that still parts a pane of its first side from one of its second.
+fn keep_tree_extra(old: &Tree, new: &mut Tree) {
+    match old {
+        Tree::Pane { pane, extra } => {
+            if !extra.is_empty() {
+                if let Some(target) = new.leaf_extra(pane) {
+                    *target = extra.clone();
+                }
+            }
+        }
+        Tree::Split {
+            first,
+            second,
+            extra,
+            ..
+        } => {
+            if !extra.is_empty() {
+                let present = new.panes();
+                let left = |side: &Tree| {
+                    side.panes()
+                        .into_iter()
+                        .find(|pane| present.contains(pane))
+                        .map(str::to_owned)
+                };
+                if let (Some(a), Some(b)) = (left(first), left(second)) {
+                    if let Some(target) = new.split_extra(&a, &b) {
+                        if target.is_empty() {
+                            *target = extra.clone();
+                        }
+                    }
+                }
+            }
+            keep_tree_extra(first, new);
+            keep_tree_extra(second, new);
+        }
+    }
+}
+
+impl Tree {
+    fn leaf_extra(&mut self, name: &str) -> Option<&mut Extra> {
+        match self {
+            Self::Pane { pane, extra } => (pane == name).then_some(extra),
+            Self::Split { first, second, .. } => {
+                first.leaf_extra(name).or_else(|| second.leaf_extra(name))
+            }
+        }
+    }
+
+    /// The unknown fields of the split that has `a` on one side and `b` on
+    /// the other.
+    fn split_extra(&mut self, a: &str, b: &str) -> Option<&mut Extra> {
+        let Self::Split {
+            first,
+            second,
+            extra,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let in_first = |pane: &str| first.panes().contains(&pane);
+        match (in_first(a), in_first(b)) {
+            (true, true) => first.split_extra(a, b),
+            (false, false) => second.split_extra(a, b),
+            _ => Some(extra),
+        }
+    }
+}
+
+fn capture_moved(state: &AppState, last: &Layout, layout: &mut Layout) {
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    for workspace in &state.workspaces {
+        for (alias, pane) in &state.public_pane_id_aliases {
+            if let Some(number) = workspace.public_pane_number(*pane) {
+                aliases.push((
+                    alias.clone(),
+                    public_pane_id_for_number(&workspace.id, number),
+                ));
+            }
+        }
+    }
+    for detached in &state.detached_terminals {
+        if let Some(pane) = &detached.origin_public_pane_id {
+            for alias in &detached.origin_public_pane_id_aliases {
+                aliases.push((alias.clone(), pane.clone()));
+            }
+        }
+    }
+    aliases.sort();
+    let left: HashSet<String> = layout.pane_ids().into_iter().map(str::to_owned).collect();
+    for (old, new) in aliases {
+        // Leave a chain that ends at the same pane as it is.
+        if old != new && left.contains(&new) && layout.resolve(&old) != new {
+            layout.add_moved(old, new);
+        }
+    }
+    let gone = last
+        .pane_ids()
+        .into_iter()
+        .filter(|pane| !left.contains(*pane))
+        .map(str::to_owned)
+        .collect();
+    layout.drop_moved_to(&gone);
+}

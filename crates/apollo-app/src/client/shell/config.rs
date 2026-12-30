@@ -399,7 +399,13 @@ impl ClientShellConfig {
     }
 
     pub(crate) fn with_local_endpoint(self, socket_path: &std::path::Path) -> Self {
-        self.with_preferences_path(preferences::path_for_local_endpoint(socket_path))
+        // The socket of an engine has another folder each time.
+        let session = crate::engine::folder()
+            .filter(|folder| socket_path.starts_with(folder))
+            .map(|_| crate::server::socket_paths::session_socket_path());
+        self.with_preferences_path(preferences::path_for_local_endpoint(
+            session.as_deref().unwrap_or(socket_path),
+        ))
     }
 
     pub(crate) fn with_process_endpoint_preferences(self, socket_path: &std::path::Path) -> Self {

@@ -58,7 +58,7 @@ impl App {
                 .entry(pane_id)
                 .or_default() += 1;
             shutdown_panes.push(pane_id);
-            self.shutdown_terminal_runtime(terminal_id);
+            self.end_terminal_for_worktree_remove(terminal_id, pane_id);
         }
         shutdown_panes
     }

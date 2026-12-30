@@ -129,7 +129,7 @@ impl ApiClient {
     }
 
     fn connect(&self) -> io::Result<LocalStream> {
-        if self.target == ConnectionTarget::LocalSession(None) && crate::core::enabled() {
+        if self.target == ConnectionTarget::LocalSession(None) && crate::core::in_use() {
             crate::engine::start(crate::engine::Role::Command)?;
         }
         crate::ipc::connect_local_stream(&self.socket_path())

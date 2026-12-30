@@ -1,10 +1,11 @@
 //! Plays the scenes and stores or compares what they show.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::allowed;
 use crate::frame;
 use crate::scenes::{self, Play};
 
@@ -61,22 +62,23 @@ fn play(name: &str, scene: Play, apollo: &Path, folder: &Path, mode: &str) -> (S
         Ok(stage) => stage.finish(),
         Err(error) => return (format!("{name}: {error}\n"), 1),
     };
-    let folder = folder.join(name);
-    let mut report = Vec::new();
+    let (mut report, mut notes) = (Vec::new(), Vec::new());
     if mode == "record" {
+        let folder = folder.join(name);
         if let Err(error) = record(&folder, &frames) {
             report.push(format!("{}: {error}", folder.display()));
         }
     } else {
-        report = check(&folder, &frames);
+        (report, notes) = check(folder, name, &frames);
     }
     let wrong = report.len();
+    report.append(&mut notes);
     report.push(format!("{name}: {} frames", frames.len()));
     (report.join("\n") + "\n", wrong)
 }
 
-fn file(folder: &Path, index: usize, name: &str) -> PathBuf {
-    folder.join(format!("{index:02}-{name}.txt"))
+fn file(index: usize, name: &str) -> String {
+    format!("{index:02}-{name}.txt")
 }
 
 fn record(folder: &Path, frames: &[(String, String)]) -> std::io::Result<()> {
@@ -87,23 +89,26 @@ fn record(folder: &Path, frames: &[(String, String)]) -> std::io::Result<()> {
     frames
         .iter()
         .enumerate()
-        .try_for_each(|(index, (name, content))| fs::write(file(folder, index, name), content))
+        .try_for_each(|(index, (name, content))| fs::write(folder.join(file(index, name)), content))
 }
 
-/// One entry for each file that is not as stored.
-fn check(folder: &Path, frames: &[(String, String)]) -> Vec<String> {
-    let mut wrong = Vec::new();
-    let stored = fs::read_dir(folder).map_or(0, Iterator::count);
+/// One entry for each file that is not as stored, and one for each allowed difference.
+fn check(folder: &Path, scene: &str, frames: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+    let (mut wrong, mut notes) = (Vec::new(), Vec::new());
+    let stored = fs::read_dir(folder.join(scene)).map_or(0, Iterator::count);
     if stored != frames.len() {
         wrong.push(format!(
             "{}: {stored} frames stored, {} seen",
-            folder.display(),
+            folder.join(scene).display(),
             frames.len()
         ));
     }
     for (index, (name, got)) in frames.iter().enumerate() {
-        let path = file(folder, index, name);
+        let frame = format!("{scene}/{}", file(index, name));
+        let path = folder.join(&frame);
         let want = fs::read_to_string(&path).unwrap_or_default();
+        let (want, mut allowed) = allowed::apply(&frame, &want, got);
+        notes.append(&mut allowed);
         if want != *got {
             wrong.push(format!(
                 "{} differs:\n  {}",
@@ -112,5 +117,5 @@ fn check(folder: &Path, frames: &[(String, String)]) -> Vec<String> {
             ));
         }
     }
-    wrong
+    (wrong, notes)
 }

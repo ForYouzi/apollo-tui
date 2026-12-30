@@ -3,7 +3,7 @@ use crate::api::schema::server::ServerLiveHandoffProjection;
 use crate::api::schema::{EmptyParams, Method, Request, ServerLiveHandoffParams};
 
 pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>> {
-    if crate::core::enabled() {
+    if crate::core::in_use() {
         match args {
             [] => return server_start(false).map(Some),
             [flag] if cfg!(windows) && flag == "--allow-unelevated-clients" => {
@@ -54,7 +54,7 @@ fn server_start(all_programs: bool) -> std::io::Result<i32> {
 }
 
 fn server_stop(args: &[String]) -> std::io::Result<i32> {
-    let on_core = crate::core::enabled() && !super::target::is_remote();
+    let on_core = crate::core::in_use() && !super::target::is_remote();
     let all = match args {
         [] => false,
         [flag] if on_core && flag == "--all" => true,
@@ -345,7 +345,7 @@ fn parse_live_handoff_params(args: &[String]) -> Result<ServerLiveHandoffParams,
 
 fn print_server_help() {
     eprintln!("apollo server commands:");
-    if crate::core::enabled() {
+    if crate::core::in_use() {
         eprintln!(
             "  apollo server                start apollo-core, for a computer without a window"
         );

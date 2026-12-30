@@ -127,6 +127,33 @@ fn apollo_autostart_without_apollo_on_path_fails() {
 }
 
 #[test]
+fn about_does_not_take_an_apollo_pane_for_kitty() {
+    let root = temp_root("about-pane");
+    for (pane, term, terminal) in [
+        (None, "xterm-256color", serde_json::json!("kitty")),
+        (Some("1"), "xterm-256color", serde_json::Value::Null),
+        // A real kitty that was started in a pane.
+        (Some("1"), "xterm-kitty", serde_json::json!("kitty")),
+    ] {
+        let mut about = command(env!("CARGO_BIN_EXE_apollo"), &root, &["about", "--json"]);
+        about
+            .env("APOLLO_SOCKET_PATH", root.join("absent.sock"))
+            .env_remove("TMUX")
+            .env_remove("WT_SESSION")
+            .env_remove("APOLLO_ENV")
+            .env("TERM_PROGRAM", "kitty")
+            .env("TERM", term);
+        if let Some(pane) = pane {
+            about.env("APOLLO_ENV", pane);
+        }
+        let out = about.output().unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["terminal"], terminal, "{pane:?} {term}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn about_is_useful_offline_without_exposing_local_data() {
     let root = temp_root("about");
     let bin = env!("CARGO_BIN_EXE_apollo");

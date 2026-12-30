@@ -2143,7 +2143,7 @@ impl App {
         find_in_direction(source, direction.into(), &panes)
     }
 
-    pub(super) fn pane_layout_snapshot(
+    pub(crate) fn pane_layout_snapshot(
         &self,
         ws_idx: usize,
         tab_idx: usize,

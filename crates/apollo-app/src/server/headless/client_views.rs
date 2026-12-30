@@ -821,12 +821,19 @@ impl HeadlessServer {
     /// Applies a public socket request, including its session-wide focus projection.
     pub(super) fn handle_api_request_with_shutdown_check(
         &mut self,
-        mut msg: api::ApiRequestMessage,
+        msg: api::ApiRequestMessage,
     ) -> bool {
         if let Some(refusal) = api::handoff_refusal(&msg.request) {
             let _ = msg.respond_to.send(refusal);
             return false;
         }
+        if crate::engine::role() == Some(crate::engine::Role::Command) {
+            return self.answer_command(msg);
+        }
+        self.answer_public_request(msg)
+    }
+
+    pub(super) fn answer_public_request(&mut self, mut msg: api::ApiRequestMessage) -> bool {
         let target_before = self.default_shell_target();
         let popup_before = self.app.state.popup_pane.is_some();
         let method_claims_geometry = Self::public_request_may_change_geometry(&msg.request.method);

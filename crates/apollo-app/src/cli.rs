@@ -493,7 +493,7 @@ fn session_list(args: &[String]) -> std::io::Result<i32> {
         Err(code) => return Ok(code),
     };
 
-    let sessions = crate::session::list_sessions()?;
+    let sessions = crate::session::sessions()?;
     if json {
         _print_json(&serde_json::json!({
             "sessions": sessions,
@@ -518,7 +518,7 @@ fn session_stop(args: &[String]) -> std::io::Result<i32> {
             return Ok(1);
         }
     };
-    let stopped = if crate::core::enabled() {
+    let stopped = if crate::core::in_use() {
         crate::session::stop_core_session(&name)
     } else {
         crate::session::stop_session(target.as_deref()).map(|session| (session, 0))
@@ -551,7 +551,7 @@ fn session_delete(args: &[String]) -> std::io::Result<i32> {
         };
 
     use crate::core::sessions::Deleted;
-    let deleted = if crate::core::enabled() {
+    let deleted = if crate::core::in_use() {
         crate::session::delete_core_session(&name)
     } else {
         crate::session::delete_session(&name).map(|session| (session, Deleted::Session))
@@ -820,7 +820,7 @@ fn send_json(id: &str, request: &impl Serialize) -> std::io::Result<serde_json::
 fn open_stream(id: &str, request: &impl Serialize) -> std::io::Result<impl std::io::BufRead> {
     let client = target::api_client()?;
     // On core, the state and the API are in this process.
-    if target::is_remote() || !crate::core::enabled() {
+    if target::is_remote() || !crate::core::in_use() {
         ensure_server_protocol_compatible(&client, id)?;
     }
     client

@@ -94,7 +94,8 @@ fn terminal(term: &str) -> Option<&'static str> {
         "apple_terminal" => Some("Apple Terminal"),
         "wezterm" => Some("WezTerm"),
         "vscode" => Some("VS Code"),
-        "kitty" => Some("kitty"),
+        // Apollo's own panes say `kitty` too.
+        "kitty" if env::var_os(crate::APOLLO_ENV_VAR).is_none() => Some("kitty"),
         "alacritty" => Some("Alacritty"),
         "tmux" => Some("tmux"),
         _ if env::var_os("WT_SESSION").is_some() => Some("Windows Terminal"),

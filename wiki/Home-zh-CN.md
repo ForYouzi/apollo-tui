@@ -6,7 +6,7 @@
 
 Apollo 是面向编码智能体的 tmux 风格终端工作区：由 `apollo` 客户端和 `apollo-server` 运行时组成，两者一起安装。`apollo` 会连接兼容的服务，或启动同目录下匹配的 `apollo-server`；缺少配套程序时会报错。已有的兼容服务不会被替换。`apollo --remote` 连接另一台机器上已安装的 Apollo。参见[安装](Install-zh-CN)。
 
-在 macOS 和 Linux 上，apollo 默认读取 `~/.config/apollo/config.toml`（`APOLLO_CONFIG_PATH` 可以覆盖它）。客户端外观写在其中的 `[apollo.ui]` 表里。Apollo 使用自己的目录、套接字和环境变量，同一台机器上的 herdr 可照常使用。
+apollo 默认读取 `~/.config/apollo/config.toml`（macOS 和 Linux）或 `%APPDATA%\apollo\config.toml`（Windows）。`XDG_CONFIG_HOME` 更改目录；`APOLLO_CONFIG_PATH` 指定另一个文件。客户端外观写在其中的 `[apollo.ui]` 表里。
 
 ## 页面
 

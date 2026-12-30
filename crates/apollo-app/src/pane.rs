@@ -19,7 +19,7 @@ use tracing::debug;
 use tracing::{error, info, warn};
 
 use crate::detect::{Agent, AgentState};
-use crate::events::AppEvent;
+use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::pty::actor::{PtyIoActor, PtyIoActorConfig, PtyIoActorHandle, PtyReadResult};
 use crate::render_signal::RenderSignal;
@@ -111,8 +111,10 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     // when the remote side lacks matching terminfo entries.
     cmd.env("TERM", PANE_TERM);
     cmd.env("COLORTERM", PANE_COLORTERM);
-    cmd.env("TERM_PROGRAM", "apollo");
-    cmd.env("TERM_PROGRAM_VERSION", crate::build_info::version());
+    let images = crate::kitty_graphics::is_enabled();
+    let (program, version) = crate::kitty_graphics::pane_identity(images);
+    cmd.env("TERM_PROGRAM", program);
+    cmd.env("TERM_PROGRAM_VERSION", version);
     // fish only skips its own resize repaint for terminals it recognizes as
     // reflowing. Apollo reflows too, and the competing repaint glues prompt copies.
     // Match the exact casing: Windows env keys are case-insensitive here, but
@@ -123,7 +125,7 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     {
         cmd.env(FISH_HANDLE_REFLOW_ENV_VAR, "0");
     }
-    apply_pane_image_env(cmd, crate::kitty_graphics::is_enabled());
+    apply_pane_image_env(cmd, images);
     // Host handles refer to the outer terminal, never to this pane.
     for key in HOST_TERMINAL_VARIABLES {
         cmd.env_remove(key);
@@ -154,10 +156,9 @@ const PARENT_AGENT_VARIABLES: [&str; 6] = [
     "CLAUDE_CODE_MESSAGING_TOKEN",
 ];
 
-/// pi decides image support from environment variables only and does not
-/// recognize `TERM_PROGRAM=apollo`; its own `PI_IMAGE_PROTOCOL` override turns
-/// on Kitty graphics. A value the user set wins. `get_env` matches keys the way
-/// the platform does (case-insensitive on Windows, like pi's lookup there).
+/// pi decides image support from environment variables only; its own
+/// `PI_IMAGE_PROTOCOL` override turns on Kitty graphics. A value the user set
+/// wins. `get_env` matches keys the way the platform does (case-insensitive on Windows, like pi's lookup there).
 fn apply_pane_image_env(cmd: &mut CommandBuilder, kitty_graphics_enabled: bool) {
     if kitty_graphics_enabled && cmd.get_env(PI_IMAGE_PROTOCOL_ENV_VAR).is_none() {
         cmd.env(PI_IMAGE_PROTOCOL_ENV_VAR, "kitty");
@@ -210,25 +211,12 @@ impl PaneLaunchEnv {
     }
 }
 
-/// Prefix of the stock herdr pane environment; see [`apply_pane_launch_env`].
-const STOCK_ENV_PREFIX: &str = "HERDR_";
-
 fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     #[cfg(unix)]
     crate::platform::ssh_agent::apply_pane_env(cmd);
     // A new pane is not a child agent of the process that started the server.
     // Explicit launch env below can opt back into an intentional child session.
     for key in PARENT_AGENT_VARIABLES {
-        cmd.env_remove(key);
-    }
-    // A stock herdr running next to Apollo exports its own pane identity. Its
-    // hooks must stay silent inside Apollo panes, so none of it is inherited.
-    let stock_keys: Vec<_> = cmd
-        .iter_full_env_as_str()
-        .filter(|(key, _)| key.starts_with(STOCK_ENV_PREFIX))
-        .map(|(key, _)| key.to_owned())
-        .collect();
-    for key in stock_keys {
         cmd.env_remove(key);
     }
     for (key, value) in &launch_env.extra {
@@ -2195,33 +2183,67 @@ fn run_on_core(
     agent_detection: AgentDetection,
     view: &crate::core::Attach,
 ) -> std::io::Result<serde_json::Value> {
-    let pane = cmd
-        .get_env(crate::integration::APOLLO_PANE_ID_ENV_VAR)
-        .map(|id| id.to_string_lossy().into_owned());
     let unset: Vec<_> = HOST_TERMINAL_VARIABLES
         .into_iter()
         .chain(PARENT_AGENT_VARIABLES)
         .collect();
     // A pane without agents is a popup or the like: it belongs to its window only.
-    let temporary = agent_detection != AgentDetection::Enabled;
-    let labels = if temporary {
-        [("tui.popup", "1".to_owned())].into()
-    } else {
-        pane.map(|id| ("tui.pane", id)).into_iter().collect()
+    let temporary = is_temporary(agent_detection);
+    let run = |labels: std::collections::BTreeMap<&'static str, String>| {
+        let launch = crate::core::Launch {
+            command: cmd,
+            unset: &unset,
+            scrollback_bytes,
+            labels,
+            temporary,
+        };
+        crate::core::run(core, &launch, view)
     };
-    let launch = crate::core::Launch {
-        command: cmd,
-        unset: &unset,
-        scrollback_bytes,
-        labels,
-        temporary,
+    if temporary {
+        return Ok(run([(crate::shared::repair::POPUP_LABEL, "1".to_owned())].into())?);
+    }
+    let Some(pane) = cmd
+        .get_env(crate::integration::APOLLO_PANE_ID_ENV_VAR)
+        .map(|id| id.to_string_lossy().into_owned())
+    else {
+        return Ok(run([].into())?);
     };
-    Ok(crate::core::run(core, &launch, view)?)
+    let pane_label = (crate::shared::repair::PANE_LABEL, pane.clone());
+    let Some(shared) = crate::engine::shared().filter(|shared| shared.is_changing()) else {
+        return Ok(run([pane_label].into())?);
+    };
+    let what = format!("{:?} {:?}", cmd.get_argv(), cmd.get_cwd());
+    let mut record = None;
+    let terminal = shared.start(&pane, &what, |op| {
+        let started = run([
+            pane_label.clone(),
+            (crate::shared::repair::OP_LABEL, op.to_owned()),
+        ]
+        .into())?;
+        let id = started["address"].as_str().map(crate::terminal::TerminalId::of_core);
+        record = Some(started);
+        id.ok_or_else(|| std::io::Error::other("apollo-core gave no terminal"))
+    })?;
+    match record {
+        Some(record) => Ok(record),
+        // It runs already, from an earlier try of the same change.
+        None => Ok(core.call(
+            "terminal.get",
+            serde_json::json!({"terminal": terminal.as_str()}),
+        )?),
+    }
+}
+
+/// Whether a pane belongs to its window only and is gone with it.
+fn is_temporary(agent_detection: AgentDetection) -> bool {
+    agent_detection != AgentDetection::Enabled || crate::engine::is_private()
 }
 
 /// Shows what core sends about a pane's terminal.
 struct PaneViewer {
     pane_id: PaneId,
+    id: crate::terminal::TerminalId,
+    temporary: bool,
     on_read: Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>,
     terminal: Arc<PaneTerminal>,
     content_seq: Arc<AtomicU64>,
@@ -2263,9 +2285,15 @@ impl crate::core::Viewer for PaneViewer {
     }
 
     fn closed(&mut self, reason: serde_json::Value) {
-        let exit_reason = match reason["reason"].as_str() {
-            Some("exited" | "killed") => crate::platform::ChildExitReason::Exited,
-            _ => crate::platform::ChildExitReason::Interrupted,
+        let ended = matches!(reason["reason"].as_str(), Some("exited" | "killed" | "removed"));
+        if !ended && !self.temporary && crate::engine::shared().is_some() {
+            let _ = self.events.blocking_send(AppEvent::Core(CoreNews::Lost(self.id.clone())));
+            return;
+        }
+        let exit_reason = if ended {
+            crate::platform::ChildExitReason::Exited
+        } else {
+            crate::platform::ChildExitReason::Interrupted
         };
         let _ = self.events.blocking_send(AppEvent::PaneDied {
             pane_id: self.pane_id,
@@ -2726,6 +2754,17 @@ fn pane_shell_command_builder_for_target(
     Ok(cmd)
 }
 
+/// What a pane without a command runs; `None` for the login shell of this person.
+pub(crate) fn shell_argv(shell_config: PaneShellConfig<'_>) -> io::Result<Option<Vec<String>>> {
+    let command = pane_shell_command_builder(shell_config)?;
+    let argv = command.get_argv();
+    Ok((!command.is_default_prog()).then(|| {
+        argv.iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }))
+}
+
 fn pane_shell_command_builder(shell_config: PaneShellConfig<'_>) -> io::Result<CommandBuilder> {
     pane_shell_command_builder_for_target(shell_config, ShellLaunchTarget::current())
 }
@@ -2814,7 +2853,10 @@ impl PaneRuntime {
         self.io.shutdown();
         self.preserve_processes_on_drop = true;
         if let PaneRuntimeIo::Core(terminal) = &self.io {
-            terminal.kill();
+            // A pane of the layout ends when the layout without it is written.
+            if terminal.is_temporary() || crate::engine::shared().is_none() {
+                terminal.kill();
+            }
             return;
         }
         shutdown_pane_processes(
@@ -3543,8 +3585,12 @@ impl PaneRuntime {
             });
             match (on_core, pty) {
                 (Some((core, view)), _) => {
+                    let id = record["address"].as_str().unwrap_or_default();
+                    let temporary = is_temporary(agent_detection);
                     let viewer = PaneViewer {
                         pane_id,
+                        id: crate::terminal::TerminalId::of_core(id),
+                        temporary,
                         on_read,
                         terminal: pane_terminal,
                         content_seq: size_content_seq,
@@ -3553,12 +3599,12 @@ impl PaneRuntime {
                         render_dirty: size_render_dirty,
                         events: exit_events,
                     };
-                    let id = record["address"].as_str().unwrap_or_default();
                     PaneRuntimeIo::Core(crate::core::CoreTerminal::attach(
                         core,
                         id,
                         &view,
                         crate::engine::role() == Some(crate::engine::Role::Command),
+                        temporary,
                         Box::new(viewer),
                     )?)
                 }
@@ -5256,27 +5302,6 @@ mod tests {
             Some(OsStr::new("fake-api-key"))
         );
         assert_eq!(cmd.get_env("DISPLAY"), Some(OsStr::new(":42")));
-    }
-
-    #[test]
-    fn pane_launch_env_drops_inherited_stock_herdr_identity() {
-        let mut cmd = CommandBuilder::new("shell");
-        for key in ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"] {
-            cmd.env(key, "stock");
-        }
-
-        apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::default());
-
-        let leaked: Vec<_> = cmd
-            .iter_full_env_as_str()
-            .filter(|(key, _)| key.starts_with(STOCK_ENV_PREFIX))
-            .map(|(key, _)| key.to_owned())
-            .collect();
-        assert!(leaked.is_empty(), "stock env leaked into a pane: {leaked:?}");
-        assert_eq!(
-            cmd.get_env(crate::APOLLO_ENV_VAR),
-            Some(OsStr::new(crate::APOLLO_ENV_VALUE))
-        );
     }
 
     #[test]

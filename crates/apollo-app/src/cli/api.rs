@@ -130,7 +130,7 @@ fn api_call(args: &[String]) -> std::io::Result<i32> {
         }
     };
     const ID: &str = "cli:api:call";
-    let on_core = crate::core::enabled() && !super::target::is_remote();
+    let on_core = crate::core::in_use() && !super::target::is_remote();
     match who_answers(method, on_core) {
         Answers::Stream => {
             eprintln!("{SUBSCRIBE_USAGE}");
@@ -285,6 +285,16 @@ mod tests {
                 Answers::Api
             };
             assert_eq!(who_answers(name, false), today, "{name}");
+        }
+        let list = include_str!("../../../../schema/apollo-methods.tsv");
+        let gone: Vec<_> = list
+            .lines()
+            .filter(|line| line.contains("\tgone: "))
+            .filter_map(|line| line.split('\t').next())
+            .collect();
+        assert_eq!(gone.len(), GONE.len());
+        for gone in gone {
+            assert!(GONE.contains(&gone), "{gone}");
         }
         for gone in GONE {
             assert!(

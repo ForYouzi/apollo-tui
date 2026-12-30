@@ -57,6 +57,7 @@ mod secret;
 mod selection;
 mod server;
 mod session;
+mod shared;
 mod sound;
 mod terminal;
 mod terminal_effects;
@@ -782,7 +783,7 @@ fn main() -> io::Result<()> {
         println!("       apollo session <subcommand> ...");
         println!("       apollo integration <subcommand> ...");
         println!();
-        let on_core = core::enabled();
+        let on_core = core::in_use();
         println!("Common commands:");
         for (command, description) in [
             ("apollo", "Launch or attach to the persistent session"),
@@ -996,7 +997,6 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    config::migrate_legacy_config();
     let loaded_config = config::Config::load();
     exit_if_nested_disabled(&loaded_config.config);
 

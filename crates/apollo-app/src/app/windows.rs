@@ -1,0 +1,442 @@
+//! The open windows: each tells where it looks, and a command asks one of them for what only a
+//! window can do.
+
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::App;
+use crate::api::schema::{Method, PaneTarget, Request};
+use crate::engine::Role;
+use crate::shared::apply::{restore_view, view, View};
+use crate::shared::sync::{Clock, SystemClock};
+
+/// Before the name of a window: the document that tells about it.
+const WINDOW: &str = "tui.window.";
+/// `{window, from, request}`: one process asks one window.
+pub(super) const ASK_TOPIC: &str = "tui.ask";
+/// `{to, id, response, last}`: a part of the answer, as the API gives it.
+pub(super) const REPLY_TOPIC: &str = "tui.reply";
+const EXPIRES_MS: u64 = 60_000;
+const RENEW: Duration = Duration::from_secs(20);
+const USED_EVERY: Duration = Duration::from_secs(1);
+/// Characters in one part: also when JSON writes six bytes for each, it fits into a topic.
+const REPLY_PART: usize = 8 * 1024;
+/// How long a command waits for a window.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// What a window tells the other processes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct OpenWindow {
+    #[serde(default)]
+    pid: u32,
+    /// The terminals on its screen.
+    #[serde(default)]
+    shows: Vec<String>,
+    #[serde(default)]
+    view: View,
+    /// The part of its screen that has panes: x, y, width, height.
+    #[serde(default)]
+    area: [u16; 4],
+    /// When a person last used it.
+    #[serde(default)]
+    used_ms: u64,
+    #[serde(default)]
+    expires_ms: u64,
+}
+
+/// This process's window, or the one that this command asks.
+#[derive(Default)]
+pub(super) struct Windows {
+    told: OpenWindow,
+    version: u64,
+    renew_at: Option<Instant>,
+    used: bool,
+    used_at: Option<Instant>,
+    /// The window that a command found open.
+    asks: Option<String>,
+    waiting: Vec<Waiting>,
+    next_id: u64,
+}
+
+struct Waiting {
+    id: String,
+    request_id: String,
+    until: Instant,
+    answer: String,
+    respond_to: std::sync::mpsc::Sender<String>,
+}
+
+/// Requests about what a person sees, or that a window keeps for now.
+fn needs_window(method: &Method) -> bool {
+    let name = method.operation().name;
+    matches!(
+        name,
+        "notification.show"
+            | "product_announcement.dismiss"
+            | "release_notes.dismiss"
+            | "command.invoke"
+            | "client.window_title.set"
+            | "client.window_title.clear"
+            | "server.reload_config"
+            | "workspace.focus"
+            | "workspace.report_metadata"
+            | "tab.focus"
+            | "pane.zoom"
+            | "pane.focus"
+            | "pane.focus_direction"
+            | "pane.scroll"
+            | "pane.edit_scrollback"
+            | "pane.selection.read"
+            | "pane.copy_motion"
+            | "pane.copy_search"
+            | "pane.input.set"
+            | "pane.link.activate"
+            | "pane.link.resolve"
+            | "pane.report_agent"
+            | "pane.report_agent_session"
+            | "pane.report_metadata"
+            | "pane.clear_agent_authority"
+            | "pane.release_agent"
+            | "popup.close"
+            | "plugin.action.invoke"
+            | "plugin.pane.open"
+            | "plugin.pane.focus"
+            | "plugin.pane.close"
+    ) || name.starts_with("agent.")
+        || name.starts_with("team.")
+}
+
+fn view_file() -> std::path::PathBuf {
+    crate::session::data_dir().join("view.json")
+}
+
+/// The place where the last window was.
+fn saved_view() -> View {
+    std::fs::read(view_file())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_view(view: &View) {
+    let file = view_file();
+    // Another window may write at the same time: each writes a file of its own first.
+    let new = file.with_extension(format!("json.{}", std::process::id()));
+    let saved = serde_json::to_vec(view)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| {
+            if let Some(folder) = file.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            std::fs::write(&new, bytes)?;
+            std::fs::rename(&new, &file)
+        });
+    if let Err(error) = saved {
+        tracing::warn!(%error, "could not save where this window looks");
+    }
+}
+
+impl App {
+    /// Goes to where a person looks: the open window for a command, else where the last one was.
+    pub(super) fn find_place(&mut self) {
+        let window = (crate::engine::role() == Some(Role::Command))
+            .then(|| self.window_to_ask())
+            .flatten();
+        let place = match window {
+            Some((name, window)) => {
+                let [x, y, width, height] = window.area;
+                self.state.view.terminal_area = ratatui::layout::Rect::new(x, y, width, height);
+                if let Some(windows) = self.windows() {
+                    windows.asks = Some(name);
+                }
+                window.view
+            }
+            None => saved_view(),
+        };
+        restore_view(&mut self.state, &place);
+        self.accept_current_focus_without_events();
+        if let Some(windows) = self.windows() {
+            windows.told.view = place;
+        }
+    }
+
+    /// The window that shows the pane of this command, else the one used last.
+    fn window_to_ask(&self) -> Option<(String, OpenWindow)> {
+        let core = self.core()?;
+        let now = SystemClock.now_ms();
+        let own = std::env::var("APC_TERMINAL_ID").unwrap_or_default();
+        let names = core.call("doc.list", json!({"prefix": WINDOW})).ok()?;
+        names["docs"]
+            .as_array()?
+            .iter()
+            .filter_map(|doc| {
+                let name = doc["name"].as_str()?;
+                let mut doc = core.call("doc.get", json!({"name": name})).ok()?;
+                let window: OpenWindow = serde_json::from_value(doc["value"].take()).ok()?;
+                let open = window.expires_ms > now && crate::platform::process_exists(window.pid);
+                open.then(|| (name.to_owned(), window))
+            })
+            .max_by_key(|(_, window)| (window.shows.contains(&own), window.used_ms))
+    }
+
+    /// Whether this is a command and a window follows it.
+    pub(super) fn points_window(&self) -> bool {
+        self.windows_seen().is_some_and(|windows| windows.asks.is_some())
+    }
+
+    /// A person did something in this window.
+    pub(crate) fn note_window_use(&mut self) {
+        if let Some(windows) = self.windows() {
+            windows.used = true;
+        }
+    }
+
+    /// Tells the others about this window when something about it changed.
+    pub(super) fn tell_window(&mut self, changed: bool) {
+        if crate::engine::role() != Some(Role::Window) {
+            return;
+        }
+        let now = Instant::now();
+        let due = self.windows().is_some_and(|windows| {
+            changed
+                || windows.renew_at.is_none_or(|at| now >= at)
+                || (windows.used
+                    && windows
+                        .used_at
+                        .is_none_or(|at| now.duration_since(at) >= USED_EVERY))
+        });
+        if !due {
+            return;
+        }
+        let area = self.state.view.terminal_area;
+        let mut window = OpenWindow {
+            pid: std::process::id(),
+            shows: self.shown_terminals(),
+            view: view(&self.state),
+            area: [area.x, area.y, area.width, area.height],
+            ..OpenWindow::default()
+        };
+        let Some(name) = self.my_name().map(|me| format!("{WINDOW}{me}")) else {
+            return;
+        };
+        let Some(windows) = self.windows() else {
+            return;
+        };
+        window.used_ms = windows.told.used_ms;
+        window.expires_ms = windows.told.expires_ms;
+        let moved = window.view != windows.told.view;
+        let renew = windows.renew_at.is_none_or(|at| now >= at);
+        if window == windows.told && !windows.used && !renew {
+            return;
+        }
+        let now_ms = SystemClock.now_ms();
+        if std::mem::take(&mut windows.used) || windows.told.used_ms == 0 {
+            window.used_ms = now_ms;
+            windows.used_at = Some(now);
+        }
+        window.expires_ms = now_ms + EXPIRES_MS;
+        windows.renew_at = Some(now + RENEW);
+        windows.told = window.clone();
+        let version = windows.version;
+        if moved {
+            save_view(&window.view);
+        }
+        let Some(core) = self.core() else {
+            return;
+        };
+        let written = core.call(
+            "doc.set",
+            json!({"name": name, "value": window, "version": version, "ephemeral": true}),
+        );
+        let version = match written {
+            Ok(answer) => answer["version"].as_u64(),
+            // Core started again and forgot it.
+            Err(_) => core
+                .call("doc.get", json!({"name": name}))
+                .ok()
+                .and_then(|doc| doc["version"].as_u64()),
+        };
+        if let (Some(version), Some(windows)) = (version, self.windows()) {
+            windows.version = version;
+        }
+    }
+
+    fn shown_terminals(&self) -> Vec<String> {
+        self.state
+            .active
+            .and_then(|at| self.state.workspaces.get(at)?.active_tab())
+            .into_iter()
+            .flat_map(|tab| tab.panes.values())
+            .map(|pane| pane.attached_terminal_id.to_string())
+            .collect()
+    }
+
+    /// Hands a request that needs a window to the open one. Without a window it comes back.
+    pub(crate) fn ask_window(
+        &mut self,
+        message: crate::api::ApiRequestMessage,
+    ) -> Option<crate::api::ApiRequestMessage> {
+        if !needs_window(&message.request.method) {
+            return Some(message);
+        }
+        let asks = self.windows().and_then(|windows| windows.asks.clone());
+        let Some(window) = asks else {
+            return Some(message);
+        };
+        self.ask(&window, message);
+        None
+    }
+
+    fn ask(&mut self, window: &str, message: crate::api::ApiRequestMessage) {
+        let (Some(core), Some(me)) = (self.core(), self.my_name()) else {
+            return;
+        };
+        let Some(windows) = self.windows() else {
+            return;
+        };
+        windows.next_id += 1;
+        let id = format!("{me}-{}", windows.next_id);
+        windows.waiting.push(Waiting {
+            id: id.clone(),
+            request_id: message.request.id.clone(),
+            until: Instant::now() + patience(&message.request.method),
+            answer: String::new(),
+            respond_to: message.respond_to,
+        });
+        core.post(
+            "events.emit",
+            json!({"topic": ASK_TOPIC, "data": {
+                "window": window, "from": me, "id": id, "request": message.request,
+            }}),
+        );
+    }
+
+    /// The pane that this command put in front, if a window has to go there too.
+    pub(crate) fn follow_in_window(&mut self, respond_to: std::sync::mpsc::Sender<String>) -> bool {
+        let new = view(&self.state);
+        let focused = self.state.active.and_then(|at| {
+            let pane = self.state.workspaces.get(at)?.focused_pane_id()?;
+            self.public_pane_id(at, pane)
+        });
+        let (Some(pane_id), Some(windows)) = (focused, self.windows()) else {
+            return false;
+        };
+        if new == windows.told.view {
+            return false;
+        }
+        let before = std::mem::replace(&mut windows.told.view, new.clone());
+        let Some(window) = windows.asks.clone() else {
+            save_view(&new);
+            return false;
+        };
+        // Only the place in front counts: the window has its own place in every other tab.
+        if place_in_front(&before) == place_in_front(&new) && before.panes == new.panes {
+            return false;
+        }
+        self.ask(
+            &window,
+            crate::api::ApiRequestMessage {
+                request: Request {
+                    id: "follow".into(),
+                    method: Method::PaneFocus(PaneTarget { pane_id }),
+                },
+                respond_to,
+                response_write_complete: None,
+            },
+        );
+        true
+    }
+
+    /// The answer of a window came.
+    pub(super) fn hear_reply(&mut self, mut message: Value) {
+        let Some(windows) = self.windows() else {
+            return;
+        };
+        let Some((at, waiting)) = windows
+            .waiting
+            .iter_mut()
+            .enumerate()
+            .find(|(_, waiting)| message["id"] == waiting.id.as_str())
+        else {
+            return;
+        };
+        if let Value::String(part) = message["response"].take() {
+            waiting.answer.push_str(&part);
+        }
+        if message["last"] == true {
+            let waiting = windows.waiting.remove(at);
+            let _ = waiting.respond_to.send(waiting.answer);
+        }
+    }
+
+    /// Gives up on windows that don't answer.
+    pub(super) fn expire_asks(&mut self) {
+        let now = Instant::now();
+        let Some(windows) = self.windows() else {
+            return;
+        };
+        windows.waiting.retain(|waiting| {
+            if now < waiting.until {
+                return true;
+            }
+            let _ = waiting.respond_to.send(super::api::responses::encode_error(
+                waiting.request_id.clone(),
+                "window_not_answering",
+                "the apollo window did not answer",
+            ));
+            false
+        });
+    }
+
+    /// A request for this window, as a message whose answer goes back to the one who asked.
+    pub(crate) fn asked(&self, mut message: Value) -> Option<crate::api::ApiRequestMessage> {
+        let me = self.my_name()?;
+        if message["window"] != format!("{WINDOW}{me}") {
+            return None;
+        }
+        let request = serde_json::from_value(message["request"].take())
+            .map_err(|error| tracing::warn!(%error, "a request for this window is not readable"))
+            .ok()?;
+        let core = self.core()?;
+        let (respond_to, response) = std::sync::mpsc::channel::<String>();
+        crate::thread_spawn::spawn_named("apollo-window-reply", move || {
+            let Ok(response) = response.recv() else {
+                return;
+            };
+            let characters: Vec<char> = response.chars().collect();
+            let parts = characters.chunks(REPLY_PART);
+            let last = parts.len().saturating_sub(1);
+            for (at, part) in parts.enumerate() {
+                let part: String = part.iter().collect();
+                core.post(
+                    "events.emit",
+                    json!({"topic": REPLY_TOPIC, "data": {
+                        "to": message["from"], "id": message["id"],
+                        "response": part, "last": at == last,
+                    }}),
+                );
+            }
+        })
+        .ok()?;
+        Some(crate::api::ApiRequestMessage {
+            request,
+            respond_to,
+            response_write_complete: None,
+        })
+    }
+}
+
+fn place_in_front(view: &View) -> (&Option<String>, &[String]) {
+    (&view.workspace, &view.tabs)
+}
+
+/// Some requests answer late by themselves.
+fn patience(method: &Method) -> Duration {
+    match method.operation().name {
+        "agent.wait" | "agent.prompt" | "agent.start" | "agent.stop" | "agent.read"
+        | "agent.reattach" => Duration::from_secs(24 * 60 * 60),
+        _ => PATIENCE,
+    }
+}

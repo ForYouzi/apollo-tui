@@ -32,9 +32,6 @@ pub fn run_server() -> io::Result<()> {
         return run_handoff_import_server(&socket_path, token);
     }
 
-    if crate::core::enabled() {
-        crate::core::connect()?;
-    }
     let loaded_config = config::Config::load();
     #[cfg(windows)]
     if loaded_config.config.server.allow_unelevated_clients {
@@ -139,7 +136,7 @@ pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::
             Some(api_server),
             server_stop,
         )?;
-        server.follow_topics();
+        server.app.join_core(&crate::core::connect()?)?;
         let _ = ready.send(Ok(()));
         server.run().await
     })

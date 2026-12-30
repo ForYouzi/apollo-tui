@@ -80,6 +80,7 @@ mod endpoint_requests;
 mod lifecycle;
 mod native_graphics;
 mod notifications;
+mod on_core;
 mod render;
 mod retained_surface;
 mod surface_interest;
@@ -497,6 +498,7 @@ impl HeadlessServer {
 
             self.app.sync_focus_events();
             self.app.sync_session_save_schedule();
+            self.app.sync_core();
 
             // 4. Accept new client connections.
             self.accept_client_connections()?;
@@ -2670,6 +2672,15 @@ impl HeadlessServer {
     }
 
     fn handle_server_event_with_render_impact(&mut self, ev: ServerEvent) -> RenderImpact {
+        if matches!(
+            ev,
+            ServerEvent::ClientShellPaneInput { .. }
+                | ServerEvent::ClientShellPopupInput { .. }
+                | ServerEvent::ClientShellFocus { focused: true, .. }
+                | ServerEvent::ClientShellEndpointRequest { .. }
+        ) {
+            self.app.note_window_use();
+        }
         if self.handle_server_event(ev) {
             RenderImpact::Full
         } else {
@@ -3099,7 +3110,7 @@ impl HeadlessServer {
                 .handle_api_request_after_internal_events_drained(msg.request)
         };
         if let Some(topic) = topic {
-            topics::tell(topic);
+            self.app.tell_others(topic);
         }
         if let Some(snapshot) = frozen_alt_screen_read {
             if let Ok(mut success) = serde_json::from_str::<api::schema::SuccessResponse>(&response)

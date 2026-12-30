@@ -9,7 +9,7 @@ mod agent_resume;
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
 mod agents;
-pub(crate) use agents::validate_agent_name;
+pub(crate) use agents::{current_unix_ms, validate_agent_name};
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
 #[cfg(test)]
@@ -20,7 +20,9 @@ mod creation;
 mod custom_commands;
 mod git_refresh;
 mod ids;
+mod layout_events;
 pub(crate) mod mailbox;
+pub(crate) mod on_core;
 mod popup;
 mod runtime;
 mod session;
@@ -30,6 +32,7 @@ mod terminal_targets;
 mod terminal_titles;
 mod theme_sync;
 mod window_title;
+mod windows;
 mod worktrees;
 
 use std::collections::HashMap;
@@ -128,6 +131,7 @@ pub struct App {
     pub(crate) event_rx: mpsc::Receiver<AppEvent>,
     pub(crate) api_rx: tokio::sync::mpsc::UnboundedReceiver<crate::api::ApiRequestMessage>,
     pub(crate) event_hub: crate::api::EventHub,
+    on_core: Option<on_core::OnCore>,
     pub(crate) last_focus: Option<(usize, crate::layout::PaneId)>,
     pub(crate) policy: AppPolicy,
     pub(crate) agent_server_id: String,
@@ -732,6 +736,7 @@ impl App {
             last_presentation_at: None,
             api_rx,
             event_hub,
+            on_core: None,
             last_focus,
             policy,
             render_notify,
@@ -831,6 +836,14 @@ impl App {
     }
 
     pub(crate) fn ensure_default_workspace(&mut self) -> bool {
+        if !self.state.workspaces.is_empty() {
+            return false;
+        }
+        self.change_layout(Self::create_default_workspace)
+            .unwrap_or(false)
+    }
+
+    fn create_default_workspace(&mut self) -> bool {
         if !self.state.workspaces.is_empty() {
             return false;
         }

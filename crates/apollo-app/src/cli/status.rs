@@ -175,7 +175,7 @@ fn print_server_status_body(server: &ServerStatusJson, indent: &str) {
 }
 
 fn read_server_status() -> std::io::Result<ServerStatusJson> {
-    if !crate::core::enabled() || super::target::is_remote() {
+    if !crate::core::in_use() || super::target::is_remote() {
         return Ok(server_status_json(&read_server_runtime_status()?));
     }
     match crate::core::sessions::status() {
@@ -191,7 +191,7 @@ fn read_server_status() -> std::io::Result<ServerStatusJson> {
 
 /// The protocol this program speaks with what keeps the terminals.
 fn client_protocol() -> u32 {
-    if crate::core::enabled() {
+    if crate::core::in_use() {
         crate::core::GENERATION
     } else {
         crate::protocol::PROTOCOL_VERSION

@@ -1013,7 +1013,7 @@ fn integration_reinstall_and_uninstall_preserve_existing_agent_hooks() {
     let config = root.join(".claude");
     let hooks = config.join("hooks");
     std::fs::create_dir_all(&hooks).unwrap();
-    let existing = hooks.join(CLAUDE_HOOK_INSTALL_NAME.replace("apollo-", "herdr-"));
+    let existing = hooks.join(CLAUDE_HOOK_INSTALL_NAME.replace("apollo-", "other-"));
     let managed = hooks.join(CLAUDE_HOOK_INSTALL_NAME);
     let bytes = b"# existing integration, never executed in this test\n";
     std::fs::write(&existing, bytes).unwrap();

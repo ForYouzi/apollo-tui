@@ -85,14 +85,8 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
 
     if let Some(session) = requested_session {
         apply_explicit_name(&session)?;
-    } else if crate::core::enabled() {
-        // Core gives its programs `APC_SESSION`, so inside a pane that is the nearer one.
-        let named = [variable(), SESSION_ENV_VAR]
-            .iter()
-            .find_map(|name| std::env::var(name).ok())
-            .map(|name| name.trim().to_owned())
-            .filter(|name| !name.is_empty());
-        set_name(named.map_or(Ok(None), |name| normalize_name(&name))?);
+    } else if crate::core::in_use() {
+        set_name(named().map_or(Ok(None), |name| normalize_name(&name))?);
         EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
     } else if std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR).is_some() {
         EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
@@ -108,18 +102,26 @@ pub fn configure_from_args(args: &[String]) -> Result<Vec<String>, String> {
     Ok(cleaned)
 }
 
-/// The variable with the name of the session of this process, and of what it starts.
-fn variable() -> &'static str {
-    if crate::core::enabled() {
-        crate::core::SESSION_VARIABLE
+/// The variables that can name the session of this process and of what it starts. Core gives its
+/// programs `APC_SESSION`, so inside a pane that is the nearer one.
+fn variables() -> &'static [&'static str] {
+    if crate::core::in_use() {
+        &[crate::core::SESSION_VARIABLE, SESSION_ENV_VAR]
     } else {
-        SESSION_ENV_VAR
+        &[SESSION_ENV_VAR]
     }
 }
 
+fn named() -> Option<String> {
+    variables()
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
 pub fn active_name() -> Option<String> {
-    std::env::var(variable())
-        .ok()
+    named()
         .filter(|name| name != DEFAULT_SESSION_NAME)
         .filter(|name| check_name(name).is_ok())
 }
@@ -180,6 +182,7 @@ pub fn explicit_session_requested() -> bool {
 
 #[cfg(test)]
 pub(crate) fn clear_explicit_session_for_test() {
+    std::env::remove_var(crate::core::SESSION_VARIABLE);
     EXPLICIT_SESSION_REQUESTED.store(false, Ordering::Relaxed);
 }
 
@@ -250,10 +253,15 @@ fn core_sessions() -> Result<Vec<SessionInfo>, crate::core::CoreError> {
     Ok(std::iter::once(first).chain(others).collect())
 }
 
-pub fn list_sessions() -> std::io::Result<Vec<SessionInfo>> {
-    if crate::core::enabled() {
-        return Ok(core_sessions()?);
+pub(crate) fn sessions() -> std::io::Result<Vec<SessionInfo>> {
+    if crate::core::in_use() {
+        Ok(core_sessions()?)
+    } else {
+        list_sessions()
     }
+}
+
+pub fn list_sessions() -> std::io::Result<Vec<SessionInfo>> {
     let mut sessions = vec![session_info(None)];
     let sessions_dir = crate::config::config_dir().join("sessions");
     let entries = match std::fs::read_dir(&sessions_dir) {
@@ -590,7 +598,7 @@ fn check_core_name(name: &str) -> Result<(), String> {
 }
 
 fn check_name(name: &str) -> Result<(), String> {
-    if crate::core::enabled() {
+    if crate::core::in_use() {
         check_core_name(name)
     } else {
         validate_name(name)
@@ -599,15 +607,17 @@ fn check_name(name: &str) -> Result<(), String> {
 
 /// Makes this the session of this process and of what it starts; `None` is the default one.
 fn set_name(session: Option<String>) {
-    match session {
-        Some(session) => std::env::set_var(variable(), session),
-        None => std::env::remove_var(variable()),
+    for variable in variables() {
+        match &session {
+            Some(session) => std::env::set_var(variable, session),
+            None => std::env::remove_var(variable),
+        }
     }
 }
 
 fn apply_explicit_name(name: &str) -> Result<(), String> {
     set_name(normalize_name(name)?);
-    if crate::core::enabled() {
+    if crate::core::in_use() {
         // It would win over the name.
         std::env::remove_var(crate::core::SOCKET_VARIABLE);
     }
@@ -1175,27 +1185,23 @@ mod tests {
     }
 
     #[test]
-    fn env_socket_override_skips_invalid_env_session_validation_without_explicit_session() {
+    fn the_environment_names_the_session_and_a_wrong_name_is_refused() {
         let _guard = env_lock().lock().unwrap();
-        std::env::set_var(SESSION_ENV_VAR, "bad/name");
+        let args = ["apollo", "workspace", "list"].map(str::to_owned);
+        let variable = crate::core::SESSION_VARIABLE;
         clear_explicit_session_for_test();
-        std::env::set_var(crate::api::SOCKET_PATH_ENV_VAR, "/tmp/apollo.sock");
-        let args = vec![
-            "apollo".to_string(),
-            "workspace".to_string(),
-            "list".to_string(),
-        ];
+        std::env::set_var(SESSION_ENV_VAR, "farther");
+        std::env::set_var(variable, "bad/name");
+        assert!(configure_from_args(&args).is_err());
 
-        let cleaned = configure_from_args(&args).unwrap();
-
-        assert_eq!(cleaned, vec!["apollo", "workspace", "list"]);
+        std::env::set_var(variable, " nearer ");
+        assert_eq!(configure_from_args(&args).unwrap(), args);
+        assert_eq!(active_name().as_deref(), Some("nearer"));
         assert!(!explicit_session_requested());
-        assert_eq!(active_api_socket_path(), PathBuf::from("/tmp/apollo.sock"));
-        assert_eq!(std::env::var(SESSION_ENV_VAR).as_deref(), Ok("bad/name"));
+        assert_eq!(std::env::var(SESSION_ENV_VAR).as_deref(), Ok("nearer"));
 
         std::env::remove_var(SESSION_ENV_VAR);
         clear_explicit_session_for_test();
-        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
     }
 
     #[cfg(unix)]
