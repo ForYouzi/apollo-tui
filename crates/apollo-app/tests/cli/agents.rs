@@ -40,9 +40,10 @@ fn own_sleep(folder: &Path) -> String {
     copy.display().to_string()
 }
 
+/// A shell that is busy as long as this line of `sh` runs, and an agent that notes how it began.
 fn write_delayed_shell_and_fake_pi(
     base: &Path,
-    shell_delay_seconds: &str,
+    before_the_shell: &str,
 ) -> (PathBuf, PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
 
@@ -53,7 +54,7 @@ fn write_delayed_shell_and_fake_pi(
     fs::create_dir_all(&bin).unwrap();
     fs::write(
         &delayed_shell,
-        format!("#!/bin/sh\n/bin/sleep {shell_delay_seconds}\nexec /bin/sh\n"),
+        format!("#!/bin/sh\n{before_the_shell}\nexec /bin/sh\n"),
     )
     .unwrap();
     fs::write(
@@ -76,7 +77,8 @@ fn agent_start_waits_for_a_new_pane_shell_to_finish_initializing() {
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("apollo.sock");
-    let (bin, delayed_shell, invocations) = write_delayed_shell_and_fake_pi(&base, "0.4");
+    let (bin, delayed_shell, invocations) =
+        write_delayed_shell_and_fake_pi(&base, "/bin/sleep 0.4");
     let config = format!(
         "onboarding = false\n[terminal]\ndefault_shell = {:?}\nshell_mode = \"non_login\"\n",
         delayed_shell.to_str().unwrap()
@@ -157,7 +159,12 @@ fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
     let socket_path = runtime_dir.join("apollo.sock");
-    let (bin, delayed_shell, invocations) = write_delayed_shell_and_fake_pi(&base, "2.3");
+    // This test says when the shell is ready: a time would be over early on a slow computer.
+    let ready = base.join("ready");
+    let wait = format!("/bin/cat '{}'", ready.display());
+    let (bin, delayed_shell, invocations) = write_delayed_shell_and_fake_pi(&base, &wait);
+    let made = Command::new("mkfifo").arg(&ready).status().unwrap();
+    assert!(made.success());
     let config = format!(
         "onboarding = false\n[terminal]\ndefault_shell = {:?}\nshell_mode = \"non_login\"\n",
         delayed_shell.to_str().unwrap()
@@ -198,6 +205,7 @@ fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
     assert!(started_at.elapsed() < Duration::from_secs(4));
     assert!(!invocations.exists());
 
+    fs::write(&ready, "").unwrap();
     let retried = run_cli_json(
         &socket_path,
         &[
