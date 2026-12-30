@@ -81,6 +81,8 @@ fn theme_facts(theme: &TerminalTheme) -> Value {
 /// What a pane runs, and the variables it must not take over from core.
 pub(crate) struct Launch<'a> {
     pub(crate) command: &'a CommandBuilder,
+    /// In place of its words, for the shell of the machine.
+    pub(crate) line: Option<&'a str>,
     pub(crate) unset: &'a [&'a str],
     pub(crate) scrollback_bytes: usize,
     pub(crate) labels: BTreeMap<String, String>,
@@ -227,6 +229,12 @@ pub(crate) fn run(
         "no_parent": true,
         "no_notify": true,
     });
+    if let Some(line) = launch.line {
+        params["line"] = json!(line);
+        for words in ["argv", "literal"] {
+            params.as_object_mut().map(|params| params.remove(words));
+        }
+    }
     if let Some(cwd) = launch.command.get_cwd() {
         params["cwd"] = json!(text(cwd));
     }

@@ -300,20 +300,6 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     command
 }
 
-pub(crate) fn pane_custom_command_pty_builder_platform(
-    command: &str,
-) -> portable_pty::CommandBuilder {
-    portable_pty::CommandBuilder::from_argv(raw_command_argv(command, "-c"))
-}
-
-pub(crate) fn scrollback_editor_argv(path: &std::path::Path) -> std::io::Result<Vec<String>> {
-    let quoted_path = shell_quote(&path.display().to_string());
-    let command = format!(
-        r#"scrollback_file={quoted_path}; trap 'rm -f "$scrollback_file"; exit 129' HUP TERM; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
-    );
-    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), command])
-}
-
 pub(crate) fn interactive_shell_command(argv: &[String], shell_name: &str) -> Option<String> {
     super::interactive_unix_shell_command(argv, shell_name, shell_quote)
 }
@@ -2133,16 +2119,5 @@ mod tests {
         let args = std::fs::read_to_string(&path).expect("args file");
         let _ = std::fs::remove_file(&path);
         assert_eq!(args, "--app-name\nApollo\n--\n-danger\nbody\n");
-    }
-
-    #[test]
-    fn scrollback_editor_argv_preserves_unix_editor_shell_semantics() {
-        let path = std::path::Path::new("/tmp/apollo scrollback.txt");
-        let argv = scrollback_editor_argv(path).unwrap();
-
-        assert_eq!(argv[0], "/bin/sh");
-        assert_eq!(argv[1], "-c");
-        assert!(argv[2].contains("EDITOR:-vi"));
-        assert!(argv[2].contains("/tmp/apollo scrollback.txt"));
     }
 }

@@ -100,16 +100,36 @@ pub(crate) fn detached_custom_command_process(command: &str) -> std::process::Co
     process
 }
 
-pub(crate) fn pane_custom_command_pty_builder(command: &str) -> portable_pty::CommandBuilder {
-    pane_custom_command_pty_builder_platform(command)
-}
-
 pub(crate) fn apply_pane_runtime_marker(command: &mut portable_pty::CommandBuilder) {
     apply_pane_runtime_marker_platform(command);
 }
 
-pub(crate) fn prepare_paste_text_for_pty(text: String) -> String {
-    prepare_paste_text_for_pty_platform(text)
+/// The editor that a person set where the file is, and `vi` without one. On Unix the command removes
+/// the file at its end.
+pub(crate) fn scrollback_editor_argv(
+    path: &std::path::Path,
+    windows: bool,
+) -> std::io::Result<Vec<String>> {
+    if windows {
+        #[cfg(windows)]
+        return scrollback_editor_here(path);
+        #[cfg(not(windows))]
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    let quoted_path = format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
+    let command = format!(
+        r#"scrollback_file={quoted_path}; trap 'rm -f "$scrollback_file"; exit 129' HUP TERM; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
+    );
+    Ok(vec!["/bin/sh".to_owned(), "-c".to_owned(), command])
+}
+
+/// A paste with the line ends of the system that the program runs on.
+pub(crate) fn paste_text(text: String, windows: bool) -> String {
+    if windows {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text
+    }
 }
 
 pub(crate) fn plugin_runtime_path(path: &std::path::Path) -> std::path::PathBuf {
@@ -128,11 +148,6 @@ fn normalize_cwd_for_launch_platform(path: &std::path::Path) -> std::path::PathB
 #[cfg(not(windows))]
 fn plugin_runtime_path_platform(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
-}
-
-#[cfg(not(windows))]
-fn prepare_paste_text_for_pty_platform(text: String) -> String {
-    text
 }
 
 #[cfg(not(windows))]
@@ -608,13 +623,21 @@ mod tests {
     }
 
     #[test]
-    fn pane_custom_command_builder_preserves_unix_shell_flag() {
-        let expected: Vec<std::ffi::OsString> =
-            vec!["/bin/sh".into(), "-c".into(), "echo hello".into()];
-        assert_eq!(
-            pane_custom_command_pty_builder("echo hello").get_argv(),
-            &expected
-        );
+    fn a_paste_has_the_line_ends_of_the_system_it_goes_to() {
+        let text = "one\ntwo\r\nthree\rfour";
+        assert_eq!(paste_text(text.into(), true), "one\r\ntwo\r\nthree\rfour");
+        assert_eq!(paste_text(text.into(), false), text);
+    }
+
+    #[test]
+    fn the_scrollback_opens_in_an_editor_of_the_system_it_is_on() {
+        let path = std::path::Path::new("/tmp/apollo scrollback.txt");
+        let argv = scrollback_editor_argv(path, false).unwrap();
+        assert_eq!(argv[..2], ["/bin/sh", "-c"]);
+        assert!(argv[2].contains("EDITOR:-vi") && argv[2].contains("rm -f"));
+        assert!(argv[2].contains("'/tmp/apollo scrollback.txt'"));
+        #[cfg(not(windows))]
+        assert!(scrollback_editor_argv(path, true).is_err());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

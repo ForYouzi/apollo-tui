@@ -115,14 +115,7 @@ struct Setup {
 /// Adds a machine to core, which keeps it only when the window asked for that.
 pub(crate) fn guided_add(target: &str, label: Option<&str>, session: Option<&str>) -> i32 {
     run(target, |setup| {
-        let machine = setup.add(target, label, session)?;
-        let kept = setup
-            .emit(&SetupStep::Ready)
-            .and_then(|()| setup.wait_for(|input| matches!(input, SetupInput::Save)));
-        if let Err(error) = kept {
-            machines::remove(&*machines::home()?, &machine.name)?;
-            return Err(error);
-        }
+        let machine = setup.add_and_ask(target, label, session)?;
         Ok((machine.id, machine.name))
     })
 }
@@ -131,10 +124,7 @@ pub(crate) fn guided_add(target: &str, label: Option<&str>, session: Option<&str
 pub(crate) fn guided_move(machine: &Machine, target: &str, label: Option<&str>) -> i32 {
     run(target, |setup| {
         let moved = machines::move_to(&*machines::home()?, machine, label, |name, session| {
-            let added = setup.add(target, Some(name), session)?;
-            setup.emit(&SetupStep::Ready)?;
-            setup.wait_for(|input| matches!(input, SetupInput::Save))?;
-            Ok(added)
+            setup.add_and_ask(target, Some(name), session)
         })?;
         Ok((moved.id, moved.name))
     })
@@ -245,6 +235,26 @@ fn print_step(step: &SetupStep) -> io::Result<()> {
 }
 
 impl Setup {
+    /// Core has the machine after this only when the window said that it is to be saved.
+    fn add_and_ask(
+        &self,
+        target: &str,
+        label: Option<&str>,
+        session: Option<&str>,
+    ) -> io::Result<Machine> {
+        let machine = self.add(target, label, session)?;
+        self.emit(&SetupStep::Ready)
+            .and_then(|()| self.wait_for(|input| matches!(input, SetupInput::Save)))
+            .inspect_err(|_| match machines::home() {
+                Ok(core) => machines::forget(&core, &machine.name),
+                Err(error) => tracing::error!(
+                    "a machine stays in the list that nobody saved: {}",
+                    crate::logging::known(&error)
+                ),
+            })?;
+        Ok(machine)
+    }
+
     fn emit(&self, step: &SetupStep) -> io::Result<()> {
         print_step(step)
     }

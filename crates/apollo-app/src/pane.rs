@@ -666,6 +666,7 @@ pub(crate) fn run_shell_on_core(
 ) -> std::io::Result<serde_json::Value> {
     let launch = crate::core::Launch {
         command: &shell_command(cwd, shell_config, launch_env)?,
+        line: None,
         unset: &variables_of_core(),
         scrollback_bytes,
         labels,
@@ -677,14 +678,29 @@ pub(crate) fn run_shell_on_core(
 /// What a new pane shows.
 enum PaneProgram {
     Start(CommandBuilder),
+    /// The shell of the machine runs this line, with what the command has beside its words.
+    Line(CommandBuilder, String),
     /// A terminal that core has already: its record.
     Found(serde_json::Value),
+}
+
+/// A command that a person wrote for a key. Only core brings a line to `cmd` as it is written.
+fn command_of_a_person(command: &str, windows: bool) -> (CommandBuilder, Option<String>) {
+    if !windows {
+        let argv = ["/bin/sh", "-c", command].map(Into::into);
+        return (CommandBuilder::from_argv(argv.into()), None);
+    }
+    let mut cmd = CommandBuilder::new_default_prog();
+    let (name, value) = crate::platform::ONLY_IN_PATH;
+    cmd.env(name, value);
+    (cmd, Some(command.to_owned()))
 }
 
 /// Starts what `cmd` describes in a terminal of core and gives its record.
 fn run_on_core(
     core: &Arc<crate::core::Core>,
     cmd: &CommandBuilder,
+    line: Option<&str>,
     scrollback_bytes: usize,
     agent_detection: AgentDetection,
     view: &crate::core::Attach,
@@ -694,6 +710,7 @@ fn run_on_core(
     let temporary = is_temporary(agent_detection);
     let launch = |labels: std::collections::BTreeMap<String, String>| crate::core::Launch {
         command: cmd,
+        line,
         unset: &unset,
         scrollback_bytes,
         labels,
@@ -1429,10 +1446,14 @@ impl PaneRuntime {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
-        let mut cmd = crate::platform::pane_custom_command_pty_builder(command);
+        let (mut cmd, line) = command_of_a_person(command, place().facts().is_windows());
         cmd.cwd(place().launch_folder(&cwd));
         apply_pane_terminal_env(&mut cmd);
         apply_pane_launch_env(&mut cmd, launch_env);
+        let program = match line {
+            Some(line) => PaneProgram::Line(cmd, line),
+            None => PaneProgram::Start(cmd),
+        };
         Self::spawn_command_builder(
             pane_id,
             rows,
@@ -1443,7 +1464,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            PaneProgram::Start(cmd),
+            program,
             "failed to spawn command pane",
             false,
             agent_detection,
@@ -1553,15 +1574,17 @@ impl PaneRuntime {
             theme: host_terminal_theme,
             appearance: host_terminal_appearance,
         };
-        let started = matches!(program, PaneProgram::Start(_));
+        let started = !matches!(program, PaneProgram::Found(_));
+        let start = |cmd: &CommandBuilder, line| {
+            run_on_core(core, cmd, line, scrollback_limit_bytes, agent_detection, &view)
+                .inspect_err(|err| {
+                    tracing::error!("{spawn_error_message}: {}", crate::logging::known(err));
+                })
+        };
         let record = match program {
             PaneProgram::Found(record) => record,
-            PaneProgram::Start(cmd) => {
-                run_on_core(core, &cmd, scrollback_limit_bytes, agent_detection, &view)
-                    .inspect_err(|err| {
-                        tracing::error!("{spawn_error_message}: {}", crate::logging::known(err));
-                    })?
-            }
+            PaneProgram::Start(cmd) => start(&cmd, None)?,
+            PaneProgram::Line(cmd, line) => start(&cmd, Some(line.as_str()))?,
         };
 
         let told = terminal::Told::of(&record);
@@ -2093,7 +2116,7 @@ impl PaneRuntime {
     }
 
     fn paste_payload(&self, text: String) -> Bytes {
-        let text = crate::platform::prepare_paste_text_for_pty(text);
+        let text = crate::platform::paste_text(text, place().facts().is_windows());
         let bracketed = self.bracketed_paste_enabled();
         let payload = if bracketed {
             format!("\x1b[200~{text}\x1b[201~")
@@ -2396,7 +2419,7 @@ impl PaneRuntime {
         runtime.pane_id = pane_id;
         // Nobody reads what is typed, and typing works.
         std::mem::forget(input);
-        if let PaneProgram::Start(cmd) = program {
+        if let PaneProgram::Start(cmd) | PaneProgram::Line(cmd, _) = program {
             // As core tells it.
             runtime.reported_cwd = Arc::new(Mutex::new(cmd.get_cwd().map(Into::into)));
             runtime.launched = Mutex::new(Some(cmd));
@@ -2782,6 +2805,18 @@ mod tests {
         };
         assert_eq!(patch.rows.len(), 5);
         assert!(patch.rows.iter().all(|(_, cells)| cells.len() == 24));
+    }
+
+    #[test]
+    fn a_command_of_a_person_goes_to_the_shell_of_its_machine() {
+        let (unix, line) = command_of_a_person("echo \"a b\"", false);
+        assert_eq!(unix.get_argv(), &["/bin/sh", "-c", "echo \"a b\""]);
+        assert_eq!(line, None);
+        let (windows, line) = command_of_a_person("echo \"a b\"", true);
+        assert!(windows.get_argv().is_empty());
+        assert_eq!(line.as_deref(), Some("echo \"a b\""));
+        let (name, value) = crate::platform::ONLY_IN_PATH;
+        assert_eq!(windows.get_env(name), Some(value.as_ref()));
     }
 
     #[test]

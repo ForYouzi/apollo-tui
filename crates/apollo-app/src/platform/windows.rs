@@ -658,10 +658,6 @@ pub(crate) fn terminal_title_for_presentation(title: &str) -> &str {
     title.strip_prefix("Administrator: ").unwrap_or(title)
 }
 
-pub(crate) fn prepare_paste_text_for_pty_platform(text: String) -> String {
-    text.replace("\r\n", "\n").replace('\n', "\r\n")
-}
-
 pub(crate) fn normalize_cwd_for_launch_platform(path: &std::path::Path) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::{Component, Prefix};
@@ -1394,25 +1390,7 @@ fn detached_custom_command_process_with_comspec(
     process
 }
 
-pub(crate) fn pane_custom_command_pty_builder_platform(
-    command: &str,
-) -> portable_pty::CommandBuilder {
-    pane_custom_command_pty_builder_with_comspec(command, std::env::var_os("ComSpec"))
-}
-
-fn pane_custom_command_pty_builder_with_comspec(
-    command: &str,
-    comspec: Option<std::ffi::OsString>,
-) -> portable_pty::CommandBuilder {
-    let mut builder = portable_pty::CommandBuilder::new(raw_command_shell(comspec));
-    builder.arg("/d");
-    builder.arg("/c");
-    builder.raw_arg(command);
-    builder.env(super::ONLY_IN_PATH.0, super::ONLY_IN_PATH.1);
-    builder
-}
-
-pub(crate) fn scrollback_editor_argv(path: &std::path::Path) -> std::io::Result<Vec<String>> {
+pub(crate) fn scrollback_editor_here(path: &std::path::Path) -> std::io::Result<Vec<String>> {
     let editor = std::env::var("VISUAL")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -3464,14 +3442,6 @@ mod tests {
     }
 
     #[test]
-    fn paste_text_uses_windows_line_endings() {
-        assert_eq!(
-            super::prepare_paste_text_for_pty_platform("one\ntwo\r\nthree\rfour".to_owned()),
-            "one\r\ntwo\r\nthree\rfour"
-        );
-    }
-
-    #[test]
     fn windows_conpty_native_encoder_uses_canonical_phase_and_repeat_count() {
         let key = crate::input::TerminalKey::new(
             crossterm::event::KeyCode::Char('7'),
@@ -3839,21 +3809,6 @@ mod tests {
     }
 
     #[test]
-    fn pane_custom_command_uses_cmd() {
-        let builder = super::pane_custom_command_pty_builder_with_comspec(
-            "echo hello",
-            Some(r"C:\Windows\System32\cmd.exe".into()),
-        );
-
-        assert_eq!(
-            argv_strings(builder.get_argv()),
-            [r"C:\Windows\System32\cmd.exe", "/d", "/c"]
-        );
-        let (name, value) = super::super::ONLY_IN_PATH;
-        assert_eq!(builder.get_env(name), Some(std::ffi::OsStr::new(value)));
-    }
-
-    #[test]
     fn detached_custom_command_uses_cmd() {
         let expected_shell = std::env::var_os("ComSpec")
             .filter(|value| !value.is_empty())
@@ -3870,17 +3825,6 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
             ["/d", "/c", "echo hello"]
-        );
-    }
-
-    #[test]
-    fn custom_command_falls_back_when_comspec_is_empty() {
-        let builder =
-            super::pane_custom_command_pty_builder_with_comspec("echo hello", Some("".into()));
-
-        assert_eq!(
-            argv_strings(builder.get_argv()),
-            [r"C:\Windows\System32\cmd.exe", "/d", "/c"]
         );
     }
 

@@ -33,7 +33,7 @@ pub(super) const REMOTE_OUTPUT_READY_MARKER: &str = "apollo-remote-output-ready:
 pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     super::refuse_upload()?;
     // `--session` names the session there. Here it is the one of this terminal.
-    let session = crate::session::take_explicit_name();
+    let session = crate::session::take_explicit_name().map_err(io::Error::other)?;
     let core = crate::core::machines::home()?;
     let machine =
         crate::core::machines::reach(&core, &remote.target, session.as_deref(), same_target)?;

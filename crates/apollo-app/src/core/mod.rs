@@ -32,16 +32,14 @@ pub(crate) fn command() -> Result<std::process::Command, CoreError> {
 
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 
-/// Connects this process to the core of its session, which starts if none runs.
+/// Connects this process to the core of its session, which starts if none runs. On another machine
+/// it has its connection since [`machines::work_on`].
 pub(crate) fn connect() -> Result<Arc<Core>, CoreError> {
     if let Some(core) = CORE.get() {
         return Ok(core.clone());
     }
-    let core = Core::connect(machines::command()?)?;
-    match machines::elsewhere() {
-        Some(machine) => machine.works_here(&core)?,
-        None => crate::engine::is_on(core.id()),
-    }
+    let core = Core::connect(find::command(None)?)?;
+    crate::engine::is_on(core.id());
     crate::logging::rare(format_args!("connected to apollo-core"));
     Ok(CORE.get_or_init(|| core).clone())
 }

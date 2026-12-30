@@ -12,7 +12,7 @@ use crate::api::schema::{AgentLaunchParams, ResponseResult};
 use crate::core::Core;
 use crate::detect::{agent_label, parse_agent_label, Agent};
 use crate::events::AppEvent;
-use crate::place::{place, Run};
+use crate::place::{place, Run, POWERSHELL};
 use crate::protocol::endpoint::InstalledAgents;
 
 /// An interactive shell reads all settings of the person first.
@@ -60,6 +60,17 @@ fn answer(said: &str) -> Option<Vec<&str>> {
     })
 }
 
+/// How to put the question. On Unix the shell of the person reads their settings first. On Windows
+/// every shell of theirs looks in the same `PATH`, and the words that start one can mean that it
+/// stays, so the PowerShell of the system answers.
+fn words<'a>(shell: &'a [String], line: &'a str, windows: bool) -> Vec<&'a str> {
+    if windows {
+        return [&POWERSHELL[..], &[line]].concat();
+    }
+    let shell = shell.iter().map(String::as_str);
+    shell.chain(["-ic", line]).collect()
+}
+
 /// The agents that a shell with these words finds.
 fn installed(shell: &[String]) -> Option<Vec<String>> {
     let windows = place().facts().is_windows();
@@ -72,14 +83,13 @@ fn installed(shell: &[String]) -> Option<Vec<String>> {
         let run = Run {
             argv: words,
             limit: SHELL_TIME,
+            as_in_panes: true,
             ..Run::default()
         };
         let said = String::from_utf8_lossy(&place().run(&run).ok()?.stdout).into_owned();
         answer(&said).map(|found| found.into_iter().map(str::to_owned).collect::<Vec<_>>())
     };
-    let mut words: Vec<&str> = shell.iter().map(String::as_str).collect();
-    words.extend([if windows { "-Command" } else { "-ic" }, &line]);
-    let found = ask(&words)
+    let found = ask(&words(shell, &line, windows))
         // A shell of another kind can't read the question.
         .or_else(|| (!windows).then(|| ask(&["/bin/sh", "-c", &line])).flatten())?;
     let is_there = |agent: &Agent| {
@@ -237,6 +247,45 @@ mod tests {
         let name = run("whoami");
         assert!(name.contains('\\') && !name.contains("from the project"), "{name}");
         std::fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn on_windows_one_shell_answers_for_all_and_ends() {
+        let of = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+        let pane = ["powershell.exe", "-NoExit", "-Command", "function prompt {}"];
+        for shell in [&pane[..], &["cmd.exe"], &["bash.exe", "-l"], &["pwsh.exe"]] {
+            let shell = of(shell);
+            let asked = words(&shell, "question", true);
+            assert_eq!(asked[0], "powershell.exe");
+            assert_eq!(asked[asked.len() - 2..], ["-Command", "question"]);
+            assert_eq!(asked.iter().filter(|word| **word == "-Command").count(), 1);
+            assert!(!asked.contains(&"-NoExit"), "{asked:?}");
+        }
+        let zsh = of(&["/bin/zsh", "-l"]);
+        assert_eq!(words(&zsh, "question", false), ["/bin/zsh", "-l", "-ic", "question"]);
+    }
+
+    /// The real PowerShell finds an agent that npm put there, and ends by itself.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_finds_an_agent_in_the_path() {
+        let folder = std::env::temp_dir().join(format!("apollo-has-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("claude.cmd"), "@echo never started\r\n").unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{};{path}", folder.display());
+        let line = question(&["claude", "apollo-no-such-agent"], true);
+        let run = Run {
+            argv: &words(&["cmd.exe".to_owned()], &line, true),
+            env: &[("PATH", &path)],
+            limit: Duration::from_secs(60),
+            ..Run::default()
+        };
+        let ended = place().run(&run).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let said = String::from_utf8_lossy(&ended.stdout);
+        assert_eq!(answer(&said), Some(vec!["claude"]), "{ended:?}");
+        assert!(ended.succeeded());
     }
 
     #[test]

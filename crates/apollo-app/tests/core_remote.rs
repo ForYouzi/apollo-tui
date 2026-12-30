@@ -435,6 +435,110 @@ fn a_machine_is_known_by_all_its_addresses_and_its_default_session() {
     assert_eq!(list.as_array().unwrap().len(), 1);
 }
 
+#[test]
+fn a_machine_that_did_not_get_its_new_address_stays_as_it_was() {
+    let Some(world) = World::new("keep") else {
+        return;
+    };
+    world.add_machine();
+    let list = |world: &World| {
+        let list = world.json(&["machine", "list", "--json"]);
+        let list = list.as_array().unwrap().iter();
+        let mut list: Vec<_> = list
+            .map(|one| format!("{} {}", one["label"], one["target"]).replace('"', ""))
+            .collect();
+        list.sort();
+        list
+    };
+    // Another machine with a session of its own has the name already.
+    let other = ["machine", "add", "box", "--label", "second"];
+    world.says(&[&other[..], &["--remote-session", "acr-other"]].concat());
+    world.add_third();
+    let before = ["office box", "second box"];
+    assert_eq!(list(&world), before);
+    let edit = ["machine", "edit", "office", "--target", "crate"];
+    let refused = world.fails(&[&edit[..], &["--label", "second"]].concat());
+    assert!(refused.contains("already called 'second'"), "{refused}");
+    assert_eq!(list(&world), before);
+
+    // A person who changes their mind when it is ready keeps the old one too.
+    let mut cancelled = Guided::start(&world, &edit);
+    cancelled.step("ready");
+    drop(cancelled.child.stdin.take());
+    cancelled.child.wait().unwrap();
+    assert_eq!(list(&world), before);
+
+    world.says(&[&edit[..], &["--label", "third"]].concat());
+    assert_eq!(list(&world), ["second box", "third crate"]);
+}
+
+#[test]
+fn a_command_finds_its_machine_in_the_session_that_apollo_session_names() {
+    let Some(world) = World::new("name") else {
+        return;
+    };
+    world.add_machine();
+    world.add_third();
+    // Another session here has the same name for another computer.
+    let in_other = |args: &[&str]| {
+        let mut command = world.command("here", "apollo");
+        command
+            .env_remove("APC_SESSION")
+            .env("APOLLO_SESSION", "acr-other");
+        let output = command.args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let session = ["--remote-session", &world.session];
+    in_other(
+        &[
+            &["machine", "add", "crate", "--label", "office"],
+            &session[..],
+        ]
+        .concat(),
+    );
+    let create = ["workspace", "create", "--label", "far"];
+    in_other(&[&["--machine", "office"], &create[..]].concat());
+    assert_eq!(world.panes("third").len(), 1);
+    assert_eq!(world.panes("there").len(), 0);
+}
+
+#[test]
+fn nothing_for_another_machine_happens_here_when_the_line_to_it_is_gone() {
+    let Some(world) = World::new("fall") else {
+        return;
+    };
+    world.add_machine();
+    // Core here has the machine, and nobody gets a line to it.
+    let core = world.path("here/bin/apollo-core");
+    let real = world.core.join("apollo-core");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' --on '*) echo 'no line' >&2; exit 1 ;; esac\n\
+         exec '{}' \"$@\"\n",
+        real.display()
+    );
+    std::fs::remove_file(&core).unwrap();
+    world.program("here/bin/apollo-core", &script);
+    let plugin = world.path("here/h/plugin");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let manifest = "id = \"example.near\"\nname = \"near\"\nversion = \"0.1.0\"\n\
+                    min_apollo_version = \"0.2.0\"\n";
+    std::fs::write(plugin.join("apollo-plugin.toml"), manifest).unwrap();
+    for args in [
+        &["plugin", "config-dir", "example.far"][..],
+        &["plugin", "link", plugin.to_str().unwrap()],
+        &["plugin", "install", "example/far", "--yes"],
+        &["plugin", "uninstall", "example.far"],
+        &["plugin", "list"],
+        &["workspace", "list"],
+    ] {
+        let said = world.fails(&[&["--machine", "office"], args].concat());
+        assert!(said.contains("no line"), "{args:?}: {said}");
+    }
+    for app in ["apollo", "apollo-dev"] {
+        assert!(!world.path("here/c").join(app).join("plugins").exists());
+    }
+}
+
 /// The session of the saved machine.
 fn session_of(world: &World) -> String {
     let list = world.json(&["machine", "list", "--json"]);

@@ -1166,6 +1166,36 @@ fn the_list_and_the_form_fit_every_window() {
 }
 
 #[test]
+fn the_name_for_a_new_workspace_there_does_not_come_from_this_computer() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    // A folder in a repository of this computer, whose name would be suggested here.
+    let here = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
+    let suggests = |window: &mut Window, cwd: &str| {
+        let mut snapshot = snapshot();
+        snapshot.workspaces[0].new_workspace_cwd = cwd.into();
+        window.shell.set_snapshot(Box::new(snapshot));
+        window.shell.open_new_workspace_overlay();
+        let Some(ClientShellOverlay::Rename(rename)) = window.shell.overlay.take() else {
+            panic!("no question for a name");
+        };
+        rename.input.as_str().to_owned()
+    };
+    assert_ne!(suggests(&mut window, &here), "src");
+    let events = window.shell.machine_events.take();
+    assert_eq!(suggests(&mut window, &here), "src", "a window of --remote");
+    window.shell.machine_events = events;
+    window.shell.active_endpoint_id = id;
+    for (cwd, name) in [
+        (here.as_str(), "src"),
+        (r"C:\work\api", "api"),
+        ("/srv/web api/", "web api"),
+        ("/", "/"),
+    ] {
+        assert_eq!(suggests(&mut window, cwd), name);
+    }
+}
+
+#[test]
 fn remote_windows_cannot_rename_a_machine() {
     let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
     window.shell.machine_events = None;

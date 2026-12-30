@@ -442,6 +442,13 @@ fn edit(args: &[String]) -> std::io::Result<i32> {
     if let Some(other) = taken {
         return refuse(format!("this address is already saved as '{}'", other.label));
     }
+    let named = catalog
+        .ssh
+        .iter()
+        .find(|other| other.id != profile.id && Some(other.label.as_str()) == name.as_deref());
+    if let Some(other) = named {
+        return refuse(format!("another machine is already called '{}'", other.label));
+    }
     if guided {
         return Ok(crate::remote::guided_move(&machine, &target, name.as_deref()));
     }

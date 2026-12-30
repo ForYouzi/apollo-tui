@@ -94,7 +94,7 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 
 那里不需要 Apollo。即使已经安装，你电脑上的窗口也不会启动它。
 
-一台机器的工作区、标签页和名称保存在它自己的 core 中。无论窗口在哪里运行，同一台机器的每个窗口都显示相同的内容。那里的 shell、起始目录、回滚、工作树目录和按键命令遵循那台机器的 Apollo 配置：`[terminal]`、`[session]`、`[worktrees]`、`[advanced]` 和 `[keys]`。没有配置时使用默认值，例如那里的登录 shell。颜色、声音和侧栏以你的电脑为准。
+一台机器的工作区、标签页和名称保存在它自己的 core 中。无论窗口在哪里运行，同一台机器的每个窗口都显示相同的内容。那里的 shell、起始目录、回滚、工作树目录和按键命令遵循那台机器的 Apollo 配置：`[terminal]`、`[session]`、`[worktrees]`、`[advanced]` 和 `[keys]`。没有配置时使用默认值，例如那里的登录 shell。其中某一部分有错误时，窗口会说明，重新加载时保留原来的设置。颜色、声音和侧栏以你的电脑为准。
 
 连接中断或那里的 core 重启时，窗口会保留，并自动重新连接。那里的程序在此期间继续运行。
 
