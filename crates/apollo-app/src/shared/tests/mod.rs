@@ -21,6 +21,7 @@ use crate::workspace::{public_pane_id_for_number, Workspace};
 
 mod change;
 mod document;
+mod lease;
 mod repair;
 
 type Hook = Box<dyn FnMut(&str, &str) + Send>;

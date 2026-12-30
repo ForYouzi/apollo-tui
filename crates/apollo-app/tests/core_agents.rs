@@ -71,14 +71,19 @@ fn pane(world: &World) -> (String, String) {
 
 /// Runs `line` in a pane, and waits until the agent in it is known.
 fn run(world: &World, pane: &str, line: &str) {
-    assert!(world.run(&["pane", "run", pane, line]).status.success());
+    types(world, pane, line);
     wait_until(&format!("{line} runs"), || {
         world.run(&["agent", "get", pane]).status.success()
     });
 }
 
+fn works(world: &World, args: &[&str]) {
+    let output = world.run(args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+}
+
 fn types(world: &World, pane: &str, line: &str) {
-    assert!(world.run(&["pane", "run", pane, line]).status.success());
+    works(world, &["pane", "run", pane, line]);
 }
 
 fn agent(world: &World, target: &str) -> Value {
@@ -205,7 +210,7 @@ fn a_wrapped_and_a_suspended_agent_stay_the_same() {
 
     run(&world, &pane, "claude");
     let owner = document(&world, &terminal)["owner"]["pid"].as_u64().unwrap();
-    world.json(&["pane", "send-keys", &pane, "ctrl+z"]);
+    works(&world, &["pane", "send-keys", &pane, "ctrl+z"]);
     wait_until("it is suspended", || world.terminal(&terminal)["suspended"] == true);
     assert_eq!(status(&world, &pane), "idle");
     assert_eq!(refused(&world, &["agent", "prompt", &pane, "hello"]), "agent_not_ready");
@@ -235,6 +240,10 @@ fn every_hook_reports_with_no_window_open() {
         done.insert(target);
         let name = first["options"]["agent"].as_str().unwrap();
         program(&world, name, SILENT_AGENT);
+        if name == "letta" {
+            // A script of this name counts only when it runs in Node.
+            std::fs::copy("/bin/cat", world.root.join("h/bin/letta")).unwrap();
+        }
         let (pane, terminal) = pane(&world);
         run(&world, &pane, name);
         for report in reports {
@@ -268,8 +277,7 @@ fn send(world: &World, pane: &str, report: &Value, seq: u64) {
     }
     args.extend(["--seq".to_owned(), seq.to_string()]);
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let output = world.run(&args);
-    assert!(output.status.success(), "{args:?}: {output:?}");
+    works(world, &args);
 }
 
 #[test]
@@ -278,7 +286,7 @@ fn metadata_has_an_order_and_an_end() {
     let (pane, _) = pane(&world);
     let report = |token: &str, more: &[&str]| {
         let args = [&["pane", "report-metadata", &pane, "--source", "test", "--token", token], more];
-        assert!(world.run(&args.concat()).status.success());
+        works(&world, &args.concat());
     };
     let tokens = || world.result(&["pane", "get", &pane])["pane"]["tokens"].take();
     report("model=big", &["--seq", "5"]);
@@ -311,7 +319,7 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
 
     assert_eq!(refused(start("asker", &second, &["--", "blocked"])), "agent_not_ready");
     assert_eq!(agent(&world, &second)["name"], Value::Null);
-    world.json(&["pane", "send-keys", &second, "ctrl+c"]);
+    works(&world, &["pane", "send-keys", &second, "ctrl+c"]);
     wait_until("it ended", || !world.run(&["agent", "get", &second]).status.success());
 
     let slow = ["--timeout", "4000", "--", "working"];
@@ -360,7 +368,8 @@ fn an_agent_in_the_background_goes_on_and_comes_back() {
     run(&world, &second, "pi");
     world.json(&["agent", "rename", &second, "worker"]);
     let session = json!({"command": "report-agent-session",
-        "options": {"source": "apollo:pi", "agent": "pi", "agent-session-id": "p1"}});
+        "options": {"source": "apollo:pi", "agent": "pi", "agent-session-id": "p1",
+                    "session-start-source": "startup"}});
     send(&world, &second, &session, 1);
     world.json(&["agent", "detach", "worker"]);
     let state = |state: &str| json!({"command": "report-agent", "options":
@@ -387,14 +396,15 @@ fn an_identity_ends_with_the_process_of_the_agent() {
     program(&world, "pi", SILENT_AGENT);
     run(&world, &pane, "pi");
     let session = json!({"command": "report-agent-session",
-        "options": {"source": "apollo:pi", "agent": "pi", "agent-session-id": "p1"}});
+        "options": {"source": "apollo:pi", "agent": "pi", "agent-session-id": "p1",
+                    "session-start-source": "startup"}});
     send(&world, &pane, &session, 1);
-    let identity = world.result(&["agent", "resolve", &pane, "--json"])["identity"].take();
+    let identity = world.result(&["agent", "resolve", &pane])["identity"].take();
     assert_eq!(identity["session_value"], "p1");
     assert_eq!(identity["server_id"], world.call("server.status", json!({}))["core"]["id"]);
     let validate = json!({"identity": identity}).to_string();
     let args = ["api", "call", "agent.validate", validate.as_str()];
-    assert!(world.run(&args).status.success());
+    works(&world, &args);
     types(&world, &pane, "quit");
     wait_until("it ended", || !world.run(&["agent", "get", &pane]).status.success());
     run(&world, &pane, "pi");
@@ -434,4 +444,59 @@ fn of_two_windows_one_watches_and_one_rings() {
         let record = world.terminal(&terminal);
         record["status"]["state"] == "blocked" && record["status_by"] == "tui.screen"
     });
+}
+
+#[test]
+fn a_name_goes_with_its_pane_and_through_new_conversations() {
+    let Some(world) = world("move") else { return };
+    let (first, terminal) = pane(&world);
+    let (second, _) = pane(&world);
+    run(&world, &first, "codex");
+    world.json(&["agent", "rename", &first, "reviewer"]);
+    assert_eq!(refused(&world, &["agent", "rename", &first, "w1:p7"]), "invalid_agent_name");
+    let session = |id: &str, start: &str| json!({"command": "report-agent-session", "options":
+        {"source": "apollo:codex", "agent": "codex", "agent-session-id": id,
+         "session-start-source": start}});
+    for (seq, (id, start)) in [("c1", "startup"), ("c2", "clear"), ("c3", "compact")].iter().enumerate() {
+        send(&world, &first, &session(id, start), seq as u64 + 1);
+        assert_eq!(document(&world, &terminal)["session"]["value"], *id);
+        assert_eq!(agent(&world, "reviewer")["terminal_id"], terminal.as_str());
+    }
+    let tab = world.result(&["pane", "get", &second])["pane"]["tab_id"].take();
+    world.json(&["pane", "move", &first, "--tab", tab.as_str().unwrap(), "--split", "right"]);
+    let moved = agent(&world, "reviewer");
+    assert_ne!(moved["pane_id"], first.as_str());
+    assert_eq!(moved["terminal_id"], terminal.as_str());
+}
+
+#[test]
+fn a_command_that_waits_hears_when_the_agent_is_gone() {
+    let Some(world) = world("gone") else { return };
+    let (first, _) = pane(&world);
+    pane(&world);
+    run(&world, &first, "claude");
+    let mut wait = world.apollo(&["agent", "wait", &first, "--until", "blocked"]);
+    wait.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let wait = wait.spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    world.json(&["pane", "close", &first]);
+    let said = wait.wait_with_output().unwrap();
+    assert!(!said.status.success());
+    assert!(String::from_utf8_lossy(&said.stderr).contains("agent_not_running"), "{said:?}");
+}
+
+#[test]
+fn closing_a_tab_can_keep_its_agents() {
+    let Some(world) = world("keep") else { return };
+    let (first, terminal) = pane(&world);
+    pane(&world);
+    let other = world.result(&["pane", "split", &first, "--direction", "right"])["pane"].take();
+    run(&world, &first, "claude");
+    let tab = other["tab_id"].as_str().unwrap();
+    world.json(&["tab", "close", tab, "--keep-agents"]);
+    let detached = world.result(&["agent", "list"])["detached_agents"].take();
+    assert_eq!(detached[0]["terminal_id"], terminal.as_str());
+    let shell = other["terminal_id"].as_str().unwrap();
+    let live = world.core(&["ls"])["terminals"].to_string();
+    assert!(live.contains(&format!("{terminal:?}")) && !live.contains(&format!("{shell:?}")), "{live}");
 }

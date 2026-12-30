@@ -70,6 +70,8 @@ impl World {
             ("APC_SESSION", self.session.clone()),
             ("SHELL", "/bin/sh".into()),
             ("TERM", "xterm-256color".into()),
+            // So that a window writes to its terminal and not to the clipboard of this computer.
+            ("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 2".into()),
         ]
     }
 
