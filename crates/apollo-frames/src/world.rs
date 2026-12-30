@@ -191,8 +191,8 @@ impl World {
         ]
     }
 
-    /// The folder and the version of the program that is recorded.
-    pub fn build(&self) -> [(String, String); 2] {
+    /// The folder and the version of the program that is recorded, and the core it runs on.
+    pub fn build(&self) -> Vec<(String, String)> {
         let folder = self.apollo.parent().unwrap_or(Path::new("/"));
         let version = self
             .command(&self.apollo)
@@ -201,10 +201,17 @@ impl World {
             .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
             .unwrap_or_default();
         let version = version.split(' ').nth(1).unwrap_or("no version");
+        let core = core_folder().map(|folder| {
+            let program = Path::new(&folder).join("apollo-core");
+            (program.to_string_lossy().into_owned(), "/core/apollo-core".to_owned())
+        });
         [
             (folder.to_string_lossy().into_owned(), "/apollo".to_owned()),
             (version.to_owned(), "VERSION".to_owned()),
         ]
+        .into_iter()
+        .chain(core)
+        .collect()
     }
 
     fn environment(&self) -> Vec<(&'static str, String)> {
