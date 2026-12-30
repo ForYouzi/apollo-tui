@@ -639,19 +639,7 @@ fn resume_params(terminal: &str, held: &Held, shell: Option<&[String]>) -> Optio
     let key = &held.key;
     Some(match shell.filter(|_| !place().facts().is_windows()) {
         Some(shell) => {
-            let quoted = super::agent_resume::shell_command_from_argv;
-            // Without the trap, zsh and newer bash give up the whole line when Ctrl+C ends the
-            // agent. A program that they start doesn't inherit it.
-            let line = format!(
-                "trap : INT; {}; exec {}",
-                quoted(argv).unwrap_or_default(),
-                quoted(shell).unwrap_or_default()
-            );
-            let argv: Vec<&str> = shell
-                .iter()
-                .map(String::as_str)
-                .chain(["-i", "-c", line.as_str()])
-                .collect();
+            let argv = super::agent_resume::before_a_shell(argv, shell);
             json!({"terminal": terminal, "argv": argv, "how": "direct", "key": key})
         }
         None => json!({"terminal": terminal, "argv": argv, "how": "shell", "key": key}),

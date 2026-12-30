@@ -372,10 +372,22 @@ fn an_agent_comes_back_with_the_options_it_was_started_with() {
 
 #[test]
 fn the_shell_of_the_config_runs_the_agent_and_stays() {
-    let Some(world) = Desk::new("shell") else {
+    // The second one can't read a line of `sh`. Not every system has it.
+    for shell in ["/bin/bash", "/bin/tcsh"] {
+        if Path::new(shell).exists() {
+            the_agent_runs_in(shell);
+        }
+    }
+}
+
+fn the_agent_runs_in(shell: &str) {
+    let name = format!("shell-{}", shell.rsplit('/').next().unwrap());
+    let Some(world) = Desk::new(&name) else {
         return;
     };
-    world.configure("onboarding = false\n[terminal]\ndefault_shell = \"/bin/bash\"\nshell_mode = \"non_login\"\n");
+    world.configure(&format!(
+        "onboarding = false\n[terminal]\ndefault_shell = \"{shell}\"\nshell_mode = \"non_login\"\n"
+    ));
     let agent = world.workspace("one");
     let plain = world.split(&agent, "two");
     world.conversation(&agent, "mine", 1000);
@@ -385,14 +397,18 @@ fn the_shell_of_the_config_runs_the_agent_and_stays() {
     let _window = world.window();
     world.all_run(2);
     world.until("the agent runs", || !world.starts().is_empty());
-    let front = |terminal: &str| world.record(terminal)["foreground"]["argv"].clone();
+    // It can call itself `-bin/tcsh`.
+    let is_front = |terminal: &str| {
+        let argv = world.record(terminal)["foreground"]["argv"].take();
+        let program = argv[0].as_str().and_then(|path| path.rsplit('/').next());
+        let is_for_agent = argv.as_array().is_some_and(|argv| argv.contains(&json!("-c")));
+        !is_for_agent && program == shell.rsplit('/').next()
+    };
     let plain = world.terminal(&plain);
-    world.until("the shell runs", || front(&plain) == json!(["/bin/bash"]));
+    world.until("the shell runs", || is_front(&plain));
     let terminal = world.terminal(&agent);
     world.call("terminal.interrupt", json!({"terminal": terminal}));
-    world.until("the shell is there after the agent", || {
-        front(&terminal) == json!(["/bin/bash"])
-    });
+    world.until("the shell is there after the agent", || is_front(&terminal));
 }
 
 impl Desk {
