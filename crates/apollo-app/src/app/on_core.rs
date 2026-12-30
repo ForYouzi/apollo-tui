@@ -743,7 +743,8 @@ impl App {
     }
 
     /// Core is about to end: don't dial it again, which would start it.
-    pub(crate) fn leave_core(&self) {
+    pub(crate) fn leave_core(&mut self) {
+        self.stop_tab_bar_commands();
         if let Some(on) = &self.on_core {
             on.core.leave();
         }
@@ -751,6 +752,10 @@ impl App {
 
     /// Shows the panes that have nothing to show, after news were missed.
     fn show_missing_terminals(&mut self) {
+        // The helper looks only at the panes that it has to read.
+        if crate::engine::role() == Some(Role::Helper) {
+            return;
+        }
         let missing: Vec<_> = self
             .state
             .terminals

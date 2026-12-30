@@ -365,6 +365,14 @@ impl Core {
         lock(&self.shared).leaving = true;
     }
 
+    /// Closes this connection for good. Core ends the commands that still run on it.
+    pub(crate) fn close(&self) {
+        self.leave();
+        let mut line = lock(&self.line);
+        let _ = line.child.kill();
+        let _ = line.child.wait();
+    }
+
     /// Calls a method and waits for its answer.
     pub(crate) fn call(&self, method: &str, params: Value) -> Reply {
         self.call_for(method, params, CALL_TIMEOUT)

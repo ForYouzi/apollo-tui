@@ -28,6 +28,11 @@ pub(crate) fn connect() -> Result<Arc<Core>, CoreError> {
     Ok(CORE.get_or_init(|| core).clone())
 }
 
+/// Another connection to the same core, for commands that end when it closes.
+pub(crate) fn connect_apart() -> Result<Arc<Core>, CoreError> {
+    Core::connect(find::command(None)?)
+}
+
 /// Whether this process runs on core. The server of before stays behind a variable until nothing
 /// needs it any more.
 pub(crate) fn in_use() -> bool {

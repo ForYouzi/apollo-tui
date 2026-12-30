@@ -254,13 +254,18 @@ impl CoreTerminal {
         temporary: bool,
         viewer: Box<dyn Viewer>,
     ) -> Result<Self, CoreError> {
+        let mut display = view.display();
+        if !crate::engine::has_window() {
+            // A command or the helper shows nothing, so it doesn't answer programs about images.
+            display["graphics"] = Value::Null;
+        }
         let (_, stream) = core.open(
             "terminal.attach",
             json!({
                 "terminal": id,
                 "cols": view.cols,
                 "rows": view.rows,
-                "display": view.display(),
+                "display": display,
                 // Without a snapshot, as from a core of another version.
                 "history": HISTORY_LINES,
                 "paint": "snapshot",
