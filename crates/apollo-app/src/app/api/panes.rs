@@ -2450,10 +2450,8 @@ mod tests {
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(success.id, "req");
         assert_eq!(success.result, ResponseResult::Ok {});
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x08]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x0a]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x0b]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x0c]));
+        // In one piece: nothing else that is typed comes between them.
+        assert_eq!(rx.try_recv().unwrap(), &b"\x08\x0a\x0b\x0c"[..]);
         assert!(rx.try_recv().is_err());
     }
 
@@ -3026,9 +3024,7 @@ mod tests {
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(success.id, "req");
         assert_eq!(success.result, ResponseResult::Ok {});
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
+        assert_eq!(rx.try_recv().unwrap(), &b"\x03\x03\x03"[..]);
         assert!(rx.try_recv().is_err());
     }
 

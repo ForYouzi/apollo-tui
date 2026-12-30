@@ -189,11 +189,6 @@ impl World {
             .to_owned()
     }
 
-    /// Runs a method of the API that must work, and gives its result.
-    pub fn api(&self, method: &str, params: Value) -> Value {
-        self.result(&["api", "call", method, &params.to_string()])
-    }
-
     /// Runs a method of the API that must fail, and gives the code of its error.
     pub fn api_fails(&self, method: &str, params: Value) -> String {
         let (_, said) = self.fails(&["api", "call", method, &params.to_string()]);
@@ -231,7 +226,9 @@ impl Drop for World {
                 )
                 .output();
         }
-        let _ = std::fs::remove_dir_all(&self.root);
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
     }
 }
 

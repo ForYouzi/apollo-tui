@@ -80,6 +80,7 @@ fn a_command_reads_styles_wide_characters_and_wrapped_lines() {
     let Some((world, pane, terminal)) = pane("read") else {
         return;
     };
+    let before = size(&world, &terminal);
     let program = "clear; printf '\\033[31mred\\033[0m 世界\\n\\n\\n'; printf 'x%.0s' $(seq 1 200); echo; seq 1 100; echo e''nd";
     run(&world, &pane, program);
     wait(&world, &pane, "end");
@@ -106,12 +107,7 @@ fn a_command_reads_styles_wide_characters_and_wrapped_lines() {
     );
 
     // Looking changes nothing about the terminal.
-    let record = world.core(&["get", &terminal]);
-    assert_eq!(
-        (&record["cols"], &record["rows"]),
-        (&json!(120), &json!(40)),
-        "{record}"
-    );
+    assert_eq!(size(&world, &terminal), before);
 }
 
 #[test]
@@ -298,6 +294,8 @@ fn a_pane_tells_its_processes_and_folders() {
 struct Session {
     child: std::process::Child,
     lines: std::sync::mpsc::Receiver<Value>,
+    /// Every picture has only what changed since the one before.
+    shown: Vec<u8>,
 }
 
 impl Session {
@@ -316,18 +314,21 @@ impl Session {
                 let _ = line.send(serde_json::from_str(&text).unwrap());
             }
         });
-        Self { child, lines }
+        Self {
+            child,
+            lines,
+            shown: Vec::new(),
+        }
     }
 
     fn send(&mut self, command: &Value) {
         writeln!(self.child.stdin.as_mut().unwrap(), "{command}").unwrap();
     }
 
-    /// Waits for a picture with this text.
-    fn wait_for(&self, text: &str) {
+    /// Waits until this text is on the screen.
+    fn wait_for(&mut self, text: &str) {
         use base64::Engine as _;
-        let mut shown = Vec::new();
-        while !String::from_utf8_lossy(&shown).contains(text) {
+        while !world::terminal_screen::text(&self.shown, 80, 20).contains(text) {
             let frame = self.lines.recv_timeout(Duration::from_secs(20)).unwrap();
             assert_eq!(frame["type"], "terminal.frame", "{frame}");
             assert_eq!(
@@ -335,7 +336,7 @@ impl Session {
                 (&json!(80), &json!(20))
             );
             let bytes = frame["bytes"].as_str().unwrap();
-            shown.extend(
+            self.shown.extend(
                 base64::engine::general_purpose::STANDARD
                     .decode(bytes)
                     .unwrap(),
@@ -376,7 +377,7 @@ fn one_process_at_a_time_controls_a_terminal_and_others_look() {
     };
     let before = size(&world, &terminal);
     run(&world, &pane, "echo to se''e");
-    let looks = Session::start(&world, &["observe", &terminal]);
+    let mut looks = Session::start(&world, &["observe", &terminal]);
     looks.wait_for("to see");
     assert_eq!(size(&world, &terminal), before, "looking changes nothing");
 
@@ -402,7 +403,7 @@ fn one_process_at_a_time_controls_a_terminal_and_others_look() {
     third.wait_for("by second");
     third.send(&json!({"type": "terminal.release"}));
     assert_eq!(third.end(), "detached");
-    let last = Session::start(&world, &["control", &terminal]);
+    let mut last = Session::start(&world, &["control", &terminal]);
     last.wait_for("by second");
 }
 
@@ -411,11 +412,12 @@ fn a_terminal_shown_alone_gives_its_size_back_when_it_is_left() {
     let Some((world, _, terminal)) = pane("alone") else {
         return;
     };
+    let before = size(&world, &terminal);
     let window = Window::open(&world, &[]);
     window.wait_for("$");
     let in_window = |world: &World| size(world, &terminal).0 > 80;
     wait_until("the window gives the size", || {
-        size(&world, &terminal) != (120, 40) && in_window(&world)
+        size(&world, &terminal) != before && in_window(&world)
     });
     let shown = size(&world, &terminal);
 
