@@ -400,12 +400,33 @@ fn bring_back(core: &Arc<Core>, start: &Start) -> Outcome {
             return Outcome::Waits(NO_FOLDER.to_owned());
         }
         if record["waiting"] == true {
-            return recover_parked(core, start);
+            let outcome = recover_parked(core, start);
+            if matches!(outcome, Outcome::Runs) {
+                end_import(core, &start.terminal, &record["labels"]);
+            }
+            return outcome;
         }
         if !start.now || Instant::now() >= until {
             return Outcome::Later;
         }
         std::thread::sleep(PAUSE);
+    }
+}
+
+/// What an import parked runs for the first time now. When a person parks it later, it is no
+/// program of the import any more that the app has to start.
+fn end_import(core: &Core, terminal: &str, labels: &Value) {
+    use crate::import::RUN_LABEL;
+    if labels[RUN_LABEL].is_null() {
+        return;
+    }
+    let labels = json!({"terminal": terminal, "labels": {RUN_LABEL: ""}});
+    if let Err(error) = core.call("terminal.label", labels) {
+        crate::logging::core_failed!(
+            error,
+            "{} keeps the label of its import",
+            crate::logging::terminal(terminal)
+        );
     }
 }
 
