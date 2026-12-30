@@ -35,6 +35,9 @@ const NEW_SLOW_AGAIN: Duration = Duration::from_secs(2);
 /// So often an agent has to look like none before it counts as gone.
 const MISSES: u8 = 6;
 
+/// How long a window on another machine waits for the helper of that machine.
+const HELPER_FIRST: Duration = Duration::from_secs(5);
+
 pub(super) struct AgentWatch {
     lease: Holder,
     holds: bool,
@@ -43,6 +46,8 @@ pub(super) struct AgentWatch {
     ways_back: WaysBack,
     /// Whether agents go on with their conversation when their terminal comes back.
     pub(super) returns: bool,
+    /// Before this it leaves the agents of another machine to the helper, and draws first.
+    from: Instant,
 }
 
 /// What is known about the processes of one terminal.
@@ -93,6 +98,10 @@ impl AgentWatch {
             order: 0,
             ways_back: WaysBack::default(),
             returns,
+            from: match crate::core::machines::elsewhere() {
+                Some(_) if crate::engine::has_window() => Instant::now() + HELPER_FIRST,
+                _ => Instant::now(),
+            },
         }
     }
 
@@ -162,6 +171,9 @@ impl App {
             return;
         };
         let Some(watch) = self.watch() else { return };
+        if Instant::now() < watch.from {
+            return;
+        }
         let holds = watch.lease.keep(store.as_ref(), &SystemClock);
         let turned = std::mem::replace(&mut watch.holds, holds) != holds;
         if turned {

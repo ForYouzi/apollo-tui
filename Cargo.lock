@@ -85,7 +85,7 @@ dependencies = [
 [[package]]
 name = "apollo-agents"
 version = "0.1.0"
-source = "git+https://github.com/ForYouzi/apollo-core?rev=75b1318b8a585cf442a32f3db98f478f2f9b48ec#75b1318b8a585cf442a32f3db98f478f2f9b48ec"
+source = "git+https://github.com/ForYouzi/apollo-core?rev=445db873b5c7a450ee69c5a95ae5af102e7a497a#445db873b5c7a450ee69c5a95ae5af102e7a497a"
 dependencies = [
  "jsonc-parser",
  "regex",
@@ -108,7 +108,7 @@ dependencies = [
 [[package]]
 name = "apollo-layout"
 version = "0.1.0"
-source = "git+https://github.com/ForYouzi/apollo-core?rev=75b1318b8a585cf442a32f3db98f478f2f9b48ec#75b1318b8a585cf442a32f3db98f478f2f9b48ec"
+source = "git+https://github.com/ForYouzi/apollo-core?rev=445db873b5c7a450ee69c5a95ae5af102e7a497a#445db873b5c7a450ee69c5a95ae5af102e7a497a"
 dependencies = [
  "libc",
  "serde",

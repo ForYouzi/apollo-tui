@@ -933,7 +933,8 @@ impl App {
     ) -> crate::config::ConfigReloadReport {
         self.config_reloaded_from_disk = true;
         let previous_toast = self.state.toast.clone();
-        let report = match crate::config::load_live_config() {
+        let loaded = crate::config::load_live_config();
+        let report = match loaded.map(crate::core::machines::with_settings) {
             Ok(loaded) => {
                 crate::logging::follow(Some(&loaded.config.log));
                 self.apply_live_config(

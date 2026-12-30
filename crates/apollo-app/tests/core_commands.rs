@@ -241,9 +241,11 @@ fn server_stop_ends_core_when_only_apollo_runs_there() {
         "{stopped:?}"
     );
     assert_eq!(world.state(&world.session), "stopped");
-    // The next start finds the panes and the documents.
+    // The next start brings the panes back, and finds the documents.
     world.core(&["server", "start"]);
-    assert_eq!(world.terminal(&ours)["waiting"], true);
+    wait_until("the pane is back", || {
+        world.terminal(&ours)["pid"].is_number()
+    });
     let kept = world.call("doc.get", json!({"name": "tui.test"}));
     assert_eq!(
         (&kept["value"], &kept["version"]),
@@ -317,48 +319,37 @@ fn sessions_share_nothing_and_are_deleted_only_when_stopped() {
     );
 }
 
+/// The app shows the same workspaces, so a session is one thing for both.
 #[test]
-fn session_delete_leaves_what_other_programs_have_in_it() {
+fn a_stopped_session_is_deleted_as_a_whole_and_a_running_one_is_not() {
     let Some(world) = World::new("del") else {
         return;
     };
     world.create_workspace();
-    // The workspace made `apollo.layout` already.
     world.call(
         "doc.set",
         json!({"name": "apollo-app", "value": {}, "version": 0}),
     );
     let name = world.session.as_str();
+    let other = world.start_other();
+    // The panes wait now, and core goes on for the other program.
     assert!(world.run(&["session", "stop", name]).status.success());
-    let deleted = world.run(&["session", "delete", name]);
-    assert!(deleted.status.success(), "{deleted:?}");
-    let said = String::from_utf8(deleted.stdout).unwrap();
+    let (_, said) = world.fails(&["session", "delete", name]);
     assert!(
-        said.contains("it stays, as other programs use it"),
+        said.contains("is running; stop it before deleting"),
         "{said}"
     );
-    assert_eq!(world.state(name), "stopped");
+    assert_eq!(world.terminal(&other)["state"], "live");
 
+    world.core(&["server", "stop"]);
+    let deleted = world.run(&["session", "delete", name]);
+    assert!(deleted.status.success(), "{deleted:?}");
+    assert_eq!(world.state(name), Value::Null);
+    // Nothing of it is there in a new one with this name.
     world.core(&["server", "start"]);
-    let docs = world.call("doc.list", json!({}));
-    let docs = docs["docs"].as_array().unwrap();
-    assert_eq!(docs.len(), 1, "{docs:?}");
-    assert_eq!(docs[0]["name"], "apollo-app");
+    assert_eq!(world.call("doc.list", json!({}))["docs"], json!([]));
     let left = world.call("terminal.list", json!({"all": true}));
     assert_eq!(left["terminals"], json!([]));
-
-    // Core runs for somebody else now: Apollo's part goes, the rest isn't touched.
-    let other = world.start_other();
-    world.call(
-        "doc.set",
-        json!({"name": "apollo.names", "value": {}, "version": 0}),
-    );
-    assert!(world.run(&["session", "delete", name]).status.success());
-    assert_eq!(world.terminal(&other)["state"], "live");
-    assert_eq!(
-        world.call("doc.list", json!({"prefix": "tui."}))["docs"],
-        json!([])
-    );
 }
 
 #[test]

@@ -84,6 +84,10 @@ impl Recovery {
     }
 }
 
+pub(super) fn about_conversations() -> Value {
+    json!({"docs": [format!("{PREFIX}*")]})
+}
+
 impl App {
     /// Follows what the agents say about their conversations.
     pub(super) fn follow_conversations(&mut self, core: &Arc<Core>) -> std::io::Result<()> {
@@ -109,7 +113,7 @@ impl App {
         }
         let (answer, _) = core.open(
             "events.subscribe",
-            json!({"docs": [format!("{PREFIX}*")]}),
+            about_conversations(),
             |_, _| Box::new(agents),
         )?;
         crate::thread_spawn::spawn_named("apollo-agent-commands", move || {
@@ -516,8 +520,7 @@ fn agree(
     if let Some(conversation) = keeps.as_mut().filter(|keeps| keeps.folder) {
         let plan = &mut conversation.plan;
         if !place().is_here() {
-            let home = &place().facts().home;
-            conversation.empty = options::leave_out_empty(plan, home, has_message_there);
+            conversation.empty = options::leave_out_empty(plan, &place().facts().home, has_message_there);
         } else if let Some(home) = std::env::home_dir() {
             conversation.empty = options::leave_out_empty(plan, &home, options::has_message);
         }
