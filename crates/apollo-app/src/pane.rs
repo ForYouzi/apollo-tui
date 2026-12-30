@@ -2075,9 +2075,11 @@ impl PaneRuntimeIo {
                     terminal_responses,
                 );
             }
-            // Core tells the program about its size and answers for it.
+            // Core tells the program about its size and answers for it. Only a window has a say.
             PaneRuntimeIo::Core(terminal) => {
-                terminal.resize(cols, rows, (cell_width_px, cell_height_px));
+                if crate::engine::role() != Some(crate::engine::Role::Command) {
+                    terminal.resize(cols, rows, (cell_width_px, cell_height_px));
+                }
             }
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { resize_tx, .. } => {
@@ -2178,6 +2180,13 @@ pub enum WheelRouting {
     AlternateScroll,
 }
 
+/// What a new pane shows.
+enum PaneProgram {
+    Start(CommandBuilder),
+    /// A terminal that core has already: its record.
+    Found(serde_json::Value),
+}
+
 /// Starts what `cmd` describes in a terminal of core and gives its record.
 fn run_on_core(
     core: &crate::core::Core,
@@ -2247,12 +2256,16 @@ impl crate::core::Viewer for PaneViewer {
         }
     }
 
+    fn reopened(&mut self, _answer: &serde_json::Value) {
+        // The paint that follows has the history too.
+        const RESET: &[u8] = b"\x1bc\x1b[3J";
+        let _ = (self.on_read)(RESET);
+    }
+
     fn closed(&mut self, reason: serde_json::Value) {
-        // Null: the connection broke, and the program runs on.
         let exit_reason = match reason["reason"].as_str() {
             Some("exited" | "killed") => crate::platform::ChildExitReason::Exited,
-            Some(_) => crate::platform::ChildExitReason::Interrupted,
-            None => return,
+            _ => crate::platform::ChildExitReason::Interrupted,
         };
         let _ = self.events.blocking_send(AppEvent::PaneDied {
             pane_id: self.pane_id,
@@ -2980,13 +2993,44 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
+            PaneProgram::Start(cmd),
             "failed to spawn shell",
             SpawnInitialState {
                 detected_agent: None,
                 history_ansi: initial_history_ansi,
                 windows_powershell_prompt_cwd_reporting,
             },
+            AgentDetection::Enabled,
+        )
+    }
+
+    /// Shows a terminal that core has already, from its record.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn show_core_terminal(
+        pane_id: PaneId,
+        rows: u16,
+        cols: u16,
+        record: serde_json::Value,
+        scrollback_limit_bytes: usize,
+        host_terminal_theme: crate::terminal_theme::TerminalTheme,
+        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
+        events: mpsc::Sender<AppEvent>,
+        render_notify: Arc<Notify>,
+        render_dirty: Arc<RenderSignal>,
+    ) -> std::io::Result<Self> {
+        Self::spawn_command_builder(
+            pane_id,
+            rows,
+            cols,
+            scrollback_limit_bytes,
+            host_terminal_theme,
+            host_terminal_appearance,
+            events,
+            render_notify,
+            render_dirty,
+            PaneProgram::Found(record),
+            "failed to show a terminal of core",
+            SpawnInitialState::default(),
             AgentDetection::Enabled,
         )
     }
@@ -3022,7 +3066,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
+            PaneProgram::Start(cmd),
             "failed to spawn command pane",
             SpawnInitialState::default(),
             agent_detection,
@@ -3069,7 +3113,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
+            PaneProgram::Start(cmd),
             "failed to spawn argv command pane",
             SpawnInitialState::default(),
             agent_detection,
@@ -3310,7 +3354,7 @@ impl PaneRuntime {
         events: mpsc::Sender<AppEvent>,
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
-        cmd: CommandBuilder,
+        program: PaneProgram,
         spawn_error_message: &'static str,
         initial_state: SpawnInitialState<'_>,
         agent_detection: AgentDetection,
@@ -3348,15 +3392,16 @@ impl PaneRuntime {
             };
             (core, view)
         });
-        let (spawned, record) = match &on_core {
-            Some((core, view)) => {
+        let (spawned, record) = match (program, &on_core) {
+            (PaneProgram::Found(record), _) => (None, record),
+            (PaneProgram::Start(cmd), Some((core, view))) => {
                 let record = run_on_core(core, &cmd, scrollback_limit_bytes, agent_detection, view)
                     .inspect_err(
                         |err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"),
                     )?;
                 (None, record)
             }
-            None => {
+            (PaneProgram::Start(cmd), None) => {
                 let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
                     .inspect_err(
                         |err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"),
@@ -3513,7 +3558,7 @@ impl PaneRuntime {
                         core,
                         id,
                         &view,
-                        0,
+                        crate::engine::role() == Some(crate::engine::Role::Command),
                         Box::new(viewer),
                     )?)
                 }

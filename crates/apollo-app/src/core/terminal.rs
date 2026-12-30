@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use super::{Core, CoreError, Stream, Viewer};
 use crate::terminal_theme::{HostAppearance, RgbColor, TerminalTheme};
 
+/// Lines of history in a paint of escape sequences. A snapshot has all of it.
+const HISTORY_LINES: usize = 10_000;
 const BYTES_PER_MB: f64 = 1024.0 * 1024.0;
 
 /// How a viewer shows a terminal.
@@ -115,12 +117,13 @@ pub(crate) struct CoreTerminal {
 }
 
 impl CoreTerminal {
-    /// Shows a terminal. Its first paint and all that follows go to `viewer`.
+    /// Shows a terminal. Its first paint and all that follows go to `viewer`. A `passive` viewer
+    /// leaves the size to others until it types.
     pub(crate) fn attach(
         core: &Arc<Core>,
         id: &str,
         view: &Attach,
-        history: usize,
+        passive: bool,
         viewer: Box<dyn Viewer>,
     ) -> Result<Self, CoreError> {
         let (_, stream) = core.open(
@@ -130,8 +133,9 @@ impl CoreTerminal {
                 "cols": view.cols,
                 "rows": view.rows,
                 "display": view.display(),
-                "history": history,
+                "history": HISTORY_LINES,
                 "size_control": true,
+                "resumed": passive,
             }),
             |_, _| viewer,
         )?;

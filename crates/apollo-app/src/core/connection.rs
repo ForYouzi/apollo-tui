@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -76,6 +76,15 @@ impl From<CoreError> for std::io::Error {
     }
 }
 
+/// How long to wait before the next try to reach core again.
+const RETRY: [Duration; 5] = [
+    Duration::from_millis(50),
+    Duration::from_millis(200),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
+
 /// Receives one stream, on a thread of its own and in order.
 pub(crate) trait Viewer: Send {
     /// Bytes to use now. What it returns goes back as answers of the terminal.
@@ -84,11 +93,15 @@ pub(crate) trait Viewer: Send {
     fn size(&mut self, _cols: u16, _rows: u16, _leads: bool) {}
     /// A whole snapshot, in place of everything before.
     fn snapshot(&mut self, _snapshot: &[u8]) {}
-    /// The stream is over. `reason` is core's JSON, or null when the connection broke.
+    /// The connection broke and is back: a new start of the stream follows. `answer` is what core
+    /// said to the call that opened it again.
+    fn reopened(&mut self, _answer: &Value) {}
+    /// The stream is over. `reason` is core's JSON.
     fn closed(&mut self, _reason: Value) {}
 }
 
 enum Item {
+    Reopened(Value),
     Data(Vec<u8>),
     Size(u16, u16, bool),
     Snapshot(Vec<u8>),
@@ -97,22 +110,38 @@ enum Item {
 
 type Reply = Result<Value, CoreError>;
 
+/// A stream, and how to open it again on another connection.
+#[derive(Clone)]
+struct Open {
+    items: Sender<Item>,
+    method: String,
+    params: Arc<Mutex<Value>>,
+    /// Changes with every connection.
+    channel: Arc<AtomicU32>,
+}
+
 struct Waiting {
     reply: Sender<Reply>,
     /// Receives the channel that the answer opens.
-    stream: Option<Sender<Item>>,
+    stream: Option<Open>,
 }
 
 #[derive(Default)]
 struct Shared {
     waiting: HashMap<u64, Waiting>,
-    streams: HashMap<u32, Sender<Item>>,
+    streams: HashMap<u32, Open>,
     lost: bool,
 }
 
+/// The process that carries one connection.
+struct Line {
+    child: Child,
+    writer: ChildStdin,
+}
+
 pub(crate) struct Core {
-    child: Mutex<Child>,
-    writer: Mutex<ChildStdin>,
+    command: Mutex<Command>,
+    line: Mutex<Line>,
     shared: Mutex<Shared>,
     next_id: AtomicU64,
     hello: Value,
@@ -124,77 +153,89 @@ fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Starts `command` and greets core.
+fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), CoreError> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            CoreError::new("unavailable", format!("cannot start apollo-core: {error}"))
+        })?;
+    let (Some(mut writer), Some(reader), Some(mut errors)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(CoreError::new("unavailable", "apollo-core has no pipes"));
+    };
+    let mut reader = BufReader::with_capacity(64 * 1024, reader);
+    let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
+                       "params": {"generation": GENERATION, "framed": true}});
+    let mut line = String::new();
+    let greeted = writeln!(writer, "{hello}")
+        .and_then(|()| writer.flush())
+        .and_then(|()| reader.read_line(&mut line));
+    if greeted.is_err() || line.is_empty() {
+        let mut why = String::new();
+        let _ = errors.read_to_string(&mut why);
+        let _ = child.wait();
+        return Err(CoreError::new(
+            "unavailable",
+            format!("apollo-core did not answer: {}", why.trim()),
+        ));
+    }
+    let reply: Value = serde_json::from_str(&line)
+        .map_err(|error| CoreError::new("unavailable", format!("bad greeting: {error}")))?;
+    if !reply["error"].is_null() {
+        return Err(CoreError::from_reply(&reply["error"]));
+    }
+    let hello = reply["result"].clone();
+    if hello["generation"] != json!(GENERATION) {
+        return Err(CoreError::new(
+            "needs_update",
+            format!(
+                "apollo-core {} is too old or too new for this apollo; run `apc update`",
+                hello["version"].as_str().unwrap_or("?")
+            ),
+        ));
+    }
+    std::thread::spawn(move || {
+        for line in BufReader::new(errors).lines().map_while(Result::ok) {
+            tracing::warn!(line, "apollo-core connect");
+        }
+    });
+    Ok((Line { child, writer }, reader, hello))
+}
+
 impl Core {
     pub(super) fn connect(mut command: Command) -> Result<Arc<Self>, CoreError> {
-        let lost = |what: &str, error: std::io::Error| {
-            CoreError::new("unavailable", format!("cannot {what} apollo-core: {error}"))
-        };
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| lost("start", error))?;
-        let (Some(mut writer), Some(reader), Some(mut errors)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            return Err(CoreError::new("unavailable", "apollo-core has no pipes"));
-        };
-        let mut reader = BufReader::with_capacity(64 * 1024, reader);
-        let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
-                           "params": {"generation": GENERATION, "framed": true}});
-        let mut line = String::new();
-        let greeted = writeln!(writer, "{hello}")
-            .and_then(|()| writer.flush())
-            .and_then(|()| reader.read_line(&mut line));
-        if greeted.is_err() || line.is_empty() {
-            let mut why = String::new();
-            let _ = errors.read_to_string(&mut why);
-            let _ = child.wait();
-            return Err(CoreError::new(
-                "unavailable",
-                format!("apollo-core did not answer: {}", why.trim()),
-            ));
-        }
-        let reply: Value = serde_json::from_str(&line)
-            .map_err(|error| CoreError::new("unavailable", format!("bad greeting: {error}")))?;
-        if !reply["error"].is_null() {
-            return Err(CoreError::from_reply(&reply["error"]));
-        }
-        let hello = reply["result"].clone();
-        if hello["generation"] != json!(GENERATION) {
-            return Err(CoreError::new(
-                "needs_update",
-                format!(
-                    "apollo-core {} is too old or too new for this apollo; run `apc update`",
-                    hello["version"].as_str().unwrap_or("?")
-                ),
-            ));
-        }
-        std::thread::spawn(move || {
-            for line in BufReader::new(errors).lines().map_while(Result::ok) {
-                tracing::warn!(line, "apollo-core connect");
-            }
-        });
+        let (line, reader, hello) = dial(&mut command)?;
         let core = Arc::new(Self {
-            child: Mutex::new(child),
-            writer: Mutex::new(writer),
+            command: Mutex::new(command),
+            line: Mutex::new(line),
             shared: Mutex::default(),
             next_id: AtomicU64::new(1),
             hello,
         });
-        let weak = Arc::downgrade(&core);
+        core.read_from(reader)?;
+        Ok(core)
+    }
+
+    fn read_from(self: &Arc<Self>, mut reader: BufReader<ChildStdout>) -> Result<(), CoreError> {
+        let weak = Arc::downgrade(self);
         crate::thread_spawn::spawn_named("apollo-core-read", move || {
             while let Ok((channel, kind, payload)) = read_frame(&mut reader) {
                 let Some(core) = weak.upgrade() else { return };
                 core.receive(channel, kind, payload);
             }
             if let Some(core) = weak.upgrade() {
-                core.lose();
+                let streams = core.lose();
+                drop(core);
+                come_back(&weak, streams);
             }
         })
-        .map_err(|error| lost("read from", error))?;
-        Ok(core)
+        .map(drop)
+        .map_err(|error| CoreError::new("unavailable", error.to_string()))
     }
 
     /// What core said about itself.
@@ -231,15 +272,22 @@ impl Core {
         viewer: impl FnOnce(&Value, &Stream) -> Box<dyn Viewer> + Send + 'static,
     ) -> Result<(Value, Stream), CoreError> {
         let (items, received) = mpsc::channel();
-        let (_, answer) = self.send_call(method, params, Some(items))?;
+        let open = Open {
+            items,
+            method: method.to_owned(),
+            params: Arc::new(Mutex::new(params.clone())),
+            channel: Arc::default(),
+        };
+        let (_, answer) = self.send_call(method, params, Some(open.clone()))?;
         let answer = answer.recv_timeout(CALL_TIMEOUT).map_err(|_| {
             CoreError::new("timeout", format!("apollo-core did not answer {method}"))
         })??;
-        let channel = channel_of(&answer)
+        channel_of(&answer)
             .ok_or_else(|| CoreError::new("unavailable", format!("{method} opened no stream")))?;
         let stream = Stream {
             core: self.clone(),
-            channel,
+            channel: open.channel,
+            params: open.params,
         };
         let viewer = viewer(&answer, &stream);
         let used = stream.clone();
@@ -254,7 +302,7 @@ impl Core {
         &self,
         method: &str,
         params: Value,
-        stream: Option<Sender<Item>>,
+        stream: Option<Open>,
     ) -> Result<(u64, Receiver<Reply>), CoreError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = mpsc::channel();
@@ -279,10 +327,10 @@ impl Core {
         frame.push(kind);
         frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         frame.extend_from_slice(payload);
-        let mut writer = lock(&self.writer);
-        writer
+        let mut line = lock(&self.line);
+        line.writer
             .write_all(&frame)
-            .and_then(|()| writer.flush())
+            .and_then(|()| line.writer.flush())
             .map_err(|_| lost())
     }
 
@@ -309,10 +357,10 @@ impl Core {
         let mut shared = lock(&self.shared);
         if kind == CLOSE {
             if let Some(stream) = shared.streams.remove(&channel) {
-                let _ = stream.send(item);
+                let _ = stream.items.send(item);
             }
         } else if let Some(stream) = shared.streams.get(&channel) {
-            let _ = stream.send(item);
+            let _ = stream.items.send(item);
         }
     }
 
@@ -333,28 +381,99 @@ impl Core {
         if let (Some(stream), Some(channel)) =
             (waiting.stream, reply.as_ref().ok().and_then(channel_of))
         {
+            stream.channel.store(channel, Ordering::Release);
             shared.streams.insert(channel, stream);
         }
         let _ = waiting.reply.send(reply);
     }
 
-    fn lose(&self) {
+    /// Fails what waits for an answer, and gives the streams that need a new connection.
+    fn lose(&self) -> Vec<Open> {
         let mut shared = lock(&self.shared);
         shared.lost = true;
         for (_, waiting) in shared.waiting.drain() {
             let _ = waiting.reply.send(Err(lost()));
         }
-        for (_, stream) in shared.streams.drain() {
-            let _ = stream.send(Item::Close(Value::Null));
+        shared.streams.drain().map(|(_, stream)| stream).collect()
+    }
+
+    /// Opens a stream on the new connection as it was on the old one.
+    fn reopen(&self, open: &Open) {
+        let mut params = lock(&open.params).clone();
+        params["resumed"] = json!(true);
+        if open.method != "terminal.attach" {
+            params.as_object_mut().map(|params| params.remove("resumed"));
         }
+        // The start of the new stream waits in the same queue, behind the notice.
+        let (items, received) = mpsc::channel();
+        let answer = self
+            .send_call(
+                &open.method,
+                params,
+                Some(Open {
+                    items,
+                    ..open.clone()
+                }),
+            )
+            .and_then(|(_, answer)| {
+                answer
+                    .recv_timeout(CALL_TIMEOUT)
+                    .unwrap_or_else(|_| Err(lost()))
+            });
+        match answer {
+            Ok(answer) => {
+                let _ = open.items.send(Item::Reopened(answer));
+                let queue = open.items.clone();
+                std::thread::spawn(move || {
+                    for item in received {
+                        if queue.send(item).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            // The next connection opens it.
+            Err(error) if error.kind == "lost" => {}
+            Err(error) => {
+                tracing::info!(%error, method = open.method, "a stream did not come back");
+                let _ = open.items.send(Item::Close(json!({"reason": "exited"})));
+            }
+        }
+    }
+}
+
+/// Dials until core answers again, then opens the streams that were open.
+fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
+    for pause in RETRY.iter().chain(std::iter::repeat(&RETRY[RETRY.len() - 1])) {
+        std::thread::sleep(*pause);
+        let Some(core) = core.upgrade() else { return };
+        let dialed = dial(&mut lock(&core.command));
+        let (line, reader, _) = match dialed {
+            Ok(dialed) => dialed,
+            Err(error) => {
+                tracing::warn!(%error, "apollo-core is not back yet");
+                continue;
+            }
+        };
+        let mut old = std::mem::replace(&mut *lock(&core.line), line);
+        let _ = old.child.kill();
+        let _ = old.child.wait();
+        lock(&core.shared).lost = false;
+        if core.read_from(reader).is_err() {
+            return;
+        }
+        for stream in &streams {
+            core.reopen(stream);
+        }
+        return;
     }
 }
 
 impl Drop for Core {
     fn drop(&mut self) {
-        let mut child = lock(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        let mut line = lock(&self.line);
+        let _ = line.child.kill();
+        let _ = line.child.wait();
     }
 }
 
@@ -388,6 +507,7 @@ fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) 
             snapshot.clear();
         }
         match item {
+            Item::Reopened(answer) => viewer.reopened(&answer),
             Item::Data(bytes) => {
                 if !bytes.is_empty() {
                     for answer in viewer.data(&bytes) {
@@ -419,45 +539,55 @@ fn view(received: Receiver<Item>, mut viewer: Box<dyn Viewer>, stream: &Stream) 
 #[derive(Clone)]
 pub(crate) struct Stream {
     core: Arc<Core>,
-    channel: u32,
+    channel: Arc<AtomicU32>,
+    params: Arc<Mutex<Value>>,
 }
 
 impl Stream {
+    fn write(&self, kind: u8, payload: &[u8]) -> Result<(), CoreError> {
+        self.core
+            .write(self.channel.load(Ordering::Acquire), kind, payload)
+    }
+
     /// What a person or a script types.
     pub(crate) fn input(&self, bytes: &[u8]) -> Result<(), CoreError> {
-        self.core.write(self.channel, DATA, bytes)
+        self.write( DATA, bytes)
     }
 
     /// What the terminal itself answers to the program.
     fn answer(&self, bytes: &[u8]) {
-        let _ = self.core.write(self.channel, AUTOMATIC_INPUT, bytes);
+        let _ = self.write( AUTOMATIC_INPUT, bytes);
     }
 
     fn used(&self, bytes: usize) {
         if bytes > 0 {
             let credit = (bytes as u32).to_le_bytes();
-            let _ = self.core.write(self.channel, CREDIT, &credit);
+            let _ = self.write( CREDIT, &credit);
         }
     }
 
     pub(crate) fn resize(&self, cols: u16, rows: u16) {
+        {
+            let mut params = lock(&self.params);
+            params["cols"] = json!(cols);
+            params["rows"] = json!(rows);
+        }
         let [c0, c1] = cols.to_le_bytes();
         let [r0, r1] = rows.to_le_bytes();
-        let _ = self.core.write(self.channel, RESIZE, &[c0, c1, r0, r1]);
+        let _ = self.write( RESIZE, &[c0, c1, r0, r1]);
     }
 
     pub(crate) fn focus(&self, focused: bool) {
-        let _ = self.core.write(self.channel, FOCUS, &[u8::from(focused)]);
+        let _ = self.write( FOCUS, &[u8::from(focused)]);
     }
 
     /// Changed colors, cell size and the like: `Display` of core's schema.
     pub(crate) fn facts(&self, facts: &Value) {
         let _ = self
-            .core
-            .write(self.channel, FACTS, facts.to_string().as_bytes());
+            .write(FACTS, facts.to_string().as_bytes());
     }
 
     pub(crate) fn close(&self) {
-        let _ = self.core.write(self.channel, CLOSE, &[]);
+        let _ = self.write( CLOSE, &[]);
     }
 }

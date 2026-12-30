@@ -624,6 +624,35 @@ impl TerminalRuntime {
         self.0.foreground_cwd()
     }
 
+    /// Shows a terminal that core has already, from its record.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn show_core_terminal(
+        pane_id: crate::layout::PaneId,
+        rows: u16,
+        cols: u16,
+        record: serde_json::Value,
+        scrollback_limit_bytes: usize,
+        host_terminal_theme: crate::terminal_theme::TerminalTheme,
+        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
+        events: mpsc::Sender<crate::events::AppEvent>,
+        render_notify: Arc<Notify>,
+        render_dirty: Arc<crate::render_signal::RenderSignal>,
+    ) -> std::io::Result<Self> {
+        crate::pane::PaneRuntime::show_core_terminal(
+            pane_id,
+            rows,
+            cols,
+            record,
+            scrollback_limit_bytes,
+            host_terminal_theme,
+            host_terminal_appearance,
+            events,
+            render_notify,
+            render_dirty,
+        )
+        .map(Self)
+    }
+
     /// The id of a pane's terminal: core's, so that every process has the same.
     pub(crate) fn terminal_id(&self) -> super::TerminalId {
         self.core_terminal_id()
