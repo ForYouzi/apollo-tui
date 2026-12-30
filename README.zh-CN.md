@@ -55,18 +55,27 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 - **独立的运行时。** `apollo-server` 运行你的窗格和智能体，并在重启后恢复智能体名称。
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
 - **任务笔记。** 侧栏先列出智能体，再列出普通终端。工作区名称使用自己的颜色，其下的条目分两行显示：粗体名称和状态，然后是会话或命令详情。活动条目是实心色块。选择 `Focus workspace` 只筛选当前窗口，或按 `Ctrl+Q`，再按 `w` 打开完整工作区树。
+- **由智能体启动的智能体。** 它们列在启动它们的智能体下方。你可以在标签页上方的框中查看它、给它发消息或回答它，也可以把它保留为标签页。
 - **智能体标签页。** 每个标签页显示自身焦点窗格中的智能体名称或目录名，并保留 `#n`。手动名称优先。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，类似 vim 的控制模式，标签栏会变红，按 `Esc` 退出，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
-- **本地和远程。** 按 `prefix+p` 并选择 `Connect to remote`，即可添加另一台机器、更改用户名或转到那台机器。它的智能体会显示在本机智能体旁边。Apollo 在窗口中显示 SSH 的问题，并且只有在你确认后才会在那里安装自己。`apollo --remote <host>` 连接一台机器，但不保存它。
+- **本地和远程。** 按 `prefix+p` 并选择 `Connect to remote`，即可添加另一台机器、更改用户名或转到那台机器。它的智能体会显示在本机智能体旁边。Apollo 在窗口中显示 SSH 的问题，那里只需要 `apollo-core`，并且只有在你确认后才会安装它。`apollo --remote <host>` 连接一台机器，但不保存它。
 
 ## 细节一览
 
-以下截图来自独立的 Apollo 演示会话。示例程序通过 OSC 7501 向本机配套服务器报告状态；`builder` 在工作，`reviewer` 等待批准。演示和 Apollo 的默认前缀键都是 `Ctrl+Q`。点击图片可放大。
+以下截图来自独立的 Apollo 演示会话。示例程序通过 OSC 7501 报告状态；`builder` 在工作，`reviewer` 等待批准。演示和 Apollo 的默认前缀键都是 `Ctrl+Q`。点击图片可放大。
 
-**40 列侧栏的七种状态：** [单个空闲智能体](assets/screenshots/focus-single.png) · [总览](assets/screenshots/ledger-overview.png) · [键盘预览](assets/screenshots/focus-preview.png) · [焦点智能体受阻](assets/screenshots/focus-blocked.png) · [折叠工作区](assets/screenshots/ledger-folded.png) · [长名称](assets/screenshots/ledger-long-names.png) · [机器重连](assets/screenshots/ledger-reconnecting.png).
+**40 列侧栏的八种状态：** [单个空闲智能体](assets/screenshots/focus-single.png) · [总览](assets/screenshots/ledger-overview.png) · [键盘预览](assets/screenshots/focus-preview.png) · [焦点智能体受阻](assets/screenshots/focus-blocked.png) · [折叠工作区](assets/screenshots/ledger-folded.png) · [长名称](assets/screenshots/ledger-long-names.png) · [机器重连](assets/screenshots/ledger-reconnecting.png) · [后台智能体](assets/screenshots/background-agents.png)。
 
 <table>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/agent-children.png"><img src="assets/screenshots/agent-children.png" alt="智能体 tests 和 docs 位于 builder 下方，向右缩进并带箭头；notes 是拥有自己标签页的智能体" width="100%"/></a><br/><sub><b>由智能体启动的智能体</b> — <code>builder</code> 启动了 <code>tests</code> 和 <code>docs</code>，因此它们带着 <code>↳</code> 列在其下方。它还启动了 <code>notes</code>，后者已保留为标签页。</sub></td>
+    <td width="50%"><a href="assets/screenshots/agent-message.png"><img src="assets/screenshots/agent-message.png" alt="标签页上方的框中是智能体 tests 的屏幕，下方是空的消息文本栏" width="100%"/></a><br/><sub><b>给它发消息</b> — 点击 <code>tests</code>，在标签页上方的框中打开它。输入消息后按 <code>Enter</code>。</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/agent-keys.png"><img src="assets/screenshots/agent-keys.png" alt="智能体 tests 在运行命令前提问；框中的程序获得按键" width="100%"/></a><br/><sub><b>回答它的问题</b> — <code>Tab</code> 把按键交给框中的程序，再按 <code>Tab</code> 收回。</sub></td>
+    <td width="50%"><a href="assets/screenshots/start-agent.png"><img src="assets/screenshots/start-agent.png" alt="列表中先是三个已安装的智能体，再以灰色显示其余的" width="100%"/></a><br/><sub><b>启动智能体</b> — 按 <code>Ctrl+Q</code>，再按 <code>C</code>，选择一个已安装的智能体。它会在新标签页或新工作区中启动。</sub></td>
+  </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="工作区树中的光标位于 builder；另一个工作区的 reviewer 标为 blocked" width="100%"/></a><br/><sub><b>工作区树</b> — 按 <code>Ctrl+Q</code>，再按 <code>w</code>，用方向键预览智能体。<code>&gt;</code> 标记预览，活动行使用背景高亮；按 <code>Enter</code> 才会切换焦点。</sub></td>
     <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="输入 rename 后，命令面板列出工作区、标签页、窗格和智能体的重命名操作" width="100%"/></a><br/><sub><b>命令面板</b> — 按 <code>Ctrl+Q</code>，再按 <code>p</code>，输入 <code>rename</code> 查找重命名操作。面板也会说明当前窗格为何不能执行某个命令。</sub></td>
@@ -108,7 +117,7 @@ bold = true
 
 图标自带默认值。在 `[apollo.ui.tab_icons]` 或 `[apollo.ui.sidebar_icons]` 中只填写要覆盖的键；未填写的键保留默认值。详见[配置](https://github.com/ForYouzi/apollo-tui/wiki/Configuration-zh-CN)。
 
-截图以 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 为基础配置。截图脚本明确设置 `sidebar_width = 40`；Apollo 的内置默认宽度为 40 列。截图使用当前外观设置的安全图标副本和 Rec Mono St.Helens 字体。脚本不读取实时配置。脚本还用固定的 `apollo` 标签替代主机名，并在临时演示环境中禁用受管 SSH 配置。
+截图以 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 为基础配置。截图脚本明确设置 `sidebar_width = 40`；Apollo 的内置默认宽度为 40 列。截图使用当前外观设置的安全图标副本和 Rec Mono St.Helens 字体。脚本不读取实时配置。脚本还用固定的 `apollo` 标签替代主机名。
 
 ## 须知
 

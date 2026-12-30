@@ -150,6 +150,8 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 
 可以在 shell 中输入智能体的名称，也可以从列表中选择。打开列表的方式有三种：标签页菜单中的 `Start an agent...`、命令面板中的同名命令，或 `prefix+shift+c`。列表先显示这台机器的 shell 能找到的智能体，再以灰色显示其余的，灰色的不能选择。输入文字可搜索，用 `Up` / `Down` 选择。`Enter` 在新标签页中启动，`Ctrl+w` 在新工作区中启动，并使用当前工作区的目录。`Esc` 关闭列表。
 
+![可启动的智能体列表：先是三个已安装的，再以灰色显示其余的](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/start-agent.png)
+
 每次打开列表时，Apollo 都会询问设置中的 shell，因此它知道你的 shell 所知道的程序。在另一台机器上，它询问那里的 shell。
 
 ## 中断智能体
@@ -181,17 +183,25 @@ apollo agent stop <target>
 
 在界面中，右键点击包含智能体的标签页并选择 `Close tab (keep agents)`，或在命令面板中运行 `Close tab (keep agents)`。后台智能体会显示在侧栏底部的 `BACKGROUND` 区域；点击或按 `Enter` 可将其重新附着到标签页，右键可选择 `Reattach`、`Interrupt` 或 `Stop`。
 
+![终端列表下方的 BACKGROUND 区域中，有一个名为 benchmark 的后台智能体](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/background-agents.png)
+
 保存会话时会一并保留后台智能体，即使所有标签页都已关闭也是如此。分离期间，钩子和状态报告会继续送达后台智能体，直到重新附着或停止为止。
 
 ### 由智能体启动的智能体
 
 智能体可以用 `apc run` 启动另一个智能体。后者没有窗格。侧栏把它直接显示在启动它的智能体下方，向右缩进一级，图标前有 `↳`。`workspaces` 视图、命令面板和其他智能体列表也是如此。无论哪种排序，它都在那里，并随上方的智能体一起移动。它需要你时，两者在优先级排序中一起上移。它从不显示 `done`，也从不响铃。
 
+![智能体 tests 和 docs 位于启动它们的 builder 下方；notes 已保留为标签页](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-children.png)
+
 点击它、在它上面按 `Enter`，或用切换智能体的按键转到它，即可在标签页上方的框中查看它。框中有一个文本栏：
 
 - `Enter` 把文本发送给智能体。`Shift+Enter`、`Alt+Enter` 或 `Ctrl+j` 换行，粘贴的多行文本保持多行。
 - `Tab` 把按键和鼠标交给框中的程序，再按 `Tab` 收回。智能体提问时，文本栏会说明这一点并保留你的文本：请先用按键回答。
 - 按键属于文本栏时，`Esc` 关闭框。智能体继续运行，文本栏中的文本下次仍在。`prefix+x` 随时可关闭框。
+
+![标签页上方的框中是智能体 tests 的屏幕，下方是空的消息文本栏](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-message.png)
+
+![智能体提出问题，框中的程序获得按键以便回答](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-keys.png)
 
 右键点击该条目或框的标题可进行更多操作：
 

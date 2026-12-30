@@ -55,18 +55,27 @@ For a manual install, place the zip and `SHA256SUMS` from the same release in a 
 - **Its own runtime.** `apollo-server` runs your panes and agents and recovers agent names after a restart.
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
 - **Task notebook.** The sidebar lists agents first, then ordinary terminals. Two-line entries show a bold name and status, then session or command details, under a workspace name in its own color. The active one is a solid block. Use `Focus workspace` to filter just this window, or press `Ctrl+Q`, then `w` to open the full tree.
+- **Agents that start agents.** An agent that another one started is listed below it. Look at it, write to it or answer it in a box over your tab, or keep it as a tab.
 - **Agent tabs.** Each tab shows its own focused agent’s name or folder and `#n`. A manual label wins. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a vim-style control mode that turns the tab bar red until `Esc`, and ` ZOOM` on a zoomed tab.
 - **One config file.** Everything lives in `~/.config/apollo/config.toml`; client looks go in its `[apollo.ui]` table.
-- **Local and remote.** Press `prefix+p` and choose `Connect to remote` to add another machine, change its username, or go there. Its agents appear next to your local ones. Apollo shows SSH's questions in the window, and installs itself there only after you confirm. `apollo --remote <host>` attaches to one machine without saving it.
+- **Local and remote.** Press `prefix+p` and choose `Connect to remote` to add another machine, change its username, or go there. Its agents appear next to your local ones. Apollo shows SSH's questions in the window, and needs only `apollo-core` there, which it installs only after you confirm. `apollo --remote <host>` attaches to one machine without saving it.
 
 ## A closer look
 
-These captures come from an isolated Apollo demo session. Demo programs report status to the local companion over OSC 7501: `builder` is working and `reviewer` is waiting for approval. The demo and Apollo's default prefix are both `Ctrl+Q`. Click an image for the full-size view.
+These captures come from an isolated Apollo demo session. Demo programs report their status over OSC 7501: `builder` is working and `reviewer` is waiting for approval. The demo and Apollo's default prefix are both `Ctrl+Q`. Click an image for the full-size view.
 
-**Seven views at 40 columns:** [Single idle agent](assets/screenshots/focus-single.png) · [Overview](assets/screenshots/ledger-overview.png) · [Keyboard preview](assets/screenshots/focus-preview.png) · [Focused and blocked](assets/screenshots/focus-blocked.png) · [Folded workspace](assets/screenshots/ledger-folded.png) · [Long names](assets/screenshots/ledger-long-names.png) · [Reconnecting machine](assets/screenshots/ledger-reconnecting.png).
+**Eight views at 40 columns:** [Single idle agent](assets/screenshots/focus-single.png) · [Overview](assets/screenshots/ledger-overview.png) · [Keyboard preview](assets/screenshots/focus-preview.png) · [Focused and blocked](assets/screenshots/focus-blocked.png) · [Folded workspace](assets/screenshots/ledger-folded.png) · [Long names](assets/screenshots/ledger-long-names.png) · [Reconnecting machine](assets/screenshots/ledger-reconnecting.png) · [Agent in the background](assets/screenshots/background-agents.png).
 
 <table>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/agent-children.png"><img src="assets/screenshots/agent-children.png" alt="The agents tests and docs below builder, one step to the right with an arrow; notes is an agent with a tab of its own" width="100%"/></a><br/><sub><b>Agents that start agents</b> — <code>builder</code> started <code>tests</code> and <code>docs</code>, so they are listed below it with <code>↳</code>. It also started <code>notes</code>, which is kept as a tab.</sub></td>
+    <td width="50%"><a href="assets/screenshots/agent-message.png"><img src="assets/screenshots/agent-message.png" alt="A box over the tab with the screen of the agent tests and an empty field for a message" width="100%"/></a><br/><sub><b>Write to one of them</b> — Click <code>tests</code> to open it in a box over your tab. Type a message and press <code>Enter</code>.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/agent-keys.png"><img src="assets/screenshots/agent-keys.png" alt="The agent tests asks before it runs a command; the program in the box has the keys" width="100%"/></a><br/><sub><b>Answer its question</b> — <code>Tab</code> gives your keys to the program in the box, and <code>Tab</code> again takes them back.</sub></td>
+    <td width="50%"><a href="assets/screenshots/start-agent.png"><img src="assets/screenshots/start-agent.png" alt="A list with three installed agents, then the others in gray" width="100%"/></a><br/><sub><b>Start an agent</b> — Press <code>Ctrl+Q</code>, then <code>C</code>, to choose one of the installed agents. It starts in a new tab or a new workspace.</sub></td>
+  </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="Workspace tree with builder selected and reviewer marked blocked in another workspace" width="100%"/></a><br/><sub><b>Workspace tree</b> — Press <code>Ctrl+Q</code>, then <code>w</code>, and use the arrows to preview an agent. <code>&gt;</code> marks the preview while the active row uses its highlight; <code>Enter</code> moves focus.</sub></td>
     <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="Command palette filtered to rename actions for workspaces, tabs, panes and agents" width="100%"/></a><br/><sub><b>Command palette</b> — Press <code>Ctrl+Q</code>, then <code>p</code>, and type <code>rename</code> to find related actions. Unavailable actions explain why they cannot run in this pane.</sub></td>
@@ -108,7 +117,7 @@ bold = true
 
 Icons have built-in defaults. Add only the keys you want to override in `[apollo.ui.tab_icons]` or `[apollo.ui.sidebar_icons]`; omitted keys keep their defaults. See [Configuration](https://github.com/ForYouzi/apollo-tui/wiki/Configuration).
 
-The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml). The capture script sets `sidebar_width = 40` for the gallery; Apollo's built-in default is 40 columns. Captures use a safe icon-only copy of current appearance settings and Rec Mono St.Helens. The script does not read live configuration. It also uses a fixed `apollo` label instead of the host name and disables managed SSH config inside the disposable demo.
+The screenshots start from [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml). The capture script sets `sidebar_width = 40` for the gallery; Apollo's built-in default is 40 columns. Captures use a safe icon-only copy of current appearance settings and Rec Mono St.Helens. The script does not read live configuration. It also uses a fixed `apollo` label instead of the host name.
 
 ## Good to know
 

@@ -53,14 +53,18 @@ class ScreenshotScriptGrepTest(unittest.TestCase):
         for path in (SHOTS, SHOTS.with_name("apollo-accept.sh")):
             text = path.read_text(encoding="utf-8")
             cleanup = "stop_servers() {" + text.split("stop_servers() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-            script = '''remote_env_run() { echo "remote:$*" >&3; }
+            script = '''tm() { echo "tmux:$*" >&3; }
+remote_env_run() { echo "remote:$*" >&3; }
 apollo_env_run() { echo "local:$*" >&3; }
 ''' + cleanup + "stop_servers 3>&1"
             with self.subTest(script=path.name):
                 result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
                                         env={**os.environ, "CORE": "core"})
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), ["remote:core server stop", "local:core server stop"])
+                self.assertEqual(result.stdout.splitlines(), [
+                    "tmux:kill-server", "local:core server stop",
+                    "remote:core server stop", "remote:env APC_SESSION=lab core server stop",
+                ])
 
     def test_gallery_explicitly_sets_its_40_column_width(self) -> None:
         text = SHOTS.read_text(encoding="utf-8")
@@ -84,7 +88,6 @@ apollo_env_run() { echo "local:$*" >&3; }
             self.assertEqual(staged["ui"]["sidebar_width"], 40)
             self.assertEqual(staged["theme"], original["theme"])
             self.assertEqual(staged["keys"], original["keys"])
-            self.assertFalse(staged["remote"]["manage_ssh_config"])
             self.assertEqual(original["apollo"]["ui"]["tab_icons"]["claude"], "")
             self.assertEqual(staged["apollo"]["ui"]["tab_icons"]["claude"], "")
             icons = tomllib.loads((SHOTS.parent / "fixtures/apollo-capture-icons.toml").read_text(encoding="utf-8"))
@@ -141,7 +144,7 @@ guard_dir() { mkdir -p "$1"; }
                     self.assertEqual(staged, {"icons.ttf": b"icons", "text.ttf": b"Regular", "bold.ttf": b"Bold",
                                               "italic.ttf": b"Italic", "bold-italic.ttf": b"Bold Italic"})
 
-    def test_gallery_keeps_prior_scenes_and_adds_focus_scenes(self) -> None:
+    def test_gallery_renders_every_scene(self) -> None:
         loop = next(
             line for _, line in code_lines(SHOTS) if line.startswith("for name in ")
         )
@@ -151,6 +154,7 @@ guard_dir() { mkdir -p "$1"; }
             "shortcut-help", "navigator", "split", "zoom", "remote",
             "ledger-overview", "ledger-folded", "ledger-long-names",
             "ledger-reconnecting", "focus-single", "focus-preview", "focus-blocked",
+            "start-agent", "agent-children", "agent-message", "agent-keys", "background-agents",
         }
         self.assertEqual(rendered, expected)
 
