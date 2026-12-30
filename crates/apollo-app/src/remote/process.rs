@@ -109,54 +109,22 @@ impl io::Write for CancellablePipe {
     }
 }
 
-pub(super) fn wait_with_output_timeout(
-    child: Child,
-    input: Option<Vec<u8>>,
-    timeout: Duration,
-    cancelled: Arc<AtomicBool>,
-) -> io::Result<Output> {
-    wait_with_output(child, input, timeout, cancelled, None)
-}
-
-pub(super) fn wait_with_input_and_limit(
-    child: Child,
-    input: Option<Vec<u8>>,
-    timeout: Duration,
-    cancelled: Arc<AtomicBool>,
-    limit: usize,
-) -> io::Result<Output> {
-    wait_with_output(child, input, timeout, cancelled, Some(limit))
-}
-
-pub(super) fn wait_with_output_limit(
-    child: Child,
-    timeout: Duration,
-    cancelled: Arc<AtomicBool>,
-    limit: usize,
-) -> io::Result<Output> {
-    wait_with_output(child, None, timeout, cancelled, Some(limit))
-}
-
-fn read_output(mut pipe: CancellablePipe, limit: Option<usize>) -> io::Result<Vec<u8>> {
+/// Keeps one byte more than the limit, so that the caller sees that there was more.
+fn read_output(mut pipe: CancellablePipe, limit: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    if let Some(limit) = limit {
-        io::Read::by_ref(&mut pipe)
-            .take((limit + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        // Drain excess so a full pipe cannot manufacture a command timeout.
-        io::copy(&mut pipe, &mut io::sink())?;
-    } else {
-        pipe.read_to_end(&mut bytes)?;
-    }
+    io::Read::by_ref(&mut pipe)
+        .take((limit + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    // Drain excess so a full pipe cannot manufacture a command timeout.
+    io::copy(&mut pipe, &mut io::sink())?;
     Ok(bytes)
 }
 
-fn wait_with_output(
+pub(super) fn wait_with_output(
     child: Child,
-    input: Option<Vec<u8>>,
     timeout: Duration,
     cancelled: Arc<AtomicBool>,
-    limit: Option<usize>,
+    limit: usize,
 ) -> io::Result<Output> {
     let mut child = OwnedSshChild(child);
     let control = PipeControl::new(cancelled);
@@ -174,23 +142,11 @@ fn wait_with_output(
             .take()
             .ok_or_else(|| io::Error::other("SSH command stderr was not captured"))?,
     )?;
-    let stdin = child
-        .0
-        .stdin
-        .take()
-        .map(crate::platform::ChildPipe::new_writer)
-        .transpose()?;
     let stdout = CancellablePipe::new(stdout, &control);
     let stderr = CancellablePipe::new(stderr, &control);
-    let stdin = stdin.map(|pipe| CancellablePipe::new(pipe, &control));
     thread::scope(|scope| {
         let stdout = scope.spawn(move || read_output(stdout, limit));
         let stderr = scope.spawn(move || read_output(stderr, limit));
-        let stdin = scope.spawn(move || match (stdin, input) {
-            (Some(mut stdin), Some(input)) => stdin.write_all(&input),
-            (None, Some(_)) => Err(io::Error::other("ssh bootstrap stdin missing")),
-            _ => Ok(()),
-        });
         let deadline = Instant::now() + timeout;
         let mut status = None;
         let result = loop {
@@ -208,14 +164,14 @@ fn wait_with_output(
                 }
             }
             if let Some(status) = status {
-                if stdout.is_finished() && stderr.is_finished() && stdin.is_finished() {
+                if stdout.is_finished() && stderr.is_finished() {
                     break Ok(status);
                 }
             }
             if Instant::now() >= deadline {
                 break Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "noninteractive SSH command timed out",
+                    "a command took too long",
                 ));
             }
             thread::sleep(POLL_INTERVAL);
@@ -230,16 +186,9 @@ fn wait_with_output(
         let stderr = stderr
             .join()
             .map_err(|_| io::Error::other("SSH stderr reader panicked"));
-        let stdin = stdin
-            .join()
-            .map_err(|_| io::Error::other("SSH stdin writer panicked"));
         let status = result?;
         let stdout = stdout??;
         let stderr = stderr??;
-        // A rejected command can close stdin early; its SSH error is more useful.
-        if status.success() {
-            stdin??;
-        }
         Ok(Output {
             status,
             stdout,
@@ -378,7 +327,7 @@ pub(in crate::remote) mod tests {
             .unwrap();
         let descendant = fixture.ready();
         let limit = 16 * 1024;
-        let output = wait_with_output_limit(
+        let output = wait_with_output(
             child,
             Duration::from_secs(5),
             Arc::new(AtomicBool::new(false)),
@@ -405,11 +354,11 @@ pub(in crate::remote) mod tests {
             .spawn()
             .unwrap();
         let descendant = fixture.ready();
-        let output = wait_with_output_timeout(
+        let output = wait_with_output(
             child,
-            None,
             Duration::from_secs(5),
             Arc::new(AtomicBool::new(false)),
+            16 * 1024,
         )
         .unwrap();
         assert!(output.status.success());
@@ -427,7 +376,6 @@ pub(in crate::remote) mod tests {
             let fixture = PipeFixture::new("wait");
             let child = fixture
                 .command()
-                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -442,9 +390,8 @@ pub(in crate::remote) mod tests {
                     cancel_stop.store(true, Ordering::Release);
                 }
             });
-            let error = wait_with_output_timeout(
+            let error = wait_with_output(
                 child,
-                Some(vec![b'x'; 1024 * 1024]),
                 // Test cancellation independently of the scheduler's ability
                 // to run its thread within the timeout branch's 100 ms margin.
                 if cancel {
@@ -453,6 +400,7 @@ pub(in crate::remote) mod tests {
                     Duration::from_millis(200)
                 },
                 stopped,
+                16 * 1024,
             )
             .unwrap_err();
             cancel_thread.join().unwrap();

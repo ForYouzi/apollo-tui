@@ -112,10 +112,13 @@ impl App {
             agents.documents.clear();
             agents.metadata.clear();
         }
-        for name in list(agents::PREFIX) {
+        let (known, about) = (list(agents::PREFIX), list(metadata::PREFIX));
+        let documents = known.iter().chain(&about);
+        core.send_ahead(documents.map(|name| ("doc.get", json!({"name": name}))));
+        for name in known {
             self.read_agent(&name);
         }
-        for name in list(metadata::PREFIX) {
+        for name in about {
             self.read_metadata(&name);
         }
         self.read_names();

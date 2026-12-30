@@ -1,0 +1,327 @@
+//! The other machines. The core of this computer knows them, dials them and keeps the list, which
+//! the Apollo app shows too. A process that works on one talks to the core there.
+
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::find::{command as connect_here, program};
+use super::{Core, CoreError};
+
+/// How long core may dial a machine before it answers.
+const DIAL: Duration = Duration::from_secs(70);
+
+/// The longest name that core takes.
+pub(crate) const NAME_LENGTH: usize = 32;
+
+/// What `machine.list` says about a machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub(crate) struct Machine {
+    /// The id of the core there. A rename keeps it.
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// How `ssh` reaches it, or with `via` a command in its place.
+    pub(crate) target: String,
+    #[serde(default)]
+    pub(crate) via: bool,
+    #[serde(default)]
+    pub(crate) session: Option<String>,
+    /// Core asks its clients to keep these out of their lists.
+    #[serde(default)]
+    pub(crate) temporary: bool,
+    #[serde(default)]
+    pub(crate) paused: bool,
+    #[serde(default)]
+    pub(crate) state: String,
+    #[serde(default)]
+    pub(crate) why: Option<String>,
+}
+
+impl Machine {
+    pub(crate) fn is_connected(&self) -> bool {
+        self.state == "connected"
+    }
+
+    /// The machine in an answer of core.
+    pub(crate) fn read(answer: &Value) -> std::io::Result<Self> {
+        Self::deserialize(answer).map_err(std::io::Error::other)
+    }
+
+    /// Why nobody can work there now, for a person.
+    pub(crate) fn trouble(&self) -> Option<CoreError> {
+        let Self { name, state, .. } = self;
+        let what = match state.as_str() {
+            "connected" => return None,
+            "needs_login" => format!("{name} needs a login"),
+            "needs_update" => format!(
+                "apollo-core on {name} is too old; update it with: apollo-core machine update {name}"
+            ),
+            state => format!("{name} is {}", state.replace('_', " ")),
+        };
+        let why = self.why.as_deref().filter(|why| !why.is_empty());
+        let message = why.map_or_else(|| what.clone(), |why| format!("{what}: {why}"));
+        Some(CoreError::new(state, message))
+    }
+
+    /// A connection to the core there, as one of its own clients.
+    fn connect(&self) -> Result<Command, CoreError> {
+        let mut command = program(None)?;
+        command.args(["connect", "--on", &self.id]);
+        Ok(command)
+    }
+}
+
+/// The machines that core lists for a person.
+pub(crate) fn list(core: &Core) -> Result<Vec<Machine>, CoreError> {
+    let mut machines = all(core)?;
+    machines.retain(|machine| !machine.temporary);
+    Ok(machines)
+}
+
+/// The machine at this address. Core adds it if it is new, and asks in this terminal what `ssh`
+/// asks. It stays out of the lists, as nobody saved it.
+pub(crate) fn reach(
+    core: &Core,
+    target: &str,
+    session: Option<&str>,
+    is_same: impl Fn(&str, &str) -> bool,
+) -> std::io::Result<Machine> {
+    let known = |machines: Vec<Machine>| {
+        machines.into_iter().find(|machine| {
+            !machine.via
+                && machine.session.as_deref() == session
+                && is_same(&machine.target, target)
+        })
+    };
+    if let Some(machine) = known(all(core)?) {
+        if machine.is_connected() {
+            return Ok(machine);
+        }
+        return Ok(turn(core, &machine.name, true)?);
+    }
+    let mut arguments = vec!["add", "--hidden"];
+    if let Some(session) = session {
+        arguments.extend(["--session", session]);
+    }
+    arguments.extend(["--", target]);
+    if !in_this_terminal(&arguments)? {
+        return Err(std::io::Error::other(format!("cannot use {target}")));
+    }
+    known(all(core)?).ok_or_else(|| std::io::Error::other(format!("{target} was not added")))
+}
+
+/// Runs `apollo-core machine <arguments>`, which asks in this terminal and says there what is
+/// wrong.
+pub(crate) fn in_this_terminal(arguments: &[&str]) -> std::io::Result<bool> {
+    let status = program(None)?
+        .arg("machine")
+        .args(arguments)
+        .stdout(std::process::Stdio::null())
+        .status()?;
+    Ok(status.success())
+}
+
+/// Also the temporary ones.
+fn all(core: &Core) -> Result<Vec<Machine>, CoreError> {
+    let answer = core.call("machine.list", json!({}))?;
+    Ok(read_all(&answer["machines"]))
+}
+
+/// The machine with this id.
+pub(crate) fn find(core: &Core, id: &str) -> Result<Machine, CoreError> {
+    all(core)?
+        .into_iter()
+        .find(|machine| machine.id == id)
+        .ok_or_else(|| CoreError::new("machine_unknown", "this machine was removed"))
+}
+
+/// Adds a machine that needs no person: core dials it with `ssh`, which can't ask.
+pub(crate) fn add(
+    core: &Core,
+    name: &str,
+    target: &str,
+    session: &str,
+) -> Result<(), CoreError> {
+    let machine = json!({"name": name, "target": target, "session": session});
+    core.call_for("machine.add", machine, DIAL).map(drop)
+}
+
+pub(crate) fn rename(core: &Core, machine: &str, name: &str) -> Result<(), CoreError> {
+    if machine == name {
+        return Ok(());
+    }
+    core.call(
+        "machine.rename",
+        json!({"machine": machine, "new_name": name}),
+    )
+    .map(drop)
+}
+
+/// Core forgets the machine. What runs there runs on.
+pub(crate) fn remove(core: &Core, name: &str) -> Result<(), CoreError> {
+    core.call("machine.rm", json!({"machine": name, "ssh_only": true}))
+        .map(drop)
+}
+
+/// Leaves a machine alone, or dials it again. The answer says how its line is then.
+pub(crate) fn turn(core: &Core, name: &str, on: bool) -> Result<Machine, CoreError> {
+    let method = if on {
+        "machine.connect"
+    } else {
+        "machine.disconnect"
+    };
+    let answer = core.call_for(method, json!({"machine": name}), DIAL)?;
+    Machine::read(&answer).map_err(|error| CoreError::new("unavailable", error.to_string()))
+}
+
+/// Gives a machine another address. Core can't change one, so the new one is added beside the old
+/// one, which stays until the new one works. `add` gets the name and the session to add it with.
+pub(crate) fn move_to(
+    core: &Core,
+    old: &Machine,
+    name: Option<&str>,
+    mut add: impl FnMut(&str, Option<&str>) -> std::io::Result<Machine>,
+) -> std::io::Result<Machine> {
+    let name = name.unwrap_or(&old.name);
+    let session = old.session.as_deref();
+    let new = match add(&format!("{name:.28}-new"), session) {
+        Ok(new) => {
+            remove(core, &old.name)?;
+            rename(core, &new.name, name)?;
+            new
+        }
+        // The new address leads to the same core, which can be in the list only once.
+        Err(error) if CoreError::inside(&error).is_some_and(|e| e.kind == "already_added") => {
+            remove(core, &old.name)?;
+            add(name, session).inspect_err(|_| {
+                let how = if old.via { "via" } else { "target" };
+                let back = json!({"name": old.name, "session": session, how: old.target});
+                if let Err(error) = core.call_for("machine.add", back, DIAL) {
+                    tracing::error!(
+                        "a machine is gone from the list, as its old address did not go back: {}",
+                        crate::logging::known(&error)
+                    );
+                }
+            })?
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(find(core, &new.id)?)
+}
+
+fn read_all(machines: &Value) -> Vec<Machine> {
+    machines
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|machine| Machine::deserialize(machine).ok())
+        .collect()
+}
+
+static THERE: OnceLock<Machine> = OnceLock::new();
+
+/// Lets this process work on another machine, which the core of this computer knows. Call it
+/// before the first [`super::connect`].
+pub(crate) fn work_on(home: &Core, machine: Machine) -> Result<(), CoreError> {
+    crate::engine::is_on(home.id());
+    THERE
+        .set(machine)
+        .map_err(|_| CoreError::new("busy", "this process works on a machine already"))
+}
+
+/// The machine that this process works on, if it is another one.
+pub(crate) fn elsewhere() -> Option<&'static Machine> {
+    THERE.get()
+}
+
+/// What reads the settings of Apollo on the machine of this process.
+fn settings_file(core: &Core) -> Option<(&'static str, Value)> {
+    let folder = core.hello()["facts"]["config_home"].as_str()?;
+    let path = format!("{folder}/{}/config.toml", crate::config::app_dir_name());
+    Some(("file.read", json!({"path": path})))
+}
+
+/// Asks for the settings before somebody needs them.
+pub(crate) fn ask_settings_ahead(core: &Core) {
+    core.send_ahead(elsewhere().and_then(|_| settings_file(core)));
+}
+
+/// The settings of Apollo there, if it has some.
+pub(crate) fn settings(core: &Core) -> Option<String> {
+    let (method, params) = settings_file(core)?;
+    let answer = core.call(method, params).ok()?;
+    answer["text"].as_str().map(str::to_owned)
+}
+
+/// The connection to the core that this process works with.
+pub(super) fn command() -> Result<Command, CoreError> {
+    match elsewhere() {
+        Some(machine) => machine.connect(),
+        None => connect_here(None),
+    }
+}
+
+/// The core of this computer, wherever this process works.
+pub(crate) fn home() -> Result<std::sync::Arc<Core>, CoreError> {
+    match super::active().filter(|_| elsewhere().is_none()) {
+        Some(core) => Ok(core.clone()),
+        None => Core::connect(connect_here(None)?),
+    }
+}
+
+/// A name as core takes it: small letters, and `-` for a space.
+pub(crate) fn plain(name: &str) -> String {
+    let words: Vec<_> = name.split_whitespace().collect();
+    words.join("-").to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_fields_of_a_machine_do_no_harm() {
+        let machines = json!([
+            {"id": "a", "name": "box", "target": "you@box", "host": "h", "version": "1",
+             "state": "connected", "paused": false, "facts": {"os": "linux"}},
+            {"id": "b", "name": "sandbox", "target": "x", "temporary": true, "state": "connected"},
+            {"name": "not a machine"},
+        ]);
+        let read = read_all(&machines);
+        assert_eq!(read.len(), 2);
+        assert_eq!(
+            (read[0].name.as_str(), read[0].is_connected()),
+            ("box", true)
+        );
+        assert_eq!(read[0].trouble(), None);
+        assert!(!read[0].temporary && read[1].temporary);
+    }
+
+    #[test]
+    fn a_machine_without_a_line_says_why() {
+        let machine = |state: &str, why: Option<&str>| Machine {
+            name: "box".into(),
+            state: state.into(),
+            why: why.map(str::to_owned),
+            ..Machine::default()
+        };
+        let said = |machine: Machine| machine.trouble().unwrap().message;
+        assert_eq!(said(machine("unreachable", None)), "box is unreachable");
+        assert_eq!(
+            said(machine(
+                "needs_login",
+                Some("Permission denied (publickey).")
+            )),
+            "box needs a login: Permission denied (publickey)."
+        );
+    }
+
+    #[test]
+    fn a_typed_name_becomes_one_that_core_takes() {
+        assert_eq!(plain("  Build  Box "), "build-box");
+        assert_eq!(plain("vps"), "vps");
+    }
+}

@@ -4,7 +4,7 @@
 
 ## Attach
 
-`apollo --remote <host>` (or `apollo --remote=<host>`) attaches over SSH to Apollo on another machine. Give `--remote` once; the host must not start with `-`. It works only with the default launch command: with any other command apollo prints `error: --remote can only be used with the default launch command` and exits with status 2.
+`apollo --remote <host>` (or `apollo --remote=<host>`) shows the workspaces of another machine over SSH. Give `--remote` once; the host must not start with `-`. It works only with the default launch command: with any other command apollo prints `error: --remote can only be used with the default launch command` and exits with status 2.
 
 ## Saved machines
 
@@ -15,7 +15,7 @@ A saved machine shows its agents in the same window as your local ones. One tab 
 1. Press `prefix+p`, choose `Connect to remote`, then `Add new remote machine`.
 2. Fill in the form. Only `Host` is needed. `User` shows the name SSH would use; type another one to change it. You can also paste `you@devbox:2222` or `ssh -p 2222 you@devbox` into `Host`. The last line shows the `ssh` command for what you typed. `Tab` goes to the next field, and `Enter` connects.
 3. Answer SSH's questions in the box: whether to trust the machine, and a password, key passphrase or code if SSH asks for one. `Esc` cancels, and then nothing is saved.
-4. If Apollo or apollo-core is missing on that machine, or Apollo there is too old, the box shows the install commands. `Enter` runs exactly these commands there, one after the other. `c` copies them.
+4. If apollo-core is missing on that machine or too old, the box shows the command that installs it. `Enter` runs it. `c` copies it. Without `Enter`, nothing is installed.
 5. When the machine is connected, start Claude Code, Codex or a terminal there, or press `Esc`.
 
 You can also type or paste an address in the list. `connect to ...` then connects without the form.
@@ -44,6 +44,10 @@ To change only the name, right-click the machine in the sidebar and choose `Rena
 
 A new name is saved at once. A new host, user or port is saved only after Apollo has connected with it. If that fails or you cancel, the machine keeps its old address. Changing the address does not stop the agents that run on the old one.
 
+A name has at most 32 characters: small letters, digits, `-`, `_` and `.`. Apollo writes capitals small and a space as `-`.
+
+The list belongs to apollo-core on your computer, one for each session. The Apollo app shows the same machines, and a change in one shows in the other. Machines that Apollo 0.5.8 saved go into the list when you open a window, as soon as each of them answers.
+
 In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine> --target <ssh-target>`, `apollo machine list` and `apollo machine --help`. A window started with `--remote` cannot add or change machines.
 
 ### Passwords and keys
@@ -52,36 +56,43 @@ In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine
 - SSH keeps a login open for 10 minutes after its last use. After that, a machine that takes only a password needs a new sign-in. An SSH key in your agent avoids this.
 - Programs on the other machine can use the keys of your SSH agent if you turn on `ForwardAgent yes` for that machine in `~/.ssh/config`. After a reconnect, they work again in programs that ran on. Apollo never turns this on.
 - Apollo always asks before trusting a new machine, even if your SSH settings accept new keys silently. If a known machine's key has changed, Apollo stops.
-- The questions need OpenSSH 8.4 or newer on your computer. On Windows, or with `manage_ssh_config = false` under `[remote]`, the box cannot ask questions. Run `ssh you@devbox` once in a terminal to trust the machine, and use a key from your SSH agent.
+- The questions need OpenSSH 8.4 or newer on your computer. On Windows the box cannot ask questions. Run `ssh you@devbox` once in a terminal to trust the machine, and use a key from your SSH agent.
 
 ## Keybindings
 
-`--remote-keybindings local` (the default) keeps the keybindings from your local config. `--remote-keybindings server` uses the keybindings from the config on the remote machine instead. Give it at most once, and only with `--remote`.
+`--remote-keybindings local` (the default) keeps the keybindings from your local config. `--remote-keybindings server` uses those of the Apollo config on the remote machine, if it has one. Give it at most once, and only with `--remote`.
 
 ## What differs
 
 - Links: remote panes link URLs only; their paths name another machine's files. See [Links](Usage#links).
 - Folder reporting: `host_cwd = "osc7"` sends nothing for a remote endpoint. See [Folder reporting](Usage#folder-reporting).
-- `APOLLO_REMOTE_BINARY` is not supported: Apollo never uploads itself to another machine, and setting it stops with an error that shows the install command.
-- Remote config diagnostics stay visible; Apollo filters the expected `[apollo]`-only warning only on a local connection.
+- `APOLLO_REMOTE_BINARY` is not supported: Apollo never uploads itself to another machine, and setting it stops with an error.
 
-## Remote Apollo
+## What runs there
 
-The remote machine needs two programs: `apollo` of the same release, and `apollo-core`, which keeps the programs there running. Install both there first. [Install](Install) has the command for Apollo. This one installs core on Linux and macOS:
+The other machine needs only `apollo-core`, which keeps the programs there running. This installs it on Linux and macOS:
 
 ```sh
 curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
 ```
 
-Both belong in `~/.local/bin` or on `PATH`. For each connection, Apollo starts the `apollo` there through SSH. That `apollo` starts core if it does not run yet, and ends with the connection. The programs run on in core. When a connection is lost, saved machines connect again by themselves; a window started with `--remote` ends and shows the command that opens it again.
+Apollo itself is not needed there. If it is installed, a window on your computer does not start it.
 
-If something is missing, Apollo stops and shows the command to run there:
+Workspaces, tabs and names of a machine are kept in its own core. Every window on that machine shows the same, wherever it runs. When the connection is lost, saved machines connect again by themselves, and the programs run on meanwhile. A window started with `--remote` ends and shows the command that opens it again.
 
-- Without a matching Apollo: `no matching Apollo <version> on <host> (looked for ...); install it there with: ...`
-- With an older Apollo that has a server of its own: `Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
-- Without core: `apollo-core is not installed on <host>; install it there with: ...`
-- On an Intel Mac without a matching Apollo: `<host> is an Intel Mac. Apollo 0.5.8 is the last version for Intel Macs; there is no newer build for them.` There is no command for it, and the command palette offers none.
+If something is missing, Apollo says so and shows what to do:
 
-The window and the commands for a machine use the same session: the one you name, or the default one, also when a login there sets `APC_SESSION`. No command is sent to an older Apollo.
+- Core is too old there: `apollo-core on <machine> is too old; update it with: apollo-core machine update <machine>`
+- SSH needs you: `<machine> needs a login: ...`
+- No answer: `<machine> is unreachable: ...`
 
-For a Windows host it shows PowerShell commands instead. `apollo --remote` never installs anything on the remote machine. Only the command palette can, and only after you confirm the commands it shows. Apollo never uploads itself.
+The window and the commands for a machine use the same session: the one you name, or the default one, also when a login there sets `APC_SESSION`.
+
+## Changes since 0.5.8
+
+- Apollo is not installed or started on other machines any more. A window of Apollo 0.5.8 can still connect to this computer.
+- Names of machines follow the rules of core, as above. There is one list for each session, shared with the Apollo app.
+- Programs in a pane there get no `APOLLO_*` variables, and there is no `apollo` command for them unless you install it.
+- `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
+- `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.
+- Without `--session`, `apollo --remote` opens the default session there. It does not ask which one.

@@ -4,7 +4,7 @@
 
 ## 连接
 
-`apollo --remote <host>`（或 `apollo --remote=<host>`）通过 SSH 连接另一台机器上的 Apollo。`--remote` 只能给一次；主机名不能以 `-` 开头。它只能用于默认的启动命令：搭配其他命令时，apollo 会打印 `error: --remote can only be used with the default launch command` 并以状态 2 退出。
+`apollo --remote <host>`（或 `apollo --remote=<host>`）通过 SSH 显示另一台机器上的工作区。`--remote` 只能给一次；主机名不能以 `-` 开头。它只能用于默认的启动命令：搭配其他命令时，apollo 会打印 `error: --remote can only be used with the default launch command` 并以状态 2 退出。
 
 ## 已保存的机器
 
@@ -15,7 +15,7 @@
 1. 按 `prefix+p`，选择 `Connect to remote`，再选择 `Add new remote machine`。
 2. 填写表单。只有 `Host` 是必填项。`User` 会显示 SSH 将使用的用户名；输入其他名称即可更改。也可以把 `you@devbox:2222` 或 `ssh -p 2222 you@devbox` 粘贴到 `Host`。最后一行显示与所填内容对应的 `ssh` 命令。按 `Tab` 转到下一个字段，按 `Enter` 连接。
 3. 在框中回答 SSH 的问题：是否信任这台机器，以及 SSH 要求的密码、密钥口令或验证码。按 `Esc` 取消，此时不会保存任何内容。
-4. 如果那台机器上缺少 Apollo 或 apollo-core，或者那里的 Apollo 太旧，框中会显示安装命令。按 `Enter` 会在那里依次运行这些命令，一字不差。按 `c` 复制命令。
+4. 如果那台机器上缺少 apollo-core 或版本太旧，框中会显示安装它的命令。按 `Enter` 运行，按 `c` 复制。不按 `Enter` 就不会安装任何内容。
 5. 连接成功后，可以在那里启动 Claude Code、Codex 或终端，也可以按 `Esc`。
 
 也可以在列表中输入或粘贴地址。此时 `connect to ...` 会直接连接，不经过表单。
@@ -44,6 +44,10 @@
 
 新名称会立即保存。新的主机、用户或端口只有在 Apollo 用它连接成功后才会保存。如果连接失败或你取消，这台机器会保留原来的地址。更改地址不会停止原地址上运行的智能体。
 
+名称最多 32 个字符：小写字母、数字、`-`、`_` 和 `.`。Apollo 会把大写字母改为小写，把空格改为 `-`。
+
+这份列表属于你电脑上的 apollo-core，每个会话各有一份。Apollo 应用显示同样的机器，在一边所做的更改也会出现在另一边。Apollo 0.5.8 保存的机器会在你打开窗口时加入列表，前提是那台机器有响应。
+
 在 shell 中可使用 `apollo machine add <ssh-target>`、`apollo machine edit <machine> --target <ssh-target>`、`apollo machine list` 和 `apollo machine --help`。用 `--remote` 启动的窗口不能添加或更改机器。
 
 ### 密码和密钥
@@ -52,36 +56,43 @@
 - SSH 会在最后一次使用后保留登录 10 分钟。之后，只接受密码的机器需要重新登录。在 SSH agent 中加载密钥可以避免这一点。
 - 如果你在 `~/.ssh/config` 中为那台机器设置了 `ForwardAgent yes`，那里的程序就可以使用你 SSH agent 中的密钥。重新连接后，一直在运行的程序也能再次使用它们。Apollo 从不开启这个选项。
 - 即使你的 SSH 设置会静默接受新密钥，Apollo 也总会先询问是否信任新机器。如果已知机器的密钥发生变化，Apollo 会停止。
-- 这些提问需要你的电脑安装 OpenSSH 8.4 或更新版本。在 Windows 上，或在 `[remote]` 下设置了 `manage_ssh_config = false` 时，框中不能提问。请先在终端中运行一次 `ssh you@devbox` 来信任机器，并使用 SSH agent 中的密钥。
+- 这些提问需要你的电脑安装 OpenSSH 8.4 或更新版本。在 Windows 上，框中不能提问。请先在终端中运行一次 `ssh you@devbox` 来信任机器，并使用 SSH agent 中的密钥。
 
 ## 快捷键
 
-`--remote-keybindings local`（默认）沿用你本地配置里的快捷键。`--remote-keybindings server` 改用远程机器上配置里的快捷键。它最多给一次，而且只能和 `--remote` 一起用。
+`--remote-keybindings local`（默认）沿用你本地配置里的快捷键。`--remote-keybindings server` 改用远程机器上 Apollo 配置里的快捷键（如果那里有配置）。它最多给一次，而且只能和 `--remote` 一起用。
 
 ## 有何不同
 
 - 链接：远程窗格只链接网址；它们的路径指向另一台机器上的文件。参见[链接](Usage-zh-CN#链接)。
 - 目录报告：对远程端点，`host_cwd = "osc7"` 不发送任何内容。参见[目录报告](Usage-zh-CN#目录报告)。
-- 不支持 `APOLLO_REMOTE_BINARY`：Apollo 从不把自己上传到其他机器，设置该变量会报错并显示安装命令。
-- 远程配置诊断始终显示；Apollo 仅在本地连接中过滤只由 `[apollo]` 引起的预期提示。
+- 不支持 `APOLLO_REMOTE_BINARY`：Apollo 从不把自己上传到其他机器，设置该变量会报错。
 
-## 远程 Apollo
+## 那里运行什么
 
-远程机器需要两个程序：同一个发行版的 `apollo`，以及让那里的程序保持运行的 `apollo-core`。请先在那里安装这两个程序。Apollo 的命令见[安装](Install-zh-CN)。下面的命令在 Linux 和 macOS 上安装 core：
+另一台机器只需要 `apollo-core`，它让那里的程序保持运行。下面的命令在 Linux 和 macOS 上安装它：
 
 ```sh
 curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
 ```
 
-两者都应位于 `~/.local/bin` 或 `PATH` 上。每次连接时，Apollo 都会通过 SSH 启动那里的 `apollo`。如果 core 尚未运行，那个 `apollo` 会启动它，并随连接一起结束。程序会在 core 中继续运行。连接中断后，已保存的机器会自动重新连接；用 `--remote` 启动的窗口会结束，并显示重新打开它的命令。
+那里不需要 Apollo。即使已经安装，你电脑上的窗口也不会启动它。
 
-如果缺少什么，Apollo 会停下并显示要在那里运行的命令：
+一台机器的工作区、标签页和名称保存在它自己的 core 中。无论窗口在哪里运行，同一台机器的每个窗口都显示相同的内容。连接中断后，已保存的机器会自动重新连接，那里的程序在此期间继续运行。用 `--remote` 启动的窗口会结束，并显示重新打开它的命令。
 
-- 没有匹配的 Apollo：`no matching Apollo <version> on <host> (looked for ...); install it there with: ...`
-- 那里是自带服务器的旧版 Apollo：`Apollo <old version> on <host> is too old for Apollo <version>; update it there with: ...`
-- 没有 core：`apollo-core is not installed on <host>; install it there with: ...`
-- 没有匹配 Apollo 的 Intel Mac：`<host> is an Intel Mac. Apollo 0.5.8 is the last version for Intel Macs; there is no newer build for them.` 这种情况没有可用的命令，命令面板也不会提供安装。
+如果缺少什么，Apollo 会说明原因和处理方法：
 
-某台机器的窗口和命令使用同一个会话：你指定的会话，或者默认会话；即使那里的登录设置了 `APC_SESSION` 也是如此。不会向旧版 Apollo 发送任何命令。
+- 那里的 core 太旧：`apollo-core on <machine> is too old; update it with: apollo-core machine update <machine>`
+- SSH 需要你操作：`<machine> needs a login: ...`
+- 没有响应：`<machine> is unreachable: ...`
 
-远程主机是 Windows 时，显示的是 PowerShell 命令。`apollo --remote` 从不在远程机器上安装任何内容。只有命令面板可以安装，而且必须先由你确认它显示的命令。Apollo 从不上传自己。
+某台机器的窗口和命令使用同一个会话：你指定的会话，或者默认会话；即使那里的登录设置了 `APC_SESSION` 也是如此。
+
+## 自 0.5.8 以来的变化
+
+- 不再在其他机器上安装或启动 Apollo。Apollo 0.5.8 的窗口仍然可以连接到这台电脑。
+- 机器名称遵循上述 core 的规则。每个会话有一份列表，与 Apollo 应用共用。
+- 那里窗格中的程序没有 `APOLLO_*` 变量；除非你自行安装，否则也没有 `apollo` 命令。
+- `apollo --machine <name> server stop` 会结束那里属于 Apollo 的终端。那里的 core 继续运行。
+- `[remote]` 下的 `manage_ssh_config` 不再起作用。由 core 运行 `ssh`，所有连接共用一次登录。
+- 不带 `--session` 时，`apollo --remote` 会打开那里的默认会话，不再询问是哪一个。

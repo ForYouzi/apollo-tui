@@ -1,24 +1,31 @@
-//! Remote-host side of the SSH stdio bridge.
+//! The process that works for a window whose own engine is elsewhere. For another machine it runs
+//! on this computer, and its core is the one there.
 
 use std::io;
 
+/// `--on <machine>`, or `--here` when the engine of the window itself has ended. A window of
+/// v0.5.8 on another computer runs it through SSH without either.
 pub(crate) fn run_remote_client_bridge(args: &[String]) -> io::Result<()> {
-    let idle_timeout = match args {
-        [] => false,
+    let (ours, idle_timeout) = match args {
+        [] => (false, false),
         [option]
             if option == "--idle-timeout-v1"
                 && crate::platform::REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED =>
         {
-            true
+            (false, true)
+        }
+        [option] if option == "--here" => (true, false),
+        [option, machine] if option == "--on" => {
+            work_on(machine)?;
+            (true, false)
         }
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "unsupported remote client bridge option",
+                "this command is for windows of Apollo only",
             ))
         }
     };
-    // The window is on the other computer; everything behind it is here.
     crate::logging::started();
     crate::engine::start(crate::engine::Role::Window)?;
 
@@ -27,13 +34,28 @@ pub(crate) fn run_remote_client_bridge(args: &[String]) -> io::Result<()> {
         io::Error::new(
             err.kind(),
             format!(
-                "failed to connect to remote Apollo client socket {}: {err}",
+                "cannot connect to the engine at {}: {err}",
                 socket_path.display()
             ),
         )
     })?;
 
+    if ours {
+        // What came before this line is not for the window.
+        println!("\n{}", super::attach::REMOTE_OUTPUT_READY_MARKER);
+    }
     let result = crate::platform::forward_remote_bridge_stdio(stream, idle_timeout);
-    crate::logging::ended("the window on the other computer left");
+    crate::logging::ended("its window left");
     result
+}
+
+/// Lets this process work on the machine with this id.
+fn work_on(id: &str) -> io::Result<()> {
+    use crate::core::machines;
+    let home = machines::home()?;
+    let machine = machines::find(&home, id)?;
+    if let Some(trouble) = machine.trouble() {
+        return Err(trouble.into());
+    }
+    Ok(machines::work_on(&home, machine)?)
 }

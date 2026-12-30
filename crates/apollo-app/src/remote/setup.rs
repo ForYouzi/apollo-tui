@@ -2,16 +2,14 @@
 //! JSON object per line, and what the window may show of it.
 
 use std::io::{self, Read as _, Write as _};
-#[cfg(unix)]
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-#[cfg(unix)]
 use std::time::Duration;
 
-use super::attach::{logins_are_shared, SavedSshSetup};
 use super::ssh_hosts::host_key_name;
-use crate::client::endpoint::SshMachineMetadata;
+use crate::core::machines::{self, Machine};
+use crate::core::CoreError;
 use crate::secret::Secret;
 
 pub(super) const MAX_SHOWN_LINES: usize = 12;
@@ -40,9 +38,9 @@ pub(crate) enum SetupStep {
         again: bool,
     },
     Checking,
-    /// Apollo or apollo-core is not there yet. Waits for [`SetupInput::Install`].
+    /// apollo-core is not there yet, or too old. Waits for [`SetupInput::Install`].
     Missing {
-        /// What runs there after a yes, one command per line.
+        /// What runs after a yes.
         command: String,
     },
     Installing,
@@ -102,41 +100,63 @@ enum Message {
     Input(SetupInput),
     #[cfg(unix)]
     Asked(super::askpass::Asked),
-    #[cfg(unix)]
-    SignedIn(io::Result<Output>),
+    Ended(io::Result<Output>),
     Closed,
 }
 
 /// The setup process. It draws nothing and prints only [`SetupStep`] lines.
-struct Setup<'a> {
-    target: &'a str,
+struct Setup {
     messages: mpsc::Receiver<Message>,
-    #[cfg_attr(not(unix), allow(dead_code))]
     sender: mpsc::Sender<Message>,
     cancelled: Arc<AtomicBool>,
 }
 
-/// Adds a machine. `save` runs only after the window asked for it.
-pub(crate) fn guided_add(
-    target: &str,
-    session: &str,
-    save: impl FnOnce(Option<SshMachineMetadata>) -> io::Result<(String, String)>,
-) -> i32 {
+/// Adds a machine to core, which keeps it only when the window asked for that.
+pub(crate) fn guided_add(target: &str, label: Option<&str>, session: Option<&str>) -> i32 {
     run(target, |setup| {
-        setup.sign_in(true)?;
-        let metadata = setup.prepare(session)?;
-        setup.emit(&SetupStep::Ready)?;
-        setup.wait_for(|input| matches!(input, SetupInput::Save))?;
-        save(metadata)
+        let machine = setup.add(target, label, session)?;
+        let kept = setup
+            .emit(&SetupStep::Ready)
+            .and_then(|()| setup.wait_for(|input| matches!(input, SetupInput::Save)));
+        if let Err(error) = kept {
+            machines::remove(&*machines::home()?, &machine.name)?;
+            return Err(error);
+        }
+        Ok((machine.id, machine.name))
     })
 }
 
-/// Signs in to a saved machine again, and brings its Apollo up to date if needed.
-pub(crate) fn guided_sign_in(id: &str, label: &str, target: &str, session: &str) -> i32 {
+/// Moves a machine to another address, and keeps the old one until that works.
+pub(crate) fn guided_move(machine: &Machine, target: &str, label: Option<&str>) -> i32 {
     run(target, |setup| {
-        setup.sign_in(false)?;
-        setup.prepare(session)?;
-        Ok((id.to_owned(), label.to_owned()))
+        let moved = machines::move_to(&*machines::home()?, machine, label, |name, session| {
+            let added = setup.add(target, Some(name), session)?;
+            setup.emit(&SetupStep::Ready)?;
+            setup.wait_for(|input| matches!(input, SetupInput::Save))?;
+            Ok(added)
+        })?;
+        Ok((moved.id, moved.name))
+    })
+}
+
+/// Signs in to a machine again, and brings core there up to date if needed.
+pub(crate) fn guided_sign_in(machine: &Machine) -> i32 {
+    run(&machine.target, |setup| {
+        setup.emit(&SetupStep::SigningIn)?;
+        let mut login = vec!["login".to_owned()];
+        login.push(machine.name.clone());
+        setup.ask_core(&login, SIGN_IN_TIMEOUT)?.map_err(io::Error::from)?;
+        let core = machines::home()?;
+        let now = machines::find(&core, &machine.id)?;
+        if now.state == "needs_update" {
+            setup.agree_to(&format!("apollo-core machine update {}", machine.name))?;
+            core.call_for(
+                "machine.update",
+                serde_json::json!({"machine": machine.name}),
+                INSTALL_TIMEOUT,
+            )?;
+        }
+        Ok((machine.id.clone(), machine.name.clone()))
     })
 }
 
@@ -150,7 +170,6 @@ fn run(target: &str, steps: impl FnOnce(&Setup) -> io::Result<(String, String)>)
         let _ = input_sender.send(Message::Closed);
     });
     let setup = Setup {
-        target,
         messages,
         sender,
         cancelled,
@@ -161,7 +180,7 @@ fn run(target: &str, steps: impl FnOnce(&Setup) -> io::Result<(String, String)>)
     {
         Ok((id, label)) => SetupStep::Saved { id, label },
         Err(_) if setup.cancelled.load(Ordering::Acquire) => return 1,
-        Err(error) => explain(&error.to_string(), target, logins_are_shared()),
+        Err(error) => explain(&error.to_string(), target, cfg!(unix)),
     };
     let saved = matches!(last, SetupStep::Saved { .. });
     i32::from(setup.emit(&last).is_err() || !saved)
@@ -213,7 +232,7 @@ fn print_step(step: &SetupStep) -> io::Result<()> {
     out.flush()
 }
 
-impl Setup<'_> {
+impl Setup {
     fn emit(&self, step: &SetupStep) -> io::Result<()> {
         print_step(step)
     }
@@ -228,42 +247,112 @@ impl Setup<'_> {
         }
     }
 
-    #[cfg(not(unix))]
-    fn sign_in(&self, _new_machine: bool) -> io::Result<()> {
-        self.emit(&SetupStep::SigningIn)
+    /// Adds the machine, and installs core there after a yes.
+    fn add(&self, target: &str, name: Option<&str>, session: Option<&str>) -> io::Result<Machine> {
+        self.emit(&SetupStep::SigningIn)?;
+        let mut arguments = vec!["add".to_owned()];
+        for (option, value) in [("--name", name), ("--session", session)] {
+            if let Some(value) = value {
+                arguments.extend([option.to_owned(), value.to_owned()]);
+            }
+        }
+        // Behind `--` nothing is an option.
+        let with = |more: &[&str]| {
+            let more = more.iter().map(|word| (*word).to_owned());
+            let mut all = arguments.clone();
+            all.extend(more.chain(["--".to_owned(), target.to_owned()]));
+            all
+        };
+        let added = match self.ask_core(&with(&[]), SIGN_IN_TIMEOUT)? {
+            Err(error) if matches!(error.kind.as_str(), "apc_missing" | "incompatible") => {
+                self.agree_to(&format!("apollo-core machine add --install {target}"))?;
+                self.ask_core(&with(&["--install"]), INSTALL_TIMEOUT)?
+            }
+            added => added,
+        };
+        Machine::read(&added?)
     }
 
-    /// The only step in which `ssh` may ask something.
+    fn agree_to(&self, command: &str) -> io::Result<()> {
+        self.emit(&SetupStep::Missing {
+            command: command.to_owned(),
+        })?;
+        self.wait_for(|input| matches!(input, SetupInput::Install))?;
+        self.emit(&SetupStep::Installing)
+    }
+
+    /// Runs `apollo-core machine <arguments>`. Its `ssh` asks through this process, as nothing
+    /// else has a place to ask.
     #[cfg(unix)]
-    fn sign_in(&self, new_machine: bool) -> io::Result<()> {
-        self.emit(&SetupStep::SigningIn)?;
-        if !logins_are_shared() {
-            return Ok(());
-        }
-        super::attach::retire_unresponsive_login(self.target, Arc::clone(&self.cancelled));
+    fn ask_core(
+        &self,
+        arguments: &[String],
+        limit: Duration,
+    ) -> io::Result<Result<serde_json::Value, CoreError>> {
         let questions = self.sender.clone();
         let server = super::askpass::AskpassServer::start(move |asked| {
             let _ = questions.send(Message::Asked(asked));
         })?;
-        let mut ssh =
-            super::attach::guided_sign_in_command(self.target, new_machine, &server.program())?;
-        let child = ssh.command.spawn()?;
+        let mut command = crate::core::command()?;
+        let (verb, rest) = arguments.split_first().map_or(("", &[][..]), |(verb, rest)| {
+            (verb.as_str(), rest)
+        });
+        command.args(["--json", "machine", verb, "--askpass"]);
+        command.arg(server.program()).args(rest);
+        self.run(command, limit)
+        // The socket and its folder are gone from here on.
+    }
+
+    /// `ssh` can't share a login here, so only keys work and nobody is asked.
+    #[cfg(not(unix))]
+    fn ask_core(
+        &self,
+        arguments: &[String],
+        limit: Duration,
+    ) -> io::Result<Result<serde_json::Value, CoreError>> {
+        let mut command = crate::core::command()?;
+        command.args(["--json", "machine"]).args(arguments);
+        self.run(command, limit)
+    }
+
+    fn run(
+        &self,
+        mut command: std::process::Command,
+        limit: Duration,
+    ) -> io::Result<Result<serde_json::Value, CoreError>> {
+        let child = command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
         let (done, cancelled) = (self.sender.clone(), Arc::clone(&self.cancelled));
         std::thread::spawn(move || {
-            let output = super::process::wait_with_output_limit(
-                child,
-                SIGN_IN_TIMEOUT,
-                cancelled,
-                super::attach::SSH_DIAGNOSTIC_OUTPUT_LIMIT,
-            );
-            let _ = done.send(Message::SignedIn(output));
+            let output = super::process::wait_with_output(child, limit, cancelled, MOST_SAID);
+            let _ = done.send(Message::Ended(output));
         });
-        self.answer_questions()
-        // The socket and its directory are gone from here on.
+        let output = self.answer_questions()?;
+        if output.status.success() {
+            return Ok(serde_json::from_slice(&output.stdout).map_err(|error| {
+                CoreError::new("unavailable", format!("bad answer of apollo-core: {error}"))
+            }));
+        }
+        Ok(Err(CoreError::from_stderr(&output.stderr)))
+    }
+
+    /// Shows what `ssh` asks, until the program that runs it ends.
+    #[cfg(not(unix))]
+    fn answer_questions(&self) -> io::Result<Output> {
+        loop {
+            match self.messages.recv() {
+                Ok(Message::Ended(output)) => return output,
+                Ok(Message::Closed) | Err(_) => return Err(cancelled()),
+                Ok(Message::Input(_)) => {}
+            }
+        }
     }
 
     #[cfg(unix)]
-    fn answer_questions(&self) -> io::Result<()> {
+    fn answer_questions(&self) -> io::Result<Output> {
         use super::askpass::Asked;
         let mut waiting = std::collections::VecDeque::<Asked>::new();
         // A notice stays until `ssh` ends its helper, which waits for that.
@@ -304,21 +393,12 @@ impl Setup<'_> {
                     shown = SetupStep::SigningIn;
                 }
                 Ok(Message::Input(_)) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Ok(Message::SignedIn(output)) => {
-                    let output = output?;
-                    return if output.status.success() {
-                        Ok(())
-                    } else {
-                        Err(io::Error::other(
-                            String::from_utf8_lossy(&output.stderr).into_owned(),
-                        ))
-                    };
-                }
+                Ok(Message::Ended(output)) => return output,
                 Ok(Message::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // Let the other thread stop `ssh` before this process ends.
                     drop(waiting);
                     while let Ok(message) = self.messages.recv_timeout(STOP_TIMEOUT) {
-                        if matches!(message, Message::SignedIn(_)) {
+                        if matches!(message, Message::Ended(_)) {
                             break;
                         }
                     }
@@ -327,34 +407,6 @@ impl Setup<'_> {
             }
         }
     }
-
-    fn prepare(&self, session: &str) -> io::Result<Option<SshMachineMetadata>> {
-        let connect = || {
-            self.emit(&SetupStep::Checking)?;
-            SavedSshSetup::connect_quietly(self.target, Arc::clone(&self.cancelled))
-        };
-        let mut found = connect()?;
-        if let Some(missing) = found.missing()? {
-            let commands = missing.install_commands();
-            self.emit(&SetupStep::Missing {
-                command: commands.join("\n"),
-            })?;
-            self.wait_for(|input| matches!(input, SetupInput::Install))?;
-            self.emit(&SetupStep::Installing)?;
-            let mut complaints = String::new();
-            for command in commands {
-                complaints += &found.install(&command)?;
-                complaints.push('\n');
-            }
-            found = connect()?;
-            if let Some(missing) = found.missing()? {
-                // `curl ... | sh` succeeds even when the download failed.
-                return Err(io::Error::other(complaints + missing.after_install()));
-            }
-        }
-        self.emit(&SetupStep::Starting)?;
-        found.prepare(session)
-    }
 }
 
 /// How soon a finished notice leaves the screen.
@@ -362,8 +414,11 @@ impl Setup<'_> {
 const NOTICE_POLL: Duration = Duration::from_millis(200);
 #[cfg(unix)]
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
-#[cfg(unix)]
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
+/// A copy over a slow line.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(3600);
+/// The most that is read of what core and `ssh` print.
+const MOST_SAID: usize = 256 * 1024;
 
 /// Says what went wrong in plain words, and what to do about it.
 fn explain(error: &str, target: &str, shared: bool) -> SetupStep {

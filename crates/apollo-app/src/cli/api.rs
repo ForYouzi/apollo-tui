@@ -134,11 +134,14 @@ fn api_call(args: &[String]) -> std::io::Result<i32> {
         }
     };
     const ID: &str = "cli:api:call";
-    let on_core = crate::core::in_use() && !super::target::is_remote();
-    match who_answers(method, on_core) {
+    match who_answers(method, crate::core::in_use()) {
         Answers::Stream => {
             eprintln!("{SUBSCRIBE_USAGE}");
             Ok(2)
+        }
+        Answers::Stop if super::target::is_remote() => {
+            crate::core::sessions::stop_there()?;
+            super::print_response(&serde_json::json!({"id": ID, "result": {"type": "ok"}}))
         }
         Answers::Stop => {
             let others = crate::core::sessions::Running::open(None)?.stop(false)?;

@@ -29,6 +29,7 @@ mod followed_metadata;
 mod followed_panes;
 mod followed_seen;
 pub(crate) use followed_seen::LABEL as SEEN_LABEL;
+pub(crate) use on_core::ask_ahead;
 mod held_terminal;
 mod git_refresh;
 mod ids;

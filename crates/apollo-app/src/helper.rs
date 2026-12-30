@@ -35,6 +35,10 @@ const VARIABLES: [&str; 12] = [
 
 /// Starts the helper if none runs.
 pub(crate) fn ensure(core: &Core) {
+    if crate::core::machines::elsewhere().is_some() {
+        // This program isn't there.
+        return;
+    }
     if let Err(error) = start(core) {
         tracing::error!("cannot start the helper: {}", crate::logging::known(&error));
     }

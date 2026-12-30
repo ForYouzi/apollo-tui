@@ -176,6 +176,16 @@ pub fn active_restart_after_update_guidance() -> String {
     restart_after_update_guidance(&local_stop_command(), Some(&local_attach_command()))
 }
 
+/// The name after `--session`, which this process doesn't use for itself.
+pub(crate) fn take_explicit_name() -> Option<String> {
+    if !EXPLICIT_SESSION_REQUESTED.swap(false, Ordering::Relaxed) {
+        return None;
+    }
+    let name = active_name();
+    set_name(None);
+    name
+}
+
 pub fn explicit_session_requested() -> bool {
     EXPLICIT_SESSION_REQUESTED.load(Ordering::Relaxed)
 }
@@ -187,6 +197,9 @@ pub(crate) fn clear_explicit_session_for_test() {
 }
 
 pub fn data_dir() -> PathBuf {
+    if let Some(machine) = crate::core::machines::elsewhere() {
+        return crate::config::config_dir().join("machines").join(&machine.id);
+    }
     data_dir_for(active_name().as_deref())
 }
 

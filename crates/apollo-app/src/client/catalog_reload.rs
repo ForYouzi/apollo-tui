@@ -1,26 +1,95 @@
 use super::*;
 
-pub(super) fn watch_profiles(
-    event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
-    should_quit: Arc<AtomicBool>,
-) {
-    // One bounded read per second per client, independent of rendering and pane count.
-    std::thread::spawn(move || {
-        let mut previous = None;
-        while !should_quit.load(Ordering::Acquire) {
-            let current = endpoint::EndpointCatalog::load_profiles();
-            if previous.as_ref() != Some(&current) {
-                previous = Some(current.clone());
-                if event_tx
-                    .blocking_send(ClientLoopEvent::EndpointCatalog(current))
-                    .is_err()
-                {
-                    break;
+/// Follows core's list of machines.
+struct Machines {
+    core: std::sync::Weak<crate::core::Core>,
+    lines: Vec<u8>,
+    events: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    connected: std::collections::HashSet<String>,
+}
+
+impl Machines {
+    fn look(&mut self) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let machines = crate::core::machines::list(&core);
+        if let Ok(machines) = &machines {
+            let connected = machines.iter().filter(|machine| machine.is_connected());
+            let connected = connected.map(|machine| machine.id.clone()).collect();
+            let before = std::mem::replace(&mut self.connected, connected);
+            for id in self.connected.difference(&before) {
+                // Nobody waits for the next try when core has a line again.
+                if let Ok(id) = endpoint::ProfileId::parse(id.as_str()) {
+                    let _ = self
+                        .events
+                        .blocking_send(ClientLoopEvent::MachineConnected(id));
                 }
             }
-            std::thread::sleep(Duration::from_secs(1));
+        }
+        let profiles = machines.map_err(|error| error.message).map(|machines| {
+            let rows = machines.iter().filter_map(endpoint::SavedSshEndpoint::of);
+            rows.collect()
+        });
+        let _ = self
+            .events
+            .blocking_send(ClientLoopEvent::EndpointCatalog(profiles));
+    }
+}
+
+impl crate::core::Viewer for Machines {
+    fn data(&mut self, bytes: &[u8]) -> Vec<bytes::Bytes> {
+        self.lines.extend_from_slice(bytes);
+        let Some(end) = self.lines.iter().rposition(|byte| *byte == b'\n') else {
+            return Vec::new();
+        };
+        let lines: Vec<u8> = self.lines.drain(..=end).collect();
+        let changed = lines.split(|byte| *byte == b'\n').any(|line| {
+            serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|message| {
+                message["method"] == "missed" || message["params"]["type"] == "machine"
+            })
+        });
+        if changed {
+            self.look();
+        }
+        Vec::new()
+    }
+
+    fn reopened(&mut self, _answer: &serde_json::Value) {
+        self.lines.clear();
+        self.look();
+    }
+}
+
+pub(super) fn watch_machines(event_tx: &tokio::sync::mpsc::Sender<ClientLoopEvent>) {
+    let Some(core) = crate::core::active().cloned() else {
+        return;
+    };
+    let before = core.clone();
+    let _ = crate::thread_spawn::spawn_named("apollo-machines-before", move || {
+        endpoint::give_machines_to_core(&before);
+    });
+    let events = event_tx.clone();
+    let started = crate::thread_spawn::spawn_named("apollo-machines", move || {
+        let mut machines = Machines {
+            core: Arc::downgrade(&core),
+            lines: Vec::new(),
+            events,
+            connected: std::collections::HashSet::new(),
+        };
+        // No document has this name, so only news about machines come.
+        let about = serde_json::json!({"machines": true, "docs": ["apollo.none"]});
+        let opened = core.open("events.subscribe", about, move |_, _| {
+            machines.look();
+            Box::new(machines)
+        });
+        if let Err(error) = opened {
+            error!("cannot follow the machines of core: {}", crate::logging::known(&error));
         }
     });
+    if let Err(error) = started {
+        error!("cannot follow the machines of core: {}", crate::logging::known(&error));
+    }
 }
 
 // Only called between surface handoffs: removing a source must not invalidate an in-flight
