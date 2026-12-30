@@ -577,14 +577,12 @@ impl App {
         };
 
         let closes_workspace = self.state.close_pane_would_close_workspace(ws_idx, pane_id);
-        if closes_workspace {
-            if self.state.confirm_implicit_worktree_group_close(ws_idx) {
-                return encode_error(
-                    id,
-                    "confirmation_required",
-                    "detaching this agent would close a worktree group",
-                );
-            }
+        if closes_workspace && self.state.confirm_implicit_worktree_group_close(ws_idx) {
+            return encode_error(
+                id,
+                "confirmation_required",
+                "detaching this agent would close a worktree group",
+            );
         }
 
         let layout_update_target = self.layout_update_target_after_pane_removal(ws_idx, pane_id);

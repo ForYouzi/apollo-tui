@@ -316,14 +316,15 @@ impl App {
             Vec::new()
         };
 
-        if closes_workspace {
-            if !params.close_group && self.state.confirm_implicit_worktree_group_close(ws_idx) {
-                return encode_error(
-                    id,
-                    "confirmation_required",
-                    "closing this tab would close a worktree group",
-                );
-            }
+        if closes_workspace
+            && !params.close_group
+            && self.state.confirm_implicit_worktree_group_close(ws_idx)
+        {
+            return encode_error(
+                id,
+                "confirmation_required",
+                "closing this tab would close a worktree group",
+            );
         }
 
         let candidate_panes: Vec<(usize, Option<String>, crate::layout::PaneId)> =
