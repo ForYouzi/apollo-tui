@@ -49,6 +49,7 @@ impl HeadlessServer {
             CoreNews::Layout
             | CoreNews::Missed
             | CoreNews::Reconnected
+            | CoreNews::Away
             | CoreNews::Lost(_)
             | CoreNews::Recovered(..) => {
                 let focus_before = self.shell_focus_targets();

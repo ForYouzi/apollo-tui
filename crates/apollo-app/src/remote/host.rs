@@ -3,11 +3,15 @@
 
 use std::io;
 
-/// `--on <machine>`, or `--here` when the engine of the window itself has ended.
+/// `--on <machine>`, `--only <machine>` when the window shows nothing else, or `--here` when the engine of the window itself has ended.
 pub(crate) fn run_remote_client_bridge(args: &[String]) -> io::Result<()> {
     match args {
         [option] if option == "--here" => {}
         [option, machine] if option == "--on" => work_on(machine)?,
+        [option, machine] if option == "--only" => {
+            work_on(machine)?;
+            crate::core::machines::stay_without_line();
+        }
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -45,7 +49,11 @@ fn work_on(id: &str) -> io::Result<()> {
 }
 
 /// Ends this process, and says why to the one that started it.
-pub(crate) fn end_lost(machine: &str) {
-    eprintln!("the connection to {machine} is lost");
+pub(crate) fn end_lost(machine: &str) -> ! {
+    end_because(&format!("the connection to {machine} is lost"))
+}
+
+pub(crate) fn end_because(why: &str) -> ! {
+    eprintln!("{why}");
     std::process::exit(1);
 }

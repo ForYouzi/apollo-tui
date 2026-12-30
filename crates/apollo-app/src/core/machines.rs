@@ -3,6 +3,7 @@
 
 use std::io::IsTerminal as _;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -101,12 +102,13 @@ impl Machine {
         .map_err(|error| CoreError::new("busy", error.to_string()))?;
         let core = core.clone();
         crate::thread_spawn::spawn_named("apollo-line", move || {
-            while !matches!(core.call_for("server.status", json!({}), SILENCE),
-                            Err(error) if error.kind == "timeout")
-            {
+            loop {
+                let answer = core.call_for("server.status", json!({}), SILENCE);
+                if answer.is_err_and(|error| error.kind == "timeout") {
+                    core.hang_up();
+                }
                 std::thread::sleep(LOOK_EVERY);
             }
-            end_lost();
         })
         .map(drop)
         .map_err(|error| CoreError::new("unavailable", error.to_string()))
@@ -447,6 +449,10 @@ impl<L: FnMut(&Core) + Send> Viewer for Watch<L> {
 }
 
 static THERE: OnceLock<Machine> = OnceLock::new();
+/// This process works for a window that shows nothing but its machine.
+static IS_ALONE: AtomicBool = AtomicBool::new(false);
+type Tell = Box<dyn Fn() + Send + Sync>;
+static AWAY: OnceLock<Tell> = OnceLock::new();
 
 /// Lets this process work on another machine, which the core of this computer knows. Call it
 /// before the first [`super::connect`].
@@ -462,11 +468,70 @@ pub(crate) fn elsewhere() -> Option<&'static Machine> {
     THERE.get()
 }
 
-/// Ends this process when the line to its machine is lost. Its window shows that, and starts the
-/// next one.
-pub(super) fn end_lost() {
-    if let Some(machine) = elsewhere() {
+/// The window of this process has no other machine to show, so both stay while this one is away.
+pub(crate) fn stay_without_line() {
+    IS_ALONE.store(true, Ordering::Release);
+}
+
+/// `tell` is called when this process stays although its machine is away for long.
+pub(crate) fn when_away(tell: impl Fn() + Send + Sync + 'static) {
+    let _ = AWAY.set(Box::new(tell));
+}
+
+/// The line to the machine of this process is lost. It is dialed again meanwhile, and what is
+/// typed waits. After that a window with other machines shows this one as away and starts the next
+/// process for it.
+pub(super) fn lost(core: &Weak<Core>) {
+    let (Some(machine), Some(main)) = (elsewhere(), core.upgrade().filter(|core| core.is_main()))
+    else {
+        return;
+    };
+    let (core, line) = (core.clone(), main.connection());
+    let waits = crate::thread_spawn::spawn_named("apollo-line-lost", move || {
+        std::thread::sleep(super::typed::LONGEST);
+        let still = core.upgrade().filter(|core| core.is_away() && core.connection() == line);
+        if still.is_none() {
+            return;
+        }
+        if !IS_ALONE.load(Ordering::Acquire) || !may_dial() {
+            crate::remote::end_lost(&machine.name);
+        }
+        if let Some(tell) = AWAY.get() {
+            tell();
+        }
+    });
+    if waits.is_err() {
         crate::remote::end_lost(&machine.name);
+    }
+}
+
+/// Dialing a machine starts the core of this computer. It must not do that after somebody stopped
+/// the session. A core that crashed leaves its socket.
+pub(super) fn may_dial() -> bool {
+    if elsewhere().is_none() {
+        return true;
+    }
+    super::sessions::look_up(None).is_ok_and(|session| {
+        session.is_some_and(|session| {
+            session.state == super::sessions::State::Running
+                || session.socket.is_some_and(|socket| std::path::Path::new(&socket).exists())
+        })
+    })
+}
+
+/// Ends this process when its machine needs a person, and says so to its window.
+pub(super) fn end_if_stuck() {
+    let Some(machine) = elsewhere() else {
+        return;
+    };
+    let why = match home().and_then(|home| find(&home, &machine.id)) {
+        Ok(machine) => machine.trouble(),
+        Err(error) if error.kind == "machine_unknown" => Some(error),
+        Err(_) => None,
+    };
+    let passes = |error: &CoreError| matches!(error.kind.as_str(), "connecting" | "unreachable");
+    if let Some(why) = why.filter(|why| !passes(why)) {
+        crate::remote::end_because(&why.message);
     }
 }
 

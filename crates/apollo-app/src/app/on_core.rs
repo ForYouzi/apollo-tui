@@ -420,6 +420,10 @@ impl App {
             repair_at: Instant::now() + REPAIR_EVERY,
         });
         let window = crate::engine::role() == Some(Role::Window);
+        let events = self.event_tx.clone();
+        crate::core::machines::when_away(move || {
+            let _ = events.blocking_send(AppEvent::Core(CoreNews::Away));
+        });
         // Listen first: what changes after the first read is told.
         let news = News {
             events: self.event_tx.clone(),
@@ -917,7 +921,20 @@ impl App {
     pub(crate) fn handle_core_news(&mut self, news: CoreNews) {
         let result = match news {
             CoreNews::Layout => self.follow_layout(),
+            CoreNews::Away => {
+                if let Some(machine) = crate::core::machines::elsewhere() {
+                    let text = format!("{} is out of reach; reconnecting", machine.name);
+                    self.state.config_diagnostic = Some(text.clone());
+                    self.told_away = Some(text);
+                }
+                return;
+            }
             CoreNews::Reconnected => {
+                if self.told_away.take().is_some_and(|told| {
+                    self.state.config_diagnostic.as_ref() == Some(&told)
+                }) {
+                    self.state.config_diagnostic = None;
+                }
                 self.tell_window_again();
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {

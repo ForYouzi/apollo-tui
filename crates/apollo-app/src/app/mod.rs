@@ -191,6 +191,8 @@ pub struct App {
     server_hangup_probe: fn() -> bool,
     pub(crate) detached_process_children: Vec<std::process::Child>,
     tab_bar_status_generation: u64,
+    /// What this window says while its machine is out of reach.
+    told_away: Option<String>,
     tab_bar_datetimes: Vec<tab_bar_status::TabBarDatetimeRuntime>,
     tab_bar_commands: Vec<tab_bar_status::TabBarCommandRuntime>,
     tab_bar_core: Option<std::sync::Arc<crate::core::Core>>,
@@ -742,6 +744,7 @@ impl App {
             server_hangup_probe: || false,
             detached_process_children: Vec::new(),
             tab_bar_status_generation: 0,
+            told_away: None,
             tab_bar_datetimes: Vec::new(),
             tab_bar_commands: Vec::new(),
             tab_bar_core: None,
