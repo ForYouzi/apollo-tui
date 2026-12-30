@@ -217,10 +217,10 @@ pub(crate) fn works(what: &str) {
 }
 
 /// `what` failed and is tried again: one `error` when that begins, and `debug` until it
-/// [`works`] or is `over`.
+/// [`works`] or is `over`. While the connection to core is lost it is `debug`: that has a line.
 macro_rules! failing {
     ($what:expr, $($text:tt)*) => {
-        if $crate::logging::began($what) {
+        if !$crate::logging::core_is_away() && $crate::logging::began($what) {
             tracing::error!($($text)*)
         } else {
             tracing::debug!($($text)*)
@@ -241,6 +241,11 @@ macro_rules! core_failed {
     };
 }
 pub(crate) use core_failed;
+
+/// Whether this process waits for core to come back.
+pub(crate) fn core_is_away() -> bool {
+    crate::core::active().is_some_and(|core| core.is_away())
+}
 
 /// Whether only the connection to core is lost.
 pub(crate) fn is_lost(error: &(dyn std::error::Error + 'static)) -> bool {
