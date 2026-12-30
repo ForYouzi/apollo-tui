@@ -20,7 +20,8 @@ use std::time::Instant;
 use ratatui::layout::Rect;
 
 pub(crate) use cache::{Lookup, PathCache};
-use scan::{never_stat, scan_row, LinkSpan, SpanKind};
+pub(crate) use scan::{never_stat, path_in_word};
+use scan::{scan_row, LinkSpan, SpanKind};
 pub(crate) use worker::{loop_sender, spawn as spawn_worker};
 
 use crate::config::LinkDetectConfig;

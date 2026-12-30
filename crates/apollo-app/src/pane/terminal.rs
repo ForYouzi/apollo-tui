@@ -621,6 +621,11 @@ impl PaneTerminal {
         self.ghostty.link_regions_at(col, row, resolve)
     }
 
+    /// Whether something that a person typed stands at the prompt, if the shell marks its prompt.
+    pub(crate) fn has_typed_input(&self) -> bool {
+        self.ghostty.has_typed_input()
+    }
+
     pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {
         self.ghostty.link_target_at(col, row)
     }
@@ -2530,6 +2535,11 @@ impl GhosttyPaneTerminal {
                 end_col: region.end_col,
             })
             .collect()
+    }
+
+    pub(crate) fn has_typed_input(&self) -> bool {
+        let core = self.core.lock();
+        core.is_ok_and(|core| core.terminal.has_typed_input().unwrap_or(false))
     }
 
     pub(crate) fn link_target_at(&self, col: u16, row: u16) -> Option<crate::ghostty::LinkTarget> {

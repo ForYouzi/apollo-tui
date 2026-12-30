@@ -44,8 +44,13 @@ impl ClientShellState {
         {
             return false;
         }
+        !self.pane_is_a_remote_shell(pane_id)
+    }
+
+    /// Whether a pane looks like a shell on yet another machine, by its names and titles.
+    pub(super) fn pane_is_a_remote_shell(&self, pane_id: &str) -> bool {
         let Some(snapshot) = self.snapshot.as_deref() else {
-            return true;
+            return false;
         };
         let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id);
         let agent = snapshot
@@ -67,7 +72,7 @@ impl ClientShellState {
                 .into_iter()
                 .flatten()
             }));
-        !names.any(looks_like_remote_shell)
+        names.any(looks_like_remote_shell)
     }
 
     /// The focused pane's folder for the host's OSC 7, when the pane is on

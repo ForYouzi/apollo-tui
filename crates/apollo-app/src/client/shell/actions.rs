@@ -679,7 +679,13 @@ impl ClientShellState {
                 self.record_palette_success(row);
             }
         }
-        if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
+        if matches!(pending.kind, PendingEndpointKind::AgentRename) {
+            let repaint = self.finish_agent_rename(request_id, result.map(|_| ()));
+            return (repaint, Vec::new());
+        }
+        if let PendingEndpointKind::PaneLinkResolve { target }
+        | PendingEndpointKind::PanePathAt { target, click: None } = pending.kind
+        {
             return self.complete_link_hover(target, result);
         }
         if result.is_ok() {
@@ -757,7 +763,15 @@ impl ClientShellState {
                     self.tree.pending_pin = None;
                 }
             }
-            PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
+            PendingEndpointKind::PanePathAt {
+                target,
+                click: Some(click),
+            } => return self.complete_path_click(&target, click, result),
+            PendingEndpointKind::PaneLinkResolve { .. }
+            | PendingEndpointKind::PanePathAt { click: None, .. }
+            | PendingEndpointKind::AgentRename => {
+                unreachable!("handled above")
+            }
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {
                     Ok(_) => (false, Vec::new()),
@@ -907,7 +921,13 @@ impl ClientShellState {
                         self.url_click_consumes_until_up = completed_before_release;
                         (false, vec![ClientShellAction::OpenSafeWebUrl(url)])
                     }
-                    Ok(crate::api::schema::ResponseResult::PaneLinkActivated { .. }) => {
+                    Ok(crate::api::schema::ResponseResult::PaneLinkActivated { url, .. }) => {
+                        if let (None, Some(click)) = (url, &replay) {
+                            let mut outcome = ClientShellInput::default();
+                            if self.click_path(&pane_id, click, &mut outcome) {
+                                return (outcome.repaint, outcome.actions);
+                            }
+                        }
                         (false, replay_action(replay))
                     }
                     Ok(_) => {

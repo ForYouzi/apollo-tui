@@ -231,7 +231,7 @@ fn receive(mut stream: LocalStream, stop: &AtomicBool) -> io::Result<Asked> {
     crate::ipc::set_local_stream_polling(&mut stream, false)?;
     let peer = crate::platform::live_local_peer(&stream)
         .ok_or_else(|| io::Error::other("the asking process is unknown"))?;
-    if !crate::platform::is_descendant(peer.pid, std::process::id()) {
+    if !crate::platform::is_descendant(peer, std::process::id()) {
         return Err(io::Error::other("asked by a process Apollo did not start"));
     }
     let mut kind = [0];

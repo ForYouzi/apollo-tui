@@ -406,6 +406,9 @@ impl App {
         let shell_name = self
             .idle_shell(&terminal_id, runtime)
             .ok_or_else(|| AgentStartError::TargetBusy(params.pane_id.clone()))?;
+        if runtime.has_typed_input() {
+            return Err(AgentStartError::TypedAtPrompt(params.pane_id));
+        }
 
         let os = apollo_agents::Os::read(&crate::place::place().facts().os);
         let mut argv = vec![kind.command(os).to_owned()];
@@ -571,6 +574,10 @@ impl App {
             AgentStartError::TargetBusy(target) => crate::api::schema::ErrorBody {
                 code: "agent_pane_busy".into(),
                 message: format!("agent target pane {target} is not an available shell"),
+            },
+            AgentStartError::TypedAtPrompt(target) => crate::api::schema::ErrorBody {
+                code: "agent_pane_busy".into(),
+                message: format!("something is typed at the prompt of pane {target}; clear it first"),
             },
             AgentStartError::TargetUnavailable(target) => crate::api::schema::ErrorBody {
                 code: "agent_pane_unavailable".into(),
@@ -936,6 +943,8 @@ pub(super) enum AgentStartError {
     InvalidTimeout,
     TargetNotFound(String),
     TargetBusy(String),
+    /// The command would end up behind it.
+    TypedAtPrompt(String),
     TargetUnavailable(String),
     InputFailed(String),
     DuplicateName {

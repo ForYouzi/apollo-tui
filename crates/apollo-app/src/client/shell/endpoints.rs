@@ -192,7 +192,7 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         status: ClientEndpointStatus,
     ) {
-        if endpoint_id.is_local() && status != ClientEndpointStatus::Online {
+        if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
             self.retire_agent_rename();
         }
         if matches!(
@@ -725,9 +725,7 @@ impl ClientShellState {
             &snapshot,
             std::time::Instant::now(),
         );
-        if endpoint_id.is_local() {
-            self.check_rename_snapshot(&snapshot, facts.as_ref(), generation);
-        }
+        self.check_rename_snapshot(endpoint_id, &snapshot, facts.as_ref(), generation);
         let previous = self.endpoints[index].snapshot.as_deref();
         let facts_changed = self.endpoints[index].facts.as_deref() != facts.as_ref();
         let last = self.endpoints[index].facts.as_ref().and_then(|facts| facts.notice.as_ref());

@@ -157,6 +157,7 @@ fn needs_window(method: &Method) -> bool {
             | "pane.edit_scrollback"
             | "pane.link.activate"
             | "pane.link.resolve"
+            | "pane.path.at"
             | "popup.close"
             | "plugin.pane.open"
             | "plugin.pane.focus"
