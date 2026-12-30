@@ -1759,9 +1759,11 @@ impl PaneRuntime {
         });
     }
 
+    /// The rows and columns that the terminal has, which can be those of another window.
     pub(crate) fn current_size(&self) -> (u16, u16) {
         let (rows, cols, _, _) = self.current_size.get();
-        (rows, cols)
+        let has = self.terminal.dimensions();
+        has.map_or((rows, cols), |(cols, rows)| (rows, cols))
     }
 
     pub(crate) fn content_seq(&self) -> u64 {
@@ -1779,16 +1781,15 @@ impl PaneRuntime {
         self.current_size.set(size);
         if let Some(terminal) = self.io.core() {
             terminal.resize(cols, rows, (cell_width_px, cell_height_px));
-            if !terminal.leads() {
-                // The screen keeps the size that the terminal has. A cell is as large as in this
-                // window.
-                let _guard = self
-                    .content_write_lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                self.terminal.resize_cells(cell_width_px, cell_height_px);
-                return;
-            }
+            // A cell is as large as in this window. The screen keeps the size that the terminal has
+            // until core says in between its output that it has another one.
+            let _guard = self
+                .content_write_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.terminal.resize_cells(cell_width_px, cell_height_px);
+            self.compression.wake();
+            return;
         }
         let _content_write_guard = match self.content_write_lock.lock() {
             Ok(guard) => guard,
@@ -2194,7 +2195,8 @@ impl PaneRuntime {
     }
 
     pub(crate) fn pixel_size(&self) -> Option<(u32, u32)> {
-        let (rows, cols, cell_width_px, cell_height_px) = self.current_size.get();
+        let (_, _, cell_width_px, cell_height_px) = self.current_size.get();
+        let (rows, cols) = self.current_size();
         let width = u32::from(cols).checked_mul(cell_width_px)?;
         let height = u32::from(rows).checked_mul(cell_height_px)?;
         (width > 0 && height > 0).then_some((width, height))
