@@ -252,7 +252,14 @@ impl Core {
         self.call_for(method, params, CALL_TIMEOUT)
     }
 
-    /// The same for a call that takes its time.
+    /// Calls a method whose answer nobody needs.
+    pub(crate) fn post(&self, method: &str, params: Value) {
+        if let Err(error) = self.send_call(method, params, None) {
+            tracing::warn!(%error, method, "a call to apollo-core was lost");
+        }
+    }
+
+    /// The same as `call` for one that takes its time.
     pub(crate) fn call_for(&self, method: &str, params: Value, timeout: Duration) -> Reply {
         let (id, answer) = self.send_call(method, params, None)?;
         answer.recv_timeout(timeout).unwrap_or_else(|_| {

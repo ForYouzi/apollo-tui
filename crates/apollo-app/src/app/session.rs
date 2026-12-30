@@ -12,6 +12,7 @@ enum SessionSaveJob {
 
 impl App {
     pub(super) fn schedule_session_save(&mut self) {
+        self.note_state_change();
         if self.policy.persist_session {
             self.pane_exit_checkpoint_pending = false;
             // Bound save latency from the first dirty event, even during continuous edits.

@@ -11,7 +11,7 @@ pub(crate) const PANE_LABEL: &str = "tui.pane";
 /// The label with the entry of `pending` that a terminal was started for.
 pub(crate) const OP_LABEL: &str = "tui.op";
 pub(crate) const DETACHED_LABEL: &str = "tui.detached";
-const POPUP_LABEL: &str = "tui.popup";
+pub(crate) const POPUP_LABEL: &str = "tui.popup";
 const HELPER_LABEL: &str = "tui.helper";
 
 /// An operation that is younger may still be going on in another process.

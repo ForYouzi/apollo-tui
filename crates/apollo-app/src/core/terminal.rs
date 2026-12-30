@@ -113,6 +113,8 @@ pub(crate) fn run(core: &Core, launch: &Launch<'_>, view: &Attach) -> Result<Val
 pub(crate) struct CoreTerminal {
     core: Arc<Core>,
     id: String,
+    /// Belongs to this window only, as a popup.
+    temporary: bool,
     stream: Stream,
 }
 
@@ -124,6 +126,7 @@ impl CoreTerminal {
         id: &str,
         view: &Attach,
         passive: bool,
+        temporary: bool,
         viewer: Box<dyn Viewer>,
     ) -> Result<Self, CoreError> {
         let (_, stream) = core.open(
@@ -142,8 +145,13 @@ impl CoreTerminal {
         Ok(Self {
             core: core.clone(),
             id: id.to_owned(),
+            temporary,
             stream,
         })
+    }
+
+    pub(crate) fn is_temporary(&self) -> bool {
+        self.temporary
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -208,19 +216,25 @@ impl CoreTerminal {
 
     /// Ends the program and forgets the terminal.
     pub(crate) fn kill(&self) {
-        let (core, id) = (self.core.clone(), self.id.clone());
-        // Core asks the program first; nobody has to wait for that.
-        let ending = crate::thread_spawn::spawn_named("apollo-core-kill", move || {
-            let terminal = json!({"terminal": id});
-            match core.call("terminal.kill", terminal.clone()) {
-                Ok(_) => drop(core.call("terminal.rm", terminal)),
-                Err(error) if error.kind == "not_found" => {}
-                Err(error) => tracing::warn!(%error, id, "could not end a terminal"),
-            }
-        });
-        if let Err(error) = ending {
-            tracing::warn!(%error, "could not start the end of a terminal");
+        kill(&self.core, &self.id, || {});
+    }
+}
+
+/// Ends the program of a terminal, forgets the terminal, and then calls `ended`.
+pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce() + Send + 'static) {
+    let (core, id) = (core.clone(), id.to_owned());
+    // Core asks the program first; nobody has to wait for that.
+    let ending = crate::thread_spawn::spawn_named("apollo-core-kill", move || {
+        let terminal = json!({"terminal": id});
+        match core.call("terminal.kill", terminal.clone()) {
+            Ok(_) => drop(core.call("terminal.rm", terminal)),
+            Err(error) if error.kind == "not_found" => {}
+            Err(error) => tracing::warn!(%error, id, "could not end a terminal"),
         }
+        ended();
+    });
+    if let Err(error) = ending {
+        tracing::warn!(%error, "could not start the end of a terminal");
     }
 }
 

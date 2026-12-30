@@ -198,6 +198,11 @@ impl Shared {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether a change is going on, so that `start` can be used.
+    pub(crate) fn is_changing(&self) -> bool {
+        self.core().changing
+    }
+
     /// The layout that the state has, and its version.
     pub(crate) fn layout(&self) -> (Layout, u64) {
         let core = self.core();

@@ -392,7 +392,7 @@ impl App {
                 &self.terminal_runtimes,
             )
         });
-        let new_pane = ws.split_focused_command(
+        let new_pane = crate::engine::private(|| ws.split_focused_command(
             Direction::Horizontal,
             rows,
             cols,
@@ -402,7 +402,7 @@ impl App {
             self.state.pane_scrollback_limit_bytes,
             self.state.host_terminal_theme,
             host_terminal_appearance,
-        )?;
+        ))?;
         let new_pane_id = new_pane.pane_id;
         self.terminal_runtimes
             .insert(new_pane.terminal.id.clone(), new_pane.runtime);
@@ -479,7 +479,7 @@ impl App {
                 .get_mut(ws_idx)
                 .ok_or_else(|| std::io::Error::other("active workspace disappeared"))?;
             let previous_zoomed = ws.active_tab().map(|tab| tab.zoomed).unwrap_or(false);
-            let result = ws.split_pane_argv_command(
+            let result = crate::engine::private(|| ws.split_pane_argv_command(
                 previous_focus,
                 Direction::Horizontal,
                 rows,
@@ -491,7 +491,7 @@ impl App {
                 self.state.host_terminal_theme,
                 host_terminal_appearance,
                 true,
-            );
+            ));
             let (tab_idx, new_pane) = match result {
                 Some(Ok(result)) => result,
                 Some(Err(err)) => return Err(err),

@@ -302,6 +302,9 @@ impl HeadlessServer {
         if self.host_shutdown_requested() {
             return false;
         }
+        if let AppEvent::Core(news) = ev {
+            return self.handle_core_news(news);
+        }
         let focus_response = match &mut ev {
             AppEvent::WorktreeAddFinished(result) => result
                 .api_request

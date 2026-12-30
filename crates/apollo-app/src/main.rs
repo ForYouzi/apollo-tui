@@ -57,7 +57,6 @@ mod secret;
 mod selection;
 mod server;
 mod session;
-#[allow(dead_code)] // Used by its tests until windows run on apollo-core.
 mod shared;
 mod sound;
 mod terminal;

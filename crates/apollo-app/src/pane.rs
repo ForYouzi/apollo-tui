@@ -19,7 +19,7 @@ use tracing::debug;
 use tracing::{error, info, warn};
 
 use crate::detect::{Agent, AgentState};
-use crate::events::AppEvent;
+use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::pty::actor::{PtyIoActor, PtyIoActorConfig, PtyIoActorHandle, PtyReadResult};
 use crate::render_signal::RenderSignal;
@@ -2183,33 +2183,67 @@ fn run_on_core(
     agent_detection: AgentDetection,
     view: &crate::core::Attach,
 ) -> std::io::Result<serde_json::Value> {
-    let pane = cmd
-        .get_env(crate::integration::APOLLO_PANE_ID_ENV_VAR)
-        .map(|id| id.to_string_lossy().into_owned());
     let unset: Vec<_> = HOST_TERMINAL_VARIABLES
         .into_iter()
         .chain(PARENT_AGENT_VARIABLES)
         .collect();
     // A pane without agents is a popup or the like: it belongs to its window only.
-    let temporary = agent_detection != AgentDetection::Enabled;
-    let labels = if temporary {
-        [("tui.popup", "1".to_owned())].into()
-    } else {
-        pane.map(|id| ("tui.pane", id)).into_iter().collect()
+    let temporary = is_temporary(agent_detection);
+    let run = |labels: std::collections::BTreeMap<&'static str, String>| {
+        let launch = crate::core::Launch {
+            command: cmd,
+            unset: &unset,
+            scrollback_bytes,
+            labels,
+            temporary,
+        };
+        crate::core::run(core, &launch, view)
     };
-    let launch = crate::core::Launch {
-        command: cmd,
-        unset: &unset,
-        scrollback_bytes,
-        labels,
-        temporary,
+    if temporary {
+        return Ok(run([(crate::shared::repair::POPUP_LABEL, "1".to_owned())].into())?);
+    }
+    let Some(pane) = cmd
+        .get_env(crate::integration::APOLLO_PANE_ID_ENV_VAR)
+        .map(|id| id.to_string_lossy().into_owned())
+    else {
+        return Ok(run([].into())?);
     };
-    Ok(crate::core::run(core, &launch, view)?)
+    let pane_label = (crate::shared::repair::PANE_LABEL, pane.clone());
+    let Some(shared) = crate::engine::shared().filter(|shared| shared.is_changing()) else {
+        return Ok(run([pane_label].into())?);
+    };
+    let what = format!("{:?} {:?}", cmd.get_argv(), cmd.get_cwd());
+    let mut record = None;
+    let terminal = shared.start(&pane, &what, |op| {
+        let started = run([
+            pane_label.clone(),
+            (crate::shared::repair::OP_LABEL, op.to_owned()),
+        ]
+        .into())?;
+        let id = started["address"].as_str().map(crate::terminal::TerminalId::of_core);
+        record = Some(started);
+        id.ok_or_else(|| std::io::Error::other("apollo-core gave no terminal"))
+    })?;
+    match record {
+        Some(record) => Ok(record),
+        // It runs already, from an earlier try of the same change.
+        None => Ok(core.call(
+            "terminal.get",
+            serde_json::json!({"terminal": terminal.as_str()}),
+        )?),
+    }
+}
+
+/// Whether a pane belongs to its window only and is gone with it.
+fn is_temporary(agent_detection: AgentDetection) -> bool {
+    agent_detection != AgentDetection::Enabled || crate::engine::is_private()
 }
 
 /// Shows what core sends about a pane's terminal.
 struct PaneViewer {
     pane_id: PaneId,
+    id: crate::terminal::TerminalId,
+    temporary: bool,
     on_read: Box<dyn FnMut(&[u8]) -> PtyReadResult + Send>,
     terminal: Arc<PaneTerminal>,
     content_seq: Arc<AtomicU64>,
@@ -2251,9 +2285,15 @@ impl crate::core::Viewer for PaneViewer {
     }
 
     fn closed(&mut self, reason: serde_json::Value) {
-        let exit_reason = match reason["reason"].as_str() {
-            Some("exited" | "killed") => crate::platform::ChildExitReason::Exited,
-            _ => crate::platform::ChildExitReason::Interrupted,
+        let ended = matches!(reason["reason"].as_str(), Some("exited" | "killed" | "removed"));
+        if !ended && !self.temporary && crate::engine::shared().is_some() {
+            let _ = self.events.blocking_send(AppEvent::Core(CoreNews::Lost(self.id.clone())));
+            return;
+        }
+        let exit_reason = if ended {
+            crate::platform::ChildExitReason::Exited
+        } else {
+            crate::platform::ChildExitReason::Interrupted
         };
         let _ = self.events.blocking_send(AppEvent::PaneDied {
             pane_id: self.pane_id,
@@ -2714,6 +2754,17 @@ fn pane_shell_command_builder_for_target(
     Ok(cmd)
 }
 
+/// What a pane without a command runs; `None` for the login shell of this person.
+pub(crate) fn shell_argv(shell_config: PaneShellConfig<'_>) -> io::Result<Option<Vec<String>>> {
+    let command = pane_shell_command_builder(shell_config)?;
+    let argv = command.get_argv();
+    Ok((!command.is_default_prog()).then(|| {
+        argv.iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }))
+}
+
 fn pane_shell_command_builder(shell_config: PaneShellConfig<'_>) -> io::Result<CommandBuilder> {
     pane_shell_command_builder_for_target(shell_config, ShellLaunchTarget::current())
 }
@@ -2802,7 +2853,10 @@ impl PaneRuntime {
         self.io.shutdown();
         self.preserve_processes_on_drop = true;
         if let PaneRuntimeIo::Core(terminal) = &self.io {
-            terminal.kill();
+            // A pane of the layout ends when the layout without it is written.
+            if terminal.is_temporary() || crate::engine::shared().is_none() {
+                terminal.kill();
+            }
             return;
         }
         shutdown_pane_processes(
@@ -3531,8 +3585,12 @@ impl PaneRuntime {
             });
             match (on_core, pty) {
                 (Some((core, view)), _) => {
+                    let id = record["address"].as_str().unwrap_or_default();
+                    let temporary = is_temporary(agent_detection);
                     let viewer = PaneViewer {
                         pane_id,
+                        id: crate::terminal::TerminalId::of_core(id),
+                        temporary,
                         on_read,
                         terminal: pane_terminal,
                         content_seq: size_content_seq,
@@ -3541,12 +3599,12 @@ impl PaneRuntime {
                         render_dirty: size_render_dirty,
                         events: exit_events,
                     };
-                    let id = record["address"].as_str().unwrap_or_default();
                     PaneRuntimeIo::Core(crate::core::CoreTerminal::attach(
                         core,
                         id,
                         &view,
                         crate::engine::role() == Some(crate::engine::Role::Command),
+                        temporary,
                         Box::new(viewer),
                     )?)
                 }

@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::shared::sync::Shared;
+
 /// What this process is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -16,10 +18,36 @@ pub(crate) enum Role {
 }
 
 static ROLE: OnceLock<Role> = OnceLock::new();
+static SHARED: OnceLock<Shared> = OnceLock::new();
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn role() -> Option<Role> {
     ROLE.get().copied()
+}
+
+pub(crate) fn share(shared: Shared) {
+    let _ = SHARED.set(shared);
+}
+
+/// The layout that this process shares with others.
+pub(crate) fn shared() -> Option<&'static Shared> {
+    SHARED.get()
+}
+
+thread_local! {
+    static PRIVATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `start`, whose pane belongs to this window only, such as an overlay.
+pub(crate) fn private<R>(start: impl FnOnce() -> R) -> R {
+    let before = PRIVATE.replace(true);
+    let result = start();
+    PRIVATE.set(before);
+    result
+}
+
+pub(crate) fn is_private() -> bool {
+    PRIVATE.get()
 }
 
 /// The folder in which the client and the commands of this process find its engine.

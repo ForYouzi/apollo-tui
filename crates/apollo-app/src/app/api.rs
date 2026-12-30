@@ -91,6 +91,50 @@ impl App {
         &mut self,
         ev: AppEvent,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
+        let changes_layout = matches!(
+            ev,
+            AppEvent::PaneDied { .. }
+                | AppEvent::WorktreeRuntimeRestoreFailed { .. }
+                | AppEvent::RestoredWorktreeSpaceChecked { .. }
+                | AppEvent::WorktreeReadFinished(_)
+                | AppEvent::WorktreeAddFinished(_)
+                | AppEvent::WorktreeRemoveFinished(_)
+        );
+        if let AppEvent::Core(news) = ev {
+            self.handle_core_news(news);
+            return Vec::new();
+        }
+        if !changes_layout {
+            return self.handle_internal_event_now(ev);
+        }
+        if let AppEvent::PaneDied {
+            pane_id,
+            exit_reason,
+        } = ev
+        {
+            return self
+                .change_layout(|app| {
+                    app.handle_internal_event_now(AppEvent::PaneDied {
+                        pane_id,
+                        exit_reason,
+                    })
+                })
+                .unwrap_or_default();
+        }
+        // These answer a request themselves, so they can't run again.
+        let mut ev = Some(ev);
+        self.change_layout(|app| {
+            ev.take()
+                .map(|ev| app.handle_internal_event_now(ev))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+    }
+
+    fn handle_internal_event_now(
+        &mut self,
+        ev: AppEvent,
+    ) -> Vec<crate::app::actions::PaneStateUpdate> {
         let mut worktree_restore_failed = false;
         let ev = match ev {
             AppEvent::WorktreeRuntimeRestoreFailed {
@@ -872,7 +916,17 @@ impl App {
     }
 
     pub(super) fn emit_event(&mut self, event: crate::api::schema::EventEnvelope) {
-        self.run_plugin_event_hooks(&event);
+        if let Some(event) = self.hold_event(event) {
+            self.deliver_event(event);
+        }
+    }
+
+    pub(super) fn deliver_event(&mut self, event: crate::api::schema::EventEnvelope) {
+        // Token updates bypass plugin hooks so a hook cannot refresh its own
+        // token and recursively trigger workspace.updated.
+        if event.event != crate::api::schema::EventKind::WorkspaceMetadataUpdated {
+            self.run_plugin_event_hooks(&event);
+        }
         self.event_hub.push(event);
     }
 
@@ -886,9 +940,7 @@ impl App {
     }
 
     pub(crate) fn emit_workspace_token_updated(&mut self, ws_idx: usize) {
-        // Token updates bypass plugin hooks so a hook cannot refresh its own
-        // token and recursively trigger workspace.updated.
-        self.event_hub.push(crate::api::schema::EventEnvelope {
+        self.emit_event(crate::api::schema::EventEnvelope {
             event: crate::api::schema::EventKind::WorkspaceMetadataUpdated,
             data: crate::api::schema::EventData::WorkspaceMetadataUpdated {
                 workspace: self.workspace_info(ws_idx),
@@ -897,6 +949,11 @@ impl App {
     }
 
     pub(crate) fn sync_focus_events(&mut self) {
+        if self.points_window() {
+            // The window that goes there tells it.
+            self.accept_current_focus_without_events();
+            return;
+        }
         self.sync_focus_events_with_outer_event(None);
     }
 
@@ -1012,6 +1069,10 @@ impl App {
         &mut self,
         request: crate::api::schema::Request,
     ) -> String {
+        self.answer_changing_layout(request, Self::answer_api_request)
+    }
+
+    fn answer_api_request(&mut self, request: crate::api::schema::Request) -> String {
         self.sync_pending_terminal_titles();
         use crate::api::schema::{
             ErrorBody, ErrorResponse, Method, ResponseResult, SuccessResponse,

@@ -139,6 +139,7 @@ pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::
             Some(api_server),
             server_stop,
         )?;
+        server.app.join_core(&crate::core::connect()?)?;
         let _ = ready.send(Ok(()));
         server.run().await
     })

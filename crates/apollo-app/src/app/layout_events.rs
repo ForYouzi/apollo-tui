@@ -5,7 +5,6 @@ use crate::shared::events::LayoutEvent;
 impl App {
     /// Send the events that a layout change means, as subscribers know them.
     /// The state must have the newer layout.
-    #[allow(dead_code)] // Used by its tests until windows run on apollo-core.
     pub(crate) fn emit_layout_events(&mut self, events: &[LayoutEvent]) {
         for event in events {
             if let Some(event) = self.layout_event(event) {
