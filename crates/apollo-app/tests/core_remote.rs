@@ -199,6 +199,27 @@ fn a_host_without_core_or_that_does_not_answer_is_not_saved() {
     }
 }
 
+/// The first picture of another machine takes longer.
+#[test]
+fn what_is_typed_while_a_remote_window_starts_is_not_lost() {
+    let Some(world) = World::new("early") else {
+        return;
+    };
+    for text in ["first", "second"] {
+        let mut window = world.remote_window(&[]);
+        wait("the question to its terminal", || {
+            let shown = window.screen.lock().unwrap();
+            shown
+                .windows(3)
+                .any(|bytes| bytes == b"\x1b[c")
+                .then_some(())
+        });
+        let (one, two) = text.split_at(3);
+        window.press(&format!("echo {one}''{two}\r"));
+        window.sees(text);
+    }
+}
+
 /// The guided setup as the window runs it: a line for each step, and an answer to some.
 struct Guided {
     child: Child,
