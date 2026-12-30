@@ -72,7 +72,7 @@ Wait for successful required checks on the exact reviewed head. Missing, pending
 Apollo uses a virtual Cargo workspace at the repository root with shared metadata and dependencies in `Cargo.toml`, matching SonicTerm’s folder and crate conventions:
 
 - `crates/apollo-app/` — the `apollo` package (`apollo` client and `apollo-server` companion binaries, `src/`, `tests/`, `build.rs`). Keep OS-specific code under `crates/apollo-app/src/platform/` and unit/integration tests alongside the owning crate.
-- `crates/apollo-frames/` — records the everyday screens of an `apollo` build, and the bytes a pane receives for keys, mouse and paste. `just frames` compares the debug build with the reference in `crates/apollo-frames/v0.5.8/`, which comes from the released v0.5.8. It needs Linux or macOS.
+- `crates/apollo-frames/` — records the everyday screens of an `apollo` build, and the bytes a pane receives for keys, mouse and paste. `just frames` compares the debug build with the reference in `crates/apollo-frames/v0.5.8/`, which comes from the released v0.5.8. The few differences that are allowed are listed in `src/allowed.rs`, each with its reason; the check prints them. It needs Linux or macOS.
 - `crates/ghostty-vt/` — the `ghostty-vt` binding crate for the vendored `libghostty-vt` runtime.
 - `assets/`, `packaging/`, `schema/`, `skills/`, `scripts/`, `vendor/`, `wiki/` — repository-level assets, packaging manifests, public API schema, bundled skill, maintenance/acceptance scripts, vendored sources/patches, and documentation.
 - Add a new crate under `crates/` only when it owns a distinct responsibility or dependency boundary; do not invent empty wrapper crates. Keep root `install.sh` and `install.ps1` as the user-facing installers.

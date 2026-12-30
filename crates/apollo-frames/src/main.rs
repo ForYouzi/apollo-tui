@@ -7,6 +7,8 @@
 //! home, server and terminal in a temporary folder; `APOLLO_FRAMES_KEEP=1` keeps it for a look.
 
 #[cfg(unix)]
+mod allowed;
+#[cfg(unix)]
 mod frame;
 #[cfg(unix)]
 mod host;
