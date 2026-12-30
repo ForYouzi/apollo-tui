@@ -78,7 +78,12 @@ pub(crate) struct Launch<'a> {
 /// Starts a program in a new terminal and gives its record.
 pub(crate) fn run(core: &Core, launch: &Launch<'_>, view: &Attach) -> Result<Value, CoreError> {
     let text = |value: &std::ffi::OsStr| value.to_string_lossy().into_owned();
-    let argv: Vec<_> = launch.command.get_argv().iter().map(|arg| text(arg)).collect();
+    let argv: Vec<_> = launch
+        .command
+        .get_argv()
+        .iter()
+        .map(|arg| text(arg))
+        .collect();
     let env: BTreeMap<_, _> = launch.command.iter_extra_env_as_str().collect();
     let unset: Vec<_> = launch
         .unset
@@ -194,7 +199,7 @@ impl CoreTerminal {
 
     /// Ends the program and forgets the terminal.
     pub(crate) fn kill(&self) {
-        kill(&self.core, &self.id, || {});
+        kill(&self.core, &self.id, |_| {});
     }
 }
 
@@ -238,18 +243,24 @@ pub(crate) fn type_steps(
     answer
 }
 
-/// Ends the program of a terminal, forgets the terminal, and then calls `ended`.
-pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce() + Send + 'static) {
+/// Ends the program of a terminal and forgets the terminal. `ended` hears whether it is gone.
+pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce(bool) + Send + 'static) {
     let (core, id) = (core.clone(), id.to_owned());
     // Core asks the program first; nobody has to wait for that.
     let ending = crate::thread_spawn::spawn_named("apollo-core-kill", move || {
         let terminal = json!({"terminal": id});
-        match core.call("terminal.kill", terminal.clone()) {
-            Ok(_) => drop(core.call("terminal.rm", terminal)),
-            Err(error) if error.kind == "not_found" => {}
-            Err(error) => tracing::warn!(%error, id, "could not end a terminal"),
-        }
-        ended();
+        let gone = match core.call("terminal.kill", terminal.clone()) {
+            Ok(_) => {
+                let _ = core.call("terminal.rm", terminal);
+                true
+            }
+            Err(error) if error.kind == "not_found" => true,
+            Err(error) => {
+                tracing::warn!(%error, id, "could not end a terminal");
+                false
+            }
+        };
+        ended(gone);
     });
     if let Err(error) = ending {
         tracing::warn!(%error, "could not start the end of a terminal");

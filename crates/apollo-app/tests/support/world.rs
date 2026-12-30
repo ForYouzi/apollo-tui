@@ -1,0 +1,302 @@
+//! The real program on a real core, with folders and sessions of its own for each test.
+//!
+//! `APOLLO_TEST_CORE` is a folder with `apollo-core`.
+#![allow(dead_code)] // Each test file uses a part of it.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+#[path = "terminal_screen.rs"]
+mod terminal_screen;
+
+pub const PATIENCE: Duration = Duration::from_secs(20);
+
+pub struct World {
+    pub root: PathBuf,
+    /// The folder with core, first in `PATH`.
+    pub core: PathBuf,
+    pub session: String,
+}
+
+impl World {
+    /// `None` without a core to test with.
+    pub fn new(name: &str) -> Option<Self> {
+        let Some(core) = std::env::var_os("APOLLO_TEST_CORE") else {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must set APOLLO_TEST_CORE to the folder of apollo-core"
+            );
+            eprintln!("not tested: APOLLO_TEST_CORE is not set to the folder of apollo-core");
+            return None;
+        };
+        Some(Self::with_core(name, PathBuf::from(core)))
+    }
+
+    pub fn with_core(name: &str, core: PathBuf) -> Self {
+        // Short: a path of a socket has at most 104 bytes on macOS.
+        let root = PathBuf::from(format!("/tmp/acc-{}-{name}", std::process::id()));
+        for folder in ["h", "c/apollo", "c/apollo-dev", "s", "r"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        std::fs::set_permissions(root.join("r"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let world = Self {
+            root,
+            core,
+            session: format!("acc-{name}"),
+        };
+        world.configure("onboarding = false\n");
+        world
+    }
+
+    pub fn configure(&self, text: &str) {
+        for folder in ["apollo", "apollo-dev"] {
+            std::fs::write(self.root.join("c").join(folder).join("config.toml"), text).unwrap();
+        }
+    }
+
+    pub fn environment(&self) -> Vec<(&'static str, String)> {
+        let path = |name: &str| self.root.join(name).display().to_string();
+        vec![
+            ("HOME", path("h")),
+            ("XDG_CONFIG_HOME", path("c")),
+            ("XDG_STATE_HOME", path("s")),
+            ("XDG_RUNTIME_DIR", path("r")),
+            ("PATH", format!("{}:{}:/usr/bin:/bin", path("h/bin"), self.core.display())),
+            ("APC_SESSION", self.session.clone()),
+            ("SHELL", "/bin/sh".into()),
+            ("TERM", "xterm-256color".into()),
+        ]
+    }
+
+    pub fn command(&self, program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .env_clear()
+            .envs(self.environment())
+            .current_dir(&self.root)
+            .stdin(Stdio::null());
+        command
+    }
+
+    pub fn apollo(&self, args: &[&str]) -> Command {
+        self.command(env!("CARGO_BIN_EXE_apollo"), args)
+    }
+
+    pub fn run(&self, args: &[&str]) -> Output {
+        self.apollo(args).output().unwrap()
+    }
+
+    /// Runs a command that must work, and gives the JSON it prints.
+    pub fn json(&self, args: &[&str]) -> Value {
+        let output = self.run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{args:?}: {output:?}"))
+    }
+
+    /// Runs a command that must fail, and gives its code and what it says.
+    pub fn fails(&self, args: &[&str]) -> (i32, String) {
+        let output = self.run(args);
+        let code = output.status.code().unwrap();
+        assert_ne!(code, 0, "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        (code, String::from_utf8(output.stderr).unwrap())
+    }
+
+    /// Runs a command of core itself.
+    pub fn core(&self, args: &[&str]) -> Value {
+        self.core_in(&self.session, args)
+    }
+
+    pub fn core_in(&self, session: &str, args: &[&str]) -> Value {
+        let output = self
+            .command(self.core.join("apollo-core"), &["--json"])
+            .args(args)
+            .env("APC_SESSION", session)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// Calls a method of core.
+    pub fn call(&self, method: &str, params: Value) -> Value {
+        let mut connection = self
+            .command(self.core.join("apollo-core"), &["connect"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(connection.stdin.take().unwrap(), "{request}").unwrap();
+        let mut line = String::new();
+        BufReader::new(connection.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        connection.wait().unwrap();
+        let mut answer: Value = serde_json::from_str(&line).unwrap();
+        assert!(answer["error"].is_null(), "{method}: {answer}");
+        answer["result"].take()
+    }
+
+    /// What core says about a session: `running`, `stopped`, or null when there is none.
+    pub fn state(&self, session: &str) -> Value {
+        let list = self.core(&["server", "ls"]);
+        let sessions = list["sessions"].as_array().unwrap();
+        let found = sessions.iter().find(|one| one["session"] == session);
+        found.map_or(Value::Null, |one| one["state"].clone())
+    }
+
+    /// A program that isn't Apollo's.
+    pub fn start_other(&self) -> String {
+        let terminal = self.core(&["run", "--bg", "--keep", "sleep", "300"]);
+        terminal["address"].as_str().unwrap().to_owned()
+    }
+
+    /// The result of a command, such as `workspace list`.
+    pub fn result(&self, args: &[&str]) -> Value {
+        self.json(args)["result"].take()
+    }
+
+    pub fn create_workspace(&self) -> String {
+        let made = self.json(&["workspace", "create", "--cwd", self.root.to_str().unwrap()]);
+        made["result"]["root_pane"]["terminal_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    pub fn terminal(&self, address: &str) -> Value {
+        self.call("terminal.get", json!({"terminal": address}))
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let list = self
+            .command(self.core.join("apollo-core"), &["--json", "server", "ls"])
+            .output();
+        let list: Value = list
+            .ok()
+            .and_then(|output| serde_json::from_slice(&output.stdout).ok())
+            .unwrap_or_default();
+        for session in list["sessions"].as_array().into_iter().flatten() {
+            let _ = self
+                .command(self.core.join("apollo-core"), &["server", "stop"])
+                .env(
+                    "APC_SESSION",
+                    session["session"].as_str().unwrap_or_default(),
+                )
+                .output();
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "waited too long: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A window in a terminal of 30 rows.
+pub struct Window {
+    pub child: Box<dyn portable_pty::Child + Send + Sync>,
+    pub shown: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    input: std::sync::Mutex<Box<dyn Write + Send>>,
+    pub _master: Box<dyn portable_pty::MasterPty + Send>,
+}
+
+impl Window {
+    pub fn open(world: &World, args: &[&str]) -> Self {
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 30,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
+        command.args(args);
+        command.env_clear();
+        for (name, value) in world.environment() {
+            command.env(name, value);
+        }
+        command.cwd(&world.root);
+        let child = pair.slave.spawn_command(command).unwrap();
+        let shown = std::sync::Arc::<std::sync::Mutex<Vec<u8>>>::default();
+        let (mut output, seen) = (pair.master.try_clone_reader().unwrap(), shown.clone());
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while let Ok(count @ 1..) = output.read(&mut bytes) {
+                seen.lock().unwrap().extend_from_slice(&bytes[..count]);
+            }
+        });
+        Self {
+            child,
+            shown,
+            input: std::sync::Mutex::new(pair.master.take_writer().unwrap()),
+            _master: pair.master,
+        }
+    }
+
+    pub fn types(&self, text: &str) {
+        self.input
+            .lock()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+
+    /// The screen as a person sees it.
+    pub fn screen(&self) -> String {
+        terminal_screen::text(&self.shown.lock().unwrap(), 120, 30)
+    }
+
+    pub fn wait_for(&self, text: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        while !self.screen().contains(text) {
+            assert!(
+                Instant::now() < deadline,
+                "no {text:?} on:\n{}",
+                self.screen()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    pub fn wait_without(&self, text: &str) {
+        wait_until(&format!("no {text:?} on the screen"), || {
+            !self.screen().contains(text)
+        });
+    }
+
+    /// Closes the terminal around the window.
+    pub fn hang_up(self) -> Self {
+        let pid = self.child.process_id().unwrap();
+        // SAFETY: the window that this test started. A closed terminal sends the same signal.
+        unsafe { libc::kill(pid as i32, libc::SIGHUP) };
+        self
+    }
+
+    pub fn end(&mut self) -> portable_pty::ExitStatus {
+        let mut status = None;
+        wait_until("the window ends", || {
+            status = self.child.try_wait().unwrap();
+            status.is_some()
+        });
+        status.unwrap()
+    }
+
+    pub fn shows(&self, text: &str) -> bool {
+        String::from_utf8_lossy(&self.shown.lock().unwrap()).contains(text)
+    }
+}

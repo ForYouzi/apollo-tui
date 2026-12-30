@@ -17,7 +17,7 @@ pub(crate) const POPUP_LABEL: &str = "tui.popup";
 pub(crate) const HELPER_LABEL: &str = "tui.helper";
 
 /// An operation that is younger may still be going on in another process.
-const LIMIT_MS: u64 = 60_000;
+pub(crate) const LIMIT_MS: u64 = 60_000;
 
 /// A terminal that core has and that isn't finished. One that waits for
 /// `terminal.recover` counts too.

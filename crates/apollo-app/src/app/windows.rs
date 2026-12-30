@@ -17,7 +17,7 @@ use crate::terminal::TerminalId;
 const WINDOW: &str = "tui.window.";
 /// `{window, from, request}`: one process asks one window.
 pub(super) const ASK_TOPIC: &str = "tui.ask";
-/// `{to, id, response, last}`: a part of the answer, as the API gives it.
+/// `{to, id, response, part, parts}`: a part of the answer, as the API gives it.
 pub(super) const REPLY_TOPIC: &str = "tui.reply";
 const EXPIRES_MS: u64 = 60_000;
 const RENEW: Duration = Duration::from_secs(20);
@@ -68,7 +68,8 @@ struct Waiting {
     id: String,
     request_id: String,
     until: Instant,
-    answer: String,
+    /// The parts that came, by their number: calls run side by side in core.
+    answer: std::collections::BTreeMap<u64, String>,
     respond_to: std::sync::mpsc::Sender<String>,
 }
 
@@ -86,7 +87,6 @@ fn needs_window(method: &Method) -> bool {
             | "server.reload_config"
             | "workspace.focus"
             | "tab.focus"
-            | "tab.detach_close"
             | "pane.zoom"
             | "pane.focus"
             | "pane.focus_direction"
@@ -192,7 +192,8 @@ impl App {
 
     /// Whether this is a command and a window follows it.
     pub(super) fn points_window(&self) -> bool {
-        self.windows_seen().is_some_and(|windows| windows.asks.is_some())
+        self.windows_seen()
+            .is_some_and(|windows| windows.asks.is_some())
     }
 
     /// A person did something in this window.
@@ -359,7 +360,7 @@ impl App {
             id: id.clone(),
             request_id: message.request.id.clone(),
             until: Instant::now() + patience(&message.request.method),
-            answer: String::new(),
+            answer: std::collections::BTreeMap::new(),
             respond_to: message.respond_to,
         });
         core.post(
@@ -419,12 +420,16 @@ impl App {
         else {
             return;
         };
-        if let Value::String(part) = message["response"].take() {
-            waiting.answer.push_str(&part);
+        if let (Value::String(part), Some(number)) =
+            (message["response"].take(), message["part"].as_u64())
+        {
+            waiting.answer.insert(number, part);
         }
-        if message["last"] == true {
+        if message["parts"] == waiting.answer.len() {
             let waiting = windows.waiting.remove(at);
-            let _ = waiting.respond_to.send(waiting.answer);
+            let _ = waiting
+                .respond_to
+                .send(waiting.answer.into_values().collect());
         }
     }
 
@@ -464,14 +469,14 @@ impl App {
             };
             let characters: Vec<char> = response.chars().collect();
             let parts = characters.chunks(REPLY_PART);
-            let last = parts.len().saturating_sub(1);
+            let count = parts.len();
             for (at, part) in parts.enumerate() {
                 let part: String = part.iter().collect();
                 core.post(
                     "events.emit",
                     json!({"topic": REPLY_TOPIC, "data": {
                         "to": message["from"], "id": message["id"],
-                        "response": part, "last": at == last,
+                        "response": part, "part": at, "parts": count,
                     }}),
                 );
             }

@@ -16,7 +16,7 @@ pub(crate) const LABEL: &str = "apollo.seen";
 pub(super) struct Seen(HashMap<TerminalId, Option<i64>>);
 
 impl App {
-    fn seen_flag(&mut self, id: &TerminalId) -> Option<&mut bool> {
+    pub(super) fn seen_flag(&mut self, id: &TerminalId) -> Option<&mut bool> {
         let panes = self.state.workspaces.iter_mut().flat_map(|workspace| &mut workspace.tabs);
         let mut panes = panes.flat_map(|tab| tab.panes.values_mut());
         if let Some(pane) = panes.find(|pane| pane.attached_terminal_id == *id) {

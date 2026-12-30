@@ -85,6 +85,7 @@ impl App {
             },
             _ => return encode_error(id, "ambiguous_target", "multiple agents own this alias"),
         };
+        self.recognize_agent(&crate::terminal::TerminalId::from(terminal_id.as_str()));
         let Some(terminal) = self.state.terminals.get(terminal_id.as_str()) else {
             return encode_error(id, "session_unavailable", "agent terminal is unavailable");
         };
@@ -98,6 +99,7 @@ impl App {
 
     pub(super) fn handle_agent_validate(&mut self, id: String, params: crate::api::schema::AgentValidateParams) -> String {
         self.reconcile_due_managed_agents(std::time::Instant::now());
+        self.recognize_agent(&crate::terminal::TerminalId::from(params.identity.terminal_id.as_str()));
         let valid = self.state.terminals.get(params.identity.terminal_id.as_str())
             .and_then(|terminal| terminal.verified_agent_identity(&self.agent_server_id))
             .is_some_and(|identity| identity == params.identity);
@@ -107,10 +109,18 @@ impl App {
 
     pub(super) fn handle_agent_report_session_name(&mut self, id: String, params: crate::api::schema::AgentReportSessionNameParams) -> String {
         self.reconcile_due_managed_agents(std::time::Instant::now());
-        let Some(terminal) = self.state.terminals.get_mut(params.identity.terminal_id.as_str()) else {
+        let terminal_id = crate::terminal::TerminalId::from(params.identity.terminal_id.as_str());
+        if !self.state.terminals.contains_key(&terminal_id) {
             return encode_error(id, "stale_identity", "recipient terminal no longer exists");
-        };
-        if let Err(code) = terminal.report_native_session_name(&params.identity, &self.agent_server_id, params.seq, params.name) {
+        }
+        self.recognize_agent(&terminal_id);
+        let server = self.agent_server_id.clone();
+        let mut reported = Ok(());
+        self.change_agent(&terminal_id, |terminal| {
+            reported = terminal.report_native_session_name(
+                &params.identity, &server, params.seq, params.name.clone());
+        });
+        if let Err(code) = reported {
             return encode_error(id, code, "native session name report rejected");
         }
         encode_success(id, ResponseResult::Ok {})

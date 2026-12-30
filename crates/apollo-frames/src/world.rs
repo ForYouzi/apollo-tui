@@ -74,17 +74,21 @@ cd 'REMOTE' || exit 255
 exec /usr/bin/env -i ENVIRONMENT /bin/sh -c "$*"
 "#;
 
-/// Where `apollo-core` is: `APOLLO_FRAMES_CORE`, else in `PATH`. Without it, and with
+/// Where `apollo-core` is: `APOLLO_FRAMES_CORE` or `APOLLO_TEST_CORE`, else in `PATH`. Without it, and with
 /// `APOLLO_OLD_SERVER`, the programs run in apollo-server, as those of v0.5.8 do.
 fn core_folder() -> Option<String> {
     if std::env::var_os(OLD_SERVER).is_some() {
         return None;
     }
-    std::env::var("APOLLO_FRAMES_CORE").ok().or_else(|| {
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .find(|folder| folder.join("apollo-core").is_file())
-            .map(|folder| folder.to_string_lossy().into_owned())
-    })
+    let named = ["APOLLO_FRAMES_CORE", "APOLLO_TEST_CORE"];
+    named
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .or_else(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .find(|folder| folder.join("apollo-core").is_file())
+                .map(|folder| folder.to_string_lossy().into_owned())
+        })
 }
 
 const OLD_SERVER: &str = "APOLLO_OLD_SERVER";

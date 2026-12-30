@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::actions::PaneStateUpdate;
-use super::App;
+use super::{App, AppState};
 use crate::core::Core;
 use crate::detect::{parse_agent_label, Agent as Kind, AgentState};
 use crate::detect::processes::Sight;
@@ -265,12 +265,24 @@ impl App {
                 now_ms,
             });
             if terminal.effective_agent_label().is_some() {
-                self.state.next_agent_state_change_seq += 1;
-                terminal.last_agent_state_change_seq = Some(self.state.next_agent_state_change_seq);
+                let seq = &mut self.state.next_agent_state_change_seq;
+                *seq = record.status_ms.max(*seq + 1);
+                terminal.last_agent_state_change_seq = Some(*seq);
             }
         }
         for id in added {
             self.follow_seen(id, true);
+            let seen = self.seen_flag(id).copied().unwrap_or(true);
+            let worked = self
+                .on_core
+                .as_ref()
+                .and_then(|on| on.agents.record(id.as_str()))
+                .is_some_and(|record| record.turn > 0);
+            if let Some(terminal) = self.state.terminals.get_mut(id) {
+                if terminal.state == AgentState::Idle && (worked || !seen) {
+                    terminal.last_agent_completion_seq = terminal.last_agent_state_change_seq;
+                }
+            }
         }
         for id in self.state.terminals.keys().cloned().collect::<Vec<_>>() {
             self.observe_command(&id);
@@ -284,11 +296,15 @@ impl App {
         };
         let previous_toast = self.state.toast.clone();
         let mut updates = Vec::new();
-        let tokens = self
-            .state
-            .terminals
-            .get(id)
-            .map(|terminal| terminal.metadata_tokens.clone());
+        let quiet = |state: &AppState| {
+            let terminal = state.terminals.get(id)?;
+            Some((
+                terminal.metadata_tokens.clone(),
+                terminal.managed_agent_launch_pending(),
+                terminal.managed_agent_interactive_ready(),
+            ))
+        };
+        let quiet_before = quiet(&self.state);
         {
             let (Some(on), Some(terminal)) = (&self.on_core, self.state.terminals.get(id)) else {
                 return;
@@ -334,13 +350,8 @@ impl App {
             }
         }
         self.sync_agent_metadata_deadline();
-        let told = self
-            .state
-            .terminals
-            .get(id)
-            .filter(|terminal| Some(&terminal.metadata_tokens) != tokens.as_ref())
-            .and_then(|_| self.find_pane(pane_id));
-        if let Some((ws_idx, _)) = told {
+        let told = quiet(&self.state) != quiet_before;
+        if let Some((ws_idx, _)) = told.then(|| self.find_pane(pane_id)).flatten() {
             self.telling_only_here(|app| app.emit_pane_updated(ws_idx, pane_id));
             self.render_dirty.request_generic();
             self.render_notify.notify_one();
@@ -439,6 +450,12 @@ impl App {
         source: Option<&str>,
         mut change: impl FnMut(&mut TerminalState),
     ) {
+        if self.on_core.is_none() {
+            if let Some(terminal) = self.state.terminals.get_mut(id) {
+                change(terminal);
+            }
+            return;
+        }
         let about = metadata::of_terminal(id.as_str());
         for round in 0..TRIES {
             if round > 0 {
