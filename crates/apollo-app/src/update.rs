@@ -6,6 +6,7 @@
 //! Uses `curl` as a subprocess for HTTP — no additional Rust HTTP dependencies.
 //! JSON parsing uses serde_json (already in deps for persistence).
 
+use crate::start_program::StartProgram as _;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -609,7 +610,7 @@ fn download_update(release: &ReleaseInfo) -> Result<DownloadedUpdate, String> {
         .args(["-sfL", "--max-time", "120", "-o"])
         .arg(&tmp_path)
         .arg(&release.download_url)
-        .status()
+        .start_and_wait()
         .map_err(|e| format!("download failed: {e}"))?;
 
     if !status.success() {
@@ -698,7 +699,7 @@ fn download_windows_update(release: &ReleaseInfo) -> Result<DownloadedWindowsUpd
         .args(["-sfL", "--max-time", "120", "-o"])
         .arg(&update.package_path)
         .arg(&release.download_url)
-        .status()
+        .start_and_wait()
         .map_err(|err| format!("download failed: {err}"))?;
     if !status.success() {
         return Err("download failed".into());
@@ -738,7 +739,7 @@ fn install_windows_update_with_installer(
         // See PowerShell/PowerShell#8635.
         .env_remove("PSModulePath");
     let status = command
-        .status()
+        .start_and_wait()
         .map_err(|err| format!("failed to run Windows installer: {err}"))?;
 
     if !status.success() {
@@ -2309,7 +2310,7 @@ fn kept_server_notice_lines(kept: &[KeptServer<'_>], release_label: &str) -> Vec
 fn print_outdated_integration_notice_with_updated_binary(updated_exe: &Path) {
     let status = Command::new(updated_exe)
         .args(["integration", "status", "--outdated-only"])
-        .status();
+        .start_and_wait();
 
     if !status.is_ok_and(|status| status.success()) {
         crate::integration::print_outdated_update_notice();

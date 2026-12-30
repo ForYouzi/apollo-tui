@@ -10,6 +10,7 @@
 //! forks the real server and exits, so the server is not a running GUI job that
 //! logout would stop; it keeps the lifetime a directly spawned server had.
 
+use crate::start_program::StartProgram as _;
 use std::ffi::{CString, OsStr};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -126,7 +127,8 @@ fn launchctl(args: &[&str]) -> io::Result<String> {
     let output = Command::new(crate::platform::desktop::program(LAUNCHCTL))
         .args(args)
         .stdin(Stdio::null())
-        .output()?;
+        .stderr(Stdio::piped())
+        .start_and_read()?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {

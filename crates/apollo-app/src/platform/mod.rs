@@ -3,6 +3,8 @@
 //! Centralizes OS-dependent behavior behind a clean boundary so core
 //! modules don't scatter `#[cfg]` branches through product logic.
 
+use crate::start_program::StartProgram as _;
+
 pub(crate) mod desktop;
 pub(crate) mod mailbox_credentials;
 
@@ -391,7 +393,7 @@ pub(crate) fn force_stop_processes(pids: &[u32]) {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
-    command.spawn().map(|child| child.id())
+    command.start().map(|child| child.id())
 }
 
 /// Starts the daemon through launchd, so quitting the terminal app that
@@ -404,7 +406,7 @@ pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std:
         Ok(_label) => Ok(0),
         Err(err) => {
             tracing::debug!("starting without launchd: {}", crate::logging::known(&err));
-            command.spawn().map(|child| child.id())
+            command.start().map(|child| child.id())
         }
     }
 }
@@ -472,12 +474,12 @@ pub(crate) fn spawn_separate_session(
                 Ok(())
             });
         }
-        Ok((command.spawn()?, SeparateSession {}))
+        Ok((command.start()?, SeparateSession {}))
     }
     #[cfg(windows)]
     {
         configure_status_command(command);
-        let mut child = command.spawn()?;
+        let mut child = command.start()?;
         match StatusCommandGuard::for_child(&child) {
             Ok(job) => Ok((child, SeparateSession { job })),
             Err(error) => {

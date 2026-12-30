@@ -65,6 +65,7 @@ mod server;
 mod session;
 mod shared;
 mod sound;
+mod start_program;
 mod terminal;
 mod terminal_effects;
 mod terminal_modes;

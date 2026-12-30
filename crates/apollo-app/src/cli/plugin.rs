@@ -1,3 +1,4 @@
+use crate::start_program::StartProgram as _;
 use std::fmt;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -735,7 +736,7 @@ fn run_git<const N: usize>(cwd: Option<&Path>, args: [&str; N]) -> std::io::Resu
         command.current_dir(cwd);
     }
     command.stdin(Stdio::null());
-    let output = command.output()?;
+    let output = command.stderr(Stdio::piped()).start_and_read()?;
     if output.status.success() {
         return Ok(());
     }
@@ -749,7 +750,8 @@ fn git_output<const N: usize>(cwd: &Path, args: [&str; N]) -> std::io::Result<St
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .output()?;
+        .stderr(Stdio::piped())
+        .start_and_read()?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
     }
@@ -1165,7 +1167,7 @@ fn run_plugin_build_command(
         .stderr(Stdio::piped());
     scrub_apollo_runtime_env(&mut child);
 
-    let mut child = match child.spawn() {
+    let mut child = match child.start() {
         Ok(child) => child,
         Err(err) => {
             return Err(Box::new(PluginBuildFailure {

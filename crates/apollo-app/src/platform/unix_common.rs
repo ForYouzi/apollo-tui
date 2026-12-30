@@ -267,6 +267,7 @@ pub(crate) struct RemoteBridgeWake {
 
 impl RemoteBridgeWake {
     pub(crate) fn new() -> std::io::Result<Self> {
+        let _alone = crate::start_program::alone();
         let (reader, writer) = std::os::unix::net::UnixStream::pair()?;
         Ok(Self { reader, writer })
     }

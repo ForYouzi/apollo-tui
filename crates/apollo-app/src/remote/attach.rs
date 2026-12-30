@@ -1,5 +1,6 @@
 //! A window on another machine: the connection between it and the process that works there.
 
+use crate::start_program::StartProgram as _;
 use super::{
     args::*,
     process::{CancellablePipe, OwnedSshChild, PipeControl},
@@ -402,7 +403,7 @@ fn bridge_child(
     let upload_stop = Arc::new(BridgeUploadStop::new()?);
 
     let mut child =
-        OwnedSshChild(command.spawn().map_err(|err| {
+        OwnedSshChild(command.start().map_err(|err| {
             io::Error::new(err.kind(), format!("failed to start ssh bridge: {err}"))
         })?);
     let pipe_control = PipeControl::new(Arc::clone(bridge_stop));
@@ -706,7 +707,7 @@ fn run_client_process(
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()?;
+        .start_and_wait()?;
 
     if status.success() {
         Ok(())

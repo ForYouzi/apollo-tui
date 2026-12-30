@@ -84,6 +84,7 @@ pub(crate) struct WakePipe {
 
 #[cfg(unix)]
 pub(crate) fn create_wake_pipe() -> std::io::Result<WakePipe> {
+    let _alone = crate::start_program::alone();
     let mut fds = [-1; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
         return Err(std::io::Error::last_os_error());

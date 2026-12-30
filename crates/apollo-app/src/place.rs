@@ -8,6 +8,7 @@
 // Until the engine of another machine calls `work_at`.
 #![allow(dead_code)]
 
+use crate::start_program::StartProgram as _;
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -471,7 +472,7 @@ fn run_here(run: &Run<'_>) -> io::Result<Ended> {
     if let Some(cwd) = run.cwd {
         command.current_dir(cwd);
     }
-    let mut child = command.spawn()?;
+    let mut child = command.start()?;
     if let (Some(mut stdin), Some(input)) = (child.stdin.take(), run.input) {
         let input = input.to_vec();
         crate::thread_spawn::spawn_named("apollo-program-input", move || {

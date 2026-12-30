@@ -35,6 +35,7 @@ pub(crate) fn spawn_with_portable_pty(
     cols: u16,
     cmd: CommandBuilder,
 ) -> std::io::Result<SpawnedPty> {
+    let _alone = crate::start_program::alone();
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {

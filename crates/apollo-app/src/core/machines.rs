@@ -1,6 +1,7 @@
 //! The other machines. The core of this computer knows them, dials them and keeps the list, which
 //! the Apollo app shows too. A process that works on one talks to the core there.
 
+use crate::start_program::StartProgram as _;
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -182,7 +183,7 @@ pub(crate) fn in_this_terminal(arguments: &[&str]) -> std::io::Result<bool> {
         .arg("machine")
         .args(arguments)
         .stdout(std::process::Stdio::null())
-        .status()?;
+        .start_and_wait()?;
     Ok(status.success())
 }
 

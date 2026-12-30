@@ -1,6 +1,7 @@
 //! One connection to core: calls, and streams of terminals and events, over the pipes of
 //! `apollo-core connect`.
 
+use crate::start_program::StartProgram as _;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -357,7 +358,7 @@ fn dial(command: &mut Command) -> Result<(Line, BufReader<ChildStdout>, Value), 
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .start()
         .map_err(|error| CoreError::unreachable(format!("cannot start apollo-core: {error}")))?;
     let (Some(mut writer), Some(reader), Some(mut errors)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())

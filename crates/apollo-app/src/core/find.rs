@@ -1,5 +1,6 @@
 //! Which program is apollo-core, and how to start a connection to it.
 
+use crate::start_program::StartProgram as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -77,7 +78,7 @@ fn version_of(program: &Path) -> Option<String> {
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .start_and_read()
         .ok()
         .filter(|output| output.status.success())?;
     let said = String::from_utf8(output.stdout).ok()?;
@@ -138,7 +139,8 @@ pub(super) fn ask(session: Option<&str>, args: &[&str]) -> Result<Value, CoreErr
         .arg("--json")
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .stderr(Stdio::piped())
+        .start_and_read()
         .map_err(|error| CoreError::unreachable(format!("cannot start apollo-core: {error}")))?;
     if !output.status.success() {
         return Err(CoreError::from_stderr(&output.stderr));

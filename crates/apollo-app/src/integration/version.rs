@@ -1,3 +1,4 @@
+use crate::start_program::StartProgram as _;
 use std::io;
 
 pub(crate) struct AgentVersionRequirement {
@@ -49,7 +50,9 @@ pub(crate) fn enforce_agent_version(
     let probe = format!("{} {}", requirement.binary, requirement.args.join(" "));
     let output = match crate::noninteractive_process::command(requirement.binary)
         .args(requirement.args)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .start_and_read()
     {
         Ok(output) if output.status.success() => output,
         _ => {

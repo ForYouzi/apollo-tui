@@ -4,6 +4,7 @@
 //! `plugin-logs/<plugin>/<n>.json` is a finished run, `<n>.run` one that goes on. `n` counts the
 //! runs of all plugins.
 
+use crate::start_program::StartProgram as _;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -211,7 +212,7 @@ impl Runs {
     pub(crate) fn list(&self, plugin_id: Option<&str>, limit: usize) -> Vec<PluginCommandLogInfo> {
         if let Some(there) = crate::plugin_there::there() {
             return there.logs(plugin_id, limit).unwrap_or_else(|error| {
-                tracing::warn!(
+                tracing::error!(
                     "cannot read what plugins ran: {}",
                     crate::logging::known(&error)
                 );
@@ -354,7 +355,7 @@ fn launch(run: Run) -> io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     crate::platform::detach_server_daemon_command(&mut command);
-    let mut child = command.spawn()?;
+    let mut child = command.start()?;
     if let Some(mut input) = child.stdin.take() {
         input.write_all(&serde_json::to_vec(&run)?)?;
     }
@@ -417,7 +418,7 @@ fn spawn(argv: &[String], cwd: &Path, env: Vec<(String, String)>) -> io::Result<
         .envs(env)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .start()
 }
 
 /// Core tells a program with it in which terminal it runs.
