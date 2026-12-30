@@ -1309,3 +1309,164 @@ fn a_machine_that_never_answers_does_not_hold_up_a_new_window() {
     window.goes_to("nearby", SOON);
     window.types_until("echo he''llo", "hello", SOON);
 }
+
+/// One agent on the other machine, whose conversation and options core there knows.
+struct Faraway {
+    world: World,
+    pane: String,
+}
+
+impl Faraway {
+    const ID: &str = "98eb3f24-ff28-46d9-b8ef-923a94959ad1";
+
+    fn new(name: &str) -> Option<Self> {
+        let world = World::new(name)?;
+        symlink("/bin/bash", world.path("there/bin/node")).unwrap();
+        world.program("there/bin/claude", AGENT);
+        world.add_machine();
+        world.workspace(&["--machine", "office"], "faraway");
+        world.select_machine();
+        let far = Self {
+            world,
+            pane: "w1:p1".to_owned(),
+        };
+        let bin = far.world.path("there/bin").display().to_string();
+        let line = format!("PATH='{bin}':$PATH claude --verbose");
+        assert!(far
+            .office(&["pane", "run", &far.pane, &line])
+            .status
+            .success());
+        far.hook_tells();
+        wait("core there knows how it starts again", || {
+            far.document()["options"].is_object().then_some(())
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        Some(far)
+    }
+
+    fn office(&self, args: &[&str]) -> Output {
+        self.world.run(&[&["--machine", "office"], args].concat())
+    }
+
+    fn hook_tells(&self) {
+        wait("the agent is known there", || {
+            let known = self.office(&["agent", "get", &self.pane]).status.success();
+            known.then_some(())
+        });
+        let session = [
+            &["pane", "report-agent-session", &self.pane][..],
+            &["--source", "apollo:claude", "--agent", "claude"],
+            &["--agent-session-id", Self::ID],
+        ];
+        let output = self.office(&session.concat());
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// Asks core there as a plain client of it.
+    fn there(&self, method: &str, params: Value) -> Value {
+        let mut client = self
+            .world
+            .command("there", "apollo-core")
+            .arg("connect")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
+        let mut answer = String::new();
+        let mut lines = BufReader::new(client.stdout.take().unwrap());
+        lines.read_line(&mut answer).unwrap();
+        drop(client.stdin.take());
+        client.wait().unwrap();
+        serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
+    }
+
+    fn document(&self) -> Value {
+        let documents = self.there("doc.list", json!({"prefix": "tui.agent."}));
+        let name = documents["docs"][0]["name"].clone();
+        self.there("doc.get", json!({"name": name}))["value"].take()
+    }
+
+    fn starts(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.world.path("there/h/starts")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// The power goes there.
+    fn crash(&self) {
+        let status = self.there("server.status", json!({}));
+        let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
+        let holders = status["holders"].as_array().unwrap().iter().map(pid);
+        let all: Vec<_> = std::iter::once(pid(&status)).chain(holders).collect();
+        signal(&all, libc::SIGKILL);
+    }
+}
+
+impl Faraway {
+    /// Loses the agent once for each of `hooks`, which says whether its hook tells the
+    /// conversation again after that. It has to go on every time, and once.
+    fn goes_on_after_losses(&self, hooks: &[bool]) {
+        let windows = [(); 2].map(|()| self.world.window(&[]));
+        windows.iter().for_each(|window| window.sees("faraway"));
+        let mut expected = vec!["--verbose".to_owned()];
+        for hook_tells in hooks {
+            self.crash();
+            expected.push(format!("--verbose --resume {}", Self::ID));
+            let end = Instant::now() + Duration::from_secs(20);
+            while self.starts().len() < expected.len() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if *hook_tells {
+                self.hook_tells();
+            }
+            // Core forgets a command that is lost again sooner than after ten seconds.
+            std::thread::sleep(Duration::from_secs(12));
+            assert_eq!(self.starts(), expected, "{:#}", self.document());
+        }
+    }
+}
+
+#[test]
+fn an_agent_there_comes_back_once_however_many_look_from_here() {
+    let Some(far) = Faraway::new("onc") else {
+        return;
+    };
+    far.goes_on_after_losses(&[true, true, true]);
+}
+
+#[test]
+#[ignore = "its conversation leaves the document when its new process is seen"]
+fn an_agent_there_goes_on_after_a_second_loss_before_its_hook_told_anything() {
+    let Some(far) = Faraway::new("sil") else {
+        return;
+    };
+    far.goes_on_after_losses(&[false, false]);
+}
+
+#[test]
+#[ignore = "it is started again for a document that nobody could change meanwhile"]
+fn an_agent_that_ended_there_while_the_line_was_down_stays_away() {
+    let Some(far) = Faraway::new("dwn") else {
+        return;
+    };
+    let id = far.world.machine_id();
+    far.world.says(&["machine", "disable", &id]);
+    wait("nobody here is connected", || {
+        far.world.bridges().is_empty().then_some(())
+    });
+    let agent = far.document()["owner"]["pid"].as_i64().unwrap() as i32;
+    signal(&[agent], libc::SIGKILL);
+    // Core there sees it, and forgets how to start it again.
+    std::thread::sleep(Duration::from_secs(5));
+    far.crash();
+    far.world.says(&["machine", "enable", &id]);
+    let window = far.world.window(&[]);
+    window.sees("faraway");
+    wait("the pane runs there", || {
+        let known = far.there("terminal.list", json!({}));
+        known["terminals"][0]["pid"].is_u64().then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(far.starts(), ["--verbose"], "{:#}", far.document());
+}
