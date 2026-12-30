@@ -5,7 +5,6 @@ ping	status	gone: answered by the socket of apollo-server, which goes	tests/api_
 server.stop	server stop	stays	tests/core_commands.rs::server_stop_ends_what_apollo_runs_and_leaves_the_rest
 server.live_handoff	-	gone: core keeps programs over its own restart (B2)	tests/live_handoff.rs::live_server_holds_one_pty_master_fd_per_pane_and_refuses_live_handoff
 server.reload_config	server reload-config	stays	tests/core_commands.rs::a_window_reads_the_settings_again_and_leaves_a_session_that_stops
-server.ssh_agent.register	-	gone: core does it in apc connect (B10)	src/api/server.rs::ssh_agent_registration_lasts_only_for_the_api_connection
 server.agent_manifests	server agent-manifests	stays	src/app/api.rs::server_agent_manifests_reports_status_without_resetting_runtimes
 server.reload_agent_manifests	server reload-agent-manifests	stays	tests/api_ping.rs::server_reload_agent_manifests_reports_runtime_override
 notification.show	notification show	stays	src/app/mod.rs::notification_show_api_creates_apollo_toast_with_position

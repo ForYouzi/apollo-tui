@@ -5,12 +5,11 @@ use super::process::wait_with_output_limit;
 use super::{
     args::*,
     process::{wait_with_input_and_limit, wait_with_output_timeout, CancellablePipe, OwnedSshChild, PipeControl},
-    restart_policy::*,
     shell_quote,
 };
 use base64::Engine as _;
 use std::fs::{self, File};
-use std::io::{self, IsTerminal, Read as _, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
@@ -30,7 +29,6 @@ use std::time::{Duration, Instant};
 const BRIDGE_ACCEPT_POLL: Duration = Duration::from_millis(50);
 const BRIDGE_IO_POLL: Duration = Duration::from_millis(1);
 const BRIDGE_SOCKET_PERMISSION_MODE: u32 = 0o600;
-const REMOTE_SERVER_SHUTDOWN_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 const NONINTERACTIVE_SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(unix)]
 const SHARED_LOGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -45,7 +43,6 @@ const SSH_CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
 pub(super) const SSH_DIAGNOSTIC_OUTPUT_LIMIT: usize = 256 * 1024;
 const NONINTERACTIVE_SSH_STDERR_LIMIT: usize = 16 * 1024;
 const BRIDGE_FAILURE_REPORT_TIMEOUT: Duration = Duration::from_secs(1);
-const REMOTE_SERVER_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const REMOTE_BINARY_ENV_VAR: &str = "APOLLO_REMOTE_BINARY";
 const REMOTE_OUTPUT_READY_MARKER: &str = "apollo-remote-output-ready:1";
 const WINDOWS_REMOTE_PATH_MARKER: &str = "apollo-remote-path:1:";
@@ -72,27 +69,20 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         .config
         .remote
         .manage_ssh_config;
-    let require_surface_interest = crate::client::endpoint::EndpointCatalog::load()
-        .map(|catalog| catalog.contains_enabled_target_session(&remote.target, &session_name))
-        .unwrap_or(false);
     let remote_ssh = RemoteSsh::new(
         remote.target.clone(),
         manage_ssh_config,
         session_name.clone(),
     );
-    let prepared_remote =
-        prepare_remote_apollo(&remote_ssh, remote.live_handoff, require_surface_interest)?;
-    ensure_remote_server_ready(
-        &remote_ssh,
-        &prepared_remote.remote_apollo,
-        prepared_remote.stop_after_install_approved,
-        remote.live_handoff,
-        require_surface_interest,
-    )?;
+    let platform = detect_remote_platform(&remote_ssh)?.into_setup_platform();
+    let remote_apollo = RemoteApollo::for_platform(platform);
+    let candidates = remote_binary_candidates(&remote_ssh, &remote_apollo)?;
+    let remote_apollo = find_ready_apollo(&remote_ssh, &remote_apollo, &candidates)?
+        .map_err(|missing| missing.error(&remote.target))?;
 
     let _bridge = SshStdioBridge::start(
         remote.target.clone(),
-        prepared_remote.remote_apollo,
+        remote_apollo,
         local_socket.clone(),
         session_name.clone(),
         remote_ssh.options(),
@@ -114,34 +104,8 @@ pub(crate) fn check_saved_ssh(target: &str, session: &str) -> io::Result<()> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     crate::session::validate_name(session)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let mut ssh = RemoteSsh::new_noninteractive(target.to_owned());
-    ssh.session_name = session.to_owned();
-    let check = || {
-        let remote = find_installed_remote_apollo(&ssh)?;
-        match remote_server_status(&ssh, &remote, false)? {
-            RemoteServerStatus::Running {
-                endpoint_protocol_generation,
-                surface_interest,
-                health_check,
-                detached_server_daemon,
-                ..
-            } if remote_server_restart_reason(
-                endpoint_protocol_generation,
-                detached_server_daemon,
-                true,
-                surface_interest,
-                health_check,
-            )
-            .is_none() =>
-            {
-                Ok(())
-            }
-            _ => Err(io::Error::other(format!(
-                "remote Apollo server is stopped or incompatible; run `{}`",
-                super::saved_ssh_bootstrap_command(target, session),
-            ))),
-        }
-    };
+    let ssh = RemoteSsh::new_noninteractive(target.to_owned());
+    let check = || find_installed_remote_apollo(&ssh).map(|_| ());
     match check() {
         Err(_) if ssh.prepare_shared_transport().unwrap_or(false) => check(),
         result => result,
@@ -196,26 +160,17 @@ impl SavedSshSetup {
         })
     }
 
-    pub(super) fn has_matching_apollo(&self) -> io::Result<bool> {
-        for candidate in &self.candidates {
-            if remote_binary_supports_endpoint_requirement(&self.ssh, candidate, true)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// What to install there first, if anything.
+    pub(super) fn missing(&self) -> io::Result<Option<Missing>> {
+        Ok(find_ready_apollo(&self.ssh, &self.remote_apollo, &self.candidates)?.err())
     }
 
-    pub(super) fn install_command(&self) -> String {
-        crate::brand::pinned_install_command(self.remote_apollo.platform.is_windows())
-    }
-
-    /// Runs [`Self::install_command`] there. Call only after the person agreed to
-    /// it. Returns what it complained about, for when Apollo is missing afterwards.
-    pub(super) fn install(&self) -> io::Result<String> {
+    /// Runs one of [`Missing::install_commands`] there. Call only after the person agreed
+    /// to it. Returns what it complained about, for when it did not help.
+    pub(super) fn install(&self, script: &str) -> io::Result<String> {
         let mut command = self.ssh.command();
-        let script = self.install_command();
         let input = if self.remote_apollo.platform.is_windows() {
-            command.arg("-n").arg(&script).stdin(Stdio::null());
+            command.arg("-n").arg(script).stdin(Stdio::null());
             None
         } else {
             // Through stdin, so a login shell that is not POSIX cannot misread it.
@@ -289,54 +244,15 @@ impl SavedSshSetup {
             remote_apollo,
             candidates,
         } = self;
-        let prepared =
-            prepare_discovered_remote_apollo(&ssh, remote_apollo, &candidates, false, true)?;
-        ensure_remote_server_ready(
-            &ssh,
-            &prepared.remote_apollo,
-            prepared.stop_after_install_approved,
-            false,
-            true,
-        )?;
-
-        // The bridge already owns daemon startup. EOF closes only this temporary attachment,
-        // leaving the named server running even when no local TUI is open yet.
-        let command = prepared
-            .remote_apollo
-            .executable
-            .saved_bridge_command(session_name);
-        let output = ssh.shell_output(&prepared.remote_apollo.platform, &command)?;
-        if !output.status.success() {
-            return Err(command_failed("remote server startup failed", &output));
-        }
-        match remote_server_status(&ssh, &prepared.remote_apollo, true)? {
-            RemoteServerStatus::Running {
-                endpoint_protocol_generation,
-                surface_interest,
-                health_check,
-                detached_server_daemon,
-                ..
-            } if remote_server_restart_reason(
-                endpoint_protocol_generation,
-                detached_server_daemon,
-                true,
-                surface_interest,
-                health_check,
-            )
-            .is_none() =>
-            {
-                Ok(prepared.remote_apollo.machine_metadata().or_else(|| {
-                    discover_remote_api_metadata(&ssh, session_name)
-                        .inspect_err(
-                            |error| tracing::debug!(%error, "could not capture SSH setup metadata"),
-                        )
-                        .ok()
-                }))
-            }
-            _ => Err(io::Error::other(
-                "remote server is not ready for saved machines",
-            )),
-        }
+        let remote_apollo = find_ready_apollo(&ssh, &remote_apollo, &candidates)?
+            .map_err(|missing| missing.error(ssh.target()))?;
+        // Proves that core and Apollo run there. Core starts here if it does not run yet.
+        probe_remote_endpoint(&ssh, &remote_apollo)?;
+        Ok(remote_apollo.machine_metadata().or_else(|| {
+            discover_remote_api_metadata(&ssh, session_name)
+                .inspect_err(|error| tracing::debug!(%error, "could not capture SSH setup metadata"))
+                .ok()
+        }))
     }
 }
 
@@ -443,10 +359,6 @@ impl RemoteExecutable {
         }
     }
 
-    fn session_command(&self, session_name: &str, args: &[&str]) -> String {
-        self.command(&Self::session_args(session_name, args))
-    }
-
     fn session_args<'a>(session_name: &'a str, args: &[&'a str]) -> Vec<&'a str> {
         let mut session_args = Vec::with_capacity(args.len() + 2);
         if session_name != crate::session::DEFAULT_SESSION_NAME {
@@ -487,40 +399,6 @@ impl RemoteExecutable {
         }
     }
 
-    fn saved_bridge_command(&self, session_name: &str) -> String {
-        let args = Self::session_args(session_name, &["remote-client-bridge"]);
-        match self {
-            Self::PosixShellPath(_) => format!("exec {} </dev/null", self.command(&args)),
-            Self::WindowsPath(path) => {
-                windows_powershell_streaming_application_command(path, &args)
-            }
-        }
-    }
-
-    fn live_handoff_command(&self, session_name: &str, protocol: u32, version: &str) -> String {
-        let protocol = protocol.to_string();
-        match self {
-            Self::PosixShellPath(path) => format!(
-                "{} --import-exe {path} --expected-protocol {} --expected-version {}",
-                self.session_command(session_name, &["server", "live-handoff"]),
-                shell_quote(&protocol),
-                shell_quote(version),
-            ),
-            Self::WindowsPath(path) => self.session_command(
-                session_name,
-                &[
-                    "server",
-                    "live-handoff",
-                    "--import-exe",
-                    path,
-                    "--expected-protocol",
-                    &protocol,
-                    "--expected-version",
-                    version,
-                ],
-            ),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -651,11 +529,6 @@ fn remote_release_version(apollo: bool, build_version: String) -> String {
     } else {
         build_version
     }
-}
-
-pub(super) struct PreparedRemoteApollo {
-    pub(super) remote_apollo: RemoteApollo,
-    stop_after_install_approved: bool,
 }
 
 #[derive(Clone)]
@@ -870,10 +743,6 @@ impl RemoteSsh {
 
     fn target(&self) -> &str {
         &self.target
-    }
-
-    fn destination(&self) -> String {
-        format!("{} (session {})", self.target, self.session_name)
     }
 
     pub(super) fn options(&self) -> Option<&ManagedSshOptions> {
@@ -1227,125 +1096,138 @@ fn apply_managed_ssh_options(command: &mut Command, options: Option<&ManagedSshO
 }
 
 
-pub(super) fn prepare_remote_apollo(
-    ssh: &RemoteSsh,
-    live_handoff_enabled: bool,
-    require_surface_interest: bool,
-) -> io::Result<PreparedRemoteApollo> {
-    let platform = detect_remote_platform(ssh)?.into_setup_platform();
-    let remote_apollo = RemoteApollo::for_platform(platform);
-    let candidates = remote_binary_candidates(ssh, &remote_apollo)?;
-    prepare_discovered_remote_apollo(
-        ssh,
-        remote_apollo,
-        &candidates,
-        live_handoff_enabled,
-        require_surface_interest,
-    )
+/// What another computer lacks before a window here can use it.
+pub(super) struct Missing {
+    windows: bool,
+    /// Where Apollo was looked for.
+    looked_for: String,
+    apollo: NeedsApollo,
+    core: bool,
 }
 
-fn prepare_discovered_remote_apollo(
-    ssh: &RemoteSsh,
-    remote_apollo: RemoteApollo,
-    candidates: &[RemoteApollo],
-    live_handoff_enabled: bool,
-    require_surface_interest: bool,
-) -> io::Result<PreparedRemoteApollo> {
-    if remote_apollo.platform.is_windows() {
-        return prepare_windows_remote_apollo(
-            ssh,
-            remote_apollo,
-            candidates,
-            live_handoff_enabled,
-            require_surface_interest,
+#[derive(Debug, PartialEq, Eq)]
+enum NeedsApollo {
+    No,
+    Install,
+    /// The version there keeps programs in a server of its own.
+    Update(String),
+}
+
+impl Missing {
+    /// One line each, in the order in which they run.
+    pub(super) fn install_commands(&self) -> Vec<String> {
+        let core = self
+            .core
+            .then(|| crate::core::install_command(self.windows).to_owned());
+        let apollo = (self.apollo != NeedsApollo::No)
+            .then(|| crate::brand::pinned_install_command(self.windows));
+        core.into_iter().chain(apollo).collect()
+    }
+
+    fn error(&self, target: &str) -> io::Error {
+        let install = if self.windows {
+            crate::brand::WINDOWS_INSTALL_COMMAND
+        } else {
+            crate::brand::UNIX_INSTALL_COMMAND
+        };
+        let core = format!(
+            "apollo-core is not installed on {target}; install it there with: {}",
+            crate::core::install_command(self.windows)
         );
+        let version = crate::brand::APOLLO_VERSION;
+        let apollo = match &self.apollo {
+            NeedsApollo::No => return io::Error::new(io::ErrorKind::NotFound, core),
+            NeedsApollo::Install => format!(
+                "no matching Apollo {version} on {target} (looked for {}); install it there with: {install}",
+                self.looked_for
+            ),
+            NeedsApollo::Update(old) => format!(
+                "Apollo {old} on {target} is too old for Apollo {version}; update it there with: {install}"
+            ),
+        };
+        let message = if self.core {
+            format!("{apollo}\n{core}")
+        } else {
+            apollo
+        };
+        io::Error::new(io::ErrorKind::NotFound, message)
     }
-    let override_binary = remote_binary_override_path()?;
 
-    if override_binary.is_none() {
-        for candidate in candidates {
-            if remote_binary_supports_endpoint_requirement(ssh, candidate, require_surface_interest)
-                .unwrap_or(false)
-            {
-                return Ok(PreparedRemoteApollo {
-                    remote_apollo: candidate.clone(),
-                    stop_after_install_approved: false,
-                });
+    /// What is still missing after an installation.
+    pub(super) fn after_install(&self) -> &'static str {
+        if self.apollo == NeedsApollo::No {
+            "apollo-core was not found there after the installer ran."
+        } else {
+            "Apollo was not found there after the installer ran."
+        }
+    }
+}
+
+/// Finds an Apollo there that can run its programs in apollo-core. Apollo never uploads
+/// itself, and installs something over SSH only in the guided setup, after the person
+/// agreed to the shown commands ([`SavedSshSetup::install`]).
+fn find_ready_apollo(
+    ssh: &RemoteSsh,
+    remote_apollo: &RemoteApollo,
+    candidates: &[RemoteApollo],
+) -> io::Result<Result<RemoteApollo, Missing>> {
+    remote_binary_override_path()?;
+    let mut missing = Missing {
+        windows: remote_apollo.platform.is_windows(),
+        looked_for: remote_apollo.executable.display().to_owned(),
+        apollo: NeedsApollo::Install,
+        core: true,
+    };
+    for candidate in candidates {
+        let Some(status) = remote_client_status(ssh, candidate)? else {
+            continue;
+        };
+        let core_found = status
+            .core_found
+            .filter(|_| status.supports_endpoint_requirement(&candidate.platform));
+        match core_found {
+            Some(true) => {
+                let mut ready = candidate.clone();
+                ready.bridge_idle_timeout = status.remote_bridge_idle_timeout;
+                return Ok(Ok(ready));
             }
-        }
-        if remote_binary_supports_endpoint_requirement(
-            ssh,
-            &remote_apollo,
-            require_surface_interest,
-        )? {
-            return Ok(PreparedRemoteApollo {
-                remote_apollo,
-                stop_after_install_approved: false,
-            });
+            Some(false) => {
+                missing.apollo = NeedsApollo::No;
+                return Ok(Err(missing));
+            }
+            None if missing.apollo == NeedsApollo::Install => {
+                missing.apollo = NeedsApollo::Update(status.version.unwrap_or_default());
+            }
+            None => {}
         }
     }
+    missing.core = !remote_core_found(ssh, &remote_apollo.platform)?;
+    Ok(Err(missing))
+}
 
-    Err(remote_apollo_missing(ssh.target(), &remote_apollo))
+/// Looks where Apollo there will look for apollo-core.
+fn remote_core_found(ssh: &RemoteSsh, platform: &RemotePlatform) -> io::Result<bool> {
+    let output = if platform.is_windows() {
+        ssh.framed_user_shell_output(&windows_powershell_script_command(
+            "if ((Get-Command apollo-core.exe -CommandType Application -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.local\\bin\\apollo-core.exe'))) { exit 0 }; exit 1",
+        ))?
+    } else {
+        ssh.posix_user_shell_output(
+            "command -v apollo-core || test -x \"$HOME/.local/bin/apollo-core\"",
+        )?
+    };
+    if output.status.code() == Some(255) {
+        return Err(command_failed("remote SSH connection failed", &output));
+    }
+    Ok(output.status.success())
 }
 
 pub(super) fn find_installed_remote_apollo(ssh: &RemoteSsh) -> io::Result<RemoteApollo> {
     let platform = detect_remote_platform(ssh)?.platform;
     let remote_apollo = RemoteApollo::for_platform(platform);
     let candidates = remote_binary_candidates(ssh, &remote_apollo)?;
-    for mut candidate in candidates {
-        if let Some(status) = remote_client_status(ssh, &candidate)? {
-            if status.supports_endpoint_requirement(&candidate.platform, true) {
-                candidate.bridge_idle_timeout = status.remote_bridge_idle_timeout;
-                return Ok(candidate);
-            }
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!(
-            "matching Apollo is not ready on {}; run `apollo --remote {}` interactively to install or update it",
-            ssh.target(),
-            ssh.target()
-        ),
-    ))
-}
-
-fn prepare_windows_remote_apollo(
-    ssh: &RemoteSsh,
-    remote_apollo: RemoteApollo,
-    candidates: &[RemoteApollo],
-    live_handoff_enabled: bool,
-    require_surface_interest: bool,
-) -> io::Result<PreparedRemoteApollo> {
-    let _ = live_handoff_enabled;
-    for candidate in candidates {
-        if remote_binary_supports_endpoint_requirement(ssh, candidate, require_surface_interest)? {
-            return Ok(PreparedRemoteApollo {
-                remote_apollo: candidate.clone(),
-                stop_after_install_approved: false,
-            });
-        }
-    }
-    Err(remote_apollo_missing(ssh.target(), &remote_apollo))
-}
-
-/// Apollo never uploads itself, and installs itself over SSH only in the guided
-/// setup, after the person agreed to the shown command ([`SavedSshSetup::install`]).
-/// Everything else reports a host without a matching Apollo with this error.
-fn remote_apollo_missing(target: &str, remote_apollo: &RemoteApollo) -> io::Error {
-    let installer = if remote_apollo.platform.is_windows() {
-        crate::brand::WINDOWS_INSTALL_COMMAND
-    } else {
-        crate::brand::UNIX_INSTALL_COMMAND
-    };
-    io::Error::new(
-        io::ErrorKind::NotFound,
-        format!(
-            "no matching Apollo {} on {target} (looked for {}); install it there with: {installer}",
-            crate::brand::APOLLO_VERSION,
-            remote_apollo.executable.display(),
-        ),
-    )
+    find_ready_apollo(ssh, &remote_apollo, &candidates)?
+        .map_err(|missing| missing.error(ssh.target()))
 }
 
 pub(super) fn discover_remote_api_metadata(
@@ -1715,23 +1597,11 @@ fn remote_client_status(
     )))
 }
 
-fn remote_binary_supports_endpoint_requirement(
-    ssh: &RemoteSsh,
-    remote_apollo: &RemoteApollo,
-    require_surface_interest: bool,
-) -> io::Result<bool> {
-    Ok(
-        remote_client_status(ssh, remote_apollo)?.is_some_and(|status| {
-            status.supports_endpoint_requirement(&remote_apollo.platform, require_surface_interest)
-        }),
-    )
-}
-
 /// Apollo never uploads a binary over SSH, so an override has nothing to
 /// install; setting it is an error that says how to install Apollo instead.
-fn remote_binary_override_path() -> io::Result<Option<PathBuf>> {
+fn remote_binary_override_path() -> io::Result<()> {
     if std::env::var_os(REMOTE_BINARY_ENV_VAR).is_none() {
-        return Ok(None);
+        return Ok(());
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -1833,155 +1703,6 @@ fn native_header_matches(header: &[u8], platform: &RemotePlatform) -> bool {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RemoteServerStatus {
-    Running {
-        version: Option<String>,
-        endpoint_protocol_generation: Option<u32>,
-        surface_interest: bool,
-        health_check: bool,
-        live_handoff: bool,
-        detached_server_daemon: bool,
-    },
-    NotRunning,
-}
-
-impl RemoteServerStatus {
-    fn with_endpoint_negotiation(
-        mut self,
-        negotiation: &crate::client::endpoint::EndpointNegotiation,
-    ) -> Self {
-        if let Self::Running {
-            surface_interest,
-            health_check,
-            ..
-        } = &mut self
-        {
-            *surface_interest = negotiation.supports_surface_interest();
-            *health_check = negotiation.supports_health_check();
-        }
-        self
-    }
-}
-
-fn ensure_remote_server_ready(
-    ssh: &RemoteSsh,
-    remote_apollo: &RemoteApollo,
-    stop_after_install_approved: bool,
-    live_handoff_enabled: bool,
-    require_surface_interest: bool,
-) -> io::Result<()> {
-    let status = remote_server_status(ssh, remote_apollo, require_surface_interest)?;
-    let RemoteServerStatus::Running {
-        version,
-        endpoint_protocol_generation,
-        surface_interest,
-        health_check,
-        live_handoff,
-        detached_server_daemon,
-    } = status
-    else {
-        return Ok(());
-    };
-
-    let Some(reason) = remote_server_restart_reason(
-        endpoint_protocol_generation,
-        detached_server_daemon,
-        require_surface_interest,
-        surface_interest,
-        health_check,
-    ) else {
-        return Ok(());
-    };
-    let Some(reason) = remote_server_replacement(
-        crate::brand::IS_APOLLO,
-        ssh.target(),
-        version.as_deref(),
-        reason,
-    )?
-    else {
-        return Ok(());
-    };
-
-    if live_handoff_enabled && live_handoff {
-        match live_handoff_remote_server(ssh, remote_apollo) {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                eprintln!("remote live handoff failed: {err}");
-                eprintln!("falling back to remote server restart.");
-            }
-        }
-    }
-
-    if stop_after_install_approved {
-        stop_remote_server(ssh, remote_apollo)?;
-        return Ok(());
-    }
-
-    if confirm_remote_server_stop(&ssh.destination(), version.as_deref(), reason)? {
-        stop_remote_server(ssh, remote_apollo)?;
-    }
-    Ok(())
-}
-
-/// Whether a running remote server that needs `reason` may be replaced.
-/// apollo never replaces or hands off a remote server, the same rule as
-/// locally: a required update is an error naming apollo on that host, and an
-/// optional restart is skipped.
-fn remote_server_replacement(
-    apollo: bool,
-    target: &str,
-    version: Option<&str>,
-    reason: RemoteServerRestartReason,
-) -> io::Result<Option<RemoteServerRestartReason>> {
-    if !apollo {
-        return Ok(Some(reason));
-    }
-    if reason == RemoteServerRestartReason::DaemonDetach {
-        return Ok(None);
-    }
-    Err(io::Error::other(format!(
-        "the remote apollo server on {target} is a different version (v{}); update it with apollo on that host",
-        version_label(version)
-    )))
-}
-
-fn remote_server_status(
-    ssh: &RemoteSsh,
-    remote_apollo: &RemoteApollo,
-    require_surface_interest: bool,
-) -> io::Result<RemoteServerStatus> {
-    let command = remote_apollo
-        .executable
-        .session_command(&ssh.session_name, &["status", "server", "--json"]);
-    let output = ssh.shell_output(&remote_apollo.platform, &command)?;
-    if !output.status.success() {
-        return Err(command_failed("remote server status failed", &output));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let status = parse_remote_server_status_json(stdout.trim())?;
-    if require_surface_interest
-        && matches!(
-            status,
-            RemoteServerStatus::Running {
-                endpoint_protocol_generation: Some(
-                    crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION
-                ),
-                surface_interest: true,
-                health_check: true,
-                ..
-            }
-        )
-    {
-        // Older status helpers omit newer capabilities. Ask the live endpoint rather than
-        // assuming that the installed binary and the running daemon support the same features.
-        let negotiation = probe_remote_endpoint(ssh, remote_apollo)?;
-        return Ok(status.with_endpoint_negotiation(&negotiation));
-    }
-    Ok(status)
-}
-
 fn probe_remote_endpoint(
     ssh: &RemoteSsh,
     remote_apollo: &RemoteApollo,
@@ -2044,50 +1765,30 @@ struct RemoteClientStatusJson {
     remote_host_bridge: bool,
     #[serde(default)]
     remote_bridge_idle_timeout: bool,
+    /// Whether that Apollo finds apollo-core. One that never says runs without it.
+    core_found: Option<bool>,
 }
 
 impl RemoteClientStatusJson {
     fn supports_endpoint_requirement(
         &self,
         platform: &RemotePlatform,
-        require_surface_interest: bool,
     ) -> bool {
         self.endpoint_protocol_generation
             == Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION)
             && (!platform.is_windows() || self.remote_host_bridge)
-            && (!require_surface_interest
-                || [
-                    crate::protocol::endpoint::SURFACE_INTEREST_CAPABILITY,
-                    crate::protocol::endpoint::PRESENTATION_EFFECTS_FENCE_CAPABILITY,
-                    crate::protocol::endpoint::HEALTH_CHECK_CAPABILITY,
-                ]
-                .iter()
-                .all(|required| {
-                    self.endpoint_capabilities
-                        .iter()
-                        .any(|capability| capability == required)
-                }))
+            && [
+                crate::protocol::endpoint::SURFACE_INTEREST_CAPABILITY,
+                crate::protocol::endpoint::PRESENTATION_EFFECTS_FENCE_CAPABILITY,
+                crate::protocol::endpoint::HEALTH_CHECK_CAPABILITY,
+            ]
+            .iter()
+            .all(|required| {
+                self.endpoint_capabilities
+                    .iter()
+                    .any(|capability| capability == required)
+            })
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct RemoteServerStatusJson {
-    running: bool,
-    version: Option<String>,
-    capabilities: Option<RemoteServerCapabilitiesJson>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RemoteServerCapabilitiesJson {
-    live_handoff: bool,
-    #[serde(default)]
-    detached_server_daemon: bool,
-    #[serde(default)]
-    endpoint_protocol_generation: Option<u32>,
-    #[serde(default)]
-    surface_interest: bool,
-    #[serde(default)]
-    health_check: bool,
 }
 
 fn parse_client_status_json(status: &str) -> Option<RemoteClientStatusJson> {
@@ -2102,199 +1803,6 @@ fn parse_client_status_json(status: &str) -> Option<RemoteClientStatusJson> {
                 || status.endpoint_protocol_generation.is_some()
                 || !status.endpoint_capabilities.is_empty()
         })
-}
-
-fn parse_remote_server_status_json(status: &str) -> io::Result<RemoteServerStatus> {
-    let parsed: RemoteServerStatusJson = serde_json::from_str(status).map_err(|err| {
-        io::Error::other(format!(
-            "could not parse remote server status JSON from `{status}`: {err}"
-        ))
-    })?;
-    if !parsed.running {
-        return Ok(RemoteServerStatus::NotRunning);
-    }
-
-    let capabilities = parsed.capabilities;
-
-    Ok(RemoteServerStatus::Running {
-        version: parsed.version,
-        endpoint_protocol_generation: capabilities
-            .as_ref()
-            .and_then(|capabilities| capabilities.endpoint_protocol_generation),
-        surface_interest: capabilities
-            .as_ref()
-            .is_some_and(|capabilities| capabilities.surface_interest),
-        health_check: capabilities
-            .as_ref()
-            .is_some_and(|capabilities| capabilities.health_check),
-        live_handoff: capabilities
-            .as_ref()
-            .is_some_and(|capabilities| capabilities.live_handoff),
-        detached_server_daemon: capabilities
-            .as_ref()
-            .is_some_and(|capabilities| capabilities.detached_server_daemon),
-    })
-}
-
-fn confirm_remote_server_stop(
-    target: &str,
-    version: Option<&str>,
-    reason: RemoteServerRestartReason,
-) -> io::Result<bool> {
-    let required_upgrade = matches!(
-        reason,
-        RemoteServerRestartReason::EndpointProtocol
-            | RemoteServerRestartReason::SurfaceInterest
-            | RemoteServerRestartReason::HealthCheck
-    );
-    if !io::stdin().is_terminal() {
-        if required_upgrade {
-            return Err(io::Error::other(format!(
-                "remote apollo server on {target} needs one final update before this client can attach; run from an interactive terminal to approve updating it"
-            )));
-        }
-
-        eprintln!(
-            "remote apollo server on {target} is still running v{}; it will use {} after it restarts.",
-            version_label(version),
-            current_version()
-        );
-        return Ok(false);
-    }
-
-    eprintln!("remote apollo server on {target} is currently running:");
-    eprintln!("  server: v{}", version_label(version));
-    eprintln!("  prepared binary: {}", current_version());
-    eprintln!();
-
-    match reason {
-        RemoteServerRestartReason::EndpointProtocol => {
-            eprintln!(
-                "the remote server predates Apollo's stable endpoint protocol and must update before this client can attach."
-            );
-        }
-        RemoteServerRestartReason::SurfaceInterest => {
-            eprintln!(
-                "the remote server must restart before it can join saved SSH endpoint federation."
-            );
-        }
-        RemoteServerRestartReason::HealthCheck => {
-            eprintln!("the remote server must restart to enable saved SSH endpoint health checks.");
-        }
-        RemoteServerRestartReason::DaemonDetach => {
-            eprintln!(
-                "the remote server was started by a apollo build that may not survive SSH connection loss. restart it so network drops disconnect only this client."
-            );
-        }
-    }
-
-    eprintln!("This stops active remote pane processes, including shells, agents, dev servers, and tests.");
-    let prompt = if required_upgrade {
-        "stop and update the remote server, then continue attaching? [y/N] "
-    } else {
-        "restart the remote server now? [y/N] "
-    };
-    eprint!("{prompt}");
-    io::stderr().flush()?;
-
-    if read_remote_confirmation(&mut io::stdin().lock(), false)? {
-        return Ok(true);
-    }
-    if required_upgrade {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "remote apollo server stop cancelled",
-        ));
-    }
-
-    Ok(false)
-}
-
-fn live_handoff_remote_server(ssh: &RemoteSsh, remote_apollo: &RemoteApollo) -> io::Result<()> {
-    let status = remote_client_status(ssh, remote_apollo)?.ok_or_else(|| {
-        io::Error::other("could not inspect the prepared remote apollo binary before live handoff")
-    })?;
-    let protocol = status.protocol.ok_or_else(|| {
-        io::Error::other("prepared remote apollo did not report its private protocol")
-    })?;
-    let version = status
-        .version
-        .filter(|version| !version.is_empty())
-        .ok_or_else(|| io::Error::other("prepared remote apollo did not report its version"))?;
-    let command =
-        remote_apollo
-            .executable
-            .live_handoff_command(&ssh.session_name, protocol, &version);
-    let output = ssh.shell_output(&remote_apollo.platform, &command)?;
-    if !output.status.success() {
-        return Err(command_failed("remote server live handoff failed", &output));
-    }
-
-    eprintln!(
-        "handed off the remote apollo server on {}; reconnecting to the prepared server.",
-        ssh.target()
-    );
-    Ok(())
-}
-
-fn stop_remote_server(ssh: &RemoteSsh, remote_apollo: &RemoteApollo) -> io::Result<()> {
-    let command = remote_apollo
-        .executable
-        .session_command(&ssh.session_name, &["server", "stop"]);
-    let output = ssh.shell_output(&remote_apollo.platform, &command)?;
-    if !output.status.success() {
-        return Err(command_failed("remote server stop failed", &output));
-    }
-
-    wait_for_remote_server_shutdown(ssh, remote_apollo)?;
-    eprintln!(
-        "stopped the remote apollo server on {}; it will restart when the remote client bridge attaches.",
-        ssh.target()
-    );
-    Ok(())
-}
-
-fn wait_for_remote_server_shutdown(ssh: &RemoteSsh, remote_apollo: &RemoteApollo) -> io::Result<()> {
-    let deadline = Instant::now() + REMOTE_SERVER_SHUTDOWN_CONFIRM_TIMEOUT;
-    loop {
-        if remote_server_status(ssh, remote_apollo, false)? == RemoteServerStatus::NotRunning {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "shutdown was requested, but the old remote apollo server on {target} is still responding after {} seconds",
-                    REMOTE_SERVER_SHUTDOWN_CONFIRM_TIMEOUT.as_secs(),
-                    target = ssh.target()
-                ),
-            ));
-        }
-        thread::sleep(REMOTE_SERVER_SHUTDOWN_POLL_INTERVAL);
-    }
-}
-
-fn version_label(version: Option<&str>) -> &str {
-    version.unwrap_or("unknown")
-}
-
-fn read_remote_confirmation(reader: &mut impl io::BufRead, default: bool) -> io::Result<bool> {
-    let mut answer = String::new();
-    if reader.read_line(&mut answer)? == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "remote setup cancelled",
-        ));
-    }
-    match answer.trim().to_ascii_lowercase().as_str() {
-        "y" | "yes" => Ok(true),
-        "n" | "no" => Ok(false),
-        "" => Ok(default),
-        _ => Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "remote setup cancelled: expected yes or no",
-        )),
-    }
 }
 
 fn posix_remote_api_discovery_script(platform: &RemotePlatform, session: &str) -> String {
@@ -3865,26 +3373,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_setup_approval_requires_input_and_rejects_unrecognized_answers() {
-        for default in [false, true] {
-            for input in ["", "maybe\n"] {
-                assert_eq!(
-                    read_remote_confirmation(&mut input.as_bytes(), default)
-                        .unwrap_err()
-                        .kind(),
-                    io::ErrorKind::Interrupted
-                );
-            }
-            assert_eq!(
-                read_remote_confirmation(&mut "\n".as_bytes(), default).unwrap(),
-                default
-            );
-            assert!(read_remote_confirmation(&mut "YES\n".as_bytes(), default).unwrap());
-            assert!(!read_remote_confirmation(&mut "no\n".as_bytes(), default).unwrap());
-        }
-    }
-
-    #[test]
     fn saved_machine_compatibility_uses_capabilities_not_release_or_private_protocol() {
         let linux = RemotePlatform {
             os: "linux",
@@ -3903,45 +3391,16 @@ mod tests {
             ],
             remote_host_bridge: false,
             remote_bridge_idle_timeout: false,
+            core_found: Some(true),
         };
-        assert!(status.supports_endpoint_requirement(&linux, true));
+        assert!(status.supports_endpoint_requirement(&linux));
         for index in 0..status.endpoint_capabilities.len() {
             let removed = status.endpoint_capabilities.remove(index);
-            assert!(!status.supports_endpoint_requirement(&linux, true));
-            assert!(status.supports_endpoint_requirement(&linux, false));
+            assert!(!status.supports_endpoint_requirement(&linux));
             status.endpoint_capabilities.insert(index, removed);
         }
         status.endpoint_protocol_generation = None;
-        assert!(!status.supports_endpoint_requirement(&linux, true));
-    }
-
-    #[test]
-    fn saved_machine_server_commands_are_scoped_to_the_explicit_session() {
-        let apollo =
-            RemoteApollo::for_platform(RemotePlatform::from_uname("Linux", "x86_64").unwrap());
-        for (args, command) in [
-            (&["status", "server", "--json"][..], "status server --json"),
-            (&["server", "stop"][..], "server stop"),
-            (&["remote-client-bridge"][..], "remote-client-bridge"),
-        ] {
-            assert_eq!(
-                apollo.executable.session_command("agents", args),
-                format!("{} --session agents {command}", apollo.executable.display())
-            );
-            assert_eq!(
-                apollo
-                    .executable
-                    .session_command(crate::session::DEFAULT_SESSION_NAME, args),
-                format!("{} {command}", apollo.executable.display())
-            );
-        }
-        assert!(apollo
-            .executable
-            .live_handoff_command("agents", 19, "0.7.9")
-            .starts_with(&format!(
-                "{} --session agents server live-handoff",
-                apollo.executable.display()
-            )));
+        assert!(!status.supports_endpoint_requirement(&linux));
     }
 
     #[test]
@@ -4702,10 +4161,6 @@ function Get-Process {
                 .bridge_command(crate::session::DEFAULT_SESSION_NAME),
             "printf '\\n%s\\n' 'apollo-remote-output-ready:1'\nexec \"$HOME/.local/bin/apollo\" remote-client-bridge"
         );
-        assert_eq!(
-            remote_apollo.executable.saved_bridge_command("agents"),
-            "exec \"$HOME/.local/bin/apollo\" --session agents remote-client-bridge </dev/null"
-        );
     }
 
     #[test]
@@ -4879,53 +4334,6 @@ function Get-Process {
         );
     }
 
-    #[test]
-    fn parse_remote_server_status_json_reads_running_server() {
-        assert_eq!(
-            parse_remote_server_status_json(
-                r#"{"status":"running","running":true,"version":"0.6.0","protocol":8,"capabilities":{"live_handoff":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}}"#
-            )
-            .unwrap(),
-            RemoteServerStatus::Running {
-                version: Some("0.6.0".into()),
-                endpoint_protocol_generation: Some(1),
-                surface_interest: true,
-                health_check: true,
-                live_handoff: true,
-                detached_server_daemon: true
-            }
-        );
-    }
-
-    #[test]
-    fn parse_remote_server_status_json_treats_missing_capability_as_old_server() {
-        assert_eq!(
-            parse_remote_server_status_json(
-                r#"{"status":"running","running":true,"version":"0.6.0","protocol":8}"#
-            )
-            .unwrap(),
-            RemoteServerStatus::Running {
-                version: Some("0.6.0".into()),
-                endpoint_protocol_generation: None,
-                surface_interest: false,
-                health_check: false,
-                live_handoff: false,
-                detached_server_daemon: false
-            }
-        );
-    }
-
-    #[test]
-    fn parse_remote_server_status_json_reads_stopped_server() {
-        assert_eq!(
-            parse_remote_server_status_json(
-                r#"{"status":"not_running","running":false,"version":null,"protocol":null}"#
-            )
-            .unwrap(),
-            RemoteServerStatus::NotRunning
-        );
-    }
-
     fn elf_header(class: u8, machine: u16) -> Vec<u8> {
         let mut bytes = vec![0_u8; 64];
         bytes[..4].copy_from_slice(b"\x7fELF");
@@ -5038,42 +4446,6 @@ function Get-Process {
         }
     }
 
-    /// apollo never asks a remote to replace its server: a required update is
-    /// an error that names apollo on that host, and an optional restart is
-    /// skipped. Stock keeps its replacement flow.
-    #[test]
-    fn apollo_never_replaces_a_remote_server() {
-        let reasons = [
-            RemoteServerRestartReason::EndpointProtocol,
-            RemoteServerRestartReason::SurfaceInterest,
-            RemoteServerRestartReason::HealthCheck,
-            RemoteServerRestartReason::DaemonDetach,
-        ];
-        for reason in reasons {
-            assert_eq!(
-                remote_server_replacement(false, "dev", Some("0.8.2"), reason).unwrap(),
-                Some(reason)
-            );
-        }
-        for reason in &reasons[..3] {
-            let err = remote_server_replacement(true, "dev", Some("0.8.2"), *reason).unwrap_err();
-            assert_eq!(
-                err.to_string(),
-                "the remote apollo server on dev is a different version (v0.8.2); update it with apollo on that host"
-            );
-        }
-        assert_eq!(
-            remote_server_replacement(
-                true,
-                "dev",
-                Some("0.9.5"),
-                RemoteServerRestartReason::DaemonDetach
-            )
-            .unwrap(),
-            None
-        );
-    }
-
     #[cfg(windows)]
     #[test]
     fn windows_local_forward_endpoint_uses_private_state_dir() {
@@ -5090,74 +4462,39 @@ function Get-Process {
         LOCK.get_or_init(|| std::sync::Mutex::new(()))
     }
 
-    /// ensure_remote_server_ready against a fake ssh: an old remote server
-    /// that needs an update. apollo refuses with the apollo-on-that-host
-    /// message and sends no stop or handoff; stock apollo stops it.
-    #[cfg(unix)]
     #[test]
-    fn remote_server_that_needs_an_update_is_never_replaced_by_apollo() {
-        use std::os::unix::fs::PermissionsExt;
-        let _guard = remote_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("apollo-fake-ssh-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let log = root.join("commands.log");
-        let ssh = root.join("ssh");
-        fs::write(
-            &ssh,
-            format!(
-                r#"#!/bin/sh
-script=$(/bin/cat)
-printf '%s
----
-' "$script" >> '{log}'
-printf '
-%s
-' '{REMOTE_OUTPUT_READY_MARKER}'
-case "$script" in
-    *"server stop"*) : > '{log}.stopped' ;;
-    *"status server --json"*)
-        if [ -e '{log}.stopped' ]; then
-            echo '{{"status":"not_running","running":false,"version":null,"protocol":null}}'
-        else
-            echo '{{"status":"running","running":true,"version":"0.8.2","protocol":22,"capabilities":{{"live_handoff":true,"detached_server_daemon":true}}}}'
-        fi ;;
-esac
-exit 0
-"#,
-                log = log.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
-        let old_path = std::env::var_os("PATH");
-        std::env::set_var("PATH", &root);
+    fn what_a_host_lacks_has_its_install_command() {
+        let missing = |windows, apollo, core| Missing {
+            windows,
+            looked_for: "apollo".into(),
+            apollo,
+            core,
+        };
+        let core = crate::core::install_command(false);
+        let only_core = missing(false, NeedsApollo::No, true);
+        assert_eq!(only_core.install_commands(), [core]);
+        assert_eq!(
+            only_core.error("box").to_string(),
+            format!("apollo-core is not installed on box; install it there with: {core}")
+        );
 
-        let remote_ssh = RemoteSsh::new("fake-host".into(), false, "default".into());
-        let remote_apollo = RemoteApollo::for_platform(RemotePlatform {
-            os: "linux",
-            arch: "x86_64",
-        });
-        let result = ensure_remote_server_ready(&remote_ssh, &remote_apollo, true, true, false);
+        let both = missing(false, NeedsApollo::Install, true);
+        let apollo = crate::brand::pinned_install_command(false);
+        assert_eq!(both.install_commands(), [core, apollo.as_str()]);
+        let message = both.error("box").to_string();
+        assert!(message.contains("no matching Apollo"), "{message}");
+        assert!(message.contains(crate::brand::UNIX_INSTALL_COMMAND), "{message}");
+        assert!(message.contains(core), "{message}");
 
-        match old_path {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
-        let commands = fs::read_to_string(&log).unwrap_or_default();
-        let _ = fs::remove_dir_all(&root);
+        let old = missing(false, NeedsApollo::Update("0.5.8".into()), false);
+        assert_eq!(old.install_commands(), [apollo]);
+        let message = old.error("box").to_string();
+        assert!(message.starts_with("Apollo 0.5.8 on box is too old"), "{message}");
+        assert!(!message.contains("apollo-core"), "{message}");
 
-        if crate::brand::IS_APOLLO {
-            assert_eq!(
-                result.unwrap_err().to_string(),
-                "the remote apollo server on fake-host is a different version (v0.8.2); update it with apollo on that host"
-            );
-            assert!(!commands.contains("server stop"), "{commands}");
-            assert!(!commands.contains("live-handoff"), "{commands}");
-            assert!(!commands.contains("status client"), "{commands}");
-        } else {
-            result.expect("stock stops the old server");
-            assert!(commands.contains("server stop"), "{commands}");
+        let windows = missing(true, NeedsApollo::Install, true);
+        for command in windows.install_commands() {
+            assert!(command.starts_with("powershell "), "{command}");
         }
     }
 

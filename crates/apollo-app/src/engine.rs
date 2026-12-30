@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use crate::shared::sync::Shared;
 
@@ -18,6 +19,9 @@ pub(crate) enum Role {
     /// Does what has to go on while no window is open. It looks only at panes it has to read.
     Helper,
 }
+
+/// How long the end of this process waits for a change of the layout.
+const LAST_CHANGE: Duration = Duration::from_secs(5);
 
 static ROLE: OnceLock<Role> = OnceLock::new();
 static SHARED: OnceLock<Shared> = OnceLock::new();
@@ -76,7 +80,7 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
     crate::core::connect()?;
     let folder = private_folder()?;
     let _ = FOLDER.set(folder);
-    remove_folder_at_exit();
+    finish_at_exit();
     let (ready, started) = std::sync::mpsc::channel();
     crate::thread_spawn::spawn_named("apollo-engine", move || {
         let failed = ready.clone();
@@ -126,16 +130,26 @@ pub(crate) fn at_exit(last: impl FnOnce() + Send + 'static) {
 
 static LAST_WORDS: std::sync::Mutex<Vec<LastWord>> = std::sync::Mutex::new(Vec::new());
 
-fn remove_folder_at_exit() {
-    extern "C" fn remove() {
+/// A change of the layout that ends halfway keeps every other process waiting for its lease.
+fn finish_change() {
+    let end = Instant::now() + LAST_CHANGE;
+    while shared().is_some_and(Shared::is_changing) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn finish_at_exit() {
+    extern "C" fn finish() {
+        finish_change();
         let words = LAST_WORDS.lock().map(|mut words| std::mem::take(&mut *words));
         words.into_iter().flatten().for_each(|last| last());
         if let Some(folder) = FOLDER.get() {
             let _ = std::fs::remove_dir_all(folder);
         }
     }
-    // SAFETY: the engine's threads still run then, and answer the last calls to core.
+    // SAFETY: the engine's threads still run then, and answer the last calls to core. The handler
+    // waits for them and removes a folder.
     unsafe {
-        libc::atexit(remove);
+        libc::atexit(finish);
     }
 }

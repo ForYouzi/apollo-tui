@@ -222,9 +222,8 @@ fn write_frame(
     mut frame: &[u8],
     stopped: &AtomicBool,
 ) -> io::Result<()> {
-    let deadline = Instant::now() + WRITE_TIMEOUT;
-    #[cfg(windows)]
-    let mut deadline = deadline;
+    // Only a peer that takes nothing fails: a picture over a slow link takes its time.
+    let mut deadline = Instant::now() + WRITE_TIMEOUT;
     while !frame.is_empty() && !stopped.load(Ordering::Acquire) {
         // Match interprocess's 512-byte pipe buffer hint: larger nonblocking Windows
         // writes can make no progress when the peer polls instead of blocking on read.
@@ -236,10 +235,7 @@ fn write_frame(
             Ok(0) => {}
             Ok(written) => {
                 frame = &frame[written..];
-                #[cfg(windows)]
-                {
-                    deadline = Instant::now() + WRITE_TIMEOUT;
-                }
+                deadline = Instant::now() + WRITE_TIMEOUT;
                 continue;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
