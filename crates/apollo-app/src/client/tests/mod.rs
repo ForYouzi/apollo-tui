@@ -340,86 +340,40 @@ fn clipboard_image_paste_bridge_triggers_on_configured_key_and_empty_paste() {
 }
 
 #[cfg(unix)]
-struct TempImageFile {
-    path: std::path::PathBuf,
-}
-
-#[cfg(unix)]
-impl TempImageFile {
-    fn new(extension: &str, bytes: &[u8]) -> Self {
-        Self::with_name_fragment("test", extension, bytes)
+#[test]
+fn a_drop_names_the_files_to_copy() {
+    let folder = std::env::temp_dir().join(format!("apollo-drop-{}", std::process::id()));
+    let own = folder.join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    let file = |name: &str| {
+        let path = own.join(name);
+        std::fs::write(&path, "x").unwrap();
+        path.display().to_string()
+    };
+    let (plain, spaced) = (file("notes.txt"), file("it's a plan.pdf"));
+    let folder_name = own.display();
+    let escaped = spaced.replace('\'', "\\'").replace(' ', "\\ ");
+    let both = Some(vec![plain.clone(), spaced.clone()]);
+    for (typed, files) in [
+        (plain.clone(), Some(vec![plain.clone()])),
+        (format!("\x1b[200~{plain}\x1b[201~"), Some(vec![plain.clone()])),
+        (format!("'{plain}'\n"), Some(vec![plain.clone()])),
+        (format!("{plain} {escaped} "), both.clone()),
+        (format!("'{plain}' \"{spaced}\""), both),
+        // Not one of these is a drop.
+        (format!("cat {plain}"), None),
+        (format!("{plain}\nmore"), None),
+        (format!("{plain} {folder_name}"), None),
+        (format!("'{plain}"), None),
+        (format!("{plain}.missing"), None),
+        ("notes.txt".into(), None),
+        ("/bin/sh".into(), None),
+        (String::new(), None),
+    ] {
+        assert_eq!(dropped_files(typed.as_bytes(), true), files, "{typed:?}");
+        assert_eq!(dropped_files(typed.as_bytes(), false), None, "{typed:?}");
     }
-
-    fn with_name_fragment(name_fragment: &str, extension: &str, bytes: &[u8]) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "apollo-client-drop-{name_fragment}-{}-{nanos}.{extension}",
-            std::process::id()
-        ));
-        std::fs::write(&path, bytes).unwrap();
-        Self { path }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for TempImageFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-#[cfg(unix)]
-#[test]
-fn remote_image_file_drop_bridge_reads_bracketed_absolute_image_path() {
-    let file = TempImageFile::new("PNG", b"image-bytes");
-    let input = format!("\x1b[200~{}\x1b[201~", file.path.display());
-
-    let image = read_image_file_from_terminal_drop(input.as_bytes(), true).unwrap();
-
-    assert_eq!(image.extension, "png");
-    assert_eq!(image.bytes, b"image-bytes");
-}
-
-#[cfg(unix)]
-#[test]
-fn remote_image_file_drop_bridge_reads_plain_quoted_path_with_newline() {
-    let file = TempImageFile::new("jpeg", b"jpeg-bytes");
-    let input = format!("'{}'\n", file.path.display());
-
-    let image = read_image_file_from_terminal_drop(input.as_bytes(), true).unwrap();
-
-    assert_eq!(image.extension, "jpg");
-    assert_eq!(image.bytes, b"jpeg-bytes");
-}
-
-#[cfg(unix)]
-#[test]
-fn remote_image_file_drop_bridge_unescapes_spaces_in_paths() {
-    let file = TempImageFile::with_name_fragment("space test", "png", b"image-bytes");
-    let escaped_path = file.path.display().to_string().replace(' ', "\\ ");
-
-    let image = read_image_file_from_terminal_drop(escaped_path.as_bytes(), true).unwrap();
-
-    assert_eq!(image.extension, "png");
-    assert_eq!(image.bytes, b"image-bytes");
-}
-
-#[cfg(unix)]
-#[test]
-fn remote_image_file_drop_bridge_ignores_non_remote_and_non_image_input() {
-    let file = TempImageFile::new("png", b"image-bytes");
-    let path = file.path.display().to_string();
-
-    assert!(read_image_file_from_terminal_drop(path.as_bytes(), false).is_none());
-    assert!(read_image_file_from_terminal_drop(b"relative.png\n", true).is_none());
-    assert!(read_image_file_from_terminal_drop(b"/tmp/file.txt\n", true).is_none());
-    assert!(read_image_file_from_terminal_drop(
-        format!("{}\nextra", file.path.display()).as_bytes(),
-        true
-    )
-    .is_none());
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

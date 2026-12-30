@@ -614,6 +614,12 @@ pub enum ClientMessage {
     /// This variant is append-only. Its bincode tag and two-string payload are part
     /// of endpoint generation 1 and must not change.
     EndpointControl { kind: String, data: String },
+
+    /// Files on this computer to copy to the machine of a terminal, which then gets their paths.
+    DroppedFiles {
+        target: ClientClipboardImageTarget,
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2109,6 +2115,11 @@ mod tests {
             17
         );
         assert_eq!(tag(&ClientMessage::ClientShellFocus { focused: true }), 18);
+        let dropped = ClientMessage::DroppedFiles {
+            target: ClientClipboardImageTarget::DirectTerminal,
+            paths: Vec::new(),
+        };
+        assert_eq!(tag(&dropped), 21);
         assert_eq!(
             tag(&ClientMessage::ClientShellMouseCapture { enabled: true }),
             19

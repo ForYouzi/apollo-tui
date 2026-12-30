@@ -61,6 +61,14 @@ In a shell, use `apollo machine add <ssh-target>`, `apollo machine edit <machine
 - Apollo always asks before trusting a new machine, even if your SSH settings accept new keys silently. If a known machine's key has changed, Apollo stops.
 - The questions need OpenSSH 8.4 or newer on your computer. On Windows the box cannot ask questions. Run `ssh you@devbox` once in a terminal to trust the machine, and use a key from your SSH agent.
 
+### Files and pictures
+
+Drop files on a pane of another machine, or paste their full paths. Apollo copies the files there and types their new paths. `Ctrl+v` (`remote_image_paste`) does the same with a picture in the clipboard.
+
+- A file can have at most 16 MiB. A notice says when one was not copied.
+- The copies are in a folder of apollo-core. They go when the terminal goes.
+- Folders are not copied. Their paths stay as you pasted them, and so do paths of the system such as `/etc/hosts`.
+
 ## Keybindings
 
 `--remote-keybindings local` (the default) keeps the keybindings from your local config. `--remote-keybindings server` uses those of the Apollo config on the remote machine, if it has one. Give it at most once, and only with `--remote`.

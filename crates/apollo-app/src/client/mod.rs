@@ -126,9 +126,9 @@ use clipboard_images::{
     client_remote_image_paste_key, endpoint_accepts_local_images, write_remote_image_to_server,
 };
 #[cfg(windows)]
-use clipboard_images::{read_image_file_from_client_events, should_bridge_clipboard_image_events};
+use clipboard_images::{dropped_files_in_events, should_bridge_clipboard_image_events};
 #[cfg(unix)]
-use clipboard_images::{read_image_file_from_terminal_drop, should_bridge_clipboard_image_paste};
+use clipboard_images::{dropped_files, should_bridge_clipboard_image_paste};
 pub use errors::ClientError;
 #[cfg(test)]
 use frame_output::{clear_received_kitty_graphics, kitty_graphics_image_ids};
@@ -1000,21 +1000,15 @@ async fn run_client_loop(
                                     &mut write_stream,
                                     target,
                                     image,
-                                    "clipboard paste",
                                 )?;
                                 continue;
                             }
                             debug!("no image to paste in the clipboard");
                         }
-                        if let Some(image) =
-                            read_image_file_from_terminal_drop(&data, image_bridge_active)
-                        {
-                            write_remote_image_to_server(
-                                &mut write_stream,
-                                target,
-                                image,
-                                "file drop",
-                            )?;
+                        if let Some(paths) = dropped_files(&data, image_bridge_active) {
+                            let files = ClientMessage::DroppedFiles { target, paths };
+                            write_to_server(&mut write_stream, &files)
+                                .map_err(ClientError::ConnectionLost)?;
                             continue;
                         }
                     }
@@ -1137,20 +1131,16 @@ async fn run_client_loop(
                             &mut write_stream,
                             crate::protocol::ClientClipboardImageTarget::DirectTerminal,
                             image,
-                            "clipboard paste",
                         )?;
                         continue;
                     }
                     debug!("no image to paste in the clipboard");
                 }
-                if let Some(image) = read_image_file_from_terminal_drop(&data, image_bridge_active)
-                {
-                    write_remote_image_to_server(
-                        &mut write_stream,
-                        crate::protocol::ClientClipboardImageTarget::DirectTerminal,
-                        image,
-                        "file drop",
-                    )?;
+                if let Some(paths) = dropped_files(&data, image_bridge_active) {
+                    let target = crate::protocol::ClientClipboardImageTarget::DirectTerminal;
+                    let files = ClientMessage::DroppedFiles { target, paths };
+                    write_to_server(&mut write_stream, &files)
+                        .map_err(ClientError::ConnectionLost)?;
                     continue;
                 }
                 let msg = ClientMessage::Input { data };
@@ -1321,21 +1311,16 @@ async fn run_client_loop(
                                     &mut write_stream,
                                     target,
                                     image,
-                                    "clipboard paste",
                                 )?;
                                 continue;
                             }
                             debug!("no image to paste in the clipboard");
                         }
-                        if let Some(image) =
-                            read_image_file_from_client_events(&events, image_bridge_active)
+                        if let Some(paths) = dropped_files_in_events(&events, image_bridge_active)
                         {
-                            write_remote_image_to_server(
-                                &mut write_stream,
-                                target,
-                                image,
-                                "file drop",
-                            )?;
+                            let files = ClientMessage::DroppedFiles { target, paths };
+                            write_to_server(&mut write_stream, &files)
+                                .map_err(ClientError::ConnectionLost)?;
                             continue;
                         }
                     }

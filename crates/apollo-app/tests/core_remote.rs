@@ -676,27 +676,38 @@ fn a_window_shows_a_machine_and_comes_back_after_a_lost_connection() {
 }
 
 #[test]
-fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
+fn files_dropped_on_a_window_reach_the_program_there_whole() {
     let Some(world) = World::new("img") else {
         return;
     };
-    // The most that a picture can have.
-    let picture: Vec<u8> = (0..16 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect();
-    let dropped = world.path("here/h/picture.png");
-    std::fs::write(&dropped, &picture).unwrap();
+    // The most that a file can have.
+    let whole: Vec<u8> = (0..16 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect();
+    let folder = world.path("here/h");
+    std::fs::write(folder.join("whole.zip"), &whole).unwrap();
+    std::fs::write(folder.join("the plan.txt"), "a plan").unwrap();
+    std::fs::write(folder.join("larger.zip"), [&whole[..], b"x"].concat()).unwrap();
+    let folder = folder.display();
 
     let mut window = world.window(&["--remote", "box"]);
     window.see("$");
+    window.press(&format!("\x1b[200~{folder}/larger.zip\x1b[201~"));
+    window.see("larger.zip was not copied");
     window.press("cp ");
-    window.press(&format!("\x1b[200~{}\x1b[201~", dropped.display()));
-    window.see("clipboard.png");
-    window.press(" copy; mv copy whole\r");
-    let whole = world.path("there/h/whole");
-    wait("the picture there", || whole.exists().then_some(()));
+    window.press(&format!(
+        "\x1b[200~{folder}/whole.zip {folder}/the\\ plan.txt\x1b[201~"
+    ));
+    window.see("the_plan.txt");
+    window.press(" . && touch copied\r");
+    let there = world.path("there/h");
+    wait("the files there", || {
+        there.join("copied").exists().then_some(())
+    });
     assert!(
-        std::fs::read(whole).unwrap() == picture,
+        std::fs::read(there.join("whole.zip")).unwrap() == whole,
         "not the same bytes"
     );
+    let plan = std::fs::read_to_string(there.join("the_plan.txt")).unwrap();
+    assert_eq!(plan, "a plan");
 }
 
 struct SshAgent(Child);

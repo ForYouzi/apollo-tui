@@ -1172,6 +1172,67 @@ impl HeadlessServer {
         }
     }
 
+    /// Copies files to the folder of a terminal on its machine, which can take a while, and then
+    /// pastes their paths. `copy` gets what puts one file there.
+    fn copy_beside_terminal(
+        &mut self,
+        client_id: u64,
+        target: protocol::ClientClipboardImageTarget,
+        copy: impl FnOnce(&dyn Fn(&str, &[u8]) -> Result<String, String>) -> Result<Vec<String>, String>
+            + Send
+            + 'static,
+    ) -> bool {
+        let Some(terminal_id) = self.clipboard_image_terminal(client_id, &target) else {
+            return false;
+        };
+        let Some(core) = crate::core::active() else {
+            return false;
+        };
+        let events = self.server_event_tx.clone();
+        let started = crate::thread_spawn::spawn_named("apollo-file-copy", move || {
+            let copied = copy(&|name, data| {
+                crate::core::put(core, &terminal_id, name, data).map_err(|err| {
+                    tracing::error!(
+                        "a file was not copied to a pane: {}",
+                        crate::logging::known(&err)
+                    );
+                    format!("{name} was not copied: {err}")
+                })
+            });
+            let _ = events.blocking_send(ServerEvent::ClientFilesCopied {
+                client_id,
+                target,
+                copied,
+            });
+        });
+        if let Err(err) = started {
+            tracing::error!(
+                "a file was not copied to a pane: {}",
+                crate::logging::known(&err)
+            );
+            self.reject_paste(client_id, err.to_string());
+        }
+        false
+    }
+
+    fn reject_paste(&mut self, client_id: u64, detail: String) {
+        let message = if matches!(
+            self.clients.get(&client_id).map(|client| &client.mode),
+            Some(ClientConnectionMode::ClientShell)
+        ) {
+            ServerMessage::ClientShellError {
+                message: format!("Paste rejected: {detail}"),
+            }
+        } else {
+            ServerMessage::Notify {
+                kind: protocol::NotifyKind::Toast,
+                message: "Paste rejected".to_owned(),
+                body: Some(detail),
+            }
+        };
+        self.send_to_client(client_id, message);
+    }
+
     fn paste_client_clipboard_image_path(
         &mut self,
         client_id: u64,
@@ -1191,7 +1252,7 @@ impl HeadlessServer {
                     let payload = paste_payload_for_runtime(runtime, &path);
                     if let Err(err) = runtime.try_send_bytes(Bytes::from(payload)) {
                         tracing::error!(
-                            "an image did not reach the pane: {}",
+                            "a file did not reach the pane: {}",
                             crate::logging::known(&err)
                         );
                     }
@@ -1233,7 +1294,7 @@ impl HeadlessServer {
                 )
                 .is_err()
                 {
-                    tracing::error!("an image did not reach the pane");
+                    tracing::error!("a file did not reach the pane");
                 }
                 true
             }
@@ -1271,7 +1332,7 @@ impl HeadlessServer {
                 )
                 .is_err()
                 {
-                    tracing::error!("an image did not reach the pane");
+                    tracing::error!("a file did not reach the pane");
                 }
                 true
             }
@@ -2156,21 +2217,7 @@ impl HeadlessServer {
             } => {
                 let detail =
                     format!("Input message is {size} bytes; Apollo's limit is {max} bytes");
-                let message = if matches!(
-                    self.clients.get(&client_id).map(|client| &client.mode),
-                    Some(ClientConnectionMode::ClientShell)
-                ) {
-                    ServerMessage::ClientShellError {
-                        message: format!("Paste rejected: {detail}"),
-                    }
-                } else {
-                    ServerMessage::Notify {
-                        kind: protocol::NotifyKind::Toast,
-                        message: "Paste rejected".to_owned(),
-                        body: Some(detail),
-                    }
-                };
-                self.send_to_client(client_id, message);
+                self.reject_paste(client_id, detail);
                 false
             }
             ServerEvent::ClientClipboardImage {
@@ -2179,20 +2226,32 @@ impl HeadlessServer {
                 extension,
                 data,
             } => {
-                let Some(terminal_id) = self.clipboard_image_terminal(client_id, &target) else {
-                    return false;
-                };
-                let Some(core) = crate::core::active() else {
-                    return false;
-                };
                 let name = format!("clipboard.{extension}");
-                match crate::core::put(core, &terminal_id, &name, &data) {
-                    Ok(path) => self.paste_client_clipboard_image_path(client_id, target, path),
-                    Err(err) => {
-                        tracing::error!("an image was not kept: {}", crate::logging::known(&err));
-                        true
-                    }
-                }
+                self.copy_beside_terminal(client_id, target, move |put| Ok(vec![put(&name, &data)?]))
+            }
+            ServerEvent::ClientDroppedFiles {
+                client_id,
+                target,
+                paths,
+            } => self.copy_beside_terminal(client_id, target, move |put| {
+                let copy = |path: &String| {
+                    let (name, data) = read_dropped_file(std::path::Path::new(path))?;
+                    put(&name, &data)
+                };
+                paths.iter().map(copy).collect()
+            }),
+            ServerEvent::ClientFilesCopied {
+                client_id,
+                target,
+                copied: Ok(paths),
+            } => self.paste_client_clipboard_image_path(client_id, target, paths.join(" ")),
+            ServerEvent::ClientFilesCopied {
+                client_id,
+                copied: Err(reason),
+                ..
+            } => {
+                self.reject_paste(client_id, reason);
+                false
             }
             ServerEvent::ClientResize {
                 client_id,
@@ -3412,6 +3471,24 @@ impl HeadlessServer {
                 .start_pending_agent_resumes(now, self.app.pending_agent_resume_due(now));
         }
         changed
+    }
+}
+
+/// The name and the bytes of a file that a person dropped, or why it can't be copied.
+fn read_dropped_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
+    let most = protocol::MAX_CLIPBOARD_IMAGE_PAYLOAD;
+    let name = path.file_name().unwrap_or_default();
+    let name = name.to_string_lossy().into_owned();
+    let read = std::fs::File::open(path)
+        .and_then(|file| crate::platform::read_limited_reader(file, most));
+    match read {
+        Ok(crate::platform::LimitedRead::Complete(data)) => Ok((name, data)),
+        Ok(crate::platform::LimitedRead::Empty) => Ok((name, Vec::new())),
+        Ok(crate::platform::LimitedRead::Oversized) => {
+            let most = most / 1024 / 1024;
+            Err(format!("{name} was not copied: a file can have at most {most} MiB"))
+        }
+        Err(err) => Err(format!("{name} was not copied: {err}")),
     }
 }
 
