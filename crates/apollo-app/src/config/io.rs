@@ -153,9 +153,41 @@ impl Config {
     }
 }
 
-/// The keybindings in the settings of another machine, for a window that asked for them.
-pub(crate) fn keys_in(content: &str) -> super::KeysConfig {
-    load_from_str(content).config.keys
+/// What the settings of the machine decide on which a window works. The looks are those of the
+/// computer of the window.
+const OF_THE_MACHINE: [&str; 5] = ["keys", "terminal", "session", "worktrees", "advanced"];
+
+/// The settings of this computer for a window on another machine, whose own settings are `there`.
+/// Without any it has the defaults, such as its login shell.
+pub(crate) fn for_machine(here: LoadedConfig, machine: &str, there: &str) -> LoadedConfig {
+    let there = load_from_str(there);
+    let ours = |section: &String| !OF_THE_MACHINE.contains(&section.as_str());
+    let told = there.diagnostics.into_iter();
+    LoadedConfig {
+        config: Config {
+            keys: there.config.keys,
+            terminal: super::model::TerminalConfig {
+                // The terminal around the window is here.
+                kitty_graphics: here.config.terminal.kitty_graphics,
+                ..there.config.terminal
+            },
+            session: there.config.session,
+            worktrees: there.config.worktrees,
+            advanced: there.config.advanced,
+            ..here.config
+        },
+        diagnostics: here
+            .diagnostics
+            .into_iter()
+            .chain(told.map(|diagnostic| format!("{machine}: {diagnostic}")))
+            .collect(),
+        invalid_sections: here
+            .invalid_sections
+            .into_iter()
+            .filter(ours)
+            .chain(there.invalid_sections.into_iter().filter(|section| !ours(section)))
+            .collect(),
+    }
 }
 
 /// The startup load plus the exact text it parsed (`None` when no file was

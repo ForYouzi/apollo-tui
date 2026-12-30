@@ -76,11 +76,6 @@ impl App {
         self.look_after_hooks_there();
     }
 
-    /// Whether this process is a window for another machine: it runs the hooks there for all.
-    pub(super) fn window_runs_hooks(&self) -> bool {
-        crate::engine::has_window() && crate::core::machines::elsewhere().is_some()
-    }
-
     pub(super) fn knows_plugins(&mut self, known: bool) {
         if let Some(on) = &mut self.on_core {
             on.hooks.known = known;
@@ -93,7 +88,7 @@ impl App {
         on.is_some_and(|on| on.hooks.known) && crate::core::machines::elsewhere().is_some()
     }
 
-    /// Lets a script on another machine run the hooks while no window does.
+    /// Lets a script on another machine run the hooks while no helper does.
     pub(super) fn look_after_hooks_there(&mut self) {
         use crate::plugin_there::{FOLLOWS, HOOKS_LABEL};
         let Some(there) = crate::plugin_there::there() else {

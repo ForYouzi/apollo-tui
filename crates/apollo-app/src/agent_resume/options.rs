@@ -272,24 +272,31 @@ pub(crate) fn plan(session: &PersistedAgentSession, start: &[String]) -> Option<
 }
 
 /// Claude Code can't open a conversation that has no message of the person: it only starts again.
-pub(crate) fn leave_out_empty(plan: &mut AgentResumePlan, home: &Path) {
+/// Says whether that is so. `has_message` looks for one in the folder of Claude Code.
+pub(crate) fn leave_out_empty(
+    plan: &mut AgentResumePlan,
+    home: &Path,
+    has_message: impl FnOnce(&Path, &str) -> Option<bool>,
+) -> bool {
     let [.., option, id] = plan.argv.as_slice() else {
-        return;
+        return false;
     };
     if plan.agent != "claude" || option != "--resume" || !is_id(id) {
-        return;
+        return false;
     }
     let moved = plan.argv[..2]
         .iter()
         .find_map(|word| word.strip_prefix("CLAUDE_CONFIG_DIR="));
     let folder = moved.map_or_else(|| home.join(".claude"), PathBuf::from);
-    if has_message(&folder, id) == Some(false) {
+    let empty = has_message(&folder, id) == Some(false);
+    if empty {
         plan.argv.truncate(plan.argv.len() - 2);
     }
+    empty
 }
 
 /// `None`: it can't be read.
-fn has_message(folder: &Path, id: &str) -> Option<bool> {
+pub(crate) fn has_message(folder: &Path, id: &str) -> Option<bool> {
     let mut found = false;
     for project in std::fs::read_dir(folder.join("projects")).ok()? {
         found |= file_has_message(&project.ok()?.path().join(format!("{id}.jsonl")))?;
@@ -539,7 +546,7 @@ mod tests {
         let project = home.join(".claude/projects/-work");
         let argv = |home: &Path| {
             let mut plan = plan(&session("claude"), &words(&["claude", "--ide"])).unwrap();
-            leave_out_empty(&mut plan, home);
+            leave_out_empty(&mut plan, home, has_message);
             plan.argv
         };
         let opens = words(&["claude", "--ide", "--resume", ID]);

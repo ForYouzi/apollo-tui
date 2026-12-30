@@ -516,7 +516,7 @@ ask() {
 }
 
 # Looks after an event, given as core told it, and runs the hooks that have to hear of it. Who
-# writes first what hooks heard runs them: a window of Apollo does the same.
+# writes first what hooks heard runs them: a helper of Apollo does the same.
 look() {
     try=0
     while [ "$try" -lt 10 ]; do
@@ -596,7 +596,7 @@ tell() {
     ) >/dev/null
 }
 
-# Runs hooks while no window of Apollo does. It ends when no plugin has any.
+# Runs hooks while no helper of Apollo does. It ends when no plugin has any.
 follow() {
     held='' since=0 terminals=- waits='' over=''
     while [ -e "$table" ]; do

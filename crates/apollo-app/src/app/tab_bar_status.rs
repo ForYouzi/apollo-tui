@@ -8,6 +8,7 @@ use super::{state::TabBarStatusSegment, App};
 use crate::config::TabBarRightEntryConfig;
 use crate::core::{Core, CoreError};
 use crate::engine::Role;
+use crate::place::place;
 
 const DATETIME_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 /// For core's answer after the time of a command is over.
@@ -34,7 +35,6 @@ impl App {
         entries: &[TabBarRightEntryConfig],
         separator: &str,
     ) {
-        self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         self.tab_bar_datetimes.clear();
         self.tab_bar_commands.clear();
         self.stop_tab_bar_commands();
@@ -200,8 +200,9 @@ impl App {
         Ok(self.tab_bar_core.clone())
     }
 
-    /// Ends the commands that still run.
+    /// Ends the commands that still run. What they say after this counts no more.
     pub(super) fn stop_tab_bar_commands(&mut self) {
+        self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
         if let Some(core) = self.tab_bar_core.take() {
             core.close();
         }
@@ -388,9 +389,12 @@ fn strip_terminal_control_sequences(value: &[u8]) -> Vec<u8> {
 }
 
 /// `argv` or `line` of core's `machine.exec`, for the shell that runs every custom command.
-fn command_params(command: &str) -> Value {
-    if cfg!(windows) {
+pub(super) fn command_params(command: &str) -> Value {
+    if place().facts().is_windows() {
         return json!({"line": command});
+    }
+    if !place().is_here() {
+        return json!({"argv": ["/bin/sh", "-lc", command]});
     }
     let process = crate::platform::detached_custom_command_process(command);
     let argv: Vec<_> = std::iter::once(process.get_program())

@@ -377,26 +377,37 @@ fn hooks_run_there_once_with_and_without_a_window() {
     }
     heard(&["working", "blocked", "working", "done"]);
 
-    // A window for that machine is open, and takes over.
+    // A window for that machine is open, and its helper takes over.
     let mut window = world.window(&[]);
     window.sees("office");
     let holder = || {
         let lease = world.ask_there("doc.get", json!({"name": "tui.lease.hooks"}));
         lease["result"]["value"]["expires_ms"].as_u64().unwrap_or(0)
     };
-    wait("the window runs the hooks", || (holder() > 0).then_some(()));
+    wait("the helper runs the hooks", || (holder() > 0).then_some(()));
     report("working");
     report("blocked");
     heard(&[
         "working", "blocked", "working", "done", "working", "blocked",
     ]);
 
-    // It is closed: the script goes on where it was.
+    // It is closed, and the helper goes on.
     window.child.kill().unwrap();
     window.child.wait().unwrap();
     report("working");
     heard(&[
         "working", "blocked", "working", "done", "working", "blocked", "working",
+    ]);
+
+    // This computer is away: the script goes on where the helper was.
+    let machines = world.json(&["machine", "list", "--json"]);
+    let id = machines[0]["id"].as_str().unwrap();
+    world.says(&["machine", "disable", id]);
+    report("blocked");
+    std::thread::sleep(QUIET);
+    world.says(&["machine", "enable", id]);
+    heard(&[
+        "working", "blocked", "working", "done", "working", "blocked", "working", "blocked",
     ]);
     assert_eq!(of(&world.logs_there(), "pane.agent_detected").len(), 1);
     assert_eq!(world.followers()[0]["address"], follower[0]["address"]);

@@ -37,6 +37,11 @@ pub(super) fn maybe_run(args: &[String]) -> Option<io::Result<super::CommandOutc
         if super::spec::print_requested_help(&args)? {
             return Ok(super::CommandOutcome::Handled(0));
         }
+        if args.get(1..3) == Some(&["agent", "list"].map(str::to_owned))
+            && args.iter().any(|arg| arg == "--current")
+        {
+            return super::agent::no_caller().map(super::CommandOutcome::Handled);
+        }
         let core = machines::home()?;
         let profiles = EndpointCatalog::load_profiles(&core).map_err(io::Error::other)?;
         let profile = match resolve_machine(&profiles, &selector) {

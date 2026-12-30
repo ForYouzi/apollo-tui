@@ -21,7 +21,8 @@ pub mod terminal_screen;
 
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Runs the command on the computer `there` and notes it. Only the address `box` exists.
+/// Runs the command on the computer `there` and notes it. Only the addresses `box` and `crate`
+/// exist. With a file `locked` it wants a person, whose login takes that file away.
 pub const SSH: &str = r#"#!/bin/sh
 host=
 while [ $# -gt 0 ]; do
@@ -33,7 +34,10 @@ while [ $# -gt 0 ]; do
         *) [ -z "$host" ] || break; host=$1; shift ;;
     esac
 done
-[ "$host" = box ] || { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
+[ "$host" = box ] || [ "$host" = crate ] || { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
+# How core lets a person sign in.
+[ "$*" != 'exit 0' ] || rm -f 'ROOT/locked'
+[ ! -e 'ROOT/locked' ] || { echo "you@$host: Permission denied (publickey,password)." >&2; exit 255; }
 printf '%s\n' "$*" >>'ROOT/ssh.log'
 cd 'ROOT/there/h' || exit 255
 # No exec: when a connection breaks, its program there only sees the end of its input.
@@ -225,9 +229,16 @@ impl World {
         // The helper runs beside them, and `here` also lists those of `there`.
         terminals.retain(|terminal| {
             let address = terminal["address"].as_str().unwrap();
-            terminal["name"] != "tui-helper" && !address.contains('/')
+            let name = terminal["name"].as_str().unwrap_or_default();
+            !name.starts_with("tui-helper") && !address.contains('/')
         });
         terminals
+    }
+
+    /// A window of `box` alone, in the session that the test looks at.
+    pub fn remote_window(&self, args: &[&str]) -> Window {
+        let session = ["--remote", "box", "--session", &self.session];
+        self.window(&[&session[..], args].concat())
     }
 
     pub fn window(&self, args: &[&str]) -> Window {

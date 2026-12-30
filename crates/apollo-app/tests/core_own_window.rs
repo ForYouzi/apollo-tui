@@ -83,7 +83,7 @@ fn private(world: &World) -> Vec<Value> {
 }
 
 fn windows_told(world: &World) -> usize {
-    let list = world.call("doc.list", json!({"prefix": "tui.window."}));
+    let list = world.call("doc.list", json!({"prefix": "apollo.window."}));
     list["docs"].as_array().unwrap().len()
 }
 
@@ -564,7 +564,7 @@ fn the_history_in_an_editor_leaves_no_file() {
     window.command("e");
     window.waits_for("the editor has:");
     assert_eq!((private(&world).len(), files()), (1, 1));
-    let told = world.call("doc.list", json!({"prefix": "tui.window."}));
+    let told = world.call("doc.list", json!({"prefix": "apollo.window."}));
     let told = world.call("doc.get", json!({"name": told["docs"][0]["name"]}));
     world.json(&[
         "pane",

@@ -38,7 +38,7 @@ A session is a core of its own, with its own terminals and workspaces. Two sessi
 - `apollo --session NAME` or `apollo session attach NAME` opens a window on a session. `--session NAME` also works with other commands.
 - `apollo session list` shows every session of core as `running`, `stopped` or `unknown`. With `unknown`, the next line says why core can't tell. Add `--json` for scripts.
 - `apollo session stop NAME` does the same as `apollo --session NAME server stop`.
-- `apollo session delete NAME` deletes Apollo's part of a stopped session, with its workspaces. The Apollo app shows the same workspaces, so they are gone there too. The session itself goes too when nothing else is in it. Terminals, documents and machines of other programs stay. A session in which Apollo's panes run is not deleted.
+- `apollo session delete NAME` deletes a stopped session with all that is in it: workspaces, terminals that wait to come back, documents and machines. The Apollo app shows the same workspaces, so they are gone there too. A session that runs is not deleted.
 
 ## Call the API from a script
 
@@ -90,7 +90,7 @@ A command of a plugin runs in the plugin's folder and gets these variables:
 
 A plugin works on the machine where it is installed. Put `--machine <name>` before the command: `apollo --machine office plugin install OWNER/REPO`, `plugin link /full/path`, `plugin list`, `plugin log list`. The files, the list and the runs are on that machine, and commands and panes of the plugin run there. Git has to be there to install from GitHub. 
 
-Actions and hooks go on when the connection ends. While no window is connected to that machine, a small script of Apollo runs the hooks for `pane.agent_detected`, `pane.agent_status_changed` and `pane.exited`, and the start hooks when core starts again by itself. It is in one terminal of core named `tui-plugin-hooks`, and it is gone when no plugin there has a hook. Hooks for all other events run with the window or command that makes the change. If that one dies before it ran them, the script does so after about a minute. When a window that is connected crashes, hooks about agents wait up to about 20 seconds.
+Actions and hooks go on when the connection ends. The helper on your computer runs the hooks there, as it does here. While no helper is connected to that machine, a small script of Apollo runs the hooks for `pane.agent_detected`, `pane.agent_status_changed` and `pane.exited`, and the start hooks when core starts again by itself. It is in one terminal of core named `tui-plugin-hooks`, and it is gone when no plugin there has a hook. Hooks for all other events run with the window or command that makes the change. If that one dies before it ran them, the script does so after about a minute. When the helper is gone or loses the connection, hooks about agents wait up to about 20 seconds.
 
 `apollo` is not on that machine, so plugins there use `apc`. `APC_TERMINAL_ID` names the terminal of the pane. `APOLLO_BIN_PATH` leads to a program that only says this and ends with code 127.
 

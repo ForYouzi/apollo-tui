@@ -1,7 +1,7 @@
 //! Plugins of another machine. They live there and their commands run there, though only
 //! apollo-core is there and no Apollo: a script that this program brings along does the rest. Its
 //! short jobs run with `machine.exec`, one trip each. One job, `follow`, runs in a terminal of core
-//! and starts hooks while no window of Apollo does.
+//! and starts hooks while no helper of Apollo is connected.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -423,7 +423,7 @@ impl There {
             .map(drop)
     }
 
-    /// Lets the script run the hooks of these plugins while no window does, or ends it when there
+    /// Lets the script run the hooks of these plugins while no helper does, or ends it when there
     /// are none. `running` is the terminal where it does so, with the label [`HOOKS_LABEL`].
     pub(crate) fn follow<'a>(
         &self,

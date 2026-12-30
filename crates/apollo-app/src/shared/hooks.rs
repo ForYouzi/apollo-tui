@@ -33,7 +33,7 @@ struct Hooks {
 /// hooks heard of the end of a program.
 pub(crate) const AGENTS: &str = "tui.hooks.agents";
 const EXIT: &str = "exit ";
-/// The name of the script on another machine that runs hooks while no window does.
+/// The name of the script on another machine that runs hooks while no helper does.
 pub(crate) const SCRIPT: &str = "script";
 
 pub(crate) type Agents = BTreeMap<String, Heard>;

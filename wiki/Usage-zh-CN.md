@@ -38,7 +38,7 @@
 - `apollo --session NAME` 或 `apollo session attach NAME` 在某个会话上打开窗口。`--session NAME` 也可以用于其他命令。
 - `apollo session list` 显示 core 的所有会话，状态为 `running`、`stopped` 或 `unknown`。状态为 `unknown` 时，下一行说明 core 无法判断的原因。脚本可加 `--json`。
 - `apollo session stop NAME` 与 `apollo --session NAME server stop` 相同。
-- `apollo session delete NAME` 删除已停止会话中属于 Apollo 的部分，包括其中的工作区。Apollo 应用显示的是同一批工作区，所以在那里也会消失。如果其中没有别的内容，会话本身也会删除。其他程序的终端、文档和机器会保留。Apollo 的窗格仍在运行的会话不会被删除。
+- `apollo session delete NAME` 删除已停止的会话及其中的全部内容：工作区、等待恢复的终端、文档和机器。Apollo 应用显示的是同一批工作区，所以在那里也会消失。正在运行的会话不会被删除。
 
 ## 在脚本中调用 API
 
@@ -90,7 +90,7 @@ core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进�
 
 插件在安装它的机器上工作。在命令前加上 `--machine <name>`：`apollo --machine office plugin install OWNER/REPO`、`plugin link /full/path`、`plugin list`、`plugin log list`。文件、列表和运行记录都在那台机器上，插件的命令和窗格也在那里运行。从 GitHub 安装时，那里需要有 Git。
 
-连接结束后，操作和钩子会继续运行。没有窗口连接到那台机器时，Apollo 的一个小型脚本会运行 `pane.agent_detected`、`pane.agent_status_changed` 和 `pane.exited` 的钩子；core 自行重新启动时，它也会运行启动钩子。它位于 core 的一个名为 `tui-plugin-hooks` 的终端中；那里没有插件使用钩子时，它就会消失。其他事件的钩子由做出更改的窗口或命令运行。如果该窗口或命令在运行钩子之前就结束了，脚本会在约一分钟后运行它们。如果已连接的窗口崩溃，有关智能体的钩子最多等待约 20 秒。
+连接结束后，操作和钩子会继续运行。你电脑上的辅助进程会像在本机一样运行那里的钩子。没有辅助进程连接到那台机器时，Apollo 的一个小型脚本会运行 `pane.agent_detected`、`pane.agent_status_changed` 和 `pane.exited` 的钩子；core 自行重新启动时，它也会运行启动钩子。它位于 core 的一个名为 `tui-plugin-hooks` 的终端中；那里没有插件使用钩子时，它就会消失。其他事件的钩子由做出更改的窗口或命令运行。如果该窗口或命令在运行钩子之前就结束了，脚本会在约一分钟后运行它们。如果辅助进程不在了或失去连接，有关智能体的钩子最多等待约 20 秒。
 
 那台机器上没有 `apollo`，因此那里的插件使用 `apc`。`APC_TERMINAL_ID` 是该窗格的终端。`APOLLO_BIN_PATH` 指向一个只会说明这一点并以代码 127 结束的程序。
 

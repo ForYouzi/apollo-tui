@@ -9,13 +9,15 @@ use serde_json::{json, Value};
 use super::App;
 use crate::api::schema::{Method, PaneTarget, Request};
 use crate::engine::Role;
+use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::shared::apply::{has_pane, restore_view, view, View};
 use crate::shared::sync::{Clock, SystemClock};
 use crate::terminal::TerminalId;
 
-/// Before the name of a window: the document that tells about it.
-pub(super) const WINDOW: &str = "tui.window.";
+/// Before the name of a window: the document that tells about it. The windows of the Apollo app
+/// write `shows`, `focused`, `used_ms` and `expires_ms` of it.
+pub(super) const WINDOW: &str = "apollo.window.";
 /// `{window, from, request}`: one process asks one window.
 pub(super) const ASK_TOPIC: &str = "tui.ask";
 /// `{to, id, response, part, parts}`: a part of the answer, as the API gives it.
@@ -31,7 +33,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// What a window tells the other processes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct OpenWindow {
-    /// `engine::mark` of its process.
+    /// `engine::mark` of its process. A window of the app has none.
     #[serde(default)]
     process: String,
     /// The terminals on its screen.
@@ -54,13 +56,25 @@ struct OpenWindow {
     /// When a person last used it.
     #[serde(default)]
     used_ms: u64,
+    /// Whether it calls a person with a sound or a notification of the system.
+    #[serde(default = "yes")]
+    rings: bool,
     #[serde(default)]
     expires_ms: u64,
 }
 
+fn yes() -> bool {
+    true
+}
+
 impl OpenWindow {
     fn is_open(&self) -> bool {
-        self.expires_ms > SystemClock.now_ms() && crate::engine::runs(&self.process)
+        self.expires_ms > SystemClock.now_ms()
+            && (self.is_of_app() || crate::engine::runs(&self.process))
+    }
+
+    fn is_of_app(&self) -> bool {
+        self.process.is_empty()
     }
 
     fn shows(&self, terminal: &str) -> bool {
@@ -73,8 +87,9 @@ impl OpenWindow {
 pub(super) struct Windows {
     told: OpenWindow,
     version: u64,
-    /// The last write. Nobody waits for it, as only this process writes its document.
-    written: Option<crate::core::Asked>,
+    /// Writes whose answers may still come. Nobody waits for them, as only this process writes its
+    /// document.
+    written: std::collections::VecDeque<crate::core::Asked>,
     renew_at: Option<Instant>,
     used: bool,
     used_at: Option<Instant>,
@@ -86,6 +101,8 @@ pub(super) struct Windows {
     waiting: Vec<Waiting>,
     /// The other open windows, by their documents.
     others: std::collections::HashMap<String, OpenWindow>,
+    /// The versions of their documents that came last.
+    heard: std::collections::HashMap<String, u64>,
     /// Whether this process hears of every change of those.
     follows: bool,
     next_id: u64,
@@ -245,6 +262,7 @@ impl App {
     fn window_to_ask(&self, terminal: &str) -> Option<(String, OpenWindow)> {
         self.open_windows()
             .into_iter()
+            .filter(|(_, window)| !window.is_of_app())
             .max_by_key(|(_, window)| (window.shows(terminal), window.used_ms))
     }
 
@@ -302,18 +320,44 @@ impl App {
         self.lead_left_panes();
     }
 
-    /// Another window told something, or closed.
-    pub(super) fn hear_window(&mut self, name: &str) {
-        if self.window_document().as_deref() == Some(name) {
+    /// Another window told something, or closed. Nothing on this screen waits for what it says.
+    pub(super) fn ask_about_window(&self, name: String) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        if self.window_document().as_ref() == Some(&name) {
             return;
         }
-        let window = self.open_window(name);
+        let events = self.event_tx.clone();
+        let asked = crate::thread_spawn::spawn_named("apollo-window", move || {
+            if let Ok(doc) = core.call("doc.get", json!({"name": name})) {
+                let news = CoreNews::Window(name, Box::new(doc));
+                let _ = events.blocking_send(AppEvent::Core(news));
+            }
+        });
+        if let Err(error) = asked {
+            tracing::debug!("cannot ask about a window: {error}");
+        }
+    }
+
+    pub(super) fn hear_window(&mut self, name: &str, mut doc: Value) {
         let Some(windows) = self.windows() else {
             return;
         };
-        match window {
+        // Two answers may come in the wrong order.
+        let version = doc["version"].as_u64().unwrap_or(0);
+        let last = windows.heard.entry(name.to_owned()).or_default();
+        if version < *last {
+            return;
+        }
+        *last = version;
+        let window = serde_json::from_value::<OpenWindow>(doc["value"].take());
+        match window.ok().filter(OpenWindow::is_open) {
             Some(window) => drop(windows.others.insert(name.to_owned(), window)),
-            None => drop(windows.others.remove(name)),
+            None => {
+                windows.others.remove(name);
+                self.take_left_sizes();
+            }
         }
         self.lead_left_panes();
     }
@@ -381,6 +425,7 @@ impl App {
             private: self.private_panes(),
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
+            rings: self.rings(),
             ..OpenWindow::default()
         };
         let Some(name) = self.window_document() else {
@@ -392,6 +437,7 @@ impl App {
         window.used_ms = windows.told.used_ms;
         window.expires_ms = windows.told.expires_ms;
         let moved = window.view != windows.told.view;
+        let first = windows.renew_at.is_none();
         let renew = windows.renew_at.is_none_or(|at| now >= at);
         if window == windows.told && !windows.used && !renew {
             return;
@@ -404,16 +450,17 @@ impl App {
         window.expires_ms = now_ms + EXPIRES_MS;
         windows.renew_at = Some(now + RENEW);
         let last = std::mem::replace(&mut windows.told, window.clone());
-        let written = windows.written.take();
         if moved {
             windows
                 .saved
                 .follow(last.view, window.view.clone(), &just_ended());
             save(&windows.saved);
         }
-        if renew {
-            // One that crashed told nothing.
+        if first {
             self.find_other_windows();
+        } else if renew {
+            // One that crashed told nothing.
+            self.lead_left_panes();
         }
         let Some(core) = self.core().filter(|_| crate::engine::tells_window(&name)) else {
             return;
@@ -421,14 +468,20 @@ impl App {
         let Some(windows) = self.windows() else {
             return;
         };
-        if written.is_some_and(|written| core.hear(&written).is_err()) {
+        let mut failed = false;
+        while let Some(answer) = windows.written.front().and_then(|write| core.heard(write)) {
+            failed |= answer.is_err();
+            windows.written.pop_front();
+        }
+        if failed {
+            windows.written.clear();
             // It has another version than this window thinks.
             let doc = core.call("doc.get", json!({"name": name})).ok();
             windows.version = doc.and_then(|doc| doc["version"].as_u64()).unwrap_or(0);
         }
         let write = json!({"name": name, "value": window, "version": windows.version,
                            "ephemeral": true});
-        windows.written = core.ask("doc.set", write).ok();
+        windows.written.extend(core.ask("doc.set", write));
         windows.version += 1;
     }
 
@@ -437,8 +490,15 @@ impl App {
         if let Some(windows) = self.windows() {
             windows.renew_at = None;
             windows.version = 0;
-            windows.written = None;
+            windows.written.clear();
+            windows.heard.clear();
         }
+    }
+
+    fn rings(&self) -> bool {
+        use crate::config::ToastDelivery;
+        let delivery = self.state.toast_config.delivery;
+        self.state.sound.enabled || !matches!(delivery, ToastDelivery::Off | ToastDelivery::Apollo)
     }
 
     fn private_panes(&self) -> Vec<String> {
@@ -532,14 +592,19 @@ impl App {
     }
 
     /// Whether this is the window that acts for all: the one with the focus, else the one used
-    /// last, of those that show `terminal` if any does.
+    /// last, of those that show `terminal` if any does. Without a terminal it is about calling a
+    /// person, which some windows don't do. The app hears of a terminal's effects only
+    /// where it shows that terminal.
     pub(crate) fn acts_for_all(&self, terminal: Option<&str>) -> bool {
-        let shows = |window: &OpenWindow| {
-            terminal.is_some_and(|terminal| window.shows.iter().any(|shown| shown == terminal))
-        };
+        let shows =
+            |window: &OpenWindow| terminal.is_some_and(|terminal| window.shows(terminal));
         let first = self
             .open_windows()
             .into_iter()
+            .filter(|(_, window)| match terminal {
+                None => window.rings,
+                Some(_) => !window.is_of_app() || shows(window),
+            })
             .max_by_key(|(name, window)| {
                 let place = (window.focused == Some(true), shows(window), window.used_ms);
                 (place, name.clone())

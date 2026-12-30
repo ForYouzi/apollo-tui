@@ -19,7 +19,7 @@ pub(crate) fn is_ephemeral(name: &str) -> bool {
     name == "tui.title"
         || name == super::hooks::DOCUMENT
         || name == super::hooks::AGENTS
-        || ["tui.lease.", "tui.window.", "tui.team."]
+        || ["tui.lease.", "apollo.window.", "tui.team."]
             .iter()
             .any(|prefix| name.starts_with(prefix))
 }
@@ -41,7 +41,7 @@ mod tests {
     #[test]
     fn leases_windows_and_teams_stay_in_memory() {
         assert!(is_ephemeral("tui.lease.detect"));
-        assert!(is_ephemeral("tui.window.a"));
+        assert!(is_ephemeral("apollo.window.a"));
         assert!(is_ephemeral("tui.team.x.y"));
         assert!(is_ephemeral("tui.title"));
         assert!(is_ephemeral("tui.hooks"));
