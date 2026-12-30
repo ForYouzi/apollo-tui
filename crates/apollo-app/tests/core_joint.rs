@@ -164,17 +164,23 @@ impl App {
                 }
             }
             let layout = document(world);
-            let settled = ["pending", "closing"]
-                .iter()
-                .all(|name| layout[name].as_object().is_none_or(|all| all.is_empty()));
+            let entries = |name: &str| layout[name].as_object().cloned().unwrap_or_default();
+            // A program that takes long to end leaves its entry for a repair, but it has to end.
+            let ended = |terminal: &String| {
+                let record = world.try_call("terminal.get", json!({"terminal": terminal}));
+                record.is_err() || record.is_ok_and(|record| record["state"] == "finished")
+            };
+            let settled = entries("pending").is_empty() && entries("closing").keys().all(ended);
             if settled && places(&self.shows["layout"]) == places(&layout) {
                 return;
             }
             assert!(
                 Instant::now() < end,
-                "the app shows {:#}\nand the layout is {:#}",
+                "the app shows {}\nand the layout is {}\npending: {}, closing: {}",
                 places(&self.shows["layout"]),
-                places(&layout)
+                places(&layout),
+                layout["pending"],
+                layout["closing"]
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -249,19 +255,22 @@ fn places(layout: &Value) -> Value {
         .collect()
 }
 
-/// The programs of the session, and that each is still the same.
-fn programs(world: &World) -> Vec<(String, Value)> {
-    let mut all: Vec<_> = world
-        .programs(&world.session)
-        .iter()
-        .filter(|one| one["state"] == "live")
-        .map(|one| {
-            let address = one["address"].as_str().unwrap();
-            (address.to_owned(), one["pid"].clone())
-        })
-        .collect();
-    all.sort_by(|one, other| one.0.cmp(&other.0));
-    all
+/// The programs of the session with their process numbers. Core lists a terminal
+/// a moment before its program runs, so this waits until each of them has one.
+fn programs(world: &World) -> Vec<(String, u64)> {
+    let mut own = Vec::new();
+    wait_until("every pane has its program", || {
+        let list = world.call("terminal.list", json!({}));
+        let all = list["terminals"].as_array().unwrap().iter();
+        let found: Option<Vec<_>> = all
+            .filter(|one| one["labels"]["apollo.pane"].is_string())
+            .map(|one| Some((one["address"].as_str()?.to_owned(), one["pid"].as_u64()?)))
+            .collect();
+        own = found.unwrap_or_default();
+        !own.is_empty()
+    });
+    own.sort();
+    own
 }
 
 /// The window of this program, and when each part of its output came.
@@ -586,12 +595,16 @@ fn measure(world: &World, rounds: usize, line: Duration) {
         times.note(from, "rename a workspace", took);
 
         front(&mut app);
+        let before = bar(&tui.window.screen());
         let at = tui.command("y");
         let took = app.draws(at, "the other order", |shows| {
             tabs(shows).last().is_some_and(|tab| tab["id"] == "w1:t1")
         });
         times.note(from, "move a tab", took);
         app.agrees(world);
+        wait_until("the other order here", || {
+            bar(&tui.window.screen()) != before
+        });
         let at = tui.command("t");
         let took = app.draws(at, "the first order", |shows| {
             tabs(shows).first().is_some_and(|tab| tab["id"] == "w1:t1")
@@ -604,6 +617,9 @@ fn measure(world: &World, rounds: usize, line: Duration) {
         let took = app.draws(at, "the panes swapped", |shows| first(shows) != was);
         times.note(from, "move a pane", took);
         app.agrees(world);
+        wait_until("the panes swapped here", || {
+            in_order(&tui.window.screen()) == Some(false)
+        });
         let at = tui.command("i");
         let took = app.draws(at, "the panes back", |shows| first(shows) == was);
         times.note(from, "move a pane", took);
@@ -629,11 +645,16 @@ fn measure(world: &World, rounds: usize, line: Duration) {
         app.agrees(world);
         app.run("pane.focus", json!({"pane": "w1:p1"}));
         let before = bar(&tui.window.screen());
+        let known: Vec<_> = tabs(&app.shows)
+            .iter()
+            .map(|tab| tab["id"].clone())
+            .collect();
         let at = app.keys("cmd-t");
         let took = tui.draws(at, "a tab in the bar", |screen| bar(screen) != before);
         times.note(from, "new tab", took);
         app.agrees(world);
-        let new = tabs(&app.shows).last().unwrap()["id"].clone();
+        let mut new = tabs(&app.shows).iter().map(|tab| tab["id"].clone());
+        let new = new.find(|id| !known.contains(id)).unwrap();
         let name = format!("fresh{round}");
         app.run("tab.rename", json!({"id": new, "name": name}));
         tui.window.wait_for(&name);
@@ -667,17 +688,12 @@ fn measure(world: &World, rounds: usize, line: Duration) {
             times.note(from, "move a tab", took);
             app.agrees(world);
         }
-        let place = |screen: &str| {
-            let left = screen.find("left> ").map(|at| column(screen, at));
-            let right = screen.find("right> ").map(|at| column(screen, at));
-            left.zip(right).map(|(left, right)| left < right)
-        };
         for keys in ["cmd-alt-shift-right", "cmd-alt-shift-left"] {
-            let before = place(&tui.window.screen()).unwrap();
+            let before = in_order(&tui.window.screen()).unwrap();
             app.run("pane.focus", json!({"pane": "w1:p1"}));
             let at = app.keys(keys);
             let took = tui.draws(at, "the panes swapped", |screen| {
-                place(screen) == Some(!before)
+                in_order(screen) == Some(!before)
             });
             times.note(from, "move a pane", took);
             app.agrees(world);
@@ -688,6 +704,13 @@ fn measure(world: &World, rounds: usize, line: Duration) {
     assert!(late.is_empty(), "too late: {late:#?}");
     app.close();
     tui.close();
+}
+
+/// Whether the pane that was left at first is left of the other one.
+fn in_order(screen: &str) -> Option<bool> {
+    let left = column(screen, screen.find("left> ")?);
+    let right = column(screen, screen.find("right> ")?);
+    Some(left < right)
 }
 
 fn column(screen: &str, at: usize) -> usize {
