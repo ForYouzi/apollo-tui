@@ -463,6 +463,80 @@ echo "ln -s 'THERE/$name' '$HOME/.local/bin/$name'"
 }
 
 #[test]
+fn a_window_can_use_the_keys_of_the_other_machine() {
+    let Some(world) = World::new("keys") else {
+        return;
+    };
+    for folder in ["apollo", "apollo-dev"] {
+        let config = world.path("there/c").join(folder).join("config.toml");
+        std::fs::write(config, "onboarding = false\n[keys]\nprefix = \"ctrl+g\"\n").unwrap();
+    }
+    let mut window = world.window(&["--remote", "box", "--remote-keybindings", "server"]);
+    window.see("$ ");
+    window.press("\x07c");
+    wait("the new tab", || {
+        (world.terminals("there").len() == 2).then_some(())
+    });
+}
+
+#[test]
+fn a_saved_machine_comes_back_after_a_lost_connection() {
+    let Some(world) = World::new("back") else {
+        return;
+    };
+    world.says(&["machine", "add", "box", "--label", "office"]);
+    world.says(&[
+        "--machine",
+        "office",
+        "workspace",
+        "create",
+        "--label",
+        "faraway",
+    ]);
+    let mut window = world.window(&[]);
+    window.see("$ ");
+    window.press("\x11b");
+    window.see("faraway");
+
+    let bridge = format!(
+        "{}/there/bin/apollo.*remote-client-bridge",
+        world.root.display()
+    );
+    let find = || {
+        let output = Command::new("pgrep")
+            .args(["-f", &bridge])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+    let lost: Vec<String> = find();
+    assert!(!lost.is_empty());
+    assert!(Command::new("kill")
+        .arg("-9")
+        .args(&lost)
+        .status()
+        .unwrap()
+        .success());
+    wait("another connection", || {
+        let now: Vec<String> = find();
+        (!now.is_empty() && now.iter().all(|pid| !lost.contains(pid))).then_some(())
+    });
+    world.says(&[
+        "--machine",
+        "office",
+        "workspace",
+        "create",
+        "--label",
+        "afterwards",
+    ]);
+    window.see("afterwards");
+}
+
+#[test]
 fn a_picture_dropped_on_a_window_reaches_the_program_there_whole() {
     let Some(world) = World::new("img") else {
         return;
