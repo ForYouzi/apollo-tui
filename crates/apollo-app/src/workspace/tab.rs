@@ -336,7 +336,7 @@ impl Tab {
             ));
         };
         let actual_cwd =
-            cwd.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+            cwd.unwrap_or_else(|| crate::place::place().start_folder());
         let launch_argv = if let Some(SplitCommand::Argv { argv, .. }) = &command {
             Some((*argv).to_vec())
         } else {

@@ -2200,7 +2200,9 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
 }
 
 fn print_saved_machine_update_notice() {
-    let profiles = match crate::client::endpoint::EndpointCatalog::load_profiles() {
+    let profiles = match crate::core::machines::home()
+        .map_err(|error| error.message)
+        .and_then(|core| crate::client::endpoint::EndpointCatalog::load_profiles(&core)) {
         Ok(profiles) => profiles,
         Err(_) => {
             tracing::debug!("cannot read the saved machines");

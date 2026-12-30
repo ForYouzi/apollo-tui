@@ -31,8 +31,9 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// What a window tells the other processes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct OpenWindow {
+    /// `engine::mark` of its process.
     #[serde(default)]
-    pid: u32,
+    process: String,
     /// The terminals on its screen.
     #[serde(default)]
     shows: Vec<String>,
@@ -59,7 +60,7 @@ struct OpenWindow {
 
 impl OpenWindow {
     fn is_open(&self) -> bool {
-        self.expires_ms > SystemClock.now_ms() && crate::platform::process_exists(self.pid)
+        self.expires_ms > SystemClock.now_ms() && crate::engine::runs(&self.process)
     }
 
     fn shows(&self, terminal: &str) -> bool {
@@ -349,7 +350,7 @@ impl App {
         let drawn = self.drawn_terminals();
         let shows = self.terminals_in_front();
         let mut window = OpenWindow {
-            pid: std::process::id(),
+            process: crate::engine::mark(),
             hides: shows
                 .iter()
                 .filter(|id| !drawn.contains(id))

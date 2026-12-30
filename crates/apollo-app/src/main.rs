@@ -430,17 +430,6 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # Milliseconds between automatic agent restores; 0 starts them without spacing.
 # startup_per_agent_delay_ms = 100
 
-[remote]
-# Whether apollo manages the ssh config used for `apollo --remote`.
-# When true (default), apollo runs remote ssh through a generated config that
-# includes your ~/.ssh/config first and adds ServerAliveInterval/
-# ServerAliveCountMax as fallbacks (so any keepalive values you set yourself
-# still win) to survive idle network/NAT timeouts. Apollo also uses a private
-# per-attach OpenSSH control socket to reuse the first authenticated connection.
-# Set false to run plain ssh against your ssh config unchanged — this does not
-# force keepalive or multiplexing off, it only stops apollo from adding its own.
-# manage_ssh_config = true
-
 [experimental]
 # Allow launching apollo from inside a apollo-managed pane.
 # allow_nested = false
@@ -716,14 +705,6 @@ fn main() -> io::Result<()> {
     // Started for each command of a plugin.
     if args.get(1).map(String::as_str) == Some(plugin_runs::COMMAND) {
         return plugin_runs::run_from_input();
-    }
-
-    if args.get(1).map(String::as_str) == Some("remote-api-bridge") {
-        if let Err(err) = remote::run_remote_api_bridge(&args[2..]) {
-            eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
-            std::process::exit(1);
-        }
-        return Ok(());
     }
 
     // Subcommands and flags (no TUI, no logging needed)
@@ -1017,12 +998,10 @@ fn main() -> io::Result<()> {
     }
 
     if let Some(remote_launch) = remote_launch {
-        let remote_target = remote_launch.target.clone();
         logging::started();
         if let Err(err) = remote::run_remote(remote_launch) {
             tracing::error!("ended: {}", logging::known(&err));
             eprintln!("error: {err}");
-            remote::print_remote_error_hint(&err, &remote_target);
             std::process::exit(1);
         }
         return Ok(());
@@ -1031,10 +1010,8 @@ fn main() -> io::Result<()> {
     let loaded_config = config::Config::load();
     exit_if_nested_disabled(&loaded_config.config);
 
-    let saved_federation =
-        client::endpoint::EndpointCatalog::load().is_ok_and(|catalog| catalog.has_enabled_ssh());
     logging::started();
-    if let Err(err) = server::autodetect::auto_detect_launch(saved_federation, launch_workspace) {
+    if let Err(err) = server::autodetect::auto_detect_launch(false, launch_workspace) {
         tracing::error!("ended: {}", logging::known(&err));
         eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
         std::process::exit(1);

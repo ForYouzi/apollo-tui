@@ -229,15 +229,17 @@ class RepositoryWikiTest(unittest.TestCase):
                           "apollo --session NAME server", "apollo session list --json", "session.json", "session-history.json", "v3"):
                 self.assertIn(token, text, page)
             self.assertLess(text.index("shasum -a 256 -c SHA256SUMS"), text.index("unzip "), page)
-        for page in ("Usage.md", "Usage-zh-CN.md", "Remote.md", "Remote-zh-CN.md"):
+        for page in ("Usage.md", "Usage-zh-CN.md"):
             self.assertIn("apollo-server", self.read(page), page)
+        for page in ("Remote.md", "Remote-zh-CN.md"):
+            self.assertIn("releases/latest/download/install.sh", self.read(page), page)
 
     def test_deleting_install_safety_guidance_in_either_locale_fails(self) -> None:
         # Remove just the operative clause, leaving the commands and headings intact.
         clauses = (
             ("attaches to a compatible listener first", "已有服务兼容，就会优先连接"),
             ("A missing sibling is an error", "缺少该文件时会报错"),
-            ("installs itself there](Remote#add-a-machine) only after you confirm", "只有在你确认它显示的命令后，才会[在那里安装自己]"),
+            ("installs it there](Remote#add-a-machine) only after you confirm", "只有在你确认它显示的命令后，才会[在那里安装它]"),
             ("ends the named session’s panes and live processes", "终止指定会话的窗格及其活动进程"),
             ("don’t remove sockets or overwrite running executables", "不要删除套接字或覆盖运行中的程序"),
             ("Back up `session.json`", "备份到会话外的私有目录"),
