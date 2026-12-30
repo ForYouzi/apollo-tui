@@ -113,7 +113,7 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Apollo (focused pane) | `pane_menu` | `prefix+f9` |
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
 | Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
-| Apollo (global menu, server release notes) | `whats_new` | `Enter` |
+| Apollo (global menu, release notes) | `whats_new` | `Enter` |
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
