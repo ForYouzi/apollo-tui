@@ -95,20 +95,18 @@ chmod 700 "$RHOME/run"
 for f in "$AE_CONFIG" "$RHOME/.config/apollo/config.toml" "$RHOME/.config/apollo-dev/config.toml" \
     "$AE_HOME/.profile" "$RHOME/.profile" "$T/demo/osc8.sh" "$T/demo/notes.txt" "$T/bin/isolated" \
     "$T/fakebin/ssh" "$T/bin/apollo" "$T/bin/apollo-core" \
-    "$T/rbin/apollo" "$T/rbin/apollo-core" "$T/host.bytes"; do
+    "$T/rbin/apollo-core" "$T/host.bytes"; do
     guard_path "$f"
 done
 export PATH="$T/fakebin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ln -s "$APOLLO" "$T/bin/apollo"
 ln -s "$CORE" "$T/bin/apollo-core"
-ln -s "$APOLLO" "$T/rbin/apollo"
+# Nothing of Apollo is there.
 ln -s "$CORE" "$T/rbin/apollo-core"
 
 {
     echo "onboarding = false"
     cat "$FIXTURE"
-    # Plain ssh: a managed config would place control sockets in /tmp/hssh-*.
-    printf '\n[remote]\nmanage_ssh_config = false\n'
 } >"$AE_CONFIG"
 printf 'onboarding = false\n[ui]\nsidebar_start_collapsed = false\n' >"$RHOME/.config/apollo/config.toml"
 printf 'onboarding = false\n[ui]\nsidebar_start_collapsed = false\n' >"$RHOME/.config/apollo-dev/config.toml"
@@ -204,6 +202,7 @@ remote_env_run() {
 # shellcheck disable=SC2329 # run by apollo_env_cleanup via APOLLO_ENV_STOP_HOOK
 stop_servers() {
     remote_env_run "$CORE" server stop >/dev/null 2>&1
+    remote_env_run env APC_SESSION=lab "$CORE" server stop >/dev/null 2>&1
     apollo_env_run "$CORE" server stop >/dev/null 2>&1
 }
 APOLLO_ENV_STOP_HOOK=stop_servers
@@ -794,9 +793,16 @@ if runs remote; then check_keyboard_reorder remote remote_env_run --remote demo-
 if runs local; then check_presented_navigator local apollo_env_run; fi
 if runs remote; then check_presented_navigator remote remote_env_run --remote demo-host; fi
 
-# Last fixture: one active remote and one disabled, uniquely named machine.
-# Write only under the test XDG state root. Dev and release clients use
-# different catalog directories, so seed both rather than infer the build.
+# Last fixture: one active machine and one that is turned off.
+demo_machine=
+add_machines() {
+    apollo_env_run "$APOLLO" machine add demo-host --label demo-online >/dev/null </dev/null &&
+        apollo_env_run "$APOLLO" machine add demo-host --label lab-off --remote-session lab >/dev/null </dev/null &&
+        apollo_env_run "$APOLLO" machine disable lab-off >/dev/null &&
+        demo_machine=$(set -o pipefail; apollo_env_run "$APOLLO" machine list --json |
+            "$PYTHON_BIN" -I -c 'import json,sys; print(next(m["id"] for m in json.load(sys.stdin) if m["label"] == "demo-online"))')
+}
+
 check_navigator_reselection() {
     local dest
     dest=$(set -o pipefail; apollo_env_run "$APOLLO" tab create --label nav-local-recover --no-focus |
@@ -804,7 +810,7 @@ check_navigator_reselection() {
     tm send-keys -t "$SESSION:fold" C-q g && wait_for fold ' Go to ' 5 || return 1
     tm send-keys -t "$SESSION:fold" -l '/fold-child'
     wait_for fold 'fold-child / [^/]+ / [[:alnum:]_-]+' 5 || { echo 'remote pane detail not shown' >&2; return 1; }
-    apollo_env_run "$APOLLO" machine disable 0123456789abcdef0123456789abcdef >/dev/null || return 1
+    apollo_env_run "$APOLLO" machine disable "$demo_machine" >/dev/null || return 1
     wait_for fold '0 terminals' 10 || { echo 'retired endpoint still listed' >&2; return 1; }
     tm send-keys -t "$SESSION:fold" C-u
     tm send-keys -t "$SESSION:fold" -l 'nav-local-recover'
@@ -815,7 +821,7 @@ check_navigator_reselection() {
 }
 
 check_federated_palette_recent() {
-    local dest profile=0123456789abcdef0123456789abcdef
+    local dest profile=$demo_machine
     dest=$(set -o pipefail; remote_env_run "$APOLLO" workspace create --label recent-handoff --cwd "$T/work" --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || return 1
     remote_env_run "$APOLLO" pane report-agent "$dest" --source test --agent pi --state working >/dev/null || return 1
@@ -860,15 +866,8 @@ PYRECENT
 }
 
 check_keyboard_machine_fold() {
-    local appdir catalog marker deadline actual want fold_pane total summary
-    for appdir in apollo apollo-dev; do
-        catalog="$AE_STATE_HOME/$appdir/client/endpoints.json"
-        guard_path "$catalog"
-        [ ! -e "$catalog" ] || { not_ok machine 'unexpected pre-existing fixture catalog'; return; }
-        cat >"$catalog" <<'CATALOG'
-{"version":1,"ssh":[{"id":"0123456789abcdef0123456789abcdef","label":"Demo online","target":"demo-host","session":"default","enabled":true},{"id":"fedcba9876543210fedcba9876543210","label":"Lab off","target":"offline-host","session":"default","enabled":false}]}
-CATALOG
-    done
+    local marker deadline actual want fold_pane total summary
+    add_machines || { not_ok machine 'could not add the fixture machines'; return; }
     fold_pane=$(set -o pipefail; remote_env_run "$APOLLO" workspace create --label fold-child --cwd "$T/work" --no-focus |
         "$PYTHON_BIN" -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])') || { not_ok machine 'could not seed remote child'; return; }
     if ! remote_env_run "$APOLLO" pane report-agent "$fold_pane" --source test --agent pi --state blocked >/dev/null ||
@@ -895,7 +894,7 @@ print(len(agents))' "$fold_pane") || { not_ok machine 'server did not confirm th
         deadline=$(($(date +%s)+5))
         while :; do
             actual=$(set -o pipefail; cap fold | awk -F '│' 'NF>1 {
-                if ($NF ~ /▸ Demo online/) header="▸"; if ($NF ~ / Demo online/) header="▾";
+                if ($NF ~ /▸ demo-online/) header="▸"; if ($NF ~ / demo-online/) header="▾";
                 if (index($NF,"fold-child")) child=1;
             } / Go to / {nav=1} END {if (!nav && header) print header ":" (child+0)}') || actual='capture failed'
             [ "$actual" = "$want" ] && break
@@ -906,7 +905,7 @@ print(len(agents))' "$fold_pane") || { not_ok machine 'server did not confirm th
         done
         if [ "$marker" = '▸' ]; then
             if ! (set -o pipefail; cap fold | awk -F '│' -v summary="$summary" '
-                /▸ Demo online/ && index($NF,summary) { found=1 }
+                /▸ demo-online/ && index($NF,summary) { found=1 }
                 END {exit !found}'); then
                 not_ok machine "folded remote header did not report server totals and urgency: $summary"; close_window fold; return
             fi
@@ -946,7 +945,7 @@ check_sidebar_restart_persistence() {
     # The preceding recent-history check intentionally persists a remote selection.
     # Reset only that fixture profile so this local restart test starts on Local.
     if runs remote; then
-        apollo_env_run "$APOLLO" machine disable 0123456789abcdef0123456789abcdef >/dev/null || {
+        apollo_env_run "$APOLLO" machine disable "$demo_machine" >/dev/null || {
             not_ok persist 'could not reset fixture endpoint selection'; return
         }
     fi
