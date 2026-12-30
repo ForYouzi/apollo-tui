@@ -246,7 +246,7 @@ pub struct ModeThemeColors {
 /// Parse a color string into a ratatui Color.
 /// Supports: hex (#rrggbb, #rgb), named colors, rgb(r,g,b), and reset aliases.
 pub fn parse_color(s: &str) -> ratatui::style::Color {
-    try_parse_color(s).unwrap_or_else(|| ratatui::style::Color::Cyan)
+    try_parse_color(s).unwrap_or(ratatui::style::Color::Cyan)
 }
 
 /// True when [`parse_color`] understands `s` instead of falling back to cyan.
