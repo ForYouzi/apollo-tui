@@ -97,11 +97,35 @@ fn what_hooks_know_about_agents_stays_for_the_next() {
     let agents = hooks::Agents::default();
     hooks::note_agents(&*fake, &*fake, Some(&agents)).unwrap();
     assert_eq!(hooks::agents(&*fake), Some(agents));
-    let version = fake.doc(hooks::DOCUMENT).1;
+    let version = fake.doc(hooks::AGENTS).1;
     hooks::note_agents(&*fake, &*fake, Some(&Default::default())).unwrap();
     assert_eq!(
-        fake.doc(hooks::DOCUMENT).1,
+        fake.doc(hooks::AGENTS).1,
         version,
         "nothing new, no write"
     );
+}
+
+#[test]
+fn who_notes_the_state_of_an_agent_first_runs_its_hooks() {
+    use crate::api::schema::AgentStatus::{Blocked, Working};
+    use crate::shared::hooks::News::{Agent, Status};
+    let fake = Fake::new();
+    let claim = |news| hooks::claim(&*fake, &*fake, "t1", news).unwrap();
+    assert!(claim(Agent(Some("claude"))) && claim(Status(Working)));
+    assert!(claim(Status(Working)), "a title can be news too");
+    // The script on another machine wrote this.
+    fake.put(
+        hooks::AGENTS,
+        json!({"t1": {"agent": "claude", "status": "blocked", "by": "script"},
+               "exit w1:p2": {"by": "script"}}),
+    );
+    assert!(!claim(Status(Blocked)) && !claim(Agent(Some("claude"))));
+    assert!(claim(Status(Working)) && claim(Status(Blocked)));
+    assert!(claim(Agent(None)));
+    assert!(!claim(Agent(None)), "it is gone for all");
+    assert!(hooks::heard_exit(&*fake, "w1:p2") && !hooks::heard_exit(&*fake, "w1:p1"));
+    hooks::note_agents(&*fake, &*fake, Some(&Default::default())).unwrap();
+    assert!(hooks::heard_exit(&*fake, "w1:p2"), "this stays");
+    assert_eq!(hooks::agents(&*fake), Some(Default::default()));
 }

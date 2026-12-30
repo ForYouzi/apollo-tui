@@ -86,6 +86,27 @@ core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进�
 
 `APOLLO_SOCKET_PATH` 已移除。自行写入该套接字的脚本请改用 `apollo api call`。
 
+### 其他机器上的插件
+
+插件在安装它的机器上工作。在命令前加上 `--machine <name>`：`apollo --machine office plugin install OWNER/REPO`、`plugin link /full/path`、`plugin list`、`plugin log list`。文件、列表和运行记录都在那台机器上，插件的命令和窗格也在那里运行。从 GitHub 安装时，那里需要有 Git。
+
+连接结束后，操作和钩子会继续运行。没有窗口连接到那台机器时，Apollo 的一个小型脚本会运行 `pane.agent_detected`、`pane.agent_status_changed` 和 `pane.exited` 的钩子。它位于 core 的一个名为 `tui-plugin-hooks` 的终端中；那里没有插件使用这类钩子时，它就会消失。其他事件的钩子由做出更改的窗口或命令运行。如果已连接的窗口崩溃，有关智能体的钩子最多等待约 20 秒。
+
+那台机器上没有 `apollo`，因此那里的插件使用 `apc`。`APC_TERMINAL_ID` 是该窗格的终端。`APOLLO_BIN_PATH` 指向一个只会说明这一点并以代码 127 结束的程序。
+
+| 这里 | 那里 |
+| --- | --- |
+| `pane list`, `agent list` | `apc ls` |
+| `pane read <pane>` | `apc read "$APC_TERMINAL_ID"` |
+| `pane run <pane> <text>` | `apc send "$APC_TERMINAL_ID" <text>` |
+| `pane send-keys <pane> <keys>` | `apc keys "$APC_TERMINAL_ID" <keys>` |
+| `pane process-info` | `apc ps "$APC_TERMINAL_ID"` |
+| `pane report-agent <pane> --state working` | `apc report working --terminal "$APC_TERMINAL_ID"` |
+| `pane report-metadata` | `apc label "$APC_TERMINAL_ID" key=value` |
+| `agent wait <agent>` | `apc wait "$APC_TERMINAL_ID"` |
+
+工作区、标签页、拆分、焦点和通知没有对应的命令。
+
 ## 工作区树
 
 右键单击侧栏中的智能体或终端名称，可打开对应的窗格菜单，不会切换焦点。选择 `Rename pane` 可更改终端名称。若要更改已连接智能体的 Apollo 名称，请选择 `Rename agent`。两个名称互不影响。只有同一标签页中的其他窗格才会显示 `Swap with focused pane`。按 `Esc` 取消。若条目在另一台机器上，请先切换到该机器。

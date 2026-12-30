@@ -22,21 +22,21 @@ impl App {
         }
         let context_json = serde_json::to_string(context)
             .map_err(|err| ("invalid_plugin_context", err.to_string()))?;
-        super::env::ensure_plugin_user_dirs(plugin)
-            .map_err(|err| ("plugin_user_dir_create_failed", err.to_string()))?;
-        let mut env = super::env::plugin_path_env(plugin);
+        // On another machine the script does this, and says where they are.
+        let mut env = if crate::plugin_there::there().is_some() {
+            Vec::new()
+        } else {
+            super::env::ensure_plugin_user_dirs(plugin)
+                .map_err(|err| ("plugin_user_dir_create_failed", err.to_string()))?;
+            super::env::plugin_path_env(plugin)
+        };
         env.extend(crate::api::socket_env());
         env.extend([
             ("APOLLO_ENV".to_string(), "1".to_string()),
             ("APOLLO_PLUGIN_ID".to_string(), plugin.plugin_id.clone()),
             ("APOLLO_PLUGIN_CONTEXT_JSON".to_string(), context_json),
         ]);
-        if let Ok(current_exe) = crate::platform::launch_executable() {
-            env.push((
-                "APOLLO_BIN_PATH".to_string(),
-                current_exe.display().to_string(),
-            ));
-        }
+        env.extend(super::env::program_env());
         let terminal = context
             .focused_pane_id
             .as_deref()
@@ -122,7 +122,7 @@ impl App {
         if !crate::api::schema::PLUGIN_HOOK_EVENT_KINDS.contains(&event) {
             return false;
         }
-        if self.refresh_installed_plugins().is_err() {
+        if self.know_installed_plugins().is_err() {
             return false;
         }
         self.state.installed_plugins.values().any(|plugin| {
@@ -135,7 +135,7 @@ impl App {
         if !crate::api::schema::PLUGIN_HOOK_EVENT_KINDS.contains(&event.event) {
             return;
         }
-        if self.refresh_installed_plugins().is_err() {
+        if self.know_installed_plugins().is_err() {
             return;
         }
         let plugins = self

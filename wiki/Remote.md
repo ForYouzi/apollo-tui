@@ -96,6 +96,9 @@ The window and the commands for a machine use the same session: the one you name
 - Programs in a pane there get no `APOLLO_*` variables, and there is no `apollo` command for them unless you install it.
 - An agent that reports nothing itself has a new status only while a window is connected to that machine.
 - A pane whose program ended while nobody was connected closes when the next window comes.
+- Plugins there use `apc`: `APOLLO_BIN_PATH` leads to a program that only says that Apollo is not there. See [Plugins on another machine](Usage#plugins-on-another-machine).
+- `apollo --machine <name> plugin install`, `update` and `uninstall` work, as nobody can run Apollo there for it.
+- While nobody is connected, `pane.exited` hooks run when a program ends, and those for the closed pane, tab and workspace when the next window comes.
 - `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
 - `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.
 - Without `--session`, `apollo --remote` opens the default session there. It does not ask which one.

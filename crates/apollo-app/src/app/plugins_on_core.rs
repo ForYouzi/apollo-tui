@@ -8,8 +8,9 @@ use super::api_helpers::pane_agent_status;
 use super::App;
 use crate::api::schema::{AgentStatus, EventData, EventEnvelope, EventKind};
 use crate::engine::Role;
-use crate::shared::hooks::{self, Agents, Heard, Waiting};
+use crate::shared::hooks::{self, Agents, Heard, News, Waiting};
 use crate::shared::lease::{self, Holder};
+use crate::shared::repair::HELPER_LABEL;
 use crate::shared::sync::{Clock, SystemClock};
 
 /// The lease of the process that runs the hooks of plugins for all others: the helper.
@@ -28,6 +29,8 @@ pub(super) struct PluginHooks {
     count: u64,
     /// Hooks that are over, but core didn't take that yet.
     over: Vec<String>,
+    /// The plugins of another machine did not change since they were read.
+    known: bool,
 }
 
 impl PluginHooks {
@@ -38,6 +41,7 @@ impl PluginHooks {
             agents_changed: false,
             count: 0,
             over: Vec::new(),
+            known: false,
         }
     }
 }
@@ -69,6 +73,43 @@ impl App {
             self.clean_up_plugin_files();
         }
         self.run_left_hooks(false);
+        self.look_after_hooks_there();
+    }
+
+    /// Whether this process is a window for another machine: it runs the hooks there for all.
+    pub(super) fn window_runs_hooks(&self) -> bool {
+        crate::engine::has_window() && crate::core::machines::elsewhere().is_some()
+    }
+
+    pub(super) fn knows_plugins(&mut self, known: bool) {
+        if let Some(on) = &mut self.on_core {
+            on.hooks.known = known;
+        }
+    }
+
+    /// Whether the plugins are as they were read. A person can change files here at any time.
+    pub(super) fn plugins_are_known(&self) -> bool {
+        let on = self.on_core.as_ref();
+        on.is_some_and(|on| on.hooks.known) && crate::core::machines::elsewhere().is_some()
+    }
+
+    /// Lets a script on another machine run the hooks while no window does.
+    pub(super) fn look_after_hooks_there(&mut self) {
+        use crate::plugin_there::{FOLLOWS, HOOKS_LABEL};
+        let Some(there) = crate::plugin_there::there() else {
+            return;
+        };
+        let running = self.on_core.as_ref().and_then(|on| {
+            let (id, record) = on.agents.with_label(HELPER_LABEL, FOLLOWS)?;
+            let hooks = record.label(HOOKS_LABEL).unwrap_or_default();
+            Some((id.to_owned(), hooks.to_owned()))
+        });
+        if let Err(error) = there.follow(self.state.installed_plugins.values(), running) {
+            tracing::warn!(
+                "hooks do not run there without a window: {}",
+                crate::logging::known(&error)
+            );
+        }
     }
 
     /// A helper that died can't give the hooks back, and the next one need not wait.
@@ -108,20 +149,60 @@ impl App {
 
     /// The installed plugins changed: this keeps the files of the new ones.
     pub(super) fn hear_plugins(&mut self) {
-        let _ = self.refresh_installed_plugins();
+        self.knows_plugins(false);
+        if self.refresh_installed_plugins().is_ok() {
+            self.look_after_hooks_there();
+        }
         self.heard_agents();
     }
 
     /// The process that runs the hooks of plugins for an event of this one, if there are any.
     /// Naming one with the event is what makes a hook run once, however many hear the event.
     pub(super) fn who_runs_hooks(&mut self, event: &EventEnvelope) -> Option<String> {
-        if !self.has_plugin_hooks(event.event) {
+        if !self.has_plugin_hooks(event.event) || self.is_exit_that_hooks_heard(event) {
             return None;
         }
         if self.holds_hooks() {
             return self.my_name();
         }
         self.hooks_holder().or_else(|| self.my_name())
+    }
+
+    /// Whether a script on another machine told hooks about this end of a program.
+    fn is_exit_that_hooks_heard(&self, event: &EventEnvelope) -> bool {
+        let EventData::PaneExited { pane_id, .. } = &event.data else {
+            return false;
+        };
+        crate::core::machines::elsewhere().is_some()
+            && self
+                .store()
+                .is_some_and(|store| hooks::heard_exit(store.as_ref(), pane_id))
+    }
+
+    /// Runs the hooks for something that every process finds out about an agent, unless the script
+    /// on another machine was faster.
+    pub(super) fn run_agent_hooks(&mut self, event: &EventEnvelope) {
+        let news = match &event.data {
+            _ if crate::core::machines::elsewhere().is_none() => None,
+            EventData::PaneAgentDetected { pane_id, agent, .. } => {
+                Some((pane_id, News::Agent(agent.as_deref())))
+            }
+            EventData::PaneAgentStatusChanged {
+                pane_id,
+                agent_status,
+                ..
+            } => Some((pane_id, News::Status(*agent_status))),
+            _ => None,
+        };
+        let claimed = news.and_then(|(pane, news)| {
+            let (workspace, pane) = self.parse_pane_id(pane)?;
+            let terminal = self.state.terminal_id_for_pane(workspace, pane)?;
+            hooks::claim(self.store()?.as_ref(), &SystemClock, terminal.as_str(), news).ok()
+        });
+        if claimed != Some(false) {
+            self.run_plugin_event_hooks(event);
+        }
+        self.heard_agents();
     }
 
     /// Ids of later ones are greater.
@@ -305,10 +386,8 @@ impl App {
         panes
             .filter_map(|pane| {
                 let terminal = self.state.terminals.get(&pane.attached_terminal_id)?;
-                let heard = Heard {
-                    agent: terminal.effective_agent_label()?.to_owned(),
-                    status: pane_agent_status(terminal.state, pane.seen),
-                };
+                let status = pane_agent_status(terminal.state, pane.seen);
+                let heard = Heard::new(terminal.effective_agent_label()?, status);
                 Some((pane.attached_terminal_id.to_string(), heard))
             })
             .collect()
@@ -356,7 +435,7 @@ impl App {
                     agent,
                     final_status: None,
                 };
-                self.run_plugin_event_hooks(&EventEnvelope {
+                self.run_agent_hooks(&EventEnvelope {
                     event: EventKind::PaneAgentDetected,
                     data,
                 });
@@ -375,7 +454,7 @@ impl App {
                     display_agent: shown.display_agent,
                     state_labels: shown.state_labels,
                 };
-                self.run_plugin_event_hooks(&EventEnvelope {
+                self.run_agent_hooks(&EventEnvelope {
                     event: EventKind::PaneAgentStatusChanged,
                     data,
                 });
@@ -416,9 +495,7 @@ mod tests {
     fn the_next_holder_tells_only_what_the_last_one_did_not() {
         let agents = |list: &[(&str, &str, AgentStatus)]| -> Agents {
             let agents = list.iter().map(|(terminal, agent, status)| {
-                let agent = (*agent).to_owned();
-                let status = *status;
-                ((*terminal).to_owned(), Heard { agent, status })
+                ((*terminal).to_owned(), Heard::new(agent, *status))
             });
             agents.collect()
         };

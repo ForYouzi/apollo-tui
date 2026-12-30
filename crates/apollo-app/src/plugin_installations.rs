@@ -59,6 +59,10 @@ fn retain_checkout(leases: &mut Leases, checkout: &Path) -> io::Result<()> {
 // Pin failures leave a registered installation unprotected only after it is
 // replaced; plugin store errors must not hide every plugin.
 pub(crate) fn load(leases: &mut Leases) -> io::Result<Vec<InstalledPluginInfo>> {
+    if crate::plugin_there::there().is_some() {
+        // The files that something uses are found when others go.
+        return crate::persist::plugin_registry::try_load();
+    }
     crate::persist::plugin_registry::read(|entries| {
         for entry in &entries {
             if let Err(err) = retain_checkout(leases, Path::new(&entry.plugin_root)) {
@@ -154,6 +158,9 @@ pub(crate) fn retain_startup(
     restored_cwds: &[PathBuf],
     handoff: bool,
 ) -> bool {
+    if crate::plugin_there::there().is_some() {
+        return true;
+    }
     let result = crate::persist::plugin_registry::with_registry_lock(|| {
         let mut errors = Vec::new();
         let installations = installations(&mut errors);
@@ -231,6 +238,9 @@ fn reclaim(installation: &Path) -> io::Result<()> {
 
 /// Reclaims every unused installation it can and returns the first error.
 pub(crate) fn cleanup() -> io::Result<()> {
+    if let Some(there) = crate::plugin_there::there() {
+        return there.clean(&crate::persist::plugin_registry::try_load()?);
+    }
     crate::persist::plugin_registry::read(|entries| {
         let mut errors = Vec::new();
         for installation in installations(&mut errors) {
@@ -309,7 +319,7 @@ mod tests {
             load(&mut second_server).unwrap();
             let command = File::open(lease_file(&old).unwrap()).unwrap();
             command.lock_shared().unwrap();
-            crate::persist::plugin_registry::update(|entries| *entries = vec![registered]).unwrap();
+            crate::persist::plugin_registry::update(|entries| *entries = vec![registered.clone()]).unwrap();
             drop(first_server);
             cleanup().unwrap();
             assert!(retired.exists());
@@ -355,7 +365,7 @@ mod tests {
             std::fs::create_dir(&subdir).unwrap();
             local.plugin_root = subdir.display().to_string();
             local.source = Default::default();
-            crate::persist::plugin_registry::update(|entries| *entries = vec![local]).unwrap();
+            crate::persist::plugin_registry::update(|entries| *entries = vec![local.clone()]).unwrap();
             cleanup().unwrap();
             assert!(
                 subdir.exists(),

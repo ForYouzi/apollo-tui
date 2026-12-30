@@ -50,6 +50,10 @@ impl Agents {
         self.records.get(terminal)
     }
 
+    pub(super) fn with_label(&self, name: &str, value: &str) -> Option<(&str, &Record)> {
+        self.records.with_label(name, value)
+    }
+
     /// The agent that is known to run in a terminal, and its process.
     pub(super) fn owner(&self, terminal: &str) -> Option<(Kind, Owner)> {
         let (agent, _) = self.documents.get(terminal)?;

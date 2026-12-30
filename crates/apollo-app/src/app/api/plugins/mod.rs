@@ -20,15 +20,11 @@ use manifest::{
 
 #[cfg(test)]
 use crate::api::schema::{PluginCommandStatus, PluginInvocationContext};
-pub(crate) use manifest::load_plugin_manifest;
+pub(crate) use manifest::{current_platform, load_plugin_manifest, reload_plugin_manifests};
 
 impl App {
     fn replace_installed_plugins(&mut self, entries: Vec<InstalledPluginInfo>) {
-        let entries =
-            crate::persist::plugin_registry::reload_manifests(entries, |path, enabled| {
-                load_plugin_manifest(path, enabled).map_err(|(_, message)| message)
-            });
-        self.state.installed_plugins = entries
+        self.state.installed_plugins = reload_plugin_manifests(entries)
             .into_iter()
             .map(|plugin| (plugin.plugin_id.clone(), plugin))
             .collect();
@@ -48,12 +44,21 @@ impl App {
             })?;
         crate::logging::works("installed plugins");
         self.replace_installed_plugins(entries);
+        self.knows_plugins(true);
         Ok(())
+    }
+
+    /// The same, for what happens often: on another machine it only looks when the plugins changed.
+    pub(crate) fn know_installed_plugins(&mut self) -> std::io::Result<()> {
+        if self.plugins_are_known() {
+            return Ok(());
+        }
+        self.refresh_installed_plugins()
     }
 
     fn update_installed_plugins<T>(
         &mut self,
-        mutation: impl FnOnce(&mut crate::app::state::InstalledPluginRegistry) -> T,
+        mut mutation: impl FnMut(&mut crate::app::state::InstalledPluginRegistry) -> T,
     ) -> std::io::Result<T> {
         if !self.policy.persist_plugin_registry {
             return Ok(mutation(&mut self.state.installed_plugins));
@@ -68,6 +73,7 @@ impl App {
             result
         })?;
         self.refresh_installed_plugins()?;
+        self.look_after_hooks_there();
         Ok(result)
     }
 
@@ -364,7 +370,7 @@ impl App {
         url: &str,
         pane_id: crate::layout::PaneId,
     ) -> Result<bool, String> {
-        self.refresh_installed_plugins()
+        self.know_installed_plugins()
             .map_err(|err| format!("failed to load plugin registry: {err}"))?;
         let Some((plugin, handler)) = self.find_plugin_link_handler(url) else {
             return Ok(false);

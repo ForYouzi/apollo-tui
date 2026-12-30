@@ -21,7 +21,7 @@ use crate::app::current_unix_ms;
 pub(crate) const COMMAND: &str = "plugin-run";
 pub(crate) const MAX_IN_FLIGHT: usize = 32;
 const OUTPUT_MAX_BYTES: usize = 64 * 1024;
-const KEPT: usize = 200;
+pub(crate) const KEPT: usize = 200;
 /// Time for the process around a run to start.
 const START_TIME: Duration = Duration::from_secs(10);
 /// How long the output of a command that ended is read. A program that it left behind can keep it
@@ -126,6 +126,17 @@ impl Runs {
         &self,
         command: Command,
     ) -> Result<PluginCommandLogInfo, (&'static str, String)> {
+        if let Some(there) = crate::plugin_there::there() {
+            let Command {
+                plugin,
+                action_id,
+                event,
+                argv,
+                env,
+            } = command;
+            let log = crate::plugin_there::log_of(&plugin.plugin_id, action_id, event, argv);
+            return there.start(crate::plugin_there::Start { plugin, log, env });
+        }
         let unwritable = |error: io::Error| ("plugin_log_unwritable", error.to_string());
         let plugin = command.plugin;
         let folder = self.folder.join(crate::plugin_paths::plugin_path_component(
@@ -198,6 +209,15 @@ impl Runs {
 
     /// The last runs, or those of one plugin, the oldest first.
     pub(crate) fn list(&self, plugin_id: Option<&str>, limit: usize) -> Vec<PluginCommandLogInfo> {
+        if let Some(there) = crate::plugin_there::there() {
+            return there.logs(plugin_id, limit).unwrap_or_else(|error| {
+                tracing::warn!(
+                    "cannot read what plugins ran: {}",
+                    crate::logging::known(&error)
+                );
+                Vec::new()
+            });
+        }
         let mut files = match plugin_id {
             Some(id) => files_in(
                 &self

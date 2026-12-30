@@ -627,6 +627,10 @@ impl App {
 
     /// What only the helper does, from time to time.
     fn help(&mut self) {
+        // No helper of Apollo runs on another machine, so a window does this there.
+        if self.window_runs_hooks() {
+            self.take_hooks();
+        }
         if crate::engine::role() != Some(Role::Helper) {
             return;
         }

@@ -174,6 +174,14 @@ impl Records {
         self.0.get(terminal)
     }
 
+    /// The terminal with a program that has this label.
+    pub(crate) fn with_label(&self, name: &str, value: &str) -> Option<(&str, &Record)> {
+        let mut records = self.0.iter();
+        records
+            .find(|(_, record)| record.pid.is_some() && record.label(name) == Some(value))
+            .map(|(id, record)| (id.as_str(), record))
+    }
+
     /// Takes over the whole record that an answer or an event has.
     pub(crate) fn put(&mut self, value: &Value) {
         if let Some(id) = address(&value["address"]) {

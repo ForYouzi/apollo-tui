@@ -26,19 +26,41 @@ struct Hooks {
     /// By ids that are in the order of time.
     #[serde(default)]
     waiting: BTreeMap<String, Waiting>,
-    /// The agents that hooks were last told about, by terminal. Nobody told anything when it isn't
-    /// there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    agents: Option<Agents>,
 }
+
+/// The agents that hooks were last told about, by terminal. Nobody told anything when the document
+/// isn't there. The script on another machine writes it too, and notes with `exit <pane>` that
+/// hooks heard of the end of a program.
+pub(crate) const AGENTS: &str = "tui.hooks.agents";
+const EXIT: &str = "exit ";
+const SCRIPT: &str = "script";
 
 pub(crate) type Agents = BTreeMap<String, Heard>;
 
 /// What hooks heard about an agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Heard {
+    #[serde(default)]
     pub(crate) agent: String,
+    #[serde(default = "unknown")]
     pub(crate) status: AgentStatus,
+    /// Who told it: `script`, or nothing for a process of Apollo.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) by: String,
+}
+
+fn unknown() -> AgentStatus {
+    AgentStatus::Unknown
+}
+
+impl Heard {
+    pub(crate) fn new(agent: &str, status: AgentStatus) -> Self {
+        Self {
+            agent: agent.to_owned(),
+            status,
+            by: String::new(),
+        }
+    }
 }
 
 /// Hooks that have to run.
@@ -183,9 +205,40 @@ pub(crate) fn take_over(
     })
 }
 
+fn read_agents(store: &dyn Store) -> Result<(Option<Agents>, u64), String> {
+    let (value, version) = store.get(AGENTS)?;
+    let agents = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    Ok((agents, version))
+}
+
 /// Which agents hooks were told about last.
 pub(crate) fn agents(store: &dyn Store) -> Option<Agents> {
-    read(store).ok()?.0.agents
+    let mut agents = read_agents(store).ok()?.0?;
+    agents.retain(|name, _| !name.starts_with(EXIT));
+    Some(agents)
+}
+
+/// Like [`change`], for the agents. `change` gives nothing when there is nothing to write.
+fn change_agents<R>(
+    store: &dyn Store,
+    clock: &dyn Clock,
+    mut change: impl FnMut(&mut Option<Agents>) -> R,
+) -> Result<R, String> {
+    for _ in 0..TRIES {
+        let (before, version) = read_agents(store)?;
+        let mut agents = before.clone();
+        let result = change(&mut agents);
+        if agents == before {
+            return Ok(result);
+        }
+        let value = serde_json::to_value(&agents).map_err(|error| error.to_string())?;
+        match store.set(AGENTS, value, version, &[]) {
+            Ok(_) => return Ok(result),
+            Err(SetError::Conflict) => clock.sleep_ms(1 + clock.random() % 20),
+            Err(SetError::Failed(error)) => return Err(error),
+        }
+    }
+    Err("others keep changing what hooks heard".to_owned())
 }
 
 pub(crate) fn note_agents(
@@ -193,5 +246,61 @@ pub(crate) fn note_agents(
     clock: &dyn Clock,
     agents: Option<&Agents>,
 ) -> Result<(), String> {
-    change(store, clock, |hooks| hooks.agents = agents.cloned())
+    change_agents(store, clock, |noted| {
+        let exits = noted.take().unwrap_or_default().into_iter();
+        let exits = exits.filter(|(name, _)| name.starts_with(EXIT));
+        *noted = agents.map(|agents| exits.chain(agents.clone()).collect());
+    })
+}
+
+/// What an event says about the agent in a terminal.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum News<'a> {
+    /// Another agent, or none.
+    Agent(Option<&'a str>),
+    Status(AgentStatus),
+}
+
+/// Notes something about an agent before its hooks run. False when the script on that machine told
+/// it already: whoever writes it first runs the hooks.
+pub(crate) fn claim(
+    store: &dyn Store,
+    clock: &dyn Clock,
+    terminal: &str,
+    news: News<'_>,
+) -> Result<bool, String> {
+    change_agents(store, clock, |agents| {
+        let agents = agents.get_or_insert_with(Agents::new);
+        let known = agents.get(terminal);
+        let told = match (known, news) {
+            (Some(known), News::Agent(agent)) => Some(known.agent.as_str()) == agent,
+            (Some(known), News::Status(status)) => known.status == status,
+            (None, News::Agent(agent)) => agent.is_none(),
+            (None, News::Status(_)) => false,
+        };
+        // The script forgets an agent that is gone.
+        if told && known.is_none_or(|known| known.by == SCRIPT) {
+            return false;
+        }
+        match news {
+            News::Agent(None) => {
+                agents.remove(terminal);
+            }
+            News::Agent(Some(agent)) => {
+                let status = known.map_or(AgentStatus::Unknown, |known| known.status);
+                agents.insert(terminal.to_owned(), Heard::new(agent, status));
+            }
+            News::Status(status) => {
+                let agent = known.map(|known| known.agent.clone()).unwrap_or_default();
+                agents.insert(terminal.to_owned(), Heard::new(&agent, status));
+            }
+        }
+        true
+    })
+}
+
+/// Whether the script told hooks that the program of this pane ended.
+pub(crate) fn heard_exit(store: &dyn Store, pane: &str) -> bool {
+    let noted = read_agents(store).ok().and_then(|(agents, _)| agents);
+    noted.is_some_and(|agents| agents.contains_key(&format!("{EXIT}{pane}")))
 }

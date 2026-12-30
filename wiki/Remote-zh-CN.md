@@ -96,6 +96,9 @@ curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/inst
 - 那里窗格中的程序没有 `APOLLO_*` 变量；除非你自行安装，否则也没有 `apollo` 命令。
 - 自身不报告状态的智能体，只有在有窗口连接到那台机器时才会更新状态。
 - 如果某个窗格的程序在无人连接时结束，该窗格会在下一个窗口打开时关闭。
+- 那里的插件使用 `apc`：`APOLLO_BIN_PATH` 指向一个只会说明 Apollo 不在那里的程序。参见[其他机器上的插件](Usage-zh-CN#其他机器上的插件)。
+- `apollo --machine <name> plugin install`、`update` 和 `uninstall` 可以使用，因为无法在那里运行 Apollo 来完成这些操作。
+- 无人连接时，`pane.exited` 钩子会在程序结束时运行；关闭窗格、标签页和工作区的钩子会在下一个窗口打开时运行。
 - `apollo --machine <name> server stop` 会结束那里属于 Apollo 的终端。那里的 core 继续运行。
 - `[remote]` 下的 `manage_ssh_config` 不再起作用。由 core 运行 `ssh`，所有连接共用一次登录。
 - 不带 `--session` 时，`apollo --remote` 会打开那里的默认会话，不再询问是哪一个。

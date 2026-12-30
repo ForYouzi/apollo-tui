@@ -86,6 +86,27 @@ A command of a plugin runs in the plugin's folder and gets these variables:
 
 `APOLLO_SOCKET_PATH` is gone. A script that wrote to the socket itself uses `apollo api call` instead.
 
+### Plugins on another machine
+
+A plugin works on the machine where it is installed. Put `--machine <name>` before the command: `apollo --machine office plugin install OWNER/REPO`, `plugin link /full/path`, `plugin list`, `plugin log list`. The files, the list and the runs are on that machine, and commands and panes of the plugin run there. Git has to be there to install from GitHub. 
+
+Actions and hooks go on when the connection ends. While no window is connected to that machine, a small script of Apollo runs the hooks for `pane.agent_detected`, `pane.agent_status_changed` and `pane.exited`. It is in one terminal of core named `tui-plugin-hooks`, and it is gone when no plugin there has such a hook. Hooks for all other events run with the window or command that makes the change. When a window that is connected crashes, hooks about agents wait up to about 20 seconds.
+
+`apollo` is not on that machine, so plugins there use `apc`. `APC_TERMINAL_ID` names the terminal of the pane. `APOLLO_BIN_PATH` leads to a program that only says this and ends with code 127.
+
+| Here | There |
+| --- | --- |
+| `pane list`, `agent list` | `apc ls` |
+| `pane read <pane>` | `apc read "$APC_TERMINAL_ID"` |
+| `pane run <pane> <text>` | `apc send "$APC_TERMINAL_ID" <text>` |
+| `pane send-keys <pane> <keys>` | `apc keys "$APC_TERMINAL_ID" <keys>` |
+| `pane process-info` | `apc ps "$APC_TERMINAL_ID"` |
+| `pane report-agent <pane> --state working` | `apc report working --terminal "$APC_TERMINAL_ID"` |
+| `pane report-metadata` | `apc label "$APC_TERMINAL_ID" key=value` |
+| `agent wait <agent>` | `apc wait "$APC_TERMINAL_ID"` |
+
+There is nothing for workspaces, tabs, splits, focus and notifications.
+
 ## Workspace tree
 
 Right-click an agent or terminal name in the sidebar to open its pane menu without changing focus. Choose `Rename pane` to change the terminal name. On an attached agent, choose `Rename agent` to change its Apollo name instead. The two names are independent. `Swap with focused pane` is available only for another pane in the same tab. Press `Esc` to cancel. For a row on another machine, switch to that machine first.
