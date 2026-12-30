@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use self::crash::{Dead, Fault};
 use super::apply::{Applied, Channels};
 use super::events::LayoutEvent;
-use super::layout::{Layout, DOCUMENT};
+use super::layout::{Extra, Layout, Split, Spot, DOCUMENT};
 use super::repair::LiveTerminal;
 use super::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store};
 use crate::app::{App, AppPolicy, AppState};

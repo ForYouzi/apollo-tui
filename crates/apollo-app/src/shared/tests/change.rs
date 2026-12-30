@@ -304,6 +304,92 @@ fn a_new_pane_is_pending_before_its_program_starts() {
     assert!(a.start("w1:p9", "z").is_err(), "only inside a change");
 }
 
+/// The one that starts a program dies before the pane is written. The next one makes the pane from
+/// what was noted.
+#[test]
+fn a_start_that_is_cut_off_keeps_what_was_known_of_it() {
+    let (fake, mut a, mut b) = two();
+    let workspace = a.new_workspace("one");
+    b.refresh();
+    let core = fake.clone();
+    fake.on_call(move |call, name| {
+        let runs = core.started.lock().unwrap().len() > 1;
+        assert!(!(call == "set" && name == DOCUMENT && runs), "dead");
+    });
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        a.change(|process| {
+            let tab = process.app.state.workspaces[0].test_add_tab(Some("docs"));
+            let pane = process.app.state.workspaces[0].tabs[tab].root_pane;
+            process.shared.comes(|coming| {
+                coming.to = Some(Spot::NewTab {
+                    workspace: workspace.clone(),
+                    name: None,
+                    automatic: false,
+                    asked_for: None,
+                    at: None,
+                });
+                coming.name = Some("docs".into());
+                coming.content.argv = Some(vec!["npm".into(), "start".into()]);
+                coming.content.label = Some("server".into());
+            });
+            process.fill(0, pane, "x").is_ok()
+        })
+    }));
+    assert!(died.is_err());
+    *fake.hook.lock().unwrap_or_else(|hook| hook.into_inner()) = None;
+    fake.sleep_ms(70_000);
+    b.refresh();
+    b.repair();
+    let layout = fake.layout();
+    assert!(layout.pending.is_empty());
+    let tab = &layout.workspaces[0].tabs[1];
+    assert_eq!(tab.name.as_deref(), Some("docs"));
+    let pane = tab.panes.values().next().unwrap();
+    assert_eq!(pane.label.as_deref(), Some("server"));
+    assert_eq!(pane.argv.as_deref(), Some(&["npm".to_owned(), "start".to_owned()][..]));
+    assert!(fake.alive().contains(pane.terminal.as_ref().unwrap()));
+    b.check();
+}
+
+/// Another client starts a program in a tab that is closed meanwhile.
+#[test]
+fn what_starts_in_a_closed_tab_ends_as_soon_as_it_runs() {
+    use crate::shared::layout::Pending;
+    for (method, by) in [("tab.close", "tab_id"), ("workspace.close", "workspace_id")] {
+        let (fake, mut a, _) = two();
+        a.new_workspace("stays");
+        let workspace = a.new_workspace("goes");
+        a.new_tab(&workspace, "one");
+        let (value, _) = fake.doc(DOCUMENT);
+        let mut layout = Layout::read(value).unwrap();
+        let space = layout.space(&workspace).unwrap().clone();
+        let pending = |to: Spot| Pending {
+            pane: format!("{workspace}:p9"),
+            since_ms: fake.now_ms(),
+            content: None,
+            to: Some(to),
+            by: None,
+            closed: false,
+            extra: Extra::default(),
+        };
+        let beside = |pane: &str| Spot::Beside {
+            pane: pane.into(),
+            split: Split::Right,
+            ratio: 0.5,
+            before: false,
+        };
+        layout.pending.insert("op-in".into(), pending(beside(&space.tabs[1].root)));
+        layout.pending.insert("op-out".into(), pending(beside(&layout.workspaces[0].tabs[0].root.clone())));
+        fake.put(DOCUMENT, serde_json::to_value(&layout).unwrap());
+        a.refresh();
+        let id = if by == "tab_id" { &space.tabs[1].id } else { &workspace };
+        a.call(method, json!({by: id}));
+        let pending = fake.layout().pending;
+        assert!(pending["op-in"].closed, "{method}");
+        assert!(!pending["op-out"].closed, "{method}");
+    }
+}
+
 #[test]
 fn a_closed_pane_is_written_before_its_program_ends() {
     let (fake, mut a, mut b) = two();

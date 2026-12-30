@@ -592,3 +592,83 @@ fn a_script_hears_what_the_app_changes() {
     let _ = listener.kill();
     let _ = listener.wait();
 }
+
+/// Somebody starts a program for a workspace while a window is open.
+#[test]
+fn a_program_that_was_started_for_a_workspace_gets_its_pane_at_once() {
+    let Some(world) = World::new("asked") else {
+        return;
+    };
+    let window = Window::open_known(&world);
+    let mut app = Other::open(&world);
+    let begun = Instant::now();
+    let run = json!({"argv": ["/bin/sh", "-c", "echo for-review; exec /bin/sh"],
+                     "labels": {"apollo.space": "review"}, "no_parent": true});
+    let started = app.call("terminal.run", run).unwrap();
+    let terminal = started["address"].as_str().unwrap().to_owned();
+    let took = app.hears(begun, |layout| {
+        layout
+            .panes()
+            .any(|(_, _, _, pane)| pane.terminal.as_ref() == Some(&terminal))
+    });
+    eprintln!("a pane for it after {} ms", took.as_millis());
+    assert!(took < AT_ONCE, "{took:?}");
+    let (layout, _) = app.layout();
+    assert_eq!(layout.workspaces.len(), 2, "one more, for the unknown name");
+    world::wait_until("it is kept", || world.terminal(&terminal)["keep"] == true);
+    window.wait_for("review");
+}
+
+/// A person drags the border between two panes, slowly enough to see each step.
+#[test]
+fn a_dragged_border_is_written_with_pauses_and_ends_where_it_was_left() {
+    let Some(world) = World::new("drag") else {
+        return;
+    };
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    window.types(&format!("{CONTROL}\\"));
+    leave_control_mode(&window);
+    let mut app = Other::open(&world);
+    world::wait_until("two panes", || {
+        let layout = app.layout().0;
+        layout.panes().count() == 2 && layout.pending.is_empty()
+    });
+    let border = || {
+        let screen = window.screen();
+        let row = screen.lines().nth(9).unwrap().to_owned();
+        row.chars().position(|one| one == '│')
+    };
+    world::wait_until("the border", || border().is_some());
+    let at = border().unwrap() + 1;
+    let before = app.layout().1;
+    let begun = Instant::now();
+    window.types(&format!("\x1b[<0;{at};10M"));
+    for step in 1..=20 {
+        window.types(&format!("\x1b[<32;{};10M", at - step));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    window.types(&format!("\x1b[<0;{};10m", at - 20));
+    world::wait_until("the border is where it was left", || {
+        border().is_some_and(|now| now.abs_diff(at - 21) <= 1)
+    });
+    let took = begun.elapsed();
+    let ratio = |layout: &Layout| match &layout.workspaces[0].tabs[0].layout {
+        apollo_layout::Tree::Split { ratio, .. } => *ratio,
+        tree => panic!("{tree:?}"),
+    };
+    world::wait_until("the last step is written", || {
+        let (layout, _) = app.layout();
+        (ratio(&layout) - 0.5).abs() > 0.1
+    });
+    std::thread::sleep(AT_ONCE);
+    let (layout, version) = app.layout();
+    let writes = version - before;
+    eprintln!(
+        "{writes} writes in {} ms, ratio {}",
+        took.as_millis(),
+        ratio(&layout)
+    );
+    let most = took.as_millis() as u64 / 100 + 3;
+    assert!((2..=most).contains(&writes), "{writes} writes in {took:?}");
+}

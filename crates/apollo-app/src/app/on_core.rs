@@ -55,6 +55,8 @@ pub(crate) struct OnCore {
     me: String,
     /// The state changed since it was last compared with the layout.
     changed: bool,
+    /// When a border that a person drags was last written, and is written again.
+    dragged: Option<Instant>,
     events: SharedEvents,
     windows: Windows,
     pub(super) agents: Agents,
@@ -84,6 +86,9 @@ impl OnCore {
 
 /// How often the helper looks for what others left unfinished.
 const REPAIR_EVERY: Duration = Duration::from_secs(30);
+
+/// How often a border that a person drags is written.
+const DRAG_EVERY: Duration = Duration::from_millis(100);
 
 pub(crate) struct Documents {
     core: Arc<Core>,
@@ -350,6 +355,7 @@ impl App {
             shared: shared.clone(),
             me: me.clone(),
             changed: false,
+            dragged: None,
             events: SharedEvents::default(),
             windows: Windows::default(),
             repaired: None,
@@ -669,13 +675,17 @@ impl App {
         let Some(on) = &mut self.on_core else {
             return false;
         };
-        if !std::mem::take(&mut on.changed) {
+        if on.dragged.is_some_and(|at| Instant::now() < at) || !std::mem::take(&mut on.changed) {
             return false;
         }
+        on.dragged = None;
         let (last, _) = on.shared.layout();
         let hidden = self.hidden_panes();
         if crate::shared::capture::capture(&self.state, &last, &hidden, 0) != last {
-            let _ = self.change_layout(|_| ());
+            if let Err(ChangeError::Store(_) | ChangeError::Busy) = self.change_layout(|_| ()) {
+                // Core is away, or others wrote all the time: the next turn tries again.
+                self.note_state_change();
+            }
         }
         true
     }
@@ -736,9 +746,61 @@ impl App {
             Ok(request) => request,
             Err(answer) => return answer,
         };
+        if matches!(request.method, Method::LayoutSetSplitRatio(_)) && self.is_dragged_on() {
+            self.note_state_change();
+            return answer(self, request);
+        }
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
         self.answer_as_change(id, |app, _| answer(app, request.clone()))
+    }
+
+    /// Whether a border moved a moment ago. A window draws every step of it, and writes it with a
+    /// pause in between.
+    fn is_dragged_on(&mut self) -> bool {
+        let Some(on) = self.on_core.as_mut().filter(|_| crate::engine::has_window()) else {
+            return false;
+        };
+        let now = Instant::now();
+        if on.dragged.is_some_and(|at| now < at) {
+            return true;
+        }
+        on.dragged = Some(now + DRAG_EVERY);
+        false
+    }
+
+    /// When a border that moved on is written.
+    pub(super) fn drag_deadline(&self) -> Option<Instant> {
+        self.on_core.as_ref().filter(|on| on.changed)?.dragged
+    }
+
+    /// Somebody started a program for a workspace or a tab. It gets its pane at once, and keeps it
+    /// when core starts again.
+    pub(super) fn give_place(&mut self, terminal: &str, labels: &Value) {
+        use crate::shared::repair::{FOR_SPACE_LABEL, PANE_LABEL};
+        if labels[FOR_SPACE_LABEL].is_null()
+            || !labels[PANE_LABEL].is_null()
+            || crate::engine::role() == Some(Role::Command)
+        {
+            return;
+        }
+        let Some(core) = self.core() else { return };
+        let Ok(record) = core.call("terminal.get", json!({"terminal": terminal})) else {
+            return;
+        };
+        if record["state"] != "live" || !record["labels"][PANE_LABEL].is_null() {
+            return;
+        }
+        if record["keep"] != true {
+            core.post("terminal.keep", json!({"terminal": terminal, "keep": true}));
+        }
+        if let Err(error) = self.repair_layout() {
+            crate::logging::failing!(
+                "layout",
+                "cannot give a program its pane: {}",
+                crate::logging::known(&error)
+            );
+        }
     }
 
     /// The answer to a request, as one change of the layout.
