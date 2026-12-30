@@ -7,6 +7,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 struct ChildGuard(Child);
 
 impl Drop for ChildGuard {

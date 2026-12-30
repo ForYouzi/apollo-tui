@@ -89,7 +89,7 @@ apollo agent rename w1:p2 'Agent Hello'
 apollo agent get 'Agent Hello'
 ```
 
-If a target or new name looks like an option, put `--` **before the target**. For example, `apollo agent rename -- w1:p2 --clear` names the agent `--clear`; `apollo agent rename -- --clear New` renames that same agent to `New`. To remove its name instead, use `apollo agent rename w1:p2 --clear` (no separator). For a terminal command where a name overlaps a terminal ID or agent kind, use the pane ID to select the intended agent.
+If a target or new name looks like an option, put `--` **before the target**. For example, `apollo agent rename -- w1:p2 --clear` names the agent `--clear`; `apollo agent rename -- --clear New` renames that same agent to `New`. To remove its name instead, use `apollo agent rename w1:p2 --clear` (no separator). A target that looks like the ID of a pane or terminal, such as `w1:p2` or `t7`, always means that one, never an agent with such a name. For a terminal command where a name overlaps a terminal ID or agent kind, use the pane ID to select the intended agent.
 
 Use `apollo agent list --workspace <id>` to list only one workspace, or `apollo agent list --current` from an Apollo pane to use that pane's live workspace. `--current` rejects missing caller context, remote targets and explicit session overrides. It follows moved panes instead of trusting an inherited workspace ID. A valid empty workspace returns no agents. Without either flag, the list remains global. JSON and table output use the same filter. Detached agents match their recorded origin workspace.
 
@@ -123,7 +123,7 @@ Closing a tab normally stops every terminal in it. To close a tab while keeping 
 apollo tab close <tab-id> --keep-agents
 ```
 
-Plain shell panes in the closed tab shut down as usual, while each agent terminal keeps running in core. You can also detach a single agent directly:
+Plain shell panes in the closed tab shut down as usual, while each agent terminal keeps running in core. Apollo looks for agents again before it closes anything. A terminal that it can't check in time goes to the background too. You can also detach a single agent directly:
 
 ```sh
 apollo agent detach <target>

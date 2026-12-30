@@ -207,6 +207,22 @@ impl PaneLaunchEnv {
         self
     }
 
+    /// Which workspace, tab and pane a program is in.
+    pub(crate) fn identity_variables(&self) -> Vec<(&'static str, String)> {
+        match &self.identity {
+            PaneLaunchIdentity::Managed {
+                workspace_id,
+                tab_id,
+                pane_id,
+            } => vec![
+                (crate::integration::APOLLO_WORKSPACE_ID_ENV_VAR, workspace_id.clone()),
+                (crate::integration::APOLLO_TAB_ID_ENV_VAR, tab_id.clone()),
+                (crate::integration::APOLLO_PANE_ID_ENV_VAR, pane_id.clone()),
+            ],
+            PaneLaunchIdentity::Inherit | PaneLaunchIdentity::OmitPane => Vec::new(),
+        }
+    }
+
     pub(crate) fn without_pane_identity(mut self) -> Self {
         self.identity = PaneLaunchIdentity::OmitPane;
         self
@@ -214,8 +230,6 @@ impl PaneLaunchEnv {
 }
 
 fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
-    #[cfg(unix)]
-    crate::platform::ssh_agent::apply_pane_env(cmd);
     // A new pane is not a child agent of the process that started the server.
     // Explicit launch env below can opt back into an intentional child session.
     for key in PARENT_AGENT_VARIABLES {
@@ -227,20 +241,11 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     cmd.env(crate::APOLLO_ENV_VAR, crate::APOLLO_ENV_VALUE);
     crate::integration::apply_pane_base_env(cmd);
     crate::platform::apply_pane_runtime_marker(cmd);
-    match &launch_env.identity {
-        PaneLaunchIdentity::Inherit => {}
-        PaneLaunchIdentity::Managed {
-            workspace_id,
-            tab_id,
-            pane_id,
-        } => {
-            cmd.env(crate::integration::APOLLO_WORKSPACE_ID_ENV_VAR, workspace_id);
-            cmd.env(crate::integration::APOLLO_TAB_ID_ENV_VAR, tab_id);
-            cmd.env(crate::integration::APOLLO_PANE_ID_ENV_VAR, pane_id);
-        }
-        PaneLaunchIdentity::OmitPane => {
-            cmd.env_remove(crate::integration::APOLLO_PANE_ID_ENV_VAR);
-        }
+    for (name, value) in launch_env.identity_variables() {
+        cmd.env(name, value);
+    }
+    if launch_env.identity == PaneLaunchIdentity::OmitPane {
+        cmd.env_remove(crate::integration::APOLLO_PANE_ID_ENV_VAR);
     }
 }
 
@@ -2184,6 +2189,47 @@ pub enum WheelRouting {
     AlternateScroll,
 }
 
+/// The shell of a pane, with the variables that every pane has.
+fn shell_command(
+    cwd: &std::path::Path,
+    shell_config: PaneShellConfig<'_>,
+    launch_env: &PaneLaunchEnv,
+) -> std::io::Result<CommandBuilder> {
+    let mut cmd = pane_shell_command_builder(shell_config)?;
+    cmd.cwd(crate::platform::normalize_cwd_for_launch(cwd));
+    apply_pane_terminal_env(&mut cmd);
+    apply_pane_launch_env(&mut cmd, launch_env);
+    Ok(cmd)
+}
+
+/// The variables that a program must not take over from core.
+fn variables_of_core() -> Vec<&'static str> {
+    HOST_TERMINAL_VARIABLES
+        .into_iter()
+        .chain(PARENT_AGENT_VARIABLES)
+        .collect()
+}
+
+/// Starts the shell of a pane without showing it, and gives the record of its terminal.
+pub(crate) fn run_shell_on_core(
+    core: &Arc<crate::core::Core>,
+    cwd: &std::path::Path,
+    shell_config: PaneShellConfig<'_>,
+    launch_env: &PaneLaunchEnv,
+    scrollback_bytes: usize,
+    view: &crate::core::Attach,
+    labels: std::collections::BTreeMap<&'static str, String>,
+) -> std::io::Result<serde_json::Value> {
+    let launch = crate::core::Launch {
+        command: &shell_command(cwd, shell_config, launch_env)?,
+        unset: &variables_of_core(),
+        scrollback_bytes,
+        labels,
+        temporary: false,
+    };
+    Ok(crate::core::run(core, &launch, view)?)
+}
+
 /// What a new pane shows.
 enum PaneProgram {
     Start(CommandBuilder),
@@ -2193,16 +2239,13 @@ enum PaneProgram {
 
 /// Starts what `cmd` describes in a terminal of core and gives its record.
 fn run_on_core(
-    core: &crate::core::Core,
+    core: &Arc<crate::core::Core>,
     cmd: &CommandBuilder,
     scrollback_bytes: usize,
     agent_detection: AgentDetection,
     view: &crate::core::Attach,
 ) -> std::io::Result<serde_json::Value> {
-    let unset: Vec<_> = HOST_TERMINAL_VARIABLES
-        .into_iter()
-        .chain(PARENT_AGENT_VARIABLES)
-        .collect();
+    let unset = variables_of_core();
     // A pane without agents is a popup or the like: it belongs to its window only.
     let temporary = is_temporary(agent_detection);
     let run = |labels: std::collections::BTreeMap<&'static str, String>| {
@@ -2327,9 +2370,15 @@ impl crate::core::Viewer for PaneViewer {
     }
 
     fn closed(&mut self, reason: serde_json::Value) {
+        if reason["reason"].is_null() {
+            // This process looked away.
+            return;
+        }
         let ended = matches!(reason["reason"].as_str(), Some("exited" | "killed" | "removed"));
-        if !ended && !self.temporary && crate::engine::shared().is_some() {
-            let _ = self.events.blocking_send(AppEvent::Core(CoreNews::Lost(self.id.clone())));
+        if !self.temporary && crate::engine::shared().is_some() {
+            let id = self.id.clone();
+            let news = if ended { CoreNews::Ended(id) } else { CoreNews::Lost(id) };
+            let _ = self.events.blocking_send(AppEvent::Core(news));
             return;
         }
         let exit_reason = if ended {
@@ -3063,10 +3112,7 @@ impl PaneRuntime {
     ) -> std::io::Result<Self> {
         let windows_powershell_prompt_cwd_reporting =
             uses_windows_powershell_pane_shell(shell_config);
-        let mut cmd = pane_shell_command_builder(shell_config)?;
-        cmd.cwd(crate::platform::normalize_cwd_for_launch(&cwd));
-        apply_pane_terminal_env(&mut cmd);
-        apply_pane_launch_env(&mut cmd, launch_env);
+        let cmd = shell_command(&cwd, shell_config, launch_env)?;
         Self::spawn_command_builder(
             pane_id,
             rows,

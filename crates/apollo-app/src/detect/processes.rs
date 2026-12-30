@@ -1,5 +1,7 @@
 //! Which agent runs in a terminal, from core's list of its processes.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use super::Agent;
@@ -122,8 +124,27 @@ impl Processes {
         }
     }
 
+    /// Whether an agent runs anywhere in the terminal, in front or behind. None when the list is
+    /// not whole and shows none.
+    pub(crate) fn has_agent(&self) -> Option<bool> {
+        let group = |process: &Process| process.group.unwrap_or(process.info.pid);
+        let mut jobs: BTreeMap<u32, Vec<ForegroundProcess>> = BTreeMap::new();
+        for process in &self.list {
+            jobs.entry(group(process)).or_default().push(process.info.clone());
+        }
+        let found = jobs.into_iter().any(|(process_group_id, processes)| {
+            let job = ForegroundJob {
+                process_group_id,
+                processes,
+            };
+            crate::pane::agent_in_job(&job).is_some()
+        });
+        (found || self.complete).then_some(found)
+    }
+
     /// The name of the terminal's shell, when it waits for a command and nothing else runs in
     /// front.
+    #[cfg_attr(not(test), expect(dead_code, reason = "agent.start needs it next"))]
     pub(crate) fn idle_shell(&self, shell: u32) -> Option<String> {
         let job = self.job()?;
         let [process] = job.processes.as_slice() else {
@@ -179,12 +200,23 @@ mod tests {
         let shell = process(SHELL, 10, true, &["zsh"]);
         let suspended = processes(&[shell.clone(), process(20, 20, false, &["claude"])]);
         assert_eq!(suspended.look_for(known), Sight::Behind);
-        let ended = processes(&[shell.clone()]);
+        let ended = processes(std::slice::from_ref(&shell));
         assert_eq!(ended.look_for(known), Sight::Gone);
         assert_eq!(ended.idle_shell(SHELL), Some("zsh".into()));
         // Nothing can be said when a part of the list is missing.
         let partly = Processes::read(&json!({"processes": [shell], "complete": false}));
         assert_eq!(partly.look_for(known), Sight::Unclear);
+    }
+
+    #[test]
+    fn an_agent_behind_the_shell_is_there_and_a_part_of_a_list_says_nothing() {
+        let shell = process(SHELL, 10, true, &["zsh"]);
+        let behind = processes(&[shell.clone(), process(20, 20, false, &["claude"])]);
+        assert_eq!(behind.has_agent(), Some(true));
+        assert_eq!(processes(&[shell.clone()]).has_agent(), Some(false));
+        let partly = Processes::read(&json!({"processes": [shell], "complete": false}));
+        assert_eq!(partly.has_agent(), None);
+        assert_eq!(Processes::read(&json!({})).has_agent(), None);
     }
 
     #[test]

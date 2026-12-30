@@ -68,7 +68,9 @@ fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
     let panes = layout.panes().map(|(space, _, id, pane)| {
         let space_name = space.name.clone().unwrap_or_else(|| {
             let folder = std::path::Path::new(&space.cwd).file_name();
-            folder.map_or(space.cwd.clone(), |name| name.to_string_lossy().into_owned())
+            folder.map_or(space.cwd.clone(), |name| {
+                name.to_string_lossy().into_owned()
+            })
         });
         let number = split_pane_id(id).map_or(0, |(_, number)| number);
         let pane_name = pane.label.clone();
@@ -151,10 +153,15 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
         .collect();
     layout.drop_moved_to(&gone);
 
+    let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();
     let mut kill = Vec::new();
     layout.closing.retain(|terminal, since_ms| {
         if !is_old(*since_ms, now_ms) {
             return true;
+        }
+        // Whatever happened, a program that has a pane is not ended.
+        if named.contains(terminal) {
+            return false;
         }
         let lives = alive.contains_key(terminal.as_str());
         if lives {

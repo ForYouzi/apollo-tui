@@ -246,6 +246,12 @@ fn every_hook_reports_with_no_window_open() {
         }
         let (pane, terminal) = pane(&world);
         run(&world, &pane, name);
+        if target == "opencode" {
+            // The part of the hook in its screen says first which conversation is open.
+            let mut open = first.clone();
+            open["options"]["session-start-source"] = json!("select");
+            send(&world, &pane, &open, seq);
+        }
         for report in reports {
             seq += 1;
             send(&world, &pane, report, seq);
@@ -260,7 +266,10 @@ fn every_hook_reports_with_no_window_open() {
             assert!(told.contains(&session), "{report}: {session}");
         }
 
-        // An older report changes nothing.
+        // An older report changes nothing. A choice on the screen of OpenCode has no order.
+        if first["options"]["session-start-source"] == "select" {
+            continue;
+        }
         let before = document(&world, &terminal);
         let mut old = first.clone();
         old["options"]["agent-session-id"] = json!("another");
@@ -275,7 +284,9 @@ fn send(world: &World, pane: &str, report: &Value, seq: u64) {
     for (name, value) in report["options"].as_object().unwrap() {
         args.extend([format!("--{name}"), value.as_str().unwrap().into()]);
     }
-    args.extend(["--seq".to_owned(), seq.to_string()]);
+    if report["options"]["session-start-source"] != "select" {
+        args.extend(["--seq".to_owned(), seq.to_string()]);
+    }
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     works(world, &args);
 }
@@ -380,7 +391,9 @@ fn an_agent_in_the_background_goes_on_and_comes_back() {
     assert_eq!(detached()["name"], "worker");
     assert_eq!(detached()["agent_status"], "done");
 
-    world.json(&["agent", "reattach", "worker", "--pane", &first, "--split", "right"]);
+    let tab = world.result(&["pane", "get", &first])["pane"]["tab_id"].take();
+    let tab = tab.as_str().unwrap();
+    world.json(&["agent", "reattach", "worker", "--tab", tab, "--split", "right"]);
     assert_eq!(agent(&world, "worker")["terminal_id"], terminal.as_str());
     assert_eq!(document(&world, &terminal)["session"]["value"], "p1");
     world.json(&["agent", "detach", "worker"]);
@@ -499,4 +512,55 @@ fn closing_a_tab_can_keep_its_agents() {
     let shell = other["terminal_id"].as_str().unwrap();
     let live = world.core(&["ls"])["terminals"].to_string();
     assert!(live.contains(&format!("{terminal:?}")) && !live.contains(&format!("{shell:?}")), "{live}");
+}
+
+#[test]
+fn closing_a_tab_keeps_an_agent_that_nobody_has_seen_yet() {
+    let Some(world) = world("late") else { return };
+    let (first, terminal) = pane(&world);
+    pane(&world);
+    let tab = world.result(&["pane", "get", &first])["pane"]["tab_id"].take();
+    // Somebody holds the lease and looks at nothing.
+    let lease = "tui.lease.detect";
+    let version = || world.call("doc.get", json!({"name": lease}))["version"].clone();
+    wait_until("nobody else has the lease", || {
+        let far = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64 + 60_000;
+        let value = json!({"holder": "somebody", "epoch": 99, "expires_ms": far});
+        world.call(
+            "doc.set",
+            json!({"name": lease, "version": version(), "value": value, "ephemeral": true}),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        world.call("doc.get", json!({"name": lease}))["value"]["holder"] == "somebody"
+    });
+    types(&world, &first, "claude");
+    wait_until("it runs", || world.terminal(&terminal)["foreground"]["pid"] != world.terminal(&terminal)["pid"]);
+    assert!(document(&world, &terminal)["kind"].is_null(), "nobody saw it");
+
+    let closed = world.result(&["tab", "close", tab.as_str().unwrap(), "--keep-agents"]);
+    assert_eq!(closed["detached_agents"][0]["terminal_id"], terminal.as_str(), "{closed}");
+    assert_eq!(closed["detached_agents"][0]["agent"], "claude");
+    assert_eq!(world.terminal(&terminal)["state"], "live");
+}
+
+#[test]
+fn a_late_stop_ends_no_other_agent() {
+    let Some(world) = world("stop") else { return };
+    let (first, terminal) = pane(&world);
+    let (second, other) = pane(&world);
+    let (third, _) = pane(&world);
+    run(&world, &first, "claude");
+    run(&world, &second, "codex");
+    world.json(&["agent", "rename", &second, &terminal]);
+    world.json(&["agent", "detach", &first]);
+    world.json(&["agent", "detach", &second]);
+    // Somebody takes the first one back before the stop comes.
+    let tab = world.result(&["pane", "get", &third])["pane"]["tab_id"].take();
+    let tab = tab.as_str().unwrap();
+    world.json(&["agent", "reattach", &terminal, "--tab", tab, "--split", "right"]);
+    assert_eq!(refused(&world, &["agent", "stop", &terminal]), "agent_not_found");
+    for terminal in [&terminal, &other] {
+        assert_eq!(world.terminal(terminal)["state"], "live");
+    }
+    world.json(&["agent", "stop", &other]);
 }

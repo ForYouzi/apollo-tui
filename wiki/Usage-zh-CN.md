@@ -89,7 +89,7 @@ apollo agent rename w1:p2 'Agent Hello'
 apollo agent get 'Agent Hello'
 ```
 
-如果目标名称或新名称形似选项，请在**目标之前**加 `--`。例如，`apollo agent rename -- w1:p2 --clear` 将智能体命名为 `--clear`；`apollo agent rename -- --clear New` 再将同一智能体改名为 `New`。若要清除名称，请使用不带分隔符的 `apollo agent rename w1:p2 --clear`。如果名称与终端 ID 或智能体类型重合，在终端命令中请使用窗格 ID 选择目标智能体。
+如果目标名称或新名称形似选项，请在**目标之前**加 `--`。例如，`apollo agent rename -- w1:p2 --clear` 将智能体命名为 `--clear`；`apollo agent rename -- --clear New` 再将同一智能体改名为 `New`。若要清除名称，请使用不带分隔符的 `apollo agent rename w1:p2 --clear`。形如窗格或终端 ID 的目标，例如 `w1:p2` 或 `t7`，始终指该窗格或终端，不会指同名的智能体。如果名称与终端 ID 或智能体类型重合，在终端命令中请使用窗格 ID 选择目标智能体。
 
 用 `apollo agent list --workspace <id>` 只列出一个工作区，或在 Apollo 窗格内运行 `apollo agent list --current`，使用该窗格当前所属的工作区。`--current` 会拒绝缺失的调用方上下文、远程目标和显式会话覆盖。窗格移动后，它会使用实时位置，而不是继承的旧工作区 ID。有效但空的工作区返回空列表。不带这两个选项时仍列出全部智能体。JSON 和表格使用相同筛选规则。后台智能体按记录的原工作区匹配。
 
@@ -123,7 +123,7 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 apollo tab close <tab-id> --keep-agents
 ```
 
-该标签页中的普通 shell 窗格会照常关闭，智能体终端则在 core 中继续运行。也可以直接分离单个智能体：
+该标签页中的普通 shell 窗格会照常关闭，智能体终端则在 core 中继续运行。关闭之前，Apollo 会再次查找智能体。来不及检查的终端也会转入后台。也可以直接分离单个智能体：
 
 ```sh
 apollo agent detach <target>

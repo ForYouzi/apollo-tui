@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+#[path = "own_folders.rs"]
+mod own_folders;
 #[path = "terminal_screen.rs"]
 mod terminal_screen;
 

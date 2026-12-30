@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::{json, Value};
 
@@ -10,7 +11,7 @@ use super::actions::PaneStateUpdate;
 use super::{App, AppState};
 use crate::core::Core;
 use crate::detect::{parse_agent_label, Agent as Kind, AgentState};
-use crate::detect::processes::Sight;
+use crate::detect::processes::{Processes, Sight};
 use crate::events::AppEvent;
 use crate::shared::agents::{self, Agent, Owner};
 use crate::shared::given_names::{self, Names, Running, KIND_LABEL, NAME_LABEL};
@@ -222,7 +223,7 @@ impl App {
             crate::terminal::command::CommandObservation::from_process(front.pid, &front.name);
         if terminal
             .command
-            .observe(observation, std::time::Instant::now())
+            .observe(observation, Instant::now())
         {
             terminal.revision = terminal.revision.wrapping_add(1);
             self.render_dirty.request_generic();
@@ -397,14 +398,22 @@ impl App {
 
     /// Looks who runs in a terminal now, in case nobody did it yet.
     pub(super) fn recognize_agent(&mut self, id: &TerminalId) {
+        let Some(on) = &self.on_core else { return };
+        let lost = |record: &Record| record.pid.is_none();
+        if on.agents.record(id.as_str()).is_none_or(lost) {
+            return;
+        }
+        let Some(core) = self.core() else { return };
+        if let Some(list) = super::agent_watch::processes(&core, id.as_str()) {
+            self.recognize_agent_in(id, &list);
+        }
+    }
+
+    fn recognize_agent_in(&mut self, id: &TerminalId, list: &Processes) {
         let known = self
             .on_core
             .as_ref()
             .and_then(|on| on.agents.owner(id.as_str()));
-        let Some(core) = self.core() else { return };
-        let Some(list) = super::agent_watch::processes(&core, id.as_str()) else {
-            return;
-        };
         match list.look_for(known) {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
                 let same = known.is_some_and(|(old, before)| {
@@ -415,6 +424,25 @@ impl App {
             Sight::Gone if known.is_some() => self.change_agent(id, TerminalState::end_agent),
             _ => {}
         }
+    }
+
+    /// Whether a terminal that is about to end has to go on because an agent runs in it. What
+    /// is known can be late, so this asks core. Without an answer until then, it goes on.
+    pub(super) fn has_to_go_on(&mut self, id: &TerminalId, until: Instant) -> bool {
+        let is_agent = |app: &Self| {
+            let terminal = app.state.terminals.get(id);
+            terminal.is_some_and(TerminalState::is_agent_terminal)
+        };
+        let Some(core) = self.core().filter(|_| !is_agent(self)) else {
+            return is_agent(self);
+        };
+        let patience = until.saturating_duration_since(Instant::now());
+        let list = super::agent_watch::processes_within(&core, id.as_str(), patience);
+        let Some(list) = list.filter(|_| !patience.is_zero()) else {
+            return true;
+        };
+        self.recognize_agent_in(id, &list);
+        list.has_agent().unwrap_or(true) || is_agent(self)
     }
 
     /// Changes what is known about the agent in a terminal, and tells core and the others.
@@ -610,7 +638,7 @@ impl App {
 
     /// The same for all whose time has come.
     pub(super) fn settle_due_launches(&mut self) -> bool {
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         let due: Vec<TerminalId> = self
             .state
             .terminals

@@ -71,7 +71,8 @@ impl App {
     pub(super) fn handle_agent_resolve(&mut self, id: String, target: AgentTarget) -> String {
         self.reconcile_managed_agent_target(&target.target);
         let exact_aliases: Vec<_> = self.state.terminals.values()
-            .filter(|terminal| terminal.agent_name.as_deref() == Some(target.target.as_str()))
+            .filter(|terminal| terminal.agent_name.as_deref() == Some(target.target.as_str())
+                && !super::super::terminal_targets::is_id(&target.target))
             .map(|terminal| terminal.id.clone()).collect();
         let terminal_id = match exact_aliases.as_slice() {
             [only] => only.to_string(),

@@ -264,7 +264,7 @@ def verdict(case, mode, evidence):
             path = raw[6:-6].decode("utf-8")
         except UnicodeDecodeError:
             return "fail", "Staged clipboard image path is not UTF-8"
-        valid_path = re.fullmatch(r"[A-Za-z]:\\.*\\apollo-clipboard-images-[^\\]+\\[^\\]+\.png", path)
+        valid_path = re.fullmatch(r"[A-Za-z]:\\.*\\files\\t\d+\\clipboard(-\d+)?\.png", path)
         if not valid_path:
             return "fail", "Pane did not receive a staged clipboard PNG path"
         # A staged image must come from the bridge reacting to an empty paste, not

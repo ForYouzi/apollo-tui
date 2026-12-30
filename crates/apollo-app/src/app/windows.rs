@@ -119,7 +119,7 @@ fn saved_view() -> View {
         .unwrap_or_default()
 }
 
-fn save_view(view: &View) {
+pub(crate) fn save_view(view: &View) {
     let file = view_file();
     // Another window may write at the same time: each writes a file of its own first.
     let new = file.with_extension(format!("json.{}", std::process::id()));

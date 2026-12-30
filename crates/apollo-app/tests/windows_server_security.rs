@@ -22,6 +22,9 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcessToken, CREATE_NO_WINDOW,
 };
 
+#[path = "support/own_folders.rs"]
+mod own_folders;
+
 struct TestServer {
     child: Option<Child>,
     directory: PathBuf,

@@ -59,7 +59,7 @@
 
 ## 通过 --remote 连接时
 
-使用 `apollo --remote <host>` 时，`--remote-keybindings local`（默认）沿用你本地配置里的快捷键，`--remote-keybindings server` 改用远程服务器的快捷键。参见[远程](Remote-zh-CN#快捷键)。
+使用 `apollo --remote <host>` 时，`--remote-keybindings local`（默认）沿用你本地配置里的快捷键，`--remote-keybindings server` 改用远程机器的快捷键。参见[远程](Remote-zh-CN#快捷键)。
 
 ## 快捷键表
 

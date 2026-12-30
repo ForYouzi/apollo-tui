@@ -179,10 +179,12 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, detached)| {
-                self.state
-                    .terminals
-                    .get(&detached.terminal_id)
-                    .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
+                !super::terminal_targets::is_id(target)
+                    && self
+                        .state
+                        .terminals
+                        .get(&detached.terminal_id)
+                        .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -218,6 +220,37 @@ impl App {
             code: "agent_not_found".into(),
             message: format!("detached agent target {target} not found"),
         })
+    }
+
+    /// Puts the id of the agent that a request means now in the place of its name: a change can
+    /// run again after others gave the name to another agent. An error is the answer.
+    pub(super) fn bind_target(
+        &self,
+        mut request: crate::api::schema::Request,
+    ) -> Result<crate::api::schema::Request, String> {
+        use crate::api::schema::Method;
+
+        let detached = |target: &str| {
+            self.resolve_detached_agent_index(target)
+                .map(|at| self.state.detached_terminals[at].terminal_id.to_string())
+        };
+        let bound = match &mut request.method {
+            Method::AgentStop(params) => detached(&params.target).map(|id| params.target = id),
+            Method::AgentReattach(params) => detached(&params.target).map(|id| params.target = id),
+            Method::AgentDetach(params) => self
+                .resolve_agent_target(&params.target)
+                .map(|target| {
+                    if let Some(id) = self.public_pane_id(target.ws_idx, target.pane_id) {
+                        params.target = id;
+                    }
+                })
+                .map_err(|error| self.agent_target_error_body(error)),
+            _ => Ok(()),
+        };
+        match bound {
+            Ok(()) => Ok(request),
+            Err(error) => Err(super::api::responses::encode_error_body(request.id, error)),
+        }
     }
 
     fn detached_target_ambiguous_error(

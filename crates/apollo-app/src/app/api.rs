@@ -134,6 +134,9 @@ impl App {
         {
             return self
                 .change_layout(|app| {
+                    if !app.still_ended(pane_id) {
+                        return Vec::new();
+                    }
                     app.handle_internal_event_now(AppEvent::PaneDied {
                         pane_id,
                         exit_reason,
@@ -1106,13 +1109,6 @@ impl App {
                     id: request.id,
                     result: ResponseResult::Ok {},
                 }
-            }
-            Method::ServerSshAgentRegister(_) => {
-                return responses::encode_error(
-                    request.id,
-                    "connection_local_only",
-                    "SSH agent registration requires a persistent local JSON API connection",
-                );
             }
             Method::ServerLiveHandoff(_) => {
                 let response = ErrorResponse {
