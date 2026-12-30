@@ -478,7 +478,9 @@ pub(crate) fn create_config_temporary(
         lpSecurityDescriptor: null_mut(),
         bInheritHandle: 0,
     };
-    descriptor.write_to_security_attributes(&mut attributes);
+    // interprocess has another version of windows-sys, with a type of its own.
+    // SAFETY: it points to a SECURITY_ATTRIBUTES that can be written.
+    unsafe { descriptor.write_to_security_attributes_ptr((&raw mut attributes).cast()) };
     let path = extended_length_path(path)?;
     let handle = unsafe {
         CreateFileW(
@@ -612,7 +614,6 @@ use windows_sys::{
         },
         Globalization::{CompareStringOrdinal, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN},
         Security::SECURITY_ATTRIBUTES,
-        Storage::FileSystem::CreateDirectoryW,
         System::{
             Console::GetConsoleWindow,
             DataExchange::{
@@ -884,23 +885,6 @@ fn quote_windows_command_line_arg(value: &str) -> String {
     quoted
 }
 
-pub(crate) fn create_remote_ssh_config_dir(_control_socket_name: &str) -> std::io::Result<PathBuf> {
-    let base = remote_private_temp_base();
-    std::fs::create_dir_all(&base)?;
-    for attempt in 0..100 {
-        let dir = base.join(format!("ssh-{}-{attempt}", std::process::id()));
-        match create_remote_private_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "failed to create private apollo ssh config directory",
-    ))
-}
-
 pub(crate) fn create_remote_ssh_config_file(
     path: &std::path::Path,
 ) -> std::io::Result<std::fs::File> {
@@ -908,29 +892,6 @@ pub(crate) fn create_remote_ssh_config_file(
         .write(true)
         .create_new(true)
         .open(path)
-}
-
-pub(crate) fn create_remote_private_dir(path: &std::path::Path) -> std::io::Result<()> {
-    use interprocess::os::windows::security_descriptor::{
-        AsSecurityDescriptorExt as _, SecurityDescriptor,
-    };
-    use widestring::U16CString;
-
-    let sddl = U16CString::from_str("D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;OW)")
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
-    let security_descriptor = SecurityDescriptor::deserialize(&sddl)?;
-    let mut security_attributes = SECURITY_ATTRIBUTES {
-        nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
-        lpSecurityDescriptor: null_mut(),
-        bInheritHandle: 0,
-    };
-    security_descriptor.write_to_security_attributes(&mut security_attributes);
-    let path = extended_length_path(path)?;
-    if unsafe { CreateDirectoryW(path.as_ptr(), &security_attributes) } != 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
 }
 
 fn extended_length_path(path: &std::path::Path) -> std::io::Result<Vec<u16>> {
@@ -2010,7 +1971,7 @@ pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Op
 }
 
 fn process_entry_identifies_agent(entry: &WindowsProcessEntry) -> bool {
-    crate::detect::identify_agent(&entry.name).is_some()
+    crate::detect::parse_agent_label(&entry.name).is_some()
         || crate::detect::identify_agent_in_job(&foreground_job_from_entry(entry)).is_some()
 }
 
@@ -2735,8 +2696,10 @@ fn read_process_command_line(process: HANDLE) -> Option<String> {
         return None;
     }
     let units = buffer[string_offset..string_offset + length]
-        .chunks_exact(2)
-        .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|unit| u16::from_ne_bytes(*unit))
         .collect::<Vec<_>>();
     String::from_utf16(&units)
         .ok()
@@ -3010,8 +2973,10 @@ fn read_clipboard_unicode_text() -> Option<String> {
             }
             let bytes = clipboard_global_bytes(CF_UNICODETEXT as u32, MAX_CLIPBOARD_TEXT_BYTES)?;
             let units = bytes
-                .chunks_exact(2)
-                .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_ne_bytes(*pair))
                 .take_while(|unit| *unit != 0);
             return String::from_utf16(&units.collect::<Vec<_>>()).ok();
         }
@@ -3859,21 +3824,6 @@ mod tests {
     }
 
     #[test]
-    fn private_remote_directory_supports_long_paths() {
-        let base = std::env::temp_dir().join(format!(
-            "apollo-private-remote-dir-test-{}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&base).expect("create test base");
-        let private = base.join("x".repeat(240));
-
-        super::create_remote_private_dir(&private).expect("create private long-path directory");
-        fs::write(private.join("probe"), b"ok").expect("write inherited private file");
-
-        fs::remove_dir_all(base).expect("remove test directory");
-    }
-
-    #[test]
     fn windows_conpty_native_encoder_uses_canonical_phase_and_repeat_count() {
         let key = crate::input::TerminalKey::new(
             crossterm::event::KeyCode::Char('7'),
@@ -3990,8 +3940,10 @@ mod tests {
             .decode(encoded)
             .unwrap();
         let utf16 = bytes
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| u16::from_le_bytes(*chunk))
             .collect::<Vec<_>>();
         assert_eq!(
             String::from_utf16(&utf16).unwrap(),

@@ -72,6 +72,10 @@ signal-hook.workspace = true
 zbus.workspace = true
 futures-util.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests answer as logind on a bus of their own.
+zbus = { workspace = true, features = ["service"] }
+
 [target.'cfg(windows)'.dependencies]
 # UTF-16 SDDL input for interprocess security descriptors.
 widestring.workspace = true
