@@ -92,12 +92,13 @@ operations::define_operations! {
     AgentStart(AgentStartParams) => "agent.start", true, false;
     AgentPrompt(AgentPromptParams) => "agent.prompt", true, false;
     AgentWait(AgentWaitParams) => "agent.wait", false, false;
+    AgentInterrupt(AgentTarget) => "agent.interrupt", false, true;
     AgentDetach(AgentTarget) => "agent.detach", true, true;
     AgentReattach(AgentReattachParams) => "agent.reattach", true, true;
     AgentStop(AgentTarget) => "agent.stop", true, true;
     PaneSplit(PaneSplitParams) => "pane.split", true, true;
     PaneSwap(PaneSwapParams) => "pane.swap", true, true;
-    PaneMove(PaneMoveParams) => "pane.move", true, false;
+    PaneMove(PaneMoveParams) => "pane.move", true, true;
     PaneZoom(PaneZoomParams) => "pane.zoom", true, true;
     PaneLayout(PaneLayoutParams) => "pane.layout", false, false;
     PaneProcessInfo(PaneProcessInfoParams) => "pane.process_info", false, false;
@@ -164,7 +165,6 @@ operations::define_operations! {
     TeamPoll(TeamPoll) => "team.poll", false, false;
     TeamAck(TeamAck) => "team.ack", false, false;
     AgentMessage(AgentMessageParams) => "agent.message", false, true;
-    AgentInterrupt(AgentTarget) => "agent.interrupt", false, true;
     AgentFindInstalled(EmptyParams) => "agent.find_installed", false, true;
     AgentLaunch(AgentLaunchParams) => "agent.launch", false, true;
 }

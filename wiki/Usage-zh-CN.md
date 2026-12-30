@@ -156,6 +156,8 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 
 右键点击正在工作的智能体并选择 `Interrupt`，或按 `prefix+shift+i` 中断当前智能体。智能体会停下手中的工作并等待你，如同你按了它自己的中断键。Apollo 不会先询问。只有智能体在工作时才有这一项。
 
+在脚本中运行 `apollo agent interrupt <target>`。会报告状态的智能体收到 `Esc`，其他的收到 `Ctrl+c`。
+
 ## 后台智能体
 
 关闭标签页通常会停止其中的所有终端。若要在关闭标签页的同时让正在运行的智能体留在后台继续工作，请加上 `--keep-agents`：
@@ -179,7 +181,7 @@ apollo agent reattach <target> [--workspace <id>] [--tab <id> --split right|down
 apollo agent stop <target>
 ```
 
-在界面中，右键点击包含智能体的标签页并选择 `Close tab (keep agents)`，或在命令面板中运行 `Close tab (keep agents)`。后台智能体会显示在侧栏底部的 `BACKGROUND` 区域；点击或按 `Enter` 可将其重新附着到标签页，右键可选择 `Reattach`、`Rename agent`、`Interrupt` 或 `Stop`。
+在界面中，右键点击包含智能体的标签页并选择 `Close tab (keep agents)`，或在命令面板中运行 `Close tab (keep agents)`。[命令面板](Keybindings-zh-CN#命令面板)里还有 `Send agent to background`、`Bring back agent` 和 `Stop background agent`。后台智能体会显示在侧栏底部的 `BACKGROUND` 区域；点击或按 `Enter` 可将其重新附着到标签页，右键可选择 `Reattach`、`Rename agent`、`Interrupt` 或 `Stop`。
 
 保存会话时会一并保留后台智能体，即使所有标签页都已关闭也是如此。分离期间，钩子和状态报告会继续送达后台智能体，直到重新附着或停止为止。
 

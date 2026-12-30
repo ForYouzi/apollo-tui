@@ -419,6 +419,7 @@ impl ClientShellState {
             crate::api::schema::Method::TabCreate(params) => params.focus,
             crate::api::schema::Method::PaneSplit(params) => params.focus,
             crate::api::schema::Method::AgentReattach(params) => params.focus,
+            crate::api::schema::Method::PaneMove(params) => params.focus,
             _ => false,
         };
         if let Some(pin) = self.tree.pin.as_ref() {
@@ -436,6 +437,20 @@ impl ClientShellState {
                 Method::WorkspaceCreate(t) => !t.focus,
                 Method::WorktreeOpen(t) => !t.focus,
                 Method::WorktreeCreate(t) => !t.focus,
+                Method::PaneMove(params) => {
+                    use crate::api::schema::PaneMoveDestination::{NewTab, NewWorkspace, Tab};
+                    !params.focus
+                        || match &params.destination {
+                            Tab { tab_id, .. } => self.pin_allows_target(
+                                &self.active_endpoint_id,
+                                &ClientEndpointFocusTarget::Tab(tab_id.clone()),
+                            ),
+                            NewTab { workspace_id, .. } => workspace_id
+                                .as_deref()
+                                .is_none_or(|id| pin.matches(&self.active_endpoint_id, id)),
+                            NewWorkspace { .. } => false,
+                        }
+                }
                 Method::AgentReattach(params) => {
                     !params.focus
                         || params

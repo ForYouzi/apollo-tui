@@ -1080,6 +1080,8 @@ pub(crate) struct ClientShellState {
     /// Hosts from the SSH files, read when the command palette opens.
     pub(super) ssh_hosts: Vec<String>,
     pub(super) machine_targets: HashMap<ClientEndpointId, String>,
+    /// The updates of apollo-core that still run, with the name of the computer.
+    pub(super) core_updates: HashMap<u64, String>,
     pub(super) next_machine_box: u64,
     pub(super) palette_recents: preferences::PaletteRecents,
     pub(super) sidebar_memory: super::sidebar_memory::SidebarMemory,
@@ -1282,6 +1284,7 @@ impl ClientShellState {
             machine_events: None,
             ssh_hosts: Vec::new(),
             machine_targets: HashMap::new(),
+            core_updates: HashMap::new(),
             next_machine_box: 0,
             tree: Default::default(),
             launch_workspace: None,

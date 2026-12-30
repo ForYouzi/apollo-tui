@@ -75,6 +75,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Operation::Start(params) => agent_start(params),
         Operation::Attach(params) => agent_attach(params),
         Operation::Explain(params) => agent_explain(params),
+        Operation::Interrupt(params) => agent_interrupt(params),
         Operation::Detach(params) => agent_detach(params),
         Operation::Reattach(params) => agent_reattach(params),
         Operation::Stop(params) => agent_stop(params),
@@ -422,6 +423,13 @@ fn agent_focus(params: AgentTarget) -> std::io::Result<i32> {
     super::print_response(&super::send_request(&Request {
         id: "cli:agent:focus".into(),
         method: Method::AgentFocus(params),
+    })?)
+}
+
+fn agent_interrupt(params: AgentTarget) -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:interrupt".into(),
+        method: Method::AgentInterrupt(params),
     })?)
 }
 

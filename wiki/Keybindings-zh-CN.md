@@ -46,7 +46,27 @@
 
 按 `prefix+p` 可以按命令名称、分组或快捷键搜索。搜索词不分大小写，顺序不限。用 `Up` / `Down` 或 `Ctrl+p` / `Ctrl+n` 选择，按 `Enter` 或点击已显示的行来执行。`Esc` 先清除搜索词，搜索框为空时再按一次即可关闭面板。操作沿用原有的提示框和确认流程。最近使用的命令按机器分别保存，关闭窗口后仍会保留。
 
-选择 `Connect to remote` 即可[添加另一台机器](Remote-zh-CN#添加机器)，或[转到、重新连接、编辑、停用、移除已保存的机器](Remote-zh-CN#管理机器)。输入机器名称或 `you@devbox` 这样的地址也能找到它。选择 `Rename machine` 可只更改另一台机器的名称。
+每个操作在这里都有一行，旁边是它的按键。暂时不能执行的行会说明原因。下列操作没有按键：
+
+| 行 | 作用 |
+| --- | --- |
+| `Send agent to background` | 关闭当前窗格，智能体继续运行 |
+| `Bring back agent · <name>` / `Stop background agent · <name>` | 把[后台智能体](Usage-zh-CN#后台智能体)重新放回标签页，或结束它 |
+| `Send back to <agent>` | 关闭当前窗格，其中的智能体回到启动它的智能体下面 |
+| `Rename agent · <name>` | 为没有窗格的智能体命名 |
+| `Close tab (keep agents)` | 关闭标签页，其中的智能体转入后台 |
+| `Go to newest alert` | 转到最近一个等你处理或完成后还没看过的智能体 |
+| `Move pane to tab · <tab>` / `Move pane to new tab` | 在工作区内移动当前窗格 |
+| `Move pane to workspace · <workspace>` / `Move pane to new workspace` | 把当前窗格移到那里的新标签页 |
+| `Swap pane with · <pane>` | 与标签页里的另一个窗格交换位置 |
+| `Clear pane name` | 去掉你给窗格起的名称 |
+| `Send right-clicks to pane` / `Use Apollo right-click menu` | 决定窗格里的右键点击交给谁 |
+| `Collapse worktrees` / `Expand worktrees` | 折叠或展开工作区下的工作树 |
+| `Focus workspace` / `All workspaces` | 在此窗口只显示一个工作区，或显示全部 |
+
+也可以用其他常见的说法搜索，例如用 `empty terminal` 找到 `clear pane`，用 `history editor` 找到 `edit scrollback`。
+
+选择 `Connect to remote` 即可[添加另一台机器](Remote-zh-CN#添加机器)，或[转到、重新连接、编辑、停用、移除已保存的机器](Remote-zh-CN#管理机器)。输入机器名称或 `you@devbox` 这样的地址也能找到它。选择 `Rename machine` 可只更改另一台机器的名称。`Add machine`、`Disconnect machine`、`Remove machine` 和 `Update apollo-core` 各[只做一件事](Remote-zh-CN#管理机器)。
 
 使用默认标签页快捷键时，Apollo 用 `prefix+Left` 切换到上一个标签页，用 `prefix+Right` 或 `prefix+n` 切换到下一个。重新绑定或禁用标签页快捷键时不会添加相应的方向键快捷键，已有的方向键绑定也不会被覆盖。可在 `[apollo.ui]` 中设置 `command_palette_key` 来更改或禁用命令面板快捷键。
 

@@ -156,6 +156,8 @@ Apollo asks the shell of your settings each time the list opens, so it knows the
 
 Right-click an agent that works and choose `Interrupt`, or press `prefix+shift+i` for the focused one. The agent stops what it does and waits for you, as if you had pressed its own key for this. There is no question first. The entry is only there while the agent works.
 
+In a script, run `apollo agent interrupt <target>`. An agent that reports its state gets `Esc`, any other `Ctrl+c`.
+
 ## Background agents
 
 Closing a tab normally stops every terminal in it. To close a tab while keeping its running agents alive in the background, use `--keep-agents`:
@@ -179,7 +181,7 @@ apollo agent reattach <target> [--workspace <id>] [--tab <id> --split right|down
 apollo agent stop <target>
 ```
 
-In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach`, `Rename agent`, `Interrupt` or `Stop`.
+In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. `Send agent to background`, `Bring back agent` and `Stop background agent` are [in the palette](Keybindings#command-palette) too. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach`, `Rename agent`, `Interrupt` or `Stop`.
 
 Saved sessions preserve detached agents alongside open workspaces, including when every tab has been closed. Live hooks and status updates continue reaching detached agents until they are reattached or stopped.
 

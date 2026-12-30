@@ -275,6 +275,7 @@ mod tests {
             ("agent.interrupt", "0127eb27fbaa3dc8cb29b0412116f455f3b8234ebdc869b85f1cdfb2f33ca097"),
             ("agent.launch", "90dd5585b72f8ba5b020fb2e1b28c4ec4613baf194d3ae12647b2b8a64fe8661"),
             ("agent.message", "9134ebf6344acfc529b85a10e93a2c10a73c4ff682b4817d58b2db08b1f63027"),
+            ("pane.move", "eaed63cf205db2dc043ecce9e1a79cdca7f6e2521b364226bbf3121affadce7c"),
             ("popup.close", "776d774a3cfd2da2ce9d937ac58549e6022f0c265832c67c7dd9bf300955d304"),
         ] {
             assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");
