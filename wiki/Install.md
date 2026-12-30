@@ -16,7 +16,7 @@ On Windows, run:
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
 ```
 
-Apollo keeps its settings and plugins in `~/.config/apollo`, and its state, such as logs, in `~/.local/state/apollo`. Workspaces and their layout are in apollo-core. [Remote](Remote) needs only `apollo-core` on the other machine, and [installs it there](Remote#add-a-machine) only after you confirm the command it shows.
+Apollo keeps its settings and plugins in `~/.config/apollo`, and its state, such as logs, in `~/.local/state/apollo`. On Windows these are `%APPDATA%\apollo` and `%LOCALAPPDATA%\apollo`. Workspaces and their layout are in apollo-core. [Remote](Remote) needs only `apollo-core` on the other machine, and [installs it there](Remote#add-a-machine) only after you confirm the command it shows.
 
 ## One-line install
 
@@ -63,6 +63,14 @@ To pass options, run this in PowerShell:
 ### Build on Windows
 
 From a trusted Git checkout, run `.\install.ps1` without options in PowerShell to build and install Apollo. Install the x64 MSVC Rust toolchain (the repository pins Rust 1.101.0), Visual Studio C++ Build Tools with the Windows SDK, and Zig 0.16.0 first. The script uses Cargo and installs to the same place as a download.
+
+## Agent hooks
+
+Apollo sees by itself which agents run. A hook tells more: the conversation, so that the agent can go on with it after a restart, and for some agents the state. The page [Agents](https://github.com/ForYouzi/apollo-core/wiki/Agents) of apollo-core lists the agents.
+
+- `apollo integration install <agent>` adds the hook, for example `apollo integration install claude`.
+- `apollo integration uninstall <agent>` removes it.
+- `apollo integration status` shows every hook. With `--outdated-only` it shows only those that are out of date.
 
 Agent hooks report to apollo-core with `apc`; they need no program of Apollo. After any upgrade, `apollo integration status` lists the hooks that are out of date. Run `apollo integration install <agent>` again for each of them.
 
@@ -113,9 +121,9 @@ Choose an unused session name in place of `NAME` and run `apollo --session NAME`
 
 ### What returns
 
-Your programs run in apollo-core, not in Apollo. They go on when every window closes. After a stop or crash of apollo-core, or a restart of the computer, run `apollo` again, with `--session NAME` for a named session. The window brings back that session's workspaces, tabs, splits, folders, names and background agents, one pane after the other. Only a window does this: a command such as `apollo pane list` shows everything and starts nothing. A command that types into a pane or reads it brings that one pane back.
+Your programs run in apollo-core, not in Apollo. They go on when every window closes. After a stop or crash of apollo-core, or a restart of the computer, run `apollo` again, with `--session NAME` for a named session. A command such as `apollo pane list` starts apollo-core too. As soon as it runs, it brings back that session's workspaces, tabs, splits, folders, names and background agents. No window has to be open for that. One case is different: when `apollo server stop` ended your panes but apollo-core went on for other programs, they wait for the next window. A command that types into a pane or reads it brings that one pane back.
 
-Every pane gets a new shell or its agent again. Process memory and unsaved work are gone. `[session].resume_agents_on_restore` is `true` by default: an agent whose conversation is known goes on with it, for example with `claude --resume <id>`. Its program and its saved conversation must still be there. If the folder of a pane is gone, the pane says so and waits; Apollo never starts it in another folder. See [After a restart](Configuration#after-a-restart) for the settings.
+Every pane gets a new shell or its agent again. Process memory and unsaved work are gone. `[session].resume_agents_on_restore` is `true` by default: an agent whose conversation is known goes on with it, for example with `claude --resume <id>`. Its program and its saved conversation must still be there. If the folder of a pane is gone, the pane says so and waits, and starts by itself when the folder is there again. It never starts in another folder. See [After a restart](Configuration#after-a-restart) for the settings.
 
 The name of an agent stays hidden until the same kind of agent runs in that pane again, with the same conversation if it is known.
 
@@ -160,4 +168,5 @@ On Windows, run this in PowerShell, then start it with the command that it print
 - Every version has a directory of its own, so an old one stays until you delete it. Don’t overwrite running executables.
 - Programs keep running in apollo-core while you change the version of Apollo. An open window keeps its version. To use the new one, close the window and run `apollo` again.
 - To go back to an earlier version from 1.0.0 on, run the installer with its `--version`, or put its directory on `PATH` again. If the core you have is too new for it, Apollo says so and changes nothing. To go back to 0.5.8, see [Move from apollo-server](#move-from-apollo-server).
+- `apollo-core update` gets the newest apollo-core. `apollo machine update local` does the same. Your programs keep running.
 - You need not stop a session for this. `apollo --session NAME server stop` ends the named session’s panes and live processes, including agents, so save your work first.

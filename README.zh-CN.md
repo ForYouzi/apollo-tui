@@ -97,7 +97,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-co
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/remote.png"><img src="assets/screenshots/remote.png" alt="apollo --remote 连接到远程主机，显示 web-api 标签页" width="100%"/></a><br/><sub><b>远程</b> — <code>apollo --remote demo-host</code> 在同一行标签栏里显示另一台机器的标签页。</sub></td>
-    <td width="50%"><a href="assets/screenshots/links-plain.png"><img src="assets/screenshots/links-plain.png" alt="终端实际绘制的链接标签页，没有下划线" width="100%"/></a><br/><sub><b>实际效果</b> — 终端实际绘制的链接标签页；Cmd+点击或 Ctrl+点击即可打开链接。</sub></td>
+    <td width="50%"><a href="assets/screenshots/links-plain.png"><img src="assets/screenshots/links-plain.png" alt="终端实际绘制的链接标签页，没有下划线" width="100%"/></a><br/><sub><b>实际效果</b> — 终端实际绘制的链接标签页；Ctrl+点击即可打开链接。</sub></td>
   </tr>
 </table>
 
@@ -124,9 +124,9 @@ bold = true
 
 ## 须知
 
-- **打开链接：** macOS 上用 Cmd+点击，其他系统用 Ctrl+点击（例如在 SonicTerm 里）。
+- **打开链接：** 在 Apollo 中用 Ctrl+点击打开。终端也可以用自己的手势打开它收到的链接，例如 macOS 上的 Cmd+点击。
 - **检查配置：** 运行 `apollo config check`。
-- **路径链接**只在 Cmd/Ctrl+点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
+- **路径链接**只在这样点击时打开，而且只针对本机上存在的文件。远程端点（`apollo --remote`）只链接 URL。本地普通窗格里没有标题的 `ssh` 会话，仍可能把打印出的路径链接到本机的同名文件。
 - **`host_cwd = "osc7"`**（macOS 和 Linux）发送系统报告的聚焦窗格程序所在目录。窗格里运行 `ssh`、`mosh` 或 `et` 时、在 SSH 登录里或远程端点上都不发送。Windows 上不发送。
 - **停止会话会结束其窗格。** `apollo --session NAME server stop` **会终止该会话的窗格和正在运行的进程**。请先保存工作。
 - **名称不等于对话。** 重启后，智能体的名称会保持隐藏，直到同类智能体再次在该窗格中运行；如果已知对话，还必须是同一个对话。名称回来并不表示对话在继续。

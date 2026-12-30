@@ -101,11 +101,7 @@ Apollo uses a virtual Cargo workspace at the repository root with shared metadat
 
 Use only new canonical `vX.Y.Z` tags, for example `v0.2.0`: three decimal numbers without leading zeroes, extra prefixes or suffixes. Confirm [Install](Install) and the release workflow at the candidate commit support this format; otherwise stop. Never retag or alter historical tags, releases, checksums or download links. A workflow dry run is not a release.
 
-Release only a reviewed commit on `origin/master` with all required checks successful on that SHA. Use Apollo’s workflow, never upstream channels. The release gate and the builds run side by side; nothing is published until all of them pass. Before release, validate the bundled manifests:
-
-```sh
-cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
-```
+Release only a reviewed commit on `origin/master` with all required checks successful on that SHA. Use Apollo’s workflow, never upstream channels. The release gate and the builds run side by side; nothing is published until all of them pass. The rules for agents are tested in the repository of apollo-core.
 
 Verify tag, version and embedded identity of the binary. Each archive contains exactly `apollo` for its platform (`apollo.exe` on Windows), `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
 

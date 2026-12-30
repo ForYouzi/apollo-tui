@@ -101,11 +101,7 @@ Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统�
 
 新标签只能使用规范的 `vX.Y.Z`，例如 `v0.2.0`：三段十进制数字，无前导零、额外前缀或后缀。确认候选提交的[安装](Install-zh-CN)文档和发布工作流支持该格式，否则停止。不得重新指向标签，也不得更改历史标签、发行版本、校验和或下载地址。工作流试运行不是发布。
 
-仅发布 `origin/master` 上已审查且该 SHA 所有必需检查成功的提交。使用 Apollo 工作流，不使用上游渠道。发布门禁与各平台构建并行运行；全部通过后才会发布。发布前验证内置清单：
-
-```sh
-cargo nextest run --locked -E 'test(all_bundled_manifests_parse_and_validate)'
-```
+仅发布 `origin/master` 上已审查且该 SHA 所有必需检查成功的提交。使用 Apollo 工作流，不使用上游渠道。发布门禁与各平台构建并行运行；全部通过后才会发布。智能体规则在 apollo-core 仓库中测试。
 
 验证二进制文件的标签、版本和内嵌身份。每个压缩包恰好包含对应平台的 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE`、`NOTICE` 和 `THIRD-PARTY-NOTICES`，并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
 
