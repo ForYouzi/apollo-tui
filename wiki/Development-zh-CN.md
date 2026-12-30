@@ -74,7 +74,7 @@ Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统�
 - `crates/apollo-app/` — `apollo` 包（包含 `apollo` 客户端与 `apollo-server` 配套服务两个可执行文件，以及 `src/`、`tests/`、`build.rs`）。操作系统专属代码放在 `crates/apollo-app/src/platform/`，单元测试和集成测试放在所属 crate 内。
 - `crates/apollo-frames/` — 记录某个 `apollo` 构建的日常屏幕，以及窗格收到的按键、鼠标和粘贴字节。`just frames` 把调试构建与 `crates/apollo-frames/v0.5.8/` 中的参考比较，参考来自已发布的 v0.5.8。少数允许的差异列在 `src/allowed.rs` 中，每个都有原因；检查时会打印它们。它需要 Linux 或 macOS。
 - `crates/ghostty-vt/` — 绑定内置 `libghostty-vt` 运行时的 `ghostty-vt` crate。
-- `assets/`、`packaging/`、`schema/`、`skills/`、`scripts/`、`vendor/`、`wiki/` — 仓库级资源、打包清单、公共 API 模式、内置技能、维护与验收脚本、第三方源码及补丁、文档。
+- `assets/`、`packaging/`、`schema/`、`skills/`、`scripts/`、`vendor/`、`wiki/` — 仓库级资源、打包清单、公共 API 模式、内置技能、维护与验收脚本、第三方源码及补丁、文档。`schema/apollo-methods.tsv` 列出 API 每个方法对应的命令和一个测试；新方法需要在其中加一行。
 - 仅在有明确职责或依赖边界时才在 `crates/` 下新增 crate，不要人为拆分空壳 crate。根目录的 `install.sh` 和 `install.ps1` 继续作为面向用户的安装入口。
 
 ## 文档约定
