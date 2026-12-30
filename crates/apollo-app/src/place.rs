@@ -8,6 +8,7 @@
 // Until the engine of another machine calls `work_at`.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -23,7 +24,16 @@ use crate::core::Core;
 
 /// How long core's answer may take longer than the program it runs.
 const ANSWER: Duration = Duration::from_secs(20);
-const MAKE_FOLDER: Duration = Duration::from_secs(10);
+/// How long something may take that is done with one path.
+const ONE_PATH: Duration = Duration::from_secs(10);
+/// Runs the command that follows, on a machine with Windows.
+const POWERSHELL: [&str; 5] = [
+    "powershell.exe",
+    "-NoLogo",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+];
 
 /// What a machine says about itself. It does not change while an engine runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -78,6 +88,8 @@ pub(crate) struct Run<'a> {
     pub(crate) input: Option<&'a [u8]>,
     /// After this time it is ended.
     pub(crate) limit: Duration,
+    /// What it left in the background goes on when it ends by itself.
+    pub(crate) keep_background: bool,
 }
 
 /// How a program ended. A code other than 0 is no error of `run`.
@@ -117,6 +129,15 @@ impl Ended {
 pub(crate) enum Kind {
     File,
     Folder,
+    Other,
+}
+
+/// What is at a path, with the content of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Found {
+    Nothing,
+    Folder,
+    File(Vec<u8>),
     Other,
 }
 
@@ -237,36 +258,184 @@ impl Place {
         }
     }
 
+    /// Looks at many paths, in one trip. There a file has to be text.
+    pub(crate) fn look_at(&self, paths: &[PathBuf]) -> Vec<io::Result<Found>> {
+        let Self::There { core, .. } = self else {
+            return paths.iter().map(|path| look_here(path)).collect();
+        };
+        let asked: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let ask = |method| core.ask(method, json!({"path": text(path)}));
+                (ask("file.stat"), ask("file.read"))
+            })
+            .collect();
+        asked
+            .into_iter()
+            .map(|(kind, content)| {
+                let kind = kind_of(&core.hear(&kind?)?);
+                let content = core.hear(&content?);
+                match kind {
+                    None => Ok(Found::Nothing),
+                    Some(Kind::Folder) => Ok(Found::Folder),
+                    Some(Kind::Other) => Ok(Found::Other),
+                    Some(Kind::File) => {
+                        let text = content?["text"].take();
+                        Ok(Found::File(text.as_str().unwrap_or_default().into()))
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Writes a whole file, and makes the folders above it. One that is there keeps its rights.
+    pub(crate) fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Here(_) => {
+                if let Some(folder) = path.parent() {
+                    std::fs::create_dir_all(folder)?;
+                }
+                crate::integration::write_config(path, bytes)
+            }
+            Self::There { core, .. } => {
+                let data = BASE64.encode(bytes);
+                core.call("file.write", json!({"path": text(path), "data": data}))?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Lets everybody run a file. Windows has no such right.
+    pub(crate) fn make_executable(&self, path: &Path) -> io::Result<()> {
+        match self {
+            Self::Here(_) => crate::integration::make_executable(path),
+            Self::There { facts, .. } if facts.is_windows() => Ok(()),
+            Self::There { .. } => self.do_with(path, &["chmod", "755"], ""),
+        }
+    }
+
+    /// Removes one file. It may be gone already.
+    pub(crate) fn remove_file(&self, path: &Path) -> io::Result<()> {
+        match self {
+            Self::Here(_) => match std::fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            },
+            Self::There { .. } => {
+                self.do_with(path, &["rm", "-f"], "[System.IO.File]::Delete($env:APOLLO_PATH)")
+            }
+        }
+    }
+
+    /// Removes a folder if nothing is in it.
+    pub(crate) fn remove_empty_folder(&self, path: &Path) {
+        // It says no when something is there, and then the folder stays.
+        let _ = match self {
+            Self::Here(_) => std::fs::remove_dir(path),
+            Self::There { .. } => {
+                self.do_with(path, &["rmdir"], "[System.IO.Directory]::Delete($env:APOLLO_PATH)")
+            }
+        };
+    }
+
     /// Makes a folder and those above it. It may be there already.
     pub(crate) fn make_folder(&self, path: &Path) -> io::Result<()> {
-        let Self::There { facts, .. } = self else {
-            return std::fs::create_dir_all(path);
-        };
+        match self {
+            Self::Here(_) => std::fs::create_dir_all(path),
+            Self::There { .. } => self.do_with(
+                path,
+                &["mkdir", "-p"],
+                "$null = [System.IO.Directory]::CreateDirectory($env:APOLLO_PATH)",
+            ),
+        }
+    }
+
+    /// Runs a small program of the other system on one path, which is absolute.
+    fn do_with(&self, path: &Path, unix: &[&str], windows: &str) -> io::Result<()> {
         let path = text(path);
         // PowerShell takes the path from a variable, so nothing in it is read as a command.
-        let windows = [
-            "powershell.exe",
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$null = [System.IO.Directory]::CreateDirectory($env:APOLLO_FOLDER)",
-        ];
-        let unix = ["mkdir", "-p", "--", path.as_str()];
+        let argv = if self.facts().is_windows() {
+            [&POWERSHELL[..], &[windows]].concat()
+        } else {
+            [unix, &[path.as_str()]].concat()
+        };
         let ended = self.run(&Run {
-            argv: if facts.is_windows() { &windows } else { &unix },
-            env: &[("APOLLO_FOLDER", path.as_str())],
-            limit: MAKE_FOLDER,
+            argv: &argv,
+            env: &[("APOLLO_PATH", path.as_str())],
+            limit: ONE_PATH,
             ..Run::default()
         })?;
         if ended.succeeded() {
             return Ok(());
         }
-        let said = String::from_utf8_lossy(&ended.stderr);
-        Err(io::Error::other(format!(
-            "could not make the folder {path}: {}",
-            said.trim()
-        )))
+        Err(io::Error::other(ended.failure(unix[0])))
+    }
+
+    /// A variable that a process of the machine was started with, empty without one. `None`: it
+    /// can't be read.
+    pub(crate) fn process_variable(&self, pid: u32, name: &str) -> Option<String> {
+        let Self::There { facts, .. } = self else {
+            return crate::platform::process_variable(pid, name);
+        };
+        let id = pid.to_string();
+        let strings = format!("/proc/{id}/environ");
+        let argv = match facts.os.as_str() {
+            "linux" => vec!["cat", strings.as_str()],
+            "macos" => vec!["ps", "eww", "-o", "command=", "-p", id.as_str()],
+            _ => return None,
+        };
+        let run = Run {
+            argv: &argv,
+            limit: ONE_PATH,
+            ..Run::default()
+        };
+        let ended = self.run(&run).ok().filter(Ended::succeeded)?;
+        let said = String::from_utf8_lossy(&ended.stdout);
+        let value = match facts.os.as_str() {
+            "linux" => {
+                let mut strings = said.split('\0').filter_map(|string| string.split_once('='));
+                strings.find(|(known, _)| *known == name).map(|(_, value)| value)
+            }
+            _ => variable_after_command(&said, name),
+        };
+        Some(value.unwrap_or_default().to_owned())
+    }
+
+    /// Those of the variables that programs get and that aren't empty.
+    pub(crate) fn variables(&self, names: &[&str]) -> io::Result<BTreeMap<String, String>> {
+        let Self::There { facts, .. } = self else {
+            let of = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+            return Ok(names
+                .iter()
+                .filter_map(|&name| Some((name.to_owned(), of(name)?)))
+                .collect());
+        };
+        let names_there = names.join(" ");
+        let windows = "foreach ($name in $env:APOLLO_NAMES.Split(' ')) \
+                       { $name + '=' + [Environment]::GetEnvironmentVariable($name) }";
+        let unix = "for name in $APOLLO_NAMES; do \
+                    printf '%s=%s\\n' \"$name\" \"$(printenv \"$name\")\"; done";
+        let argv = if facts.is_windows() {
+            [&POWERSHELL[..], &[windows]].concat()
+        } else {
+            vec!["sh", "-c", unix]
+        };
+        let ended = self.run(&Run {
+            argv: &argv,
+            env: &[("APOLLO_NAMES", names_there.as_str())],
+            limit: ONE_PATH,
+            ..Run::default()
+        })?;
+        if !ended.succeeded() {
+            return Err(io::Error::other(ended.failure("printenv")));
+        }
+        Ok(ended
+            .text()
+            .lines()
+            .filter_map(|line| line.trim_end().split_once('='))
+            .filter(|(name, value)| names.contains(name) && !value.is_empty())
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect())
     }
 
     /// The path without links. There it stays as it is: git and shells give such paths anyway.
@@ -347,6 +516,38 @@ impl Place {
     }
 }
 
+fn look_here(path: &Path) -> io::Result<Found> {
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_dir() => Ok(Found::Folder),
+        Ok(found) if found.is_file() => Ok(Found::File(std::fs::read(path)?)),
+        Ok(_) => Ok(Found::Other),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(Found::Nothing)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Finds a variable in what `ps` writes: the command, and then all variables with only a space
+/// between them. The next name ends a value.
+fn variable_after_command<'a>(said: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = said.trim_end().rsplit_once(&format!(" {name}="))?;
+    let is_name = |word: &str| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let next = rest.match_indices(' ').find(|(at, _)| is_name(&rest[at + 1..]));
+    Some(next.map_or(rest, |(at, _)| &rest[..at]))
+}
+
 fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -419,12 +620,15 @@ fn run_by_core(
 ) -> io::Result<Ended> {
     let own = run.env.iter();
     let own = own.map(|&(name, value)| (name.to_owned(), value.to_owned()));
-    let env: std::collections::BTreeMap<_, _> = variables.into_iter().chain(own).collect();
+    let env: BTreeMap<_, _> = variables.into_iter().chain(own).collect();
     let mut params = json!({
         "argv": run.argv,
         "env": env,
         "timeout": run.limit.as_secs().clamp(1, 3600),
     });
+    if run.keep_background {
+        params["keep_background"] = json!(true);
+    }
     if let Some(cwd) = cwd {
         params["cwd"] = json!(text(cwd));
     }
@@ -552,6 +756,15 @@ mod tests {
         for (path, windows) in [("/", false), (r"C:\", true), ("..", false), ("", true)] {
             assert_eq!(name(path, windows), None, "{path}");
         }
+    }
+
+    #[test]
+    fn a_variable_is_found_behind_the_command_of_a_process() {
+        let said = "claude --add-dir /x A=1 HOME=/h CLAUDE_CONFIG_DIR=/a b/c d TERM=x EMPTY= Z=9\n";
+        let find = |name| variable_after_command(said, name);
+        assert_eq!(find("CLAUDE_CONFIG_DIR"), Some("/a b/c d"));
+        assert_eq!((find("HOME"), find("EMPTY"), find("Z")), (Some("/h"), Some(""), Some("9")));
+        assert_eq!(find("CONFIG_DIR"), None);
     }
 
     #[test]

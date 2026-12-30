@@ -4,7 +4,7 @@
 //! `here` and `there`, each with its folders.
 #![cfg(unix)]
 
-use std::io::{Read, Write};
+use std::io::{BufRead as _, BufReader, Read, Write};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -857,6 +857,94 @@ fn on_the_other_machine(world: &World) -> Window {
     window.goes_to("faraway", PATIENCE);
     window.types_until("kept=alive; echo now-$kept", "now-alive", PATIENCE);
     window
+}
+
+/// Looks like Claude Code in the list of processes, and notes how it was started.
+const AGENT: &str = r#"#!/usr/bin/env node
+echo "$*" >>"$HOME/starts"
+while :; do sleep 1; done
+"#;
+
+/// The agent runs there, core there ends as when the power goes, and the window is open here.
+#[test]
+fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options() {
+    const ID: &str = "98eb3f24-ff28-46d9-b8ef-923a94959ad1";
+    const EMPTY: &str = "11eb3f24-ff28-46d9-b8ef-923a94959ad1";
+    let Some(world) = World::new("agt") else {
+        return;
+    };
+    symlink("/bin/bash", world.path("there/bin/node")).unwrap();
+    world.program("there/bin/claude", AGENT);
+    let project = world.path("there/h/.claude/projects/one");
+    std::fs::create_dir_all(&project).unwrap();
+    let written = |id: &str, kind: &str| {
+        let line = format!("{{\"type\":\"{kind}\"}}\n");
+        std::fs::write(project.join(format!("{id}.jsonl")), line).unwrap();
+    };
+    written(ID, "user");
+    written(EMPTY, "summary");
+    let window = on_the_other_machine(&world);
+    let office = |args: &[&str]| world.run(&[&["--machine", "office"], args].concat());
+    let starts = || -> Vec<String> {
+        let text = std::fs::read_to_string(world.path("there/h/starts")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    };
+    let bin = world.path("there/bin").display().to_string();
+    let agents = [
+        ("w1:p1", "--permission-mode plan --verbose", ID),
+        ("w1:p2", "--model opus", EMPTY),
+    ];
+    assert!(office(&["pane", "split", "w1:p1", "--direction", "right"]).status.success());
+    for (pane, options, id) in agents {
+        let line = format!("PATH='{bin}':$PATH claude {options}");
+        assert!(office(&["pane", "run", pane, &line]).status.success());
+        wait("the agent is known there", || {
+            office(&["agent", "get", pane]).status.success().then_some(())
+        });
+        let session = ["pane", "report-agent-session", pane, "--source", "apollo:claude"];
+        let session = [&session[..], &["--agent", "claude", "--agent-session-id", id]].concat();
+        let output = office(&session);
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(starts().len(), 2);
+    // A plain client of the core there.
+    let there = |method: &str, params: Value| -> Value {
+        let mut client = world.command("there", "apollo-core");
+        client.arg("connect").stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut client = client.spawn().unwrap();
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
+        let mut answer = String::new();
+        BufReader::new(client.stdout.take().unwrap()).read_line(&mut answer).unwrap();
+        drop(client.stdin.take());
+        client.wait().unwrap();
+        serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
+    };
+    wait("core there knows how both start again", || {
+        let documents = there("doc.list", json!({"prefix": "tui.agent."}));
+        let documents = documents["docs"].as_array().unwrap().iter();
+        let noted = documents.filter(|doc| {
+            there("doc.get", json!({"name": doc["name"]}))["value"]["options"].is_object()
+        });
+        (noted.count() == 2).then_some(())
+    });
+
+    let status = there("server.status", json!({}));
+    let pid = |of: &Value| of["pid"].as_i64().unwrap() as i32;
+    let holders = status["holders"].as_array().unwrap().iter().map(pid);
+    for pid in std::iter::once(pid(&status)).chain(holders) {
+        // SAFETY: core and its holders on the other computer of this test.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    wait("both agents run again", || (starts().len() >= 4).then_some(()));
+    let mut again = starts()[2..].to_vec();
+    again.sort();
+    // An empty conversation can't be opened, so that agent only starts as before.
+    let expected = [
+        "--model opus".to_owned(),
+        format!("--permission-mode plan --verbose --resume {ID}"),
+    ];
+    assert_eq!(again, expected, "{}", window.shown());
 }
 
 #[test]

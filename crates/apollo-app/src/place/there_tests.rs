@@ -9,6 +9,9 @@ use super::*;
 /// A folder that only the git of the other machine knows.
 const ONLY_THERE: &str = "/only/there/app";
 
+const PROFILE: &str =
+    "PATH=\"$HOME/bin:$PATH\"\nexport CLAUDE_CONFIG_DIR='/moved = there'\n";
+
 struct Machine {
     root: PathBuf,
     program: PathBuf,
@@ -53,7 +56,7 @@ impl Machine {
         std::fs::write(&git, script).unwrap();
         std::fs::set_permissions(&git, PermissionsExt::from_mode(0o755)).unwrap();
         // Core gives programs the variables of a login shell.
-        std::fs::write(self.root.join("h/.profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+        std::fs::write(self.root.join("h/.profile"), PROFILE).unwrap();
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -127,6 +130,64 @@ fn files_and_programs_of_another_machine_are_used_through_its_core() {
         ..Run::default()
     };
     assert!(place().run(&slow).unwrap().timed_out);
+}
+
+/// The same calls do the same here and there.
+#[test]
+fn files_are_found_written_and_removed_the_same_way() {
+    let Some(machine) = Machine::work_there("write") else {
+        return;
+    };
+    let here = Place::here();
+    for (name, place) in [("here", &here), ("there", place())] {
+        let root = machine.root.join(name);
+        let file = root.join("new/a file");
+        let link = root.join("link");
+        place.write(&file, "é\n".as_bytes()).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        place.write(&link, b"two").unwrap();
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o600, "{name}");
+        place.make_executable(&file).unwrap();
+        assert_eq!(mode(), 0o755, "{name}");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+
+        let paths = [link.clone(), root.join("new"), root.join("nothing"), file.join("below")];
+        let found: Vec<_> = place.look_at(&paths).into_iter().map(Result::unwrap).collect();
+        let two = Found::File(b"two".to_vec());
+        assert_eq!(found, [two, Found::Folder, Found::Nothing, Found::Nothing], "{name}");
+
+        let folder = root.join("new");
+        place.remove_empty_folder(&folder);
+        assert!(file.exists(), "{name}");
+        place.remove_file(&folder).unwrap_err();
+        place.remove_file(&file).unwrap();
+        place.remove_file(&file).unwrap();
+        place.remove_empty_folder(&folder);
+        assert!(!folder.exists(), "{name}");
+    }
+}
+
+#[test]
+fn variables_are_those_of_programs_there() {
+    let Some(machine) = Machine::work_there("env") else {
+        return;
+    };
+    // A test has a process of its own.
+    std::env::set_var("CLAUDE_CONFIG_DIR", "/of/this/computer");
+    let profile = machine.root.join("h/.profile");
+    let told = place().variables(&["CLAUDE_CONFIG_DIR", "HOME", "NOT_SET"]).unwrap();
+    let home = machine.root.join("h").display().to_string();
+    let expected = [("CLAUDE_CONFIG_DIR", "/moved = there"), ("HOME", home.as_str())];
+    let expected = expected.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    assert_eq!(told, expected.into(), "{profile:?}");
+    let mine = std::process::id();
+    let path = std::env::var("PATH").unwrap();
+    assert_eq!(place().process_variable(mine, "PATH"), Some(path));
+    assert_eq!(place().process_variable(mine, "NOT_SET"), Some(String::new()));
+    let here = Place::here().variables(&["CLAUDE_CONFIG_DIR", "NOT_SET"]).unwrap();
+    assert_eq!(here.into_values().collect::<Vec<_>>(), ["/of/this/computer"]);
 }
 
 #[test]

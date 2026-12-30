@@ -1077,6 +1077,25 @@ fn panes_wait_as_long_as_git_works_and_no_longer_than_its_process_lives() {
     assert_layout_fits(&world);
 }
 
+#[test]
+fn what_a_hook_leaves_in_the_background_goes_on() {
+    let Some(world) = World::new("hook") else {
+        return;
+    };
+    let repo = repository(&world);
+    let file = repo.with_file_name("pid");
+    let left = format!("nohup sleep 300 > /dev/null 2>&1 &\necho $! > '{}'", file.display());
+    at_checkout(&repo, &left);
+    create(&world, &repo, "one");
+    let pid = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+    // Core ends what it ends within this time.
+    std::thread::sleep(Duration::from_secs(3));
+    let goes_on = is_running(pid);
+    // SAFETY: the program that this test started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    assert!(goes_on, "it ended with git");
+}
+
 /// The disk of the repository is gone: whoever reads its config waits for ever.
 #[test]
 fn a_silent_repository_ends_no_program_and_leaves_no_git() {

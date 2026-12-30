@@ -452,12 +452,33 @@ fn agree(core: &Arc<Core>, terminal: &str) -> Result<Option<Conversation>, Strin
         forget(core, lost);
     }
     let mut keeps = decision.keeps;
-    // Its files are read only on this computer.
-    let home = std::env::home_dir().filter(|_| place().is_here());
-    if let (Some(conversation), Some(home)) = (&mut keeps, home) {
-        options::leave_out_empty(&mut conversation.plan, &home);
+    if let Some(conversation) = &mut keeps {
+        let plan = &mut conversation.plan;
+        if !place().is_here() {
+            options::leave_out_empty(plan, &place().facts().home, has_message_there);
+        } else if let Some(home) = std::env::home_dir() {
+            options::leave_out_empty(plan, &home, options::has_message);
+        }
     }
     Ok(keeps)
+}
+
+/// Whether a conversation of Claude Code has a message of the person, on another machine. `None`:
+/// it can't be read.
+fn has_message_there(folder: &std::path::Path, id: &str) -> Option<bool> {
+    const LOOK: &str = r#"[ -d "$1/projects" ] || exit 1
+        grep -Eqs '"type": ?"user"' "$1"/projects/*/"$2".jsonl && echo yes || echo no"#;
+    if place().facts().is_windows() {
+        return None;
+    }
+    let folder = folder.to_string_lossy();
+    let ended = place().run(&crate::place::Run {
+        argv: &["/bin/sh", "-c", LOOK, "sh", &folder, id],
+        limit: Duration::from_secs(20),
+        ..Default::default()
+    });
+    let ended = ended.ok().filter(crate::place::Ended::succeeded)?;
+    Some(ended.text() == "yes")
 }
 
 /// Notes with what options the agent of a document was started, as long as it runs: nobody can
@@ -479,8 +500,7 @@ fn note_options(core: &Arc<Core>, terminal: &str, document: &str) -> Result<(), 
         .and_then(|process| serde_json::from_value::<Vec<String>>(process["argv"].clone()).ok());
     let folder = options::folder_variable(agent)
         .zip(u32::try_from(pid).ok())
-        .filter(|_| place().is_here())
-        .and_then(|(name, pid)| crate::platform::process_variable(pid, name));
+        .and_then(|(name, pid)| place().process_variable(pid, name));
     let (Some(argv), Some(folder)) = (argv, folder) else {
         return Err("its process can't be read".into());
     };
