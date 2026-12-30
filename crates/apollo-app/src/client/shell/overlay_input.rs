@@ -1268,7 +1268,8 @@ impl ClientShellState {
             KeybindMatch::Action(KeybindAction::CloseTab) => false,
             _ => return false,
         };
-        if !self.config.confirm_close {
+        // A close for a pane that is gone already does nothing, so there is nothing to ask.
+        if !self.config.confirm_close || self.close_is_late() {
             return false;
         }
         let Some(snapshot) = self.snapshot.as_deref() else {
