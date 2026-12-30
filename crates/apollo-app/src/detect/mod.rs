@@ -58,13 +58,7 @@ pub struct ProgramStatus {
 /// If `agent` is `None`, returns `Unknown`.
 #[cfg(test)]
 pub fn detect_state(agent: Option<Agent>, screen_content: &str) -> AgentState {
-    detect_agent(agent, screen_content).state
-}
-
-/// Detect state and whether a visible blocker is present on the current screen.
-#[allow(dead_code)] // shim for existing callers; detect_agent_with_osc is the real path
-pub fn detect_agent(agent: Option<Agent>, screen_content: &str) -> AgentDetection {
-    detect_agent_with_osc(agent, screen_content, "", "")
+    detect_agent_with_osc(agent, screen_content, "", "").state
 }
 
 /// Detect state using screen content plus OSC title/progress strings.
@@ -87,16 +81,10 @@ pub fn detect_agent_with_osc(
     )
 }
 
+/// Whether this is the hook of an agent that tells its state too.
 pub(crate) fn full_lifecycle_hook_authority(source: &str, agent_label: &str) -> bool {
-    matches!(
-        (source, agent_label),
-        ("apollo:pi", "pi")
-            | ("apollo:omp", "omp")
-            | ("apollo:mastracode", "mastracode")
-            | ("apollo:opencode", "opencode")
-            | ("apollo:kilo", "kilo")
-            | ("apollo:kimi", "kimi")
-    )
+    parse_canonical_agent_label(agent_label).is_some_and(apollo_agents::hooks::tells_state)
+        && crate::agent_resume::is_official_agent_source(source, agent_label)
 }
 
 pub(crate) fn session_identity_only_integration(source: &str, agent_label: &str) -> bool {

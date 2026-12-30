@@ -127,6 +127,8 @@ fn label(
         // Core started it again. Its hook says the same, but it can be lost once more before that.
         changed.insert(resume::PID_LABEL, owner.pid.to_string());
         changed.insert(resume::FOLDER_LABEL, folder.unwrap_or_default());
+        // Core opened it, so it has a message.
+        changed.insert(resume::NEW_LABEL, String::new());
     }
     Ok(Some(changed))
 }

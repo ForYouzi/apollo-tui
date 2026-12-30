@@ -3,12 +3,9 @@
 //! writes them, or a client.
 
 use std::collections::BTreeMap;
-use std::io::BufRead as _;
-use std::path::{Path, PathBuf};
 
 use apollo_agents::processes::Owner;
 use apollo_agents::resume::{self, Conversation, CONVERSATION_LABEL, PID_LABEL, RESUME_LABEL};
-use apollo_agents::Agent;
 use serde::{Deserialize, Serialize};
 
 use super::agents::Session;
@@ -93,8 +90,6 @@ pub(crate) struct Held {
     started_ms: u64,
     /// The words of its command. `None`: it can't come back as it was, or nobody knows how.
     pub argv: Option<Vec<String>>,
-    /// `None` when the agent only gave a command.
-    conversation: Option<Conversation>,
 }
 
 /// `folder` tells the same command of two agents apart.
@@ -111,29 +106,25 @@ pub(crate) fn held(labels: &Labels, folder: &str) -> Option<Held> {
             pid: noted.pid,
             started_ms: noted.started_ms,
             argv: Some(noted.argv.clone()),
-            conversation: None,
         });
     }
     let (conversation, pid) = told(labels)?;
     let started_ms = noted
         .filter(|noted| noted.pid == pid && noted.agent == conversation.agent().label())
         .map(|noted| noted.started_ms);
-    let argv = started_ms
-        .zip(labels.get(RESUME_LABEL))
-        .and_then(|(started_ms, label)| {
-            let owner = Owner {
-                pid,
-                started_ms,
-                group: None,
-            };
-            resume::from_label(label, &owner, &conversation)
-        });
+    let argv = started_ms.and_then(|started_ms| {
+        let owner = Owner {
+            pid,
+            started_ms,
+            group: None,
+        };
+        resume::from_labels(labels, &owner, &conversation)
+    });
     Some(Held {
         key: conversation.key(),
         pid,
         started_ms: started_ms.unwrap_or(0),
         argv,
-        conversation: Some(conversation),
     })
 }
 
@@ -162,89 +153,12 @@ pub(crate) fn keeper(candidates: &[Candidate]) -> Option<&Candidate> {
     })
 }
 
-/// Claude Code can't open a conversation that has no message of the person: it only starts again.
-/// Says whether that is so. `has_message` looks for one in the folder of Claude Code.
-pub(crate) fn leave_out_empty(
-    held: &mut Held,
-    home: &Path,
-    has_message: impl FnOnce(&Path, &str) -> Option<bool>,
-) -> bool {
-    let (Some(conversation), Some(argv)) = (&held.conversation, &mut held.argv) else {
-        return false;
-    };
-    if conversation.agent() != Agent::Claude || !is_real(conversation.id()) {
-        return false;
-    }
-    let moved = argv
-        .iter()
-        .take(2)
-        .find_map(|word| word.strip_prefix("CLAUDE_CONFIG_DIR="));
-    let folder = moved.map_or_else(|| home.join(".claude"), PathBuf::from);
-    let empty = has_message(&folder, conversation.id()) == Some(false);
-    if empty {
-        // `--resume` and the conversation.
-        argv.truncate(argv.len() - 2);
-    }
-    empty
-}
-
-/// Conversation ids name files here: only real ones count.
-fn is_real(id: &str) -> bool {
-    let groups: Vec<&str> = id.split('-').collect();
-    groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|group| group.bytes().all(|byte| byte.is_ascii_hexdigit()))
-}
-
-/// Whether the person said something in a conversation of Claude Code. `None`: it can't be read.
-pub(crate) fn has_message(folder: &Path, id: &str) -> Option<bool> {
-    let mut found = false;
-    for project in std::fs::read_dir(folder.join("projects")).ok()? {
-        found |= file_has_message(&project.ok()?.path().join(format!("{id}.jsonl")))?;
-    }
-    Some(found)
-}
-
-fn file_has_message(path: &Path) -> Option<bool> {
-    #[derive(serde::Deserialize)]
-    struct Record {
-        #[serde(rename = "type")]
-        kind: String,
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    // A pipe would never end.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = match options.open(path) {
-        Ok(file) => file,
-        Err(error) => {
-            // A file beside the folders has none either.
-            let absent = [
-                std::io::ErrorKind::NotFound,
-                std::io::ErrorKind::NotADirectory,
-            ];
-            return absent.contains(&error.kind()).then_some(false);
-        }
-    };
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    for line in std::io::BufReader::new(file).split(b'\n') {
-        // The last line can be half written.
-        if serde_json::from_slice::<Record>(&line.ok()?).is_ok_and(|record| record.kind == "user") {
-            return Some(true);
-        }
-    }
-    Some(false)
-}
-
 #[cfg(test)]
 mod tests {
+    use apollo_agents::Agent;
+
     use super::*;
 
-    const ID: &str = "98eb3f24-ff28-46d9-b8ef-923a94959ad1";
     const OWNER: Owner = Owner {
         pid: 7,
         started_ms: 5,
@@ -295,6 +209,16 @@ mod tests {
         other.insert(PID_LABEL.to_owned(), "8".to_owned());
         let known = held(&other, "/a").unwrap();
         assert_eq!((known.key.as_str(), known.argv), ("claude/s1", None));
+        // Its conversation has no message yet, or this was said about a process before it.
+        let mut new = labels.clone();
+        for (pid, argv) in [("7", &again[..3]), ("8", &again[..])] {
+            new.insert(resume::NEW_LABEL.to_owned(), pid.to_owned());
+            let known = held(&new, "/a").unwrap();
+            assert_eq!(
+                (known.key.as_str(), known.argv),
+                ("claude/s1", Some(words(argv)))
+            );
+        }
         let unknown = claude("s1", OWNER, &["claude", "--new-option"]);
         assert_eq!(held(&unknown, "/a").unwrap().argv, None);
         assert_eq!(held(&Labels::new(), "/a"), None);
@@ -373,31 +297,5 @@ mod tests {
             assert_eq!(keeper(&all).unwrap().terminal, winner);
         }
         assert!(keeper(&[]).is_none());
-    }
-
-    #[test]
-    fn a_conversation_without_a_message_starts_anew() {
-        let home = std::env::temp_dir().join(format!("apollo-empty-{}", std::process::id()));
-        let project = home.join(".claude/projects/-work");
-        let argv = |home: &Path| {
-            let mut held = held(&claude(ID, OWNER, &["claude", "--ide"]), "").unwrap();
-            let empty = leave_out_empty(&mut held, home, has_message);
-            assert_eq!(held.key, format!("claude/{ID}"));
-            (empty, held.argv.unwrap())
-        };
-        let opens = (false, words(&["claude", "--ide", "--resume", ID]));
-        let begins = (true, words(&["claude", "--ide"]));
-        assert_eq!(argv(&home), opens, "nothing is known");
-        std::fs::create_dir_all(&project).unwrap();
-        assert_eq!(argv(&home), begins);
-        let file = project.join(format!("{ID}.jsonl"));
-        std::fs::write(&file, "{\"type\":\"summary\"}\n").unwrap();
-        assert_eq!(argv(&home), begins);
-        std::fs::write(&file, "{\"type\":\"summary\"}\n{\"type\":\"user\"}\n{\"ty").unwrap();
-        assert_eq!(argv(&home), opens);
-        std::fs::remove_dir_all(&home).unwrap();
-
-        let mut other = held(&claude("s1", OWNER, &["claude"]), "").unwrap();
-        assert!(!leave_out_empty(&mut other, &home, |_, _| Some(false)));
     }
 }

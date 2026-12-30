@@ -195,24 +195,20 @@ fn a_new_conversation_comes_back_from_its_first_message_on() {
     let Some(world) = Desk::new("first") else {
         return;
     };
-    let project = world.root.join("h/.claude/projects/-work");
-    std::fs::create_dir_all(&project).unwrap();
-    // As Claude Code does it: the first message is in its file, and no hook tells about it.
-    world.agent(
-        r#"
-echo "$* in $(pwd -P)" >>"$HOME/starts"
-printf '\033]7501;state=idle:app=claude-code\007'
-while read -r talk; do
-    echo '{"type":"user"}' >>"$HOME/.claude/projects/-work/$talk.jsonl"
-    printf '\033]7501;state=working:app=claude-code\007'
-done
-"#,
-    );
+    world.agent("echo \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile read -r word; do :; done\n");
     let talks = world.workspace("one");
     let silent = world.split(&talks, "two");
-    let [first, second] = [1, 2].map(|n| format!("0a1b2c3d-0000-4000-8000-00000000000{n}"));
     let _window = world.window();
-    for (pane, session) in [(&talks, &first), (&silent, &second)] {
+    // What the hook of Claude Code says of a conversation without a message.
+    let is_new = |pane: &str, pid: &Value| {
+        let labels = json!({"apollo.conversation-new": pid});
+        let terminal = world.terminal(pane);
+        world.call(
+            "terminal.label",
+            json!({"terminal": terminal, "labels": labels}),
+        );
+    };
+    for (pane, session) in [(&talks, "first"), (&silent, "second")] {
         world.types(pane, "claude");
         world.until("the agent is known", || {
             world.run(&["agent", "get", pane]).status.success()
@@ -225,13 +221,13 @@ done
         ];
         assert!(world.run(&args.concat()).status.success());
         world.until("its options are noted", || world.way_back(pane).is_object());
+        let labels = world.record(&world.terminal(pane))["labels"].take();
+        is_new(pane, &labels["apollo.conversation-pid"]);
     }
     std::thread::sleep(Duration::from_secs(1));
-    world.types(&talks, &first);
-    world.until("the message is there", || {
-        project.join(format!("{first}.jsonl")).exists()
-    });
-    std::thread::sleep(Duration::from_secs(3));
+    // The first message.
+    is_new(&talks, &json!(""));
+    std::thread::sleep(Duration::from_secs(1));
     // Core lives on, so nobody connects to it and looks at everything again.
     for pane in [&talks, &silent] {
         signal_kill(&world.record(&world.terminal(pane))["pid"]);
@@ -241,7 +237,7 @@ done
     let mut again = world.starts().split_off(2);
     again.sort();
     let (one, two) = (world.folder("one"), world.folder("two"));
-    let resumed = format!("--resume {first} in {one}");
+    let resumed = format!("--resume first in {one}");
     assert_eq!(again, [format!(" in {two}"), resumed]);
 }
 

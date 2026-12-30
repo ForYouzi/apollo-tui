@@ -53,7 +53,11 @@ pub(crate) fn capture(
                 workspace: detached.origin_workspace_id.clone(),
                 tab_name: detached.origin_tab_label.clone(),
                 since_ms: detached.detached_at_unix_ms,
+                app: old.and_then(|old| old.app.clone()),
                 label: known.and_then(|terminal| terminal.manual_label.clone()),
+                right_click: old
+                    .map_or_else(|| Pane::default().right_click, |old| old.right_click.clone()),
+                plugin: old.and_then(|old| old.plugin.clone()),
                 cwd: known
                     .map(|terminal| text(&terminal.cwd))
                     .filter(|cwd| implied.as_ref() != Some(cwd)),
