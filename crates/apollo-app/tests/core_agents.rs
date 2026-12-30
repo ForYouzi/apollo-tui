@@ -438,6 +438,8 @@ fn a_prompt_is_typed_as_each_agent_needs_it_and_waits_for_its_turn() {
     };
     // It is in the tab that the next window opens with.
     assert_eq!(prompt("idle 1", &[]), "idle");
+    // After an error it needs a person, and takes the next message.
+    assert_eq!(prompt("error 1", &["--until", "blocked"]), "blocked");
     assert_eq!(prompt("blocked 1", &["--until", "blocked"]), "blocked");
     assert_eq!(
         refused(&world, &["agent", "prompt", &pane, "more"]),

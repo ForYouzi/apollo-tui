@@ -222,6 +222,12 @@ impl App {
         }
     }
 
+    /// Whether the agent said that something failed.
+    pub(super) fn has_failed(&self, id: &TerminalId) -> bool {
+        let record = self.on_core.as_ref().and_then(|on| on.agents.record(id.as_str()));
+        record.is_some_and(|record| record.status.as_ref().is_some_and(|status| status.failed))
+    }
+
     fn read_record(&mut self, terminal: &str) -> bool {
         let read = self
             .core()
