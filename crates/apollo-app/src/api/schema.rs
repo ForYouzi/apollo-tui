@@ -47,7 +47,6 @@ pub struct Request {
 operations::define_operations! {
     Ping(PingParams) => "ping", false, false;
     ServerStop(EmptyParams) => "server.stop", false, false;
-    ServerLiveHandoff(ServerLiveHandoffParams) => "server.live_handoff", false, false;
     ServerReloadConfig(EmptyParams) => "server.reload_config", true, true;
     ServerAgentManifests(EmptyParams) => "server.agent_manifests", false, false;
     ServerReloadAgentManifests(EmptyParams) => "server.reload_agent_manifests", true, false;
@@ -85,19 +84,20 @@ operations::define_operations! {
     AgentRead(AgentReadParams) => "agent.read", false, false;
     AgentExplain(AgentTarget) => "agent.explain", false, false;
     AgentSendKeys(AgentSendKeysParams) => "agent.send_keys", true, false;
-    AgentRename(AgentRenameParams) => "agent.rename", true, false;
+    AgentRename(AgentRenameParams) => "agent.rename", true, true;
     AgentViewSet(AgentViewSetParams) => "agent.view.set", true, false;
     AgentViewClear(AgentViewClearParams) => "agent.view.clear", true, false;
     AgentFocus(AgentTarget) => "agent.focus", true, false;
     AgentStart(AgentStartParams) => "agent.start", true, false;
     AgentPrompt(AgentPromptParams) => "agent.prompt", true, false;
     AgentWait(AgentWaitParams) => "agent.wait", false, false;
+    AgentInterrupt(AgentTarget) => "agent.interrupt", false, true;
     AgentDetach(AgentTarget) => "agent.detach", true, true;
     AgentReattach(AgentReattachParams) => "agent.reattach", true, true;
     AgentStop(AgentTarget) => "agent.stop", true, true;
     PaneSplit(PaneSplitParams) => "pane.split", true, true;
     PaneSwap(PaneSwapParams) => "pane.swap", true, true;
-    PaneMove(PaneMoveParams) => "pane.move", true, false;
+    PaneMove(PaneMoveParams) => "pane.move", true, true;
     PaneZoom(PaneZoomParams) => "pane.zoom", true, true;
     PaneLayout(PaneLayoutParams) => "pane.layout", false, false;
     PaneProcessInfo(PaneProcessInfoParams) => "pane.process_info", false, false;
@@ -121,6 +121,7 @@ operations::define_operations! {
     PaneInputSet(PaneInputSetParams) => "pane.input.set", true, true;
     PaneLinkActivate(PaneLinkActivateParams) => "pane.link.activate", false, true;
     PaneLinkResolve(PaneLinkActivateParams) => "pane.link.resolve", false, true;
+    PanePathAt(PaneLinkActivateParams) => "pane.path.at", false, true;
     PaneRename(PaneRenameParams) => "pane.rename", true, true;
     PaneSendText(PaneSendTextParams) => "pane.send_text", false, false;
     PaneSendKeys(PaneSendKeysParams) => "pane.send_keys", false, false;
@@ -164,7 +165,6 @@ operations::define_operations! {
     TeamPoll(TeamPoll) => "team.poll", false, false;
     TeamAck(TeamAck) => "team.ack", false, false;
     AgentMessage(AgentMessageParams) => "agent.message", false, true;
-    AgentInterrupt(AgentTarget) => "agent.interrupt", false, true;
     AgentFindInstalled(EmptyParams) => "agent.find_installed", false, true;
     AgentLaunch(AgentLaunchParams) => "agent.launch", false, true;
 }

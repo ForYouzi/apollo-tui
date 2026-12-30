@@ -6,6 +6,8 @@ pub(in crate::client::shell) struct RosterPane {
     /// How far an agent is below one with a pane, and how urgent its family is.
     pub below: u8,
     urgency: u8,
+    /// Started by an agent in the background, and listed below that one.
+    in_background: bool,
     pub id: TreeId,
     pub workspace: TreeId,
     pub label: String,
@@ -132,6 +134,7 @@ impl Roster {
                     ink| RosterPane {
             below: 0,
             urgency: 0,
+            in_background: false,
             focused: focus.is_some_and(|f| f.id == id),
             id,
             workspace: TreeId::new(
@@ -194,7 +197,10 @@ impl Roster {
             let i = row.endpoint.endpoint_index;
             let a = row.agent;
             let e = &endpoints[i];
-            if row.endpoint.stale() || !in_scope(&e.endpoint_id, &a.workspace_id) {
+            if row.endpoint.stale()
+                || !in_scope(&e.endpoint_id, &a.workspace_id)
+                || families::is_in_background(row.endpoint.facts, a)
+            {
                 continue;
             }
             let Some(&(ws, ink)) = workspaces.get(&(i, a.workspace_id.as_str())) else {
@@ -302,6 +308,35 @@ impl Roster {
                         detail: detached_detail(agent).into(),
                         workspace: detached_workspace(e, agent).into(),
                     });
+                    let Some(s) = e.snapshot.as_deref() else { continue };
+                    for (below, a, _) in families::started_by(s, Some(facts), &agent.terminal_id) {
+                        let id = TreeId::agent(e, a);
+                        let entry = RosterPane {
+                            below,
+                            urgency: 0,
+                            in_background: true,
+                            focused: focus.is_some_and(|f| f.id == id),
+                            id,
+                            workspace: TreeId::new(
+                                e,
+                                ClientNavigatorTarget::Workspace {
+                                    endpoint_id: e.endpoint_id.clone(),
+                                    // It has no header of a workspace above it.
+                                    workspace_id: String::new(),
+                                },
+                            ),
+                            label: agent_label(a).into(),
+                            workspace_label: String::new(),
+                            ink: 0,
+                        };
+                        detached.push(RosterEntry::Agent(
+                            entry,
+                            cli_kind(a),
+                            a.agent_status,
+                            agent_detail(e, a).into(),
+                            tree.age(&e.endpoint_id, &a.pane_id),
+                        ));
+                    }
                 }
             }
             if !detached.is_empty() {
@@ -457,6 +492,7 @@ impl Roster {
         let mut background = Vec::new();
         for row in rows {
             match &row {
+                RosterEntry::Agent(pane, ..) if pane.in_background => background.push(row),
                 RosterEntry::Agent(..) => sections[0].push(row),
                 RosterEntry::Terminal(..) => sections[1].push(row),
                 RosterEntry::DetachedHeader | RosterEntry::DetachedAgent { .. } => {

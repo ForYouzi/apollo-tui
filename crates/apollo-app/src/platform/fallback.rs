@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use super::{ClipboardImage, ForegroundJob, Signal};
+use super::{ClipboardImage, ForegroundJob};
 
 #[cfg(unix)]
 pub(crate) use super::unix_common::set_default_plugin_pane_pwd;
@@ -114,9 +114,6 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// Unsupported platform stub.
-pub fn raise_server_nofile_limit() {}
-
 pub(crate) fn should_draw_host_cursor_by_default() -> bool {
     false
 }
@@ -148,31 +145,9 @@ pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::pr
     command
 }
 
-pub(crate) fn pane_custom_command_pty_builder_platform(
-    command: &str,
-) -> portable_pty::CommandBuilder {
-    portable_pty::CommandBuilder::from_argv(raw_command_argv(command, "-c"))
-}
-
-pub(crate) fn interactive_shell_command(_argv: &[String], _shell_name: &str) -> Option<String> {
-    None
-}
-
 /// Unsupported platform stub.
-pub(crate) fn scrollback_editor_argv(_path: &std::path::Path) -> std::io::Result<Vec<String>> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "opening scrollback in an editor is not supported on this platform",
-    ))
-}
-
-/// Unsupported platform stub.
-pub fn detach_server_daemon_command(_command: &mut Command) {}
-
-/// Unsupported platform stub.
-pub fn current_process_is_detached_server_daemon() -> bool {
-    false
-}
+#[cfg(not(test))]
+pub fn detach_command(_command: &mut Command) {}
 
 pub(crate) fn available_pane_shell(_child_pid: u32) -> Option<String> {
     None
@@ -181,16 +156,6 @@ pub(crate) fn available_pane_shell(_child_pid: u32) -> Option<String> {
 /// Unsupported platform stub.
 pub fn foreground_job(_child_pid: u32) -> Option<ForegroundJob> {
     None
-}
-
-/// Unsupported platform stub.
-pub fn foreground_group_leader_job(_process_group_id: u32) -> Option<ForegroundJob> {
-    None
-}
-
-/// Unsupported platform stub.
-pub fn background_jobs(_child_pid: u32) -> Vec<ForegroundJob> {
-    Vec::new()
 }
 
 /// Unsupported platform stub.
@@ -209,20 +174,7 @@ pub fn process_cwd(_pid: u32) -> Option<PathBuf> {
 }
 
 /// Unsupported platform stub.
-pub fn session_processes(_child_pid: u32) -> Vec<u32> {
-    Vec::new()
-}
-
-/// Unsupported platform stub.
-pub fn signal_processes(_pids: &[u32], _signal: Signal) {}
-
-/// Unsupported platform stub.
 pub fn process_start_token(_pid: u32) -> Option<u64> {
-    None
-}
-
-/// Unsupported platform stub.
-pub fn live_pane_process_group(_shell_pid: u32, _pid: u32, _start_token: u64) -> Option<u32> {
     None
 }
 

@@ -2,6 +2,7 @@
 use super::*;
 use crate::api::schema::Method;
 use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts, Starter};
+use crate::protocol::{ClientShellPeek, PeekMessage, PeekState};
 
 const CHILD: &str = "t7";
 
@@ -18,13 +19,6 @@ impl Window {
             size: (120, 36),
         };
         window.child_is(status);
-        let mut shown = surface_with_popup();
-        let popup = shown.popup.as_mut().unwrap();
-        popup.terminal_id = CHILD.into();
-        popup.title = "reviewer".into();
-        popup.width = Some(crate::protocol::ClientShellPopupSize::Percent(90));
-        popup.height = Some(crate::protocol::ClientShellPopupSize::Percent(90));
-        window.shell.set_pane_surface(shown);
         window.draw();
         window
     }
@@ -52,6 +46,32 @@ impl Window {
         };
         self.shell
             .install_endpoint_snapshot(&ClientEndpointId::Local, 1, snapshot, true);
+        self.shows(
+            match status {
+                AgentStatus::Working => PeekState::Working,
+                AgentStatus::Blocked => PeekState::Blocked,
+                _ => PeekState::Idle,
+            },
+            None,
+        );
+    }
+
+    /// The picture of the box comes with what the window says about its program.
+    fn shows(&mut self, state: PeekState, message: Option<PeekMessage>) {
+        let mut shown = surface_with_popup();
+        let popup = shown.popup.as_mut().unwrap();
+        popup.terminal_id = CHILD.into();
+        popup.title = "reviewer".into();
+        popup.width = Some(crate::protocol::ClientShellPopupSize::Percent(90));
+        popup.height = Some(crate::protocol::ClientShellPopupSize::Percent(90));
+        popup.peek = Some(ClientShellPeek {
+            name: "reviewer".into(),
+            agent: Some("pi".into()),
+            starter: "claude".into(),
+            state,
+            message,
+        });
+        self.shell.set_pane_surface(shown);
     }
 
     fn draw(&mut self) -> String {
@@ -149,23 +169,91 @@ fn enter_sends_all_lines_and_a_failure_brings_them_back() {
     assert!(typed.requests.is_empty(), "the text is in the field only");
     window.keys("\n");
     window.keys("\x1b[200~two\nthree\x1b[201~");
-    let (id, text) = sent(window.keys("\r"));
+    let (_, text) = sent(window.keys("\r"));
     assert_eq!(text, "one\ntwo\nthree");
+    let message = |failed| {
+        Some(PeekMessage {
+            number: 4,
+            text: "one\ntwo\nthree".into(),
+            failed,
+        })
+    };
+    window.shows(PeekState::Idle, message(false));
+    let shown = window.draw();
     assert!(
-        window.draw().contains("Message to reviewer"),
-        "the field is empty again"
+        shown.contains("one two three") && shown.contains("sending…"),
+        "{shown}"
+    );
+    window.keys("four");
+    assert!(
+        requests(window.keys("\r")).is_empty(),
+        "one after the other"
     );
 
-    window.keys("four");
-    let failed = ClientShellEndpointError {
-        code: Some("agent_not_reached".into()),
-        message: "it is gone".into(),
-    };
-    window
-        .shell
-        .handle_endpoint_result("boot-1", &id, Err(failed));
+    // It comes back once, however often the picture is drawn.
+    for _ in 0..2 {
+        window.shows(PeekState::Idle, message(true));
+    }
     let (_, text) = sent(window.keys("\r"));
     assert_eq!(text, "one\ntwo\nthree\nfour");
+}
+
+#[test]
+fn the_box_of_a_program_that_ended_keeps_the_keys_until_one_closes_it() {
+    let mut window = Window::new(AgentStatus::Working);
+    window.keys("\t");
+    window.shows(PeekState::Ended, None);
+    let shown = window.draw();
+    assert!(shown.contains("reviewer · ended · from claude"), "{shown}");
+    assert!(
+        shown.contains("esc close") && !shown.contains("send"),
+        "{shown}"
+    );
+    let typed = window.keys("a text\r");
+    assert!(typed.requests.is_empty() && typed.actions.is_empty());
+    assert!(window.draw().contains("a text"));
+    let closed = requests(window.keys("\x1b"));
+    assert!(
+        matches!(closed[..], [(_, Method::PopupClose(_))]),
+        "{closed:?}"
+    );
+
+    // A second Escape was meant for the box as well.
+    window.shell.set_pane_surface(surface());
+    window.draw();
+    assert!(window.keys("\x1b").requests.is_empty());
+    assert!(
+        !window.keys("x").requests.is_empty(),
+        "the pane has the keys"
+    );
+}
+
+#[test]
+fn a_program_that_is_no_agent_takes_keys_but_no_text() {
+    let mut window = Window::new(AgentStatus::Idle);
+    window.shows(PeekState::NoAgent, None);
+    assert!(window.draw().contains("No agent runs here now"));
+    let typed = window.keys("rm all\r");
+    assert!(typed.requests.is_empty() && typed.actions.is_empty());
+    window.keys("\t");
+    assert!(!window.keys("x").requests.is_empty());
+}
+
+#[test]
+fn a_key_that_is_held_down_sends_nothing() {
+    let mut window = Window::new(AgentStatus::Idle);
+    window.keys("not yet");
+    let held = |code| {
+        let mut key = crate::input::TerminalKey::new(code, crossterm::event::KeyModifiers::NONE);
+        key.kind = crossterm::event::KeyEventKind::Repeat;
+        crate::raw_input::RawInputEvent::Key(key)
+    };
+    use crossterm::event::KeyCode;
+    let out = window
+        .shell
+        .handle_raw_events(vec![held(KeyCode::Enter), held(KeyCode::Esc)]);
+    assert!(requests(out).is_empty());
+    assert!(window.draw().contains("not yet"));
 }
 
 #[test]

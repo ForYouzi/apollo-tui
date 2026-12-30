@@ -19,6 +19,8 @@ use crate::terminal_theme::{HostAppearance, RgbColor, TerminalTheme};
 /// Lines of history in a paint of escape sequences. A snapshot has all of it.
 const HISTORY_LINES: usize = 10_000;
 const BYTES_PER_MB: f64 = 1024.0 * 1024.0;
+/// Core refuses to keep more history than this.
+const MOST_HISTORY_MB: f64 = 1024.0;
 /// The most that core types at once.
 const WRITE_PIECE: usize = 1024 * 1024;
 /// The most that core takes of a file at once.
@@ -79,6 +81,8 @@ fn theme_facts(theme: &TerminalTheme) -> Value {
 /// What a pane runs, and the variables it must not take over from core.
 pub(crate) struct Launch<'a> {
     pub(crate) command: &'a CommandBuilder,
+    /// In place of its words, for the shell of the machine.
+    pub(crate) line: Option<&'a str>,
     pub(crate) unset: &'a [&'a str],
     pub(crate) scrollback_bytes: usize,
     pub(crate) labels: BTreeMap<String, String>,
@@ -199,12 +203,14 @@ pub(crate) fn run(
         .filter(|_| launch.temporary && !elsewhere)
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
         .collect();
+    let plugin = launch.command.get_env("APOLLO_PLUGIN_ID").is_some();
     let env: BTreeMap<_, _> = own
         .iter()
         .map(|(name, value)| (*name, value.as_str()))
         .chain(launch.command.iter_extra_env_as_str())
-        // No program of Apollo is on another machine, so nothing there may look for one.
-        .filter(|(name, _)| !elsewhere || !name.starts_with("APOLLO_"))
+        // No program of Apollo is on another machine, so nothing there may look for one. Plugins
+        // get what is about them.
+        .filter(|(name, _)| !elsewhere || plugin || !name.starts_with("APOLLO_"))
         .collect();
     let unset: Vec<_> = launch
         .unset
@@ -218,11 +224,17 @@ pub(crate) fn run(
         "unset_env": unset,
         "size": {"cols": view.cols, "rows": view.rows},
         "display": view.display(),
-        "history_mb": launch.scrollback_bytes as f64 / BYTES_PER_MB,
+        "history_mb": (launch.scrollback_bytes as f64 / BYTES_PER_MB).min(MOST_HISTORY_MB),
         "labels": launch.labels,
         "no_parent": true,
         "no_notify": true,
     });
+    if let Some(line) = launch.line {
+        params["line"] = json!(line);
+        for words in ["argv", "literal"] {
+            params.as_object_mut().map(|params| params.remove(words));
+        }
+    }
     if let Some(cwd) = launch.command.get_cwd() {
         params["cwd"] = json!(text(cwd));
     }
@@ -364,8 +376,14 @@ impl Viewer for Watcher {
             return Vec::new();
         }
         let answers = self.viewer.data(bytes);
-        if !self.whole && !state.complete {
-            state.last_part = Some(Instant::now());
+        if !state.complete {
+            // Core always sends the modes and the reports of agents right after a snapshot, and
+            // they belong to the picture.
+            if self.whole {
+                state.complete = state.last_part.is_some();
+            } else {
+                state.last_part = Some(Instant::now());
+            }
             self.picture.changed.notify_all();
         }
         answers
@@ -387,13 +405,15 @@ impl Viewer for Watcher {
         let mut state = self.picture.lock();
         if !state.cut_off {
             self.viewer.snapshot(snapshot, record);
-            state.complete = true;
+            state.last_part = Some(Instant::now());
             self.picture.changed.notify_all();
         }
     }
 
     fn reopened(&mut self, answer: &Value) {
         if !self.picture.lock().cut_off {
+            // Another core can answer now, whose snapshots this one can't read.
+            self.whole = answer["paint"] == "snapshot";
             self.viewer.reopened(answer);
         }
     }
@@ -635,6 +655,17 @@ impl CoreTerminal {
     pub(crate) fn report(&self, bytes: &[u8]) {
         if let Some(stream) = self.stream().filter(|_| self.part() == Part::Use) {
             stream.answer(bytes);
+        }
+    }
+
+    /// Whether the person is at this viewer, also when it is attached later.
+    pub(crate) fn focus(&self, gained: bool) {
+        if self.part() != Part::Use {
+            return;
+        }
+        self.typing.set_focus(gained);
+        if let Some(stream) = self.stream() {
+            stream.focus(gained);
         }
     }
 

@@ -25,7 +25,8 @@ struct Observation {
     text_rows: Vec<crate::ghostty::ScreenTextRow>,
     links: Vec<((u16, u16), String, String)>,
     cursor: TerminalCursorState,
-    input: InputState,
+    /// What the program asked for: other screen, paste marks, focus, mouse, pixels, keys.
+    modes: ([bool; 5], u8, Option<crate::input::KeyboardProtocol>),
     visible: String,
     recent: TerminalReadSnapshot,
     detection: String,
@@ -96,8 +97,11 @@ impl Harness {
     }
 
     fn observe(&self) -> Observation {
-        let (_, cols, text_rows) = self.pane.screen_text_snapshot().unwrap();
-        assert_eq!(cols, self.width);
+        let text_rows = {
+            let core = self.pane.ghostty.core.lock().unwrap();
+            assert_eq!(core.terminal.cols().unwrap(), self.width);
+            core.terminal.screen_text_rows().unwrap()
+        };
         Observation {
             geometry: (self.width, self.height),
             cells: self.full_cells(),
@@ -106,7 +110,17 @@ impl Harness {
                 .pane
                 .visible_hyperlinks(Rect::new(0, 0, self.width, self.height)),
             cursor: self.cursor().unwrap(),
-            input: self.pane.input_state().unwrap(),
+            modes: (
+                [
+                    self.pane.alternate_screen_active(),
+                    self.pane.bracketed_paste_enabled(),
+                    self.pane.focus_reporting_enabled(),
+                    self.pane.mouse_reporting_enabled(),
+                    self.pane.sgr_pixel_mouse_enabled(),
+                ],
+                self.pane.modify_other_keys_level(),
+                self.pane.ghostty.keyboard_protocol(),
+            ),
             visible: self.pane.visible_text(),
             recent: self.pane.recent_text_snapshot(32),
             detection: self.pane.detection_text(),
@@ -401,32 +415,6 @@ fn dirty_patch_fallback_keeps_previously_collected_rows_dirty() {
         y += 1;
     }
     assert_eq!(dirty, vec![1, 4]);
-}
-
-#[test]
-fn complete_history_replay_supports_plain_append() {
-    // ANSI history is text restoration, not a parser/cursor snapshot. End at a
-    // non-wrapping printable cell with SGR and OSC8 closed; no pending tab/CSI.
-    let mut source = Harness::new(24, 4);
-    source.write(b"\x1b[31mred\x1b[0m\r\nplain");
-    let ansi = source.pane.recent_unwrapped_ansi(32);
-    let mut restored = Harness::new(24, 4);
-    restored.pane.ghostty.seed_history_ansi(&ansi);
-    assert_eq!(
-        restored.pane.recent_text_snapshot(32),
-        source.pane.recent_text_snapshot(32)
-    );
-    // Establish the documented live-output boundary explicitly instead of
-    // requiring history formatting to restore arbitrary cursor/SGR state.
-    for terminal in [&mut source, &mut restored] {
-        terminal.write(b"\x1b[0m\r\nappended");
-    }
-    assert_eq!(
-        restored.pane.recent_text_snapshot(32),
-        source.pane.recent_text_snapshot(32)
-    );
-    assert!(restored.effects.clipboard.is_empty());
-    assert!(restored.effects.replies.is_empty());
 }
 
 #[test]

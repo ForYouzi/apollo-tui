@@ -140,9 +140,8 @@ impl TreeId {
                 };
                 let mut agents = s.agents.iter().filter(|a| a.pane_id == *pane_id);
                 if tab.is_empty() {
-                    return workspace_unique(workspace)
-                        && unique(agents)
-                            .is_some_and(|a| !a.has_pane() && a.workspace_id == *workspace);
+                    return unique(agents)
+                        .is_some_and(|a| !a.has_pane() && a.workspace_id == *workspace);
                 }
                 let same_kind = if self.plain {
                     agents.next().is_none()
@@ -424,9 +423,13 @@ impl ClientShellState {
             .endpoints
             .iter()
             .find(|e| e.endpoint_id == self.active_endpoint_id);
-        let mut focus = active.and_then(|e| match self.peeked() {
-            Some((agent, _)) => FocusPane::of_child(e, agent, &self.tree),
-            None => FocusPane::from_endpoint(e, &self.tree),
+        let peeked = self.peeked_id();
+        let mut focus = active.and_then(|e| {
+            let agents = &e.snapshot.as_deref()?.agents;
+            match agents.iter().find(|a| Some(&a.pane_id) == peeked.as_ref()) {
+                Some(agent) => FocusPane::of_child(e, agent, &self.tree),
+                None => FocusPane::from_endpoint(e, &self.tree),
+            }
         });
         let pin = self.tree.pin.as_ref();
         let scoped_endpoint = pin.map_or(&self.active_endpoint_id, |p| &p.endpoint_id);
@@ -500,6 +503,9 @@ impl ClientShellState {
             *count += 1;
             if status_priority(row.agent.agent_status) > status_priority(*highest) {
                 *highest = row.agent.agent_status;
+            }
+            if families::is_in_background(row.endpoint.facts, row.agent) {
+                continue;
             }
             if !workspaces[row.endpoint.endpoint_index].contains(row.agent.workspace_id.as_str()) {
                 orphans
@@ -816,6 +822,28 @@ impl ClientShellState {
                     });
                     heights.push(3);
                     compact_heights.push(3);
+                    let started = families::started_by(s, Some(facts), &detached.terminal_id);
+                    for (below, a, _) in started {
+                        let agent_id = TreeId::agent(e, a);
+                        rows.push(TreeRow {
+                            focused: focus.as_ref().is_some_and(|focus| focus.id == agent_id),
+                            id: agent_id,
+                            label: agent_label(a).into(),
+                            depth: 1,
+                            status: a.agent_status,
+                            folded: None,
+                            workspace_ink: None,
+                            kind: RowKind::Agent {
+                                below,
+                                detail: agent_detail(e, a).into(),
+                                age: self.tree.age(id, &a.pane_id),
+                                cli: cli_kind(a),
+                                workspace: String::new(),
+                            },
+                        });
+                        heights.push(2);
+                        compact_heights.push(2);
+                    }
                 }
             }
         }

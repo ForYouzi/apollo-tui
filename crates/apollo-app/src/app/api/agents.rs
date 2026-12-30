@@ -19,7 +19,6 @@ const AGENT_PROMPT_SUBMIT_DELAY: Duration = Duration::from_millis(300);
 // a timing guess that fails when ConPTY delivery lags it. Codex flushes a buffered burst
 // synchronously when it receives a non-character key, so appending one after the paste gives the
 // submission a deterministic paste boundary regardless of prompt size or delivery speed.
-#[cfg(windows)]
 fn append_codex_paste_boundary(runtime: &crate::terminal::TerminalRuntime, text: &mut Vec<u8>) {
     let keys = match crate::app::api_helpers::encode_api_keys(runtime, &["right".to_string()]) {
         Ok(keys) => keys,
@@ -41,6 +40,7 @@ impl App {
             ResponseResult::AgentList {
                 agents: self.collect_agent_infos(),
                 detached_agents: self.collect_detached_agent_infos(),
+                children: self.started_agents(),
             },
         )
     }
@@ -65,6 +65,8 @@ impl App {
                 .filter(|agent| agent.workspace_id == workspace_id).collect(),
             detached_agents: self.collect_detached_agent_infos().into_iter()
                 .filter(|agent| agent.origin_workspace_id.as_deref() == Some(workspace_id.as_str())).collect(),
+            children: self.started_agents().into_iter()
+                .filter(|child| child.agent.workspace_id == workspace_id).collect(),
         })
     }
 
@@ -188,14 +190,15 @@ impl App {
         let params = match request.method {
             crate::api::schema::Method::AgentPrompt(params) => params,
             crate::api::schema::Method::AgentMessage(params) => {
-                let text = serde_json::json!({"text": params.text});
-                self.ask_agent(request.id, &params.target, "terminal.send", text, respond_to);
+                self.send_message(request.id, params, respond_to);
                 return true;
             }
             crate::api::schema::Method::AgentInterrupt(target) => {
-                // Core says after this whether it saw an effect, which the status shows as well.
-                let wait = serde_json::json!({"timeout": 1});
-                self.ask_agent(request.id, &target.target, "terminal.interrupt", wait, respond_to);
+                self.interrupt_agent(request.id, &target.target, respond_to);
+                return true;
+            }
+            crate::api::schema::Method::AgentLaunch(params) => {
+                self.launch_agent(request.id, params, respond_to);
                 return true;
             }
             _ => return false,
@@ -247,61 +250,6 @@ impl App {
             }
         }
         true
-    }
-
-    /// Lets core do something with an agent, with or without a pane.
-    fn ask_agent(
-        &mut self,
-        id: String,
-        target: &str,
-        method: &'static str,
-        mut params: serde_json::Value,
-        respond_to: std::sync::mpsc::Sender<String>,
-    ) {
-        let detached = |at: usize| self.state.detached_terminals[at].terminal_id.clone();
-        let without_pane = self
-            .child_target(target)
-            .or_else(|| self.resolve_detached_agent_index(target).ok().map(detached));
-        let terminal = match without_pane {
-            Some(id) => Ok(id.to_string()),
-            None => self
-                .resolve_agent_target(target)
-                .map(|resolved| resolved.terminal_id)
-                .map_err(|error| self.agent_target_error_body(error)),
-        };
-        let (core, terminal) = match (self.core(), terminal) {
-            (Some(core), Ok(terminal)) => (core, terminal),
-            (_, Err(error)) => return drop(respond_to.send(encode_error_body(id, error))),
-            (None, _) => return drop(respond_to.send(agent_not_found(id, target))),
-        };
-        params["terminal"] = serde_json::json!(terminal);
-        let (failed, request) = (respond_to.clone(), id.clone());
-        let (done, answered) = std::sync::mpsc::channel();
-        let asking = core.clone();
-        let text = params["text"].as_str().map(str::to_owned);
-        let started = crate::thread_spawn::spawn_named("apollo-core-ask", move || {
-            let _ = done.send(asking.call_for(method, params, AGENT_ANSWERS));
-        });
-        let waiting = started.and_then(|_| {
-            crate::thread_spawn::spawn_named("apollo-core-answer", move || {
-                let answer = answered.recv_timeout(AT_ONCE).unwrap_or(Ok(serde_json::Value::Null));
-                let late = answer.as_ref().is_ok_and(serde_json::Value::is_null);
-                let _ = respond_to.send(match answer {
-                    Ok(_) => encode_success(id, ResponseResult::Ok {}),
-                    Err(error) if error.kind == "blocked" => {
-                        encode_error(id, "agent_blocked", error.to_string())
-                    }
-                    Err(error) => encode_error(id, "agent_not_reached", error.to_string()),
-                });
-                let failed = late.then(|| answered.recv().ok()?.err()).flatten();
-                if let Some((error, text)) = failed.zip(text) {
-                    core.post("events.emit", not_sent(&error, text));
-                }
-            })
-        });
-        if let Err(error) = waiting {
-            let _ = failed.send(encode_error(request, "agent_not_reached", error.to_string()));
-        }
     }
 
     /// Runs every check that can reject a prompt without touching the pane.
@@ -435,8 +383,8 @@ impl App {
         }
         let (text, enter) =
             crate::app::api_helpers::encode_api_submission_parts(runtime, &params.text);
-        #[cfg(windows)]
-        let text = if expected_agent == crate::detect::Agent::Codex {
+        let on_windows = crate::place::place().facts().is_windows();
+        let text = if on_windows && expected_agent == crate::detect::Agent::Codex {
             let mut text = text;
             append_codex_paste_boundary(runtime, &mut text);
             text
@@ -644,34 +592,27 @@ impl App {
             .get(ws_idx)
             .and_then(|ws| ws.tabs.get(tab_idx))
             .and_then(|tab| tab.custom_name.clone());
-        let Some((terminal_id, seen, pane_count_in_tab)) = self
+        let Some((terminal_id, seen, was, pane_count_in_tab)) = self
             .state
             .workspaces
             .get(ws_idx)
             .and_then(|ws| {
                 let pane = ws.pane_state(pane_id)?;
                 let pane_count = ws.tabs.get(tab_idx)?.layout.pane_count();
-                Some((pane.attached_terminal_id.clone(), pane.seen, pane_count))
+                let was = self.state.kind_of_pane(pane_id, pane);
+                Some((pane.attached_terminal_id.clone(), pane.seen, was, pane_count))
             })
         else {
             return agent_not_found(id, &target.target);
         };
 
         let closes_workspace = self.state.close_pane_would_close_workspace(ws_idx, pane_id);
-        if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            ) {
-                return response;
-            }
-            if self.state.confirm_implicit_worktree_group_close(ws_idx) {
-                return encode_error(
-                    id,
-                    "confirmation_required",
-                    "detaching this agent would close a worktree group",
-                );
-            }
+        if closes_workspace && self.state.confirm_implicit_worktree_group_close(ws_idx) {
+            return encode_error(
+                id,
+                "confirmation_required",
+                "detaching this agent would close a worktree group",
+            );
         }
 
         let layout_update_target = self.layout_update_target_after_pane_removal(ws_idx, pane_id);
@@ -696,6 +637,7 @@ impl App {
             origin_tab_label: tab_label,
             seen,
             detached_at_unix_ms: crate::app::agents::current_unix_ms(),
+            was,
         };
         if !self.release_child(&detached.terminal_id) {
             self.state.detached_terminals.push(detached.clone());
@@ -775,9 +717,22 @@ impl App {
         id: String,
         params: AgentReattachParams,
     ) -> String {
-        if let Some(child) = self.child_target(&params.target) {
-            self.adopt_child(&child);
+        let Some(child) = self.child_target(&params.target) else {
+            return self.reattach_agent(id, params);
+        };
+        self.adopt_child(&child);
+        let answer = self.reattach_agent(id, params);
+        // Refused: it goes back under its starter.
+        let still = |entry: &crate::app::state::DetachedTerminalState| entry.terminal_id == child;
+        match self.state.detached_terminals.iter().position(still) {
+            Some(at) => drop(self.state.detached_terminals.remove(at)),
+            None if self.peeked() == Some(&child) => drop(self.close_peek()),
+            None => {}
         }
+        answer
+    }
+
+    fn reattach_agent(&mut self, id: String, params: AgentReattachParams) -> String {
         let detached_idx = match self.resolve_detached_agent_index(&params.target) {
             Ok(idx) => idx,
             Err(err) => return encode_error_body(id, err),
@@ -855,6 +810,7 @@ impl App {
         let detached = self.state.detached_terminals.remove(detached_idx);
         let mut pane_state = crate::pane::PaneState::new(detached.terminal_id.clone());
         pane_state.seen = detached.seen;
+        pane_state.right_click_passthrough = detached.was.right_click_passthrough;
         let moved = crate::workspace::MovedPane {
             pane_id: detached.pane_id,
             pane_state,
@@ -930,6 +886,9 @@ impl App {
             }
         };
 
+        if let Some(plugin) = detached.was.plugin {
+            self.state.plugin_panes.insert(detached.pane_id, plugin);
+        }
         let current_public_id = self.public_pane_id(target_ws_idx, detached.pane_id);
         for alias in detached
             .origin_public_pane_id
@@ -1023,6 +982,9 @@ impl App {
 
     pub(super) fn handle_agent_stop(&mut self, id: String, target: AgentTarget) -> String {
         if let Some(child) = self.child_target(&target.target) {
+            if self.peeked() == Some(&child) {
+                self.close_peek();
+            }
             crate::shared::sync::Host::kill(self, &child);
             return encode_success(id, ResponseResult::Ok {});
         }
@@ -1044,30 +1006,6 @@ impl App {
 
         encode_success(id, ResponseResult::Ok {})
     }
-}
-
-/// Core waits at most a minute for a person who types in the same terminal.
-const AGENT_ANSWERS: Duration = Duration::from_secs(90);
-
-/// Other requests of the same window wait for the answer to this one. After this it counts as
-/// taken over.
-const AT_ONCE: Duration = Duration::from_millis(500);
-
-/// A message for every window: a text that seemed to be on its way did not get there.
-fn not_sent(error: &crate::core::CoreError, text: String) -> serde_json::Value {
-    let message = crate::protocol::SemanticNotification {
-        kind: crate::protocol::SemanticNotificationKind::Custom,
-        title: format!("Message not sent: {error}"),
-        body: Some(text),
-        sound: None,
-        agent: None,
-        workspace_id: None,
-        tab_id: None,
-        pane_id: None,
-        position: None,
-    };
-    let topic = crate::app::on_core::NOTIFY_TOPIC;
-    serde_json::json!({"topic": topic, "data": {"from": null, "about": message}})
 }
 
 struct ValidatedAgentPrompt {
@@ -1355,7 +1293,7 @@ mod tests {
             app.state.detached_terminals.push(crate::app::state::DetachedTerminalState {
                 terminal_id: terminal_id.clone(), pane_id: crate::layout::PaneId::alloc(),
                 origin_public_pane_id: None, origin_public_pane_id_aliases: Vec::new(),
-                origin_workspace_id: origin, origin_tab_label: None, seen: true, detached_at_unix_ms: 0,
+                origin_workspace_id: origin, origin_tab_label: None, seen: true, detached_at_unix_ms: 0, was: Default::default(),
             });
             detached_ids.push(terminal_id.to_string());
         }
@@ -1371,7 +1309,7 @@ mod tests {
                     "id": "scoped", "method": "agent.list_scoped", "params": params,
                 })).unwrap();
                 let response: SuccessResponse = serde_json::from_str(&app.handle_api_request(request)).unwrap();
-                let ResponseResult::AgentList { agents, detached_agents } = response.result else {
+                let ResponseResult::AgentList { agents, detached_agents, .. } = response.result else {
                     panic!("expected scoped agent list");
                 };
                 assert!(agents.is_empty());
@@ -1382,7 +1320,7 @@ mod tests {
             }
         }
         let response: SuccessResponse = serde_json::from_str(&app.handle_agent_list("global".into())).unwrap();
-        let ResponseResult::AgentList { agents, detached_agents } = response.result else {
+        let ResponseResult::AgentList { agents, detached_agents, .. } = response.result else {
             panic!("expected global agent list");
         };
         assert!(agents.is_empty());
@@ -1412,9 +1350,9 @@ mod tests {
             .expect("agent prompt responds after submission")
     }
 
-    #[cfg(windows)]
     #[tokio::test]
     async fn windows_codex_prompt_flushes_paste_burst_before_enter() {
+        crate::place::work_as("windows");
         let mut app = app_with_agent();
         let pane_id = app.state.workspaces[0].tabs[0].root_pane;
         let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
@@ -1482,9 +1420,13 @@ mod tests {
             process_exited: true,
             observed_at,
         });
-        app.handle_internal_event(crate::events::AppEvent::AgentProcessDetected {
+        app.handle_internal_event(crate::events::AppEvent::StateChanged {
             pane_id,
-            agent: Agent::Pi,
+            agent: Some(Agent::Pi),
+            state: crate::detect::AgentState::Unknown,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
             observed_at: observed_at + std::time::Duration::from_secs(1),
         });
 
@@ -1833,643 +1775,23 @@ mod tests {
         assert_eq!(agent.agent_status, AgentStatus::Idle);
     }
 
-    // Build through the disk and public API boundaries, not private claim fields.
-    fn alias_app(native_ref: bool) -> (App, crate::layout::PaneId, crate::layout::PaneId) {
+    #[tokio::test]
+    async fn free_form_names_keep_exact_identity_on_rename_and_clear() {
         let mut app = app_with_agent();
         app.state.workspaces.push(Workspace::test_new("second"));
         app.state.ensure_test_terminals();
-        let snap = crate::persist::capture(
-            &app.state.workspaces,
-            &app.state.terminals,
-            &app.terminal_runtimes,
-            Some(0),
-            0,
-        );
-        let mut disk = serde_json::to_value(snap).unwrap();
-        let first = disk["workspaces"][0]["tabs"][0]["panes"]
-            .as_object_mut()
-            .unwrap()
-            .values_mut()
-            .next()
-            .unwrap();
-        first["unmanaged_alias"] = serde_json::json!({"name":"reviewer", "owner":"pi"});
-        if native_ref {
-            first["unmanaged_alias"]["session_ref"] =
-                serde_json::json!({"kind":"id", "value":"keep"});
-        }
-        first["label"] = "pane label".into();
-        let snapshot = serde_json::from_value(disk).unwrap();
-        let (workspaces, terminals, runtimes) = crate::persist::restore(
-            &snapshot,
-            None,
-            24,
-            80,
-            0,
-            "",
-            crate::config::ShellModeConfig::NonLogin,
-            false,
-            app.event_tx.clone(),
-            app.render_notify.clone(),
-            app.render_dirty.clone(),
-        );
-        app.state.workspaces = workspaces;
-        app.state.terminals = terminals;
-        app.terminal_runtimes = runtimes.into();
-        let a = app.state.workspaces[0].tabs[0].root_pane;
-        let b = app.state.workspaces[1].tabs[0].root_pane;
-        (app, a, b)
-    }
-
-    fn alias_report(app: &mut App, pane_id: crate::layout::PaneId, seq: u64) {
-        app.handle_internal_event(crate::events::AppEvent::HookStateReported {
-            pane_id,
-            source: "test".into(),
-            agent_label: "pi".into(),
-            state: AgentState::Working,
-            message: None,
-            seq: Some(seq),
-            session_ref: None,
-        });
-    }
-
-    #[tokio::test]
-    async fn alias_explicit_rename_wins_both_orders_and_clear_does_not_resurrect() {
-        for recover_first in [false, true] {
-            let (mut app, a, b) = alias_app(false);
-            let pa = app.public_pane_id(0, a).unwrap();
-            let pb = app.public_pane_id(1, b).unwrap();
-            assert!(app.collect_agent_infos().is_empty());
-            assert!(app.agent_info_for_target(&pa).is_err());
-            assert!(app.agent_info_for_target("reviewer").is_err());
-            if recover_first {
-                alias_report(&mut app, a, 1);
-                assert_eq!(
-                    app.agent_info_for_target(&pa).unwrap().name.is_some(),
-                    crate::brand::IS_APOLLO_SERVER
-                );
-            }
-            alias_report(&mut app, b, 1);
-            assert!(app
-                .rename_agent_target(&pb, Some("reviewer".into()))
-                .is_ok());
-            if !recover_first {
-                alias_report(&mut app, a, 1);
-            }
-            assert_eq!(app.agent_info_for_target("reviewer").unwrap().pane_id, pb);
-            assert!(app.agent_info_for_target(&pa).unwrap().name.is_none());
-            assert!(
-                app.rename_agent_target(&pa, Some("reviewer".into()))
-                    .is_err(),
-                "explicit duplicates are errors"
-            );
-            assert!(app.rename_agent_target(&pb, None).is_ok());
-            alias_report(&mut app, a, 2);
-            assert!(app.agent_info_for_target("reviewer").is_err());
-            app.state.assert_invariants_for_test();
-        }
-    }
-
-    #[tokio::test]
-    async fn alias_start_wins_both_orders_only_after_submission() {
-        for recover_first in [false, true] {
-            let (mut app, a, b) = alias_app(false);
-            if recover_first {
-                alias_report(&mut app, a, 1);
-            }
-            let id = app.state.workspaces[1].terminal_id(b).unwrap().clone();
-            let pb = app.public_pane_id(1, b).unwrap();
-            let params = || AgentStartParams {
-                pane_id: pb.clone(),
-                name: "reviewer".into(),
-                kind: "pi".into(),
-                args: vec![],
-                timeout_ms: None,
-            };
-            let (runtime, receiver) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-            app.terminal_runtimes.insert(id.clone(), runtime);
-            drop(receiver);
-            assert!(app.start_agent(params()).is_err());
-            let owner = app.state.workspaces[0].terminal_id(a).unwrap();
-            assert_eq!(
-                app.state.terminals[owner].unmanaged_alias().is_some(),
-                crate::brand::IS_APOLLO_SERVER
-            );
-            let (runtime, mut receiver) =
-                crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-            app.terminal_runtimes.insert(id, runtime);
-            assert!(app.start_agent(params()).is_ok());
-            assert!(receiver.try_recv().is_ok());
-            if !recover_first {
-                alias_report(&mut app, a, 1);
-            }
-            assert_eq!(app.agent_info_for_target("reviewer").unwrap().pane_id, pb);
-            app.state.assert_invariants_for_test();
-        }
-    }
-
-    #[tokio::test]
-    async fn alias_clear_waiting_owner_survives_save_restore_and_does_not_clear_label() {
-        let (mut app, a, _) = alias_app(true);
-        let pa = app.public_pane_id(0, a).unwrap();
-        assert!(
-            app.rename_agent_target(&pa, None).is_err(),
-            "pure shell remains untargetable"
-        );
-        alias_report(&mut app, a, 1);
-        assert!(app.agent_info_for_target(&pa).unwrap().name.is_none());
-        let id = app.state.workspaces[0].terminal_id(a).unwrap().clone();
-        assert_eq!(
-            app.state.terminals[&id].unmanaged_alias().is_some(),
-            crate::brand::IS_APOLLO_SERVER
-        );
-        assert!(app
-            .rename_agent_target(&pa, Some("bad\nname".into()))
-            .is_err());
-        assert_eq!(
-            app.state.terminals[&id].unmanaged_alias().is_some(),
-            crate::brand::IS_APOLLO_SERVER
-        );
-        let last = app
-            .event_hub
-            .events_after(0)
-            .last()
-            .map_or(0, |(seq, _)| *seq);
-        app.state.session_dirty = false;
-        assert!(app.rename_agent_target(&pa, None).is_ok());
-        assert!(app.state.session_dirty);
-        if crate::brand::IS_APOLLO_SERVER {
-            assert!(!app
-                .event_hub
-                .events_after(last)
-                .iter()
-                .any(|(_, e)| matches!(e.event, crate::api::schema::EventKind::PaneUpdated)));
-        }
-        let snapshot = crate::persist::capture(
-            &app.state.workspaces,
-            &app.state.terminals,
-            &app.terminal_runtimes,
-            Some(0),
-            0,
-        );
-        let disk = serde_json::to_value(&snapshot).unwrap();
-        let pane = &disk["workspaces"][0]["tabs"][0]["panes"][a.raw().to_string()];
-        assert!(pane.get("unmanaged_alias").is_none());
-        assert_eq!(pane["label"], "pane label");
-        let (ws, terms, runtimes) = crate::persist::restore(
-            &serde_json::from_value(disk).unwrap(),
-            None,
-            24,
-            80,
-            0,
-            "",
-            crate::config::ShellModeConfig::NonLogin,
-            false,
-            app.event_tx.clone(),
-            app.render_notify.clone(),
-            app.render_dirty.clone(),
-        );
-        app.state.workspaces = ws;
-        app.state.terminals = terms;
-        app.terminal_runtimes = runtimes.into();
-        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
-        app.handle_internal_event(crate::events::AppEvent::HookStateReported {
-            pane_id,
-            source: "test".into(),
-            agent_label: "pi".into(),
-            state: AgentState::Working,
-            message: None,
-            seq: Some(2),
-            session_ref: crate::agent_resume::AgentSessionRef::id("keep"),
-        });
-        assert!(app.agent_info_for_target("reviewer").is_err());
-    }
-
-    #[tokio::test]
-    async fn alias_recycled_public_pane_id_does_not_move_claim_to_another_terminal() {
-        let (mut app, a, b) = alias_app(false);
-        let old = app.public_pane_id(0, a).unwrap();
-        let (left, right) = app.state.workspaces.split_at_mut(1);
-        std::mem::swap(&mut left[0].id, &mut right[0].id);
-        assert_eq!(app.parse_current_public_pane_id(&old), Some((1, b)));
-        alias_report(&mut app, b, 1);
-        assert!(app.agent_info_for_target(&old).unwrap().name.is_none());
-        alias_report(&mut app, a, 1);
-        let name = app.agent_info_for_target("reviewer");
-        if crate::brand::IS_APOLLO_SERVER {
-            assert_eq!(
-                name.unwrap().terminal_id,
-                app.state.workspaces[0].terminal_id(a).unwrap().to_string()
-            );
-        } else {
-            assert!(name.is_err());
-        }
-        app.state.assert_invariants_for_test();
-    }
-
-    #[tokio::test]
-    async fn alias_spurious_foreground_event_on_shell_does_not_claim_or_retire() {
-        let (mut app, a, _) = alias_app(false);
-        let id = app.state.workspaces[0].terminal_id(a).unwrap().clone();
-        for agent in [Agent::Codex, Agent::Pi] {
-            app.handle_internal_event(crate::events::AppEvent::AgentProcessDetected {
-                pane_id: a,
-                agent,
-                observed_at: std::time::Instant::now(),
+        let [a, b] = [0, 1].map(|ws| app.state.workspaces[ws].tabs[0].root_pane);
+        for pane_id in [a, b] {
+            app.handle_internal_event(crate::events::AppEvent::HookStateReported {
+                pane_id,
+                source: "test".into(),
+                agent_label: "pi".into(),
+                state: AgentState::Working,
+                message: None,
+                seq: Some(1),
+                session_ref: None,
             });
-            assert_eq!(
-                app.state.terminals[&id].dormant_alias_name(),
-                crate::brand::IS_APOLLO_SERVER.then_some("reviewer")
-            );
-            assert!(app.state.terminals[&id].agent_name.is_none());
         }
-        alias_report(&mut app, a, 1);
-        assert_eq!(
-            app.state.terminals[&id].agent_name.is_some(),
-            crate::brand::IS_APOLLO_SERVER
-        );
-    }
-
-    #[tokio::test]
-    async fn alias_background_screen_alone_never_exposes_a_restored_shell() {
-        let (mut app, a, _) = alias_app(false);
-        app.handle_internal_event(crate::events::AppEvent::StateChanged {
-            pane_id: a,
-            agent: Some(Agent::Pi),
-            state: AgentState::Working,
-            visible_blocker: false,
-            visible_working: true,
-            process_exited: false,
-            observed_at: std::time::Instant::now(),
-        });
-        let target = app.public_pane_id(0, a).unwrap();
-        assert_eq!(
-            app.agent_info_for_target(&target).is_err(),
-            crate::brand::IS_APOLLO_SERVER
-        );
-        assert_eq!(
-            app.collect_agent_infos().is_empty(),
-            crate::brand::IS_APOLLO_SERVER
-        );
-        alias_report(&mut app, a, 1);
-        assert_eq!(
-            app.agent_info_for_target(&target).unwrap().name.is_some(),
-            crate::brand::IS_APOLLO_SERVER
-        );
-    }
-
-    #[tokio::test]
-    async fn alias_explicit_rename_ignores_repeated_coerced_and_missing_refs_until_affirmed() {
-        let (mut app, pane, _) = alias_app(false);
-        let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
-        let target = app.public_pane_id(0, pane).unwrap();
-        let old = crate::agent_resume::AgentSessionRef::id("old").unwrap();
-        app.state
-            .terminals
-            .get_mut(&id)
-            .unwrap()
-            .set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
-                source: "reporter".into(),
-                agent: "pi".into(),
-                session_ref: old.clone(),
-            });
-        app.state
-            .handle_app_event(crate::events::AppEvent::AgentProcessDetected {
-                pane_id: pane,
-                agent: Agent::Pi,
-                observed_at: std::time::Instant::now(),
-            });
-        assert!(app
-            .rename_agent_target(&target, Some("mine".into()))
-            .is_ok());
-        let saved = |app: &App| {
-            let snap = crate::persist::capture(
-                &app.state.workspaces,
-                &app.state.terminals,
-                &app.terminal_runtimes,
-                Some(0),
-                0,
-            );
-            serde_json::to_value(&snap.workspaces[0].tabs[0].panes[&pane.raw()]).unwrap()
-        };
-        let hook = |seq, value: Option<&str>| crate::events::AppEvent::HookStateReported {
-            pane_id: pane,
-            source: "reporter".into(),
-            agent_label: "pi".into(),
-            state: AgentState::Working,
-            message: None,
-            seq: Some(seq),
-            session_ref: value.and_then(crate::agent_resume::AgentSessionRef::id),
-        };
-        // Internal arbitration accepts the state but retains old rather than new.
-        for seq in [2, 3] {
-            app.handle_internal_event(hook(seq, Some("new")));
-            assert!(app.state.terminals[&id].session_ref_is_current(&old));
-            let disk = saved(&app);
-            assert_eq!(disk["agent_name"], "mine");
-            assert!(disk["unmanaged_alias"].get("session_ref").is_none());
-        }
-        app.handle_internal_event(hook(1, Some("old")));
-        app.handle_internal_event(hook(4, None));
-        assert!(app
-            .rename_agent_target(&target, Some("again".into()))
-            .is_ok());
-        assert!(saved(&app)["unmanaged_alias"].get("session_ref").is_none());
-        app.state.session_dirty = false;
-        app.handle_internal_event(crate::events::AppEvent::AgentSessionReported {
-            pane_id: pane,
-            source: "apollo:pi".into(),
-            agent_label: "pi".into(),
-            seq: Some(5),
-            session_ref: crate::agent_resume::AgentSessionRef::id("new"),
-            session_start_source: Some("new".into()),
-        });
-        let disk = saved(&app);
-        assert_eq!(disk["agent_session"]["value"], "new");
-        if crate::brand::IS_APOLLO_SERVER {
-            assert_eq!(disk["agent_name"], "again");
-            assert_eq!(
-                disk["unmanaged_alias"]["session_ref"],
-                serde_json::json!({"kind":"id","value":"new"})
-            );
-        } else {
-            assert!(disk.get("unmanaged_alias").is_none());
-        }
-        assert!(app.state.session_dirty);
-    }
-
-    #[tokio::test]
-    async fn alias_explicit_name_rebinds_only_on_confirmed_session_start() {
-        let (mut app, pane, _) = alias_app(false);
-        let target = app.public_pane_id(0, pane).unwrap();
-        app.state
-            .handle_app_event(crate::events::AppEvent::AgentProcessDetected {
-                pane_id: pane,
-                agent: Agent::Pi,
-                observed_at: std::time::Instant::now(),
-            });
-        let session_start = |seq, value| crate::events::AppEvent::AgentSessionReported {
-            pane_id: pane,
-            source: "apollo:pi".into(),
-            agent_label: "pi".into(),
-            seq: Some(seq),
-            session_ref: crate::agent_resume::AgentSessionRef::id(value),
-            session_start_source: Some("new".into()),
-        };
-        let saved = |app: &App| {
-            let snap = crate::persist::capture(
-                &app.state.workspaces,
-                &app.state.terminals,
-                &app.terminal_runtimes,
-                Some(0),
-                0,
-            );
-            serde_json::to_value(&snap.workspaces[0].tabs[0].panes[&pane.raw()]).unwrap()
-        };
-        app.handle_internal_event(session_start(1, "A"));
-        if crate::brand::IS_APOLLO_SERVER {
-            assert_eq!(
-                saved(&app)["unmanaged_alias"]["session_ref"],
-                serde_json::json!({"kind":"id","value":"A"})
-            );
-        }
-        assert!(app
-            .rename_agent_target(&target, Some("explicit".into()))
-            .is_ok());
-        app.handle_internal_event(crate::events::AppEvent::HookStateReported {
-            pane_id: pane,
-            source: "apollo:pi".into(),
-            agent_label: "pi".into(),
-            state: AgentState::Working,
-            message: None,
-            seq: Some(2),
-            session_ref: crate::agent_resume::AgentSessionRef::id("B"),
-        });
-        let snapshot = saved(&app);
-        assert_eq!(snapshot["agent_name"], "explicit");
-        assert_eq!(snapshot["agent_session"]["value"], "A");
-        app.state.session_dirty = false;
-        app.handle_internal_event(session_start(3, "B"));
-        let snapshot = saved(&app);
-        assert_eq!(snapshot["agent_session"]["value"], "B");
-        assert_eq!(snapshot["agent_name"], "explicit");
-        if crate::brand::IS_APOLLO_SERVER {
-            assert_eq!(
-                snapshot["unmanaged_alias"]["session_ref"],
-                serde_json::json!({"kind":"id","value":"B"})
-            );
-        } else {
-            assert!(snapshot.get("unmanaged_alias").is_none());
-        }
-        assert!(app.state.session_dirty);
-    }
-
-    #[tokio::test]
-    async fn alias_explicit_live_owner_keeps_arbitrated_ref_through_rerename() {
-        let (mut app, pane, _) = alias_app(false);
-        let target = app.public_pane_id(0, pane).unwrap();
-        let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
-        // Internal arbitration contract, not an external reporter fixture:
-        // full-lifecycle Pi may reject B before it even reaches coercion.
-        let hook = |seq, value, state| crate::events::AppEvent::HookStateReported {
-            pane_id: pane,
-            source: "reporter".into(),
-            agent_label: "pi".into(),
-            state,
-            message: None,
-            seq: Some(seq),
-            session_ref: crate::agent_resume::AgentSessionRef::id(value),
-        };
-        app.handle_internal_event(hook(2, "A", AgentState::Idle));
-        assert!(app
-            .rename_agent_target(&target, Some("explicit".into()))
-            .is_ok());
-        app.handle_internal_event(hook(1, "stale", AgentState::Blocked));
-        assert_eq!(app.state.terminals[&id].state, AgentState::Idle);
-        app.handle_internal_event(hook(3, "B", AgentState::Idle));
-        app.handle_internal_event(hook(4, "B", AgentState::Working));
-        assert_eq!(
-            app.state.terminals[&id].state,
-            AgentState::Working,
-            "report accepted, not rejected"
-        );
-        for name in ["explicit", "again"] {
-            if name == "again" {
-                assert!(app.rename_agent_target(&target, Some(name.into())).is_ok());
-            }
-            let snap = crate::persist::capture(
-                &app.state.workspaces,
-                &app.state.terminals,
-                &app.terminal_runtimes,
-                Some(0),
-                0,
-            );
-            let saved =
-                serde_json::to_value(&snap.workspaces[0].tabs[0].panes[&pane.raw()]).unwrap();
-            assert_eq!(saved["agent_session"]["value"], "A");
-            assert_eq!(saved["agent_name"], name);
-            if crate::brand::IS_APOLLO_SERVER {
-                assert_eq!(
-                    saved["unmanaged_alias"]["session_ref"],
-                    serde_json::json!({"kind":"id","value":"A"})
-                );
-            } else {
-                assert!(saved.get("unmanaged_alias").is_none());
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn alias_audit_failed_submission_preserves_fork_claim_and_stock_rollback() {
-        let (mut app, pane, _) = alias_app(false);
-        let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
-        let target = app.public_pane_id(0, pane).unwrap();
-        let session = crate::agent_resume::PersistedAgentSession {
-            source: "apollo:codex".into(),
-            agent: "codex".into(),
-            session_ref: crate::agent_resume::AgentSessionRef::id("baseline").unwrap(),
-        };
-        app.state
-            .terminals
-            .get_mut(&id)
-            .unwrap()
-            .set_managed_agent_launch_session(session);
-        let (runtime, rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
-        app.terminal_runtimes.insert(id.clone(), runtime);
-        drop(rx);
-        assert!(app
-            .start_agent(AgentStartParams {
-                pane_id: target,
-                name: "new".into(),
-                kind: "pi".into(),
-                args: vec![],
-                timeout_ms: None
-            })
-            .is_err());
-        let terminal = &app.state.terminals[&id];
-        assert_eq!(
-            terminal.persisted_agent_session.is_some(),
-            crate::brand::IS_APOLLO_SERVER
-        );
-        assert_eq!(
-            terminal.dormant_alias_name(),
-            crate::brand::IS_APOLLO_SERVER.then_some("reviewer")
-        );
-        assert!(terminal.managed_agent_kind().is_none());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn alias_audit_real_sessionless_foreground_pi_recovers_without_hooks() {
-        struct Fixture(std::path::PathBuf);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(self.0.join("pi"));
-                let _ = std::fs::remove_dir(&self.0);
-            }
-        }
-        let path = std::env::temp_dir().join(format!(
-            "apollo-alias-pi-{}",
-            crate::terminal::TerminalId::alloc()
-        ));
-        std::fs::create_dir(&path).unwrap();
-        let fixture = Fixture(path);
-        let pi = fixture.0.join("pi");
-        // Some coreutils builds dispatch by argv[0], so renaming sleep to pi makes it exit.
-        std::fs::write(&pi, "#!/bin/sh\nIFS= read -r line\n").unwrap();
-        let (mut app, pane, _) = alias_app(false);
-        let id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
-        let command = crate::platform::interactive_shell_command(
-            &["/bin/sh".into(), pi.to_string_lossy().into_owned()],
-            "sh",
-        )
-        .unwrap();
-        app.terminal_runtimes
-            .get(&id)
-            .unwrap()
-            .try_send_bytes(Bytes::from(format!("{command}\r")))
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                let event = app.event_rx.recv().await.unwrap();
-                let foreground_pi = matches!(event, crate::events::AppEvent::AgentProcessDetected {
-                    agent: Agent::Pi, pane_id, ..
-                } if pane_id == pane);
-                app.handle_internal_event(event);
-                if foreground_pi {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("detector identifies fixture's foreground process");
-        let agent = app.agent_info(0, pane).unwrap();
-        assert_eq!(agent.agent.as_deref(), Some("pi"));
-        assert_eq!(
-            agent.name.as_deref(),
-            crate::brand::IS_APOLLO_SERVER.then_some("reviewer")
-        );
-        assert!(agent.agent_session.is_none());
-    }
-
-    #[tokio::test]
-    async fn alias_audit_two_dormant_disk_saves_keep_all_agent_targets_invisible() {
-        let (mut app, mut pane, _) = alias_app(false);
-        let path = std::env::temp_dir().join(format!(
-            "apollo-alias-cycle-{}.json",
-            crate::terminal::TerminalId::alloc()
-        ));
-        for _ in 0..2 {
-            let public = app.public_pane_id(0, pane).unwrap();
-            assert!(app.collect_agent_infos().is_empty());
-            assert!(app.agent_info_for_target(&public).is_err());
-            assert!(app.agent_info_for_target("reviewer").is_err());
-            let snap = crate::persist::capture(
-                &app.state.workspaces,
-                &app.state.terminals,
-                &app.terminal_runtimes,
-                Some(0),
-                0,
-            );
-            std::fs::write(&path, serde_json::to_vec(&snap).unwrap()).unwrap();
-            let bytes = std::fs::read(&path).unwrap();
-            std::fs::remove_file(&path).unwrap();
-            let disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            let saved = &disk["workspaces"][0]["tabs"][0]["panes"][pane.raw().to_string()];
-            assert!(saved.get("agent_name").is_none());
-            assert_eq!(
-                saved.get("unmanaged_alias").is_some(),
-                crate::brand::IS_APOLLO_SERVER
-            );
-            let (ws, terms, rts) = crate::persist::restore(
-                &serde_json::from_slice(&bytes).unwrap(),
-                None,
-                24,
-                80,
-                0,
-                "",
-                crate::config::ShellModeConfig::NonLogin,
-                false,
-                app.event_tx.clone(),
-                app.render_notify.clone(),
-                app.render_dirty.clone(),
-            );
-            app.state.workspaces = ws;
-            app.state.terminals = terms;
-            app.terminal_runtimes = rts.into();
-            pane = app.state.workspaces[0].tabs[0].root_pane;
-        }
-        alias_report(&mut app, pane, 1);
-        assert_eq!(
-            app.agent_info_for_target("reviewer").is_ok(),
-            crate::brand::IS_APOLLO_SERVER
-        );
-    }
-
-    #[tokio::test]
-    async fn free_form_names_keep_exact_identity_on_rename_and_clear() {
-        let (mut app, a, b) = alias_app(false);
-        alias_report(&mut app, a, 1);
-        alias_report(&mut app, b, 1);
         let pa = app.public_pane_id(0, a).unwrap();
         let pb = app.public_pane_id(1, b).unwrap();
         let name = "  Agent Hello / 研发  ";
@@ -2561,6 +1883,7 @@ mod tests {
         let ResponseResult::AgentList {
             agents,
             detached_agents,
+            ..
         } = list_ok.result
         else {
             panic!("expected AgentList");
@@ -2735,10 +2058,7 @@ mod tests {
         );
 
         // PaneDied removes the detached agent cleanly.
-        app.handle_internal_event(crate::events::AppEvent::PaneDied {
-            pane_id: pane_a,
-            exit_reason: crate::platform::ChildExitReason::Exited,
-        });
+        app.handle_internal_event(crate::events::AppEvent::PaneDied { pane_id: pane_a });
         assert!(app.state.detached_terminals.is_empty());
         assert!(!app.state.terminals.contains_key(&term_a));
         assert!(app.state.session_dirty);

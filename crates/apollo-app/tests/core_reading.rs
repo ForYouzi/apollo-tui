@@ -142,7 +142,10 @@ fn a_command_looks_through_a_screen_until_it_changes() {
         return;
     };
     run(&world, &pane, "clear; echo some words, more Words");
-    wait(&world, &pane, "some words, more Words");
+    // With the prompt after it, or the screen still changes.
+    wait_until("the shell waits again", || {
+        read(&world, &pane) == "some words, more Words\n$\n"
+    });
     let motion =
         json!({"pane_id": pane, "cursor": {"row": 0, "col": 0}, "motion": "next_word_start"});
     let moved = world.api("pane.copy_motion", motion);
@@ -213,6 +216,15 @@ fn a_command_finds_links_until_they_scroll_away() {
         Some(1),
         "{regions}"
     );
+
+    std::fs::create_dir_all(world.root.join("h/proj")).unwrap();
+    run(&world, &pane, "clear; cd; echo proj/ gone/");
+    wait(&world, &pane, "proj/ gone/");
+    let path = world.api("pane.path.at", at(1));
+    let folder = path["folder"].as_str().unwrap_or_default();
+    assert!(folder.trim_end_matches('/').ends_with("h/proj"), "{path}");
+    assert_eq!(path["regions"][0]["end_col"], 4);
+    assert_eq!(world.api("pane.path.at", at(7))["regions"], json!([]));
 
     run(&world, &pane, "seq 1 60");
     wait(&world, &pane, "60");

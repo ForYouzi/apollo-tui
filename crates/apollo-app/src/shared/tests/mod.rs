@@ -14,7 +14,7 @@ use super::apply::{Applied, Channels};
 use super::events::LayoutEvent;
 use super::layout::{Extra, Layout, Split, Spot, DOCUMENT};
 use super::repair::LiveTerminal;
-use super::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, Written};
+use super::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store};
 use crate::app::{App, AppPolicy, AppState};
 use crate::layout::PaneId;
 use crate::terminal::{TerminalId, TerminalState};
@@ -58,8 +58,6 @@ struct Fake {
     backup: Mutex<Option<(Value, u64)>>,
     /// The next write of the layout gets in, but its answer is lost.
     lose_answer: AtomicBool,
-    /// A write that goes out with a start is done after it.
-    late: AtomicBool,
     plan: Mutex<Option<Plan>>,
     /// Terminals that were ended while the layout gave them a place.
     wrong_kills: Mutex<Vec<String>>,
@@ -273,10 +271,9 @@ impl Store for Fake {
 
 /// The documents as one process sees them: like the real one, it writes nothing with a version
 /// that it read on another connection.
-#[derive(Clone)]
 struct Client {
     fake: Arc<Fake>,
-    read: Arc<Mutex<HashMap<String, u64>>>,
+    read: Mutex<HashMap<String, u64>>,
 }
 
 impl Store for Client {
@@ -296,15 +293,6 @@ impl Store for Client {
             return Err(SetError::Conflict);
         }
         self.fake.set(name, value, version, emit)
-    }
-
-    fn begin_set(&self, name: &str, value: Value, version: u64) -> Written {
-        let (client, name) = (self.clone(), name.to_owned());
-        let late = self.fake.late.load(Ordering::Relaxed);
-        let mut set = Some(move || client.set(&name, value, version, &[]));
-        // Core does two calls side by side: the start can come first.
-        let written = (!late).then(|| set.take().unwrap()());
-        Box::new(move || written.unwrap_or_else(|| set.unwrap()()))
     }
 }
 
@@ -453,7 +441,7 @@ impl Process {
         );
         let store = Client {
             fake: fake.clone(),
-            read: Arc::default(),
+            read: Mutex::default(),
         };
         let mut process = Self {
             fake: fake.clone(),
@@ -510,19 +498,21 @@ impl Process {
 
     fn start(&mut self, pane: &str, what: &str) -> io::Result<TerminalId> {
         let fake = self.fake.clone();
-        let late = fake.late.load(Ordering::Relaxed);
-        self.shared.comes(|coming| coming.is_shell = late);
-        self.shared.start(pane, what, None, |labels| match fake.step() {
-            None => Ok(fake.run_with(labels)),
-            Some(Fault::Fails) => Err(io::Error::other("no such program")),
-            Some(fault) => {
-                fake.run_with(labels);
-                match fault {
-                    Fault::DiesAfter => std::panic::panic_any(Dead),
-                    Fault::Restarts => fake.restart(),
-                    _ => {}
+        self.shared.start(pane, what, None, |labels| {
+            let noted = fake.layout().pending.contains_key(&labels["apollo.op"]);
+            assert!(noted, "a program started before core had the note about it");
+            match fake.step() {
+                None => Ok(fake.run_with(labels)),
+                Some(Fault::Fails) => Err(io::Error::other("no such program")),
+                Some(fault) => {
+                    fake.run_with(labels);
+                    match fault {
+                        Fault::DiesAfter => std::panic::panic_any(Dead),
+                        Fault::Restarts => fake.restart(),
+                        _ => {}
+                    }
+                    Err(crate::core::CoreError::unanswered("terminal.run").into())
                 }
-                Err(crate::core::CoreError::unanswered("terminal.run").into())
             }
         })
     }

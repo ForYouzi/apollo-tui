@@ -18,23 +18,13 @@ include = [
 [features]
 # Kept so existing `--features apollo` invocations keep working.
 apollo = []
-# The server of v0.5.8 and its last test, until their code goes (#181).
-old-server = []
 
 [[bin]]
 name = "apollo"
 path = "src/bin/apollo.rs"
 
-[[bin]]
-name = "apollo-server"
-path = "src/bin/apollo-server.rs"
-required-features = ["old-server"]
-
-[[test]]
-name = "detached_agent_lifecycle"
-required-features = ["old-server"]
-
 [dependencies]
+apollo-agents.workspace = true
 apollo-layout.workspace = true
 ghostty-vt.workspace = true
 base64.workspace = true
@@ -45,7 +35,6 @@ clap_complete.workspace = true
 crossterm.workspace = true
 ctrlc.workspace = true
 interprocess.workspace = true
-jsonc-parser.workspace = true
 libc.workspace = true
 portable-pty.workspace = true
 png.workspace = true
@@ -64,18 +53,18 @@ unicode-width.workspace = true
 unicode-segmentation.workspace = true
 schemars.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-signal-hook.workspace = true
-
 [target.'cfg(target_os = "linux")'.dependencies]
-# logind's delay inhibitor lets the server save before host shutdown kills panes.
+# logind says when the computer sleeps.
 zbus.workspace = true
 futures-util.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests answer as logind on a bus of their own.
+zbus = { workspace = true, features = ["service"] }
 
 [target.'cfg(windows)'.dependencies]
 # UTF-16 SDDL input for interprocess security descriptors.
 widestring.workspace = true
-wmi.workspace = true
 # Native Notification Center delivery for unpackaged Windows installs.
 windows.workspace = true
 windows-sys.workspace = true

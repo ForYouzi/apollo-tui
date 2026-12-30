@@ -4,14 +4,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::agent_resume::{
-    self, options, AgentResumePlan, AgentSessionRef, PersistedAgentSession, ReportedAgentResume,
-};
+use apollo_agents::resume::{self, Conversation, CONVERSATION_LABEL, PID_LABEL, RESUME_LABEL};
+use apollo_agents::{Agent, Os};
+
+use crate::agent_resume::{self, AgentSessionRef, PersistedAgentSession, ReportedAgentResume};
 use crate::persist::{
     DetachedAgentSnapshot, DirectionSnapshot, LayoutSnapshot, PaneSnapshot, SessionSnapshot,
     TabSnapshot, WorkspaceSnapshot,
 };
 use crate::shared::apply::View;
+use crate::shared::conversation::{self, NOBODY};
 use crate::shared::layout::{Detached, Extra, Layout, Pane, Space, Split, Tab, Tree, Worktree};
 use crate::workspace::{
     encode_public_number, public_pane_id_for_number, public_tab_id_for_number,
@@ -50,21 +52,51 @@ pub(super) struct NewTerminal {
 pub(super) type CommandLine = (Vec<String>, Option<String>);
 
 impl NewTerminal {
+    fn conversation(&self) -> Option<Conversation> {
+        let session = self.session.as_ref()?;
+        Conversation::new(
+            Agent::from_label(&session.agent)?,
+            &session.session_ref.value,
+        )
+    }
+
     /// How its agent goes on as it was started, with no other rights.
-    pub(super) fn agent(&self) -> Option<AgentResumePlan> {
+    pub(super) fn agent(&self) -> Option<Vec<String>> {
         if let Some(resume) = &self.resume {
-            return Some(resume.plan(&self.cwd));
+            return Some(resume.argv.clone());
         }
-        options::plan(self.session.as_ref()?, self.start.as_ref()?)
+        resume::resume(&self.conversation()?, self.start.as_ref()?)
+    }
+
+    /// The same as the agent itself would have told it on its terminal.
+    pub(super) fn agent_labels(&self) -> BTreeMap<&'static str, String> {
+        if self.agent().is_none() {
+            return BTreeMap::new();
+        }
+        if let Some(resume) = &self.resume {
+            let label = conversation::given_label(&resume.agent, NOBODY, &resume.argv);
+            return BTreeMap::from([(RESUME_LABEL, label)]);
+        }
+        let Some(conversation) = self.conversation() else {
+            return BTreeMap::new();
+        };
+        let start = self.start.as_deref();
+        let (label, _) = resume::resume_label(conversation.agent(), &NOBODY, start);
+        BTreeMap::from([
+            (CONVERSATION_LABEL, conversation.to_string()),
+            (PID_LABEL, NOBODY.pid.to_string()),
+            (RESUME_LABEL, label),
+        ])
     }
 
     /// The command that opens its conversation, if only without the options of its agent.
     pub(super) fn command(&self) -> Option<Vec<String>> {
         let plain = || {
             let session = self.session.as_ref()?;
-            agent_resume::plan(&session.source, &session.agent, &session.session_ref)
+            let plain = agent_resume::plan(&session.source, &session.agent, &session.session_ref);
+            plain.map(|plan| plan.argv)
         };
-        self.agent().or_else(plain).map(|plan| plan.argv)
+        self.agent().or_else(plain)
     }
 }
 
@@ -292,7 +324,11 @@ impl Maker<'_> {
             workspace: workspace.clone(),
             tab_name: old.origin_tab_label.clone(),
             since_ms: old.detached_at_unix_ms,
+            app: None,
             label: old.pane.label.clone(),
+            // v0.5.8 did not keep what its pane was.
+            right_click: Pane::default().right_click,
+            plugin: None,
             cwd: Some(text(&old.pane.cwd)),
             argv: None,
             resume: None,
@@ -388,12 +424,19 @@ impl Maker<'_> {
 
 /// The old server never saved what a person typed, only what it started itself.
 fn started_as(agent: &str, saved: &PaneSnapshot, runs: Option<CommandLine>) -> Option<Vec<String>> {
+    let agent = Agent::from_label(agent)?;
     let saved = || {
         let argv = saved.launch_argv.clone()?;
-        options::runs(agent, &argv).then_some((argv, None))
+        resume::runs(agent, &argv).then_some((argv, None))
     };
     let (argv, folder) = runs.or_else(saved)?;
-    options::start_again(agent, &argv, folder.as_deref())
+    // Without a word about its folder, it is the usual one.
+    resume::start_again(
+        agent,
+        Os::HERE,
+        &argv,
+        folder.as_deref().unwrap_or_default(),
+    )
 }
 
 fn name(saved: &PaneSnapshot) -> Option<AgentName> {

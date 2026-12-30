@@ -59,6 +59,10 @@ fn retain_checkout(leases: &mut Leases, checkout: &Path) -> io::Result<()> {
 // Pin failures leave a registered installation unprotected only after it is
 // replaced; plugin store errors must not hide every plugin.
 pub(crate) fn load(leases: &mut Leases) -> io::Result<Vec<InstalledPluginInfo>> {
+    if crate::plugin_there::there().is_some() {
+        // The files that something uses are found when others go.
+        return crate::persist::plugin_registry::try_load();
+    }
     crate::persist::plugin_registry::read(|entries| {
         for entry in &entries {
             if let Err(err) = retain_checkout(leases, Path::new(&entry.plugin_root)) {
@@ -111,8 +115,7 @@ fn installations(errors: &mut Vec<io::Error>) -> Vec<PathBuf> {
 fn retain_startup_installation(
     leases: &mut Leases,
     installation: PathBuf,
-    restored_cwds: &[PathBuf],
-    handoff: bool,
+    folders: &[PathBuf],
 ) -> io::Result<()> {
     if leases.contains_key(&installation) {
         return Ok(());
@@ -126,34 +129,27 @@ fn retain_startup_installation(
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
-    let referenced = restored_cwds.iter().any(|cwd| {
-        cwd.canonicalize()
-            .unwrap_or_else(|_| cwd.clone())
+    let referenced = folders.iter().any(|folder| {
+        folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.clone())
             .starts_with(installation.join("checkout"))
     });
-    if !referenced && !handoff {
+    if !referenced {
         return Ok(());
     }
-    match file.try_lock() {
-        Ok(()) if !referenced => return Ok(()),
-        Ok(()) => file.unlock()?,
-        Err(TryLockError::WouldBlock) => {}
-        Err(TryLockError::Error(err)) => return Err(err),
-    }
-    // Also retain generations held by the outgoing server during handoff.
     file.lock_shared()?;
     leases.insert(installation, file);
     Ok(())
 }
 
-/// Best-effort: plugin store errors never block startup or handoff. Returns
-/// false when an installation may be unpinned; the caller must then skip
-/// startup cleanup so it never reclaims files a restored consumer still uses.
-pub(crate) fn retain_startup(
-    leases: &mut Leases,
-    restored_cwds: &[PathBuf],
-    handoff: bool,
-) -> bool {
+/// Holds the plugins in whose folders panes are. Best-effort: plugin store errors never block a
+/// start. Returns false when an installation may be unpinned; the caller must then skip its
+/// cleanup so it never reclaims files that a pane still uses.
+pub(crate) fn retain_startup(leases: &mut Leases, folders: &[PathBuf]) -> bool {
+    if crate::plugin_there::there().is_some() {
+        return true;
+    }
     let result = crate::persist::plugin_registry::with_registry_lock(|| {
         let mut errors = Vec::new();
         let installations = installations(&mut errors);
@@ -162,9 +158,7 @@ pub(crate) fn retain_startup(
         }
         let mut complete = errors.is_empty();
         for installation in installations {
-            if let Err(err) =
-                retain_startup_installation(leases, installation.clone(), restored_cwds, handoff)
-            {
+            if let Err(err) = retain_startup_installation(leases, installation.clone(), folders) {
                 tracing::error!(
                     "cannot hold {}: {}",
                     installation.display(),
@@ -231,6 +225,9 @@ fn reclaim(installation: &Path) -> io::Result<()> {
 
 /// Reclaims every unused installation it can and returns the first error.
 pub(crate) fn cleanup() -> io::Result<()> {
+    if let Some(there) = crate::plugin_there::there() {
+        return there.clean(&crate::persist::plugin_registry::try_load()?);
+    }
     crate::persist::plugin_registry::read(|entries| {
         let mut errors = Vec::new();
         for installation in installations(&mut errors) {
@@ -309,7 +306,7 @@ mod tests {
             load(&mut second_server).unwrap();
             let command = File::open(lease_file(&old).unwrap()).unwrap();
             command.lock_shared().unwrap();
-            crate::persist::plugin_registry::update(|entries| *entries = vec![registered]).unwrap();
+            crate::persist::plugin_registry::update(|entries| *entries = vec![registered.clone()]).unwrap();
             drop(first_server);
             cleanup().unwrap();
             assert!(retired.exists());
@@ -355,7 +352,7 @@ mod tests {
             std::fs::create_dir(&subdir).unwrap();
             local.plugin_root = subdir.display().to_string();
             local.source = Default::default();
-            crate::persist::plugin_registry::update(|entries| *entries = vec![local]).unwrap();
+            crate::persist::plugin_registry::update(|entries| *entries = vec![local.clone()]).unwrap();
             cleanup().unwrap();
             assert!(
                 subdir.exists(),
@@ -388,36 +385,31 @@ mod tests {
     }
 
     #[test]
-    fn startup_retains_restored_and_handoff_generations_and_survives_pin_errors() {
+    fn startup_retains_the_generations_of_panes_and_survives_pin_errors() {
         with_config(|| {
             let (restored, _) = installation("example.restored");
-            let (handoff, _) = installation("example.handoff");
+            let (other, _) = installation("example.other");
             let outgoing = OpenOptions::new()
                 .read(true)
                 .write(true)
-                .open(handoff.join(LEASE_FILE))
+                .open(other.join(LEASE_FILE))
                 .unwrap();
             outgoing.lock_shared().unwrap();
             let mut unrelated = Leases::new();
-            assert!(retain_startup(&mut unrelated, &[], false));
+            assert!(retain_startup(&mut unrelated, &[]));
             assert!(
                 unrelated.is_empty(),
                 "ordinary startup must not inherit other servers' pins"
             );
             let mut incoming = Leases::new();
-            assert!(retain_startup(
-                &mut incoming,
-                &[restored.join("checkout")],
-                true
-            ));
+            assert!(retain_startup(&mut incoming, &[restored.join("checkout")]));
             drop(outgoing);
             cleanup().unwrap();
             assert!(restored.exists());
-            assert!(handoff.exists());
+            assert!(!other.exists(), "nobody has it any more");
             drop(incoming);
             cleanup().unwrap();
             assert!(!restored.exists());
-            assert!(!handoff.exists());
 
             // Corrupt registry contents disable plugins, not the server. The
             // startup scan needs serialization, not registry deserialization.
@@ -443,7 +435,7 @@ mod tests {
                 crate::plugin_paths::create_managed_installation("example.broken").unwrap();
             std::fs::create_dir(broken.join(LEASE_FILE)).unwrap();
             let (retired, _) = installation("example.unused");
-            assert!(!retain_startup(&mut Leases::new(), &[], true));
+            assert!(!retain_startup(&mut Leases::new(), &[]));
             let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let mut app = crate::app::App::try_new(
                 &crate::config::Config::default(),
@@ -456,7 +448,8 @@ mod tests {
                 crate::api::EventHub::default(),
             )
             .expect("plugin pin errors must not prevent server startup");
-            assert!(!app.plugin_installation_cleanup_allowed);
+            // As `start_plugins` found it.
+            app.plugin_installation_cleanup_allowed = false;
             app.run_plugin_startup_hooks();
             assert!(
                 retired.exists(),

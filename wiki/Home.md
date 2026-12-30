@@ -4,7 +4,7 @@
 
 ## What apollo is
 
-Apollo is a tmux-style terminal workspace for coding agents: the `apollo` client and its `apollo-server` runtime, installed together. `apollo` attaches to a compatible listener, or starts the matching `apollo-server` beside it; a missing companion is an error. Existing compatible listeners are never replaced. `apollo --remote` attaches to Apollo installed on another machine. See [Install](Install).
+Apollo is a tmux-style terminal workspace for coding agents. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), which keeps them alive when every window closes; `apollo` shows them, and starts core when none runs. `apollo --remote` opens the workspaces of another machine, which needs only apollo-core. See [Install](Install).
 
 apollo reads `~/.config/apollo/config.toml` by default on macOS and Linux and `%APPDATA%\apollo\config.toml` on Windows. `XDG_CONFIG_HOME` changes the folder; `APOLLO_CONFIG_PATH` names another file. Client looks go in its `[apollo.ui]` table.
 

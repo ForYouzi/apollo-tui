@@ -45,6 +45,5 @@ pub(super) enum ClientLoopEvent {
     HostCwd(super::host_cwd::HostCwdAnswer),
     /// Adding, signing in to or removing a machine from the command palette.
     Machine(super::machine_setup::MachineEvent),
-    AgentRenamed(u64, Result<(), String>),
     Timer,
 }

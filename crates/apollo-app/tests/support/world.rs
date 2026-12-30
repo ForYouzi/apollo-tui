@@ -148,6 +148,53 @@ impl World {
             .unwrap_or_else(|error| panic!("{method}: {error}"))
     }
 
+    /// All that is known about a terminal, for the message of a test that fails: what core says, its
+    /// screen, and its processes as the system lists them.
+    pub fn about_terminal(&self, address: &str) -> String {
+        let [record, processes] = ["terminal.get", "terminal.processes"]
+            .map(|method| self.try_call(method, json!({"terminal": address})));
+        let mut read = self.command(self.core.join("apollo-core"), &["read", address]);
+        let screen = read.output().unwrap();
+        let screen = String::from_utf8_lossy(&screen.stdout).into_owned();
+        let system = |script: &str| {
+            let output = self.command("/bin/sh", &["-c", script]).output().unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let list = system("ps -A -o pid= -o ppid= -o pgid= -o tpgid= -o comm= -o args=");
+        let number = |line: &str, at| line.split_whitespace().nth(at)?.parse::<u64>().ok();
+        let shell = record
+            .as_ref()
+            .ok()
+            .and_then(|record| record["pid"].as_u64());
+        let mut tree: Vec<_> = shell.into_iter().collect();
+        let mut at = 0;
+        while let Some(&parent) = tree.get(at) {
+            let children = list.lines().filter(|line| number(line, 1) == Some(parent));
+            tree.extend(children.filter_map(|line| number(line, 0)));
+            at += 1;
+        }
+        let tree: Vec<_> = list
+            .lines()
+            .filter(|line| number(line, 0).is_some_and(|pid| tree.contains(&pid)))
+            .collect();
+        let env = system("readlink -f /usr/bin/env; /usr/bin/env --version 2>&1 | head -1");
+        // What the shell in the pane would start, if it is in front.
+        let sees = self.root.join(format!("sees-{address}"));
+        let line = format!(
+            r#"{{ echo "PATH=$PATH"; type node; readlink -f /bin/bash; bash --version | head -1; }} >'{}' 2>&1"#,
+            sees.display()
+        );
+        let program = self.core.join("apollo-core");
+        let _ = self.command(program, &["send", address, &line]).output();
+        std::thread::sleep(Duration::from_secs(1));
+        let sees = std::fs::read_to_string(sees).unwrap_or_else(|_| "it doesn't answer".into());
+        format!(
+            "core: {record:?}\nits processes: {processes:?}\nits screen: {screen}\n\
+             pid ppid pgid tpgid comm args\n{}\nenv: {env}\nits shell: {sees}",
+            tree.join("\n")
+        )
+    }
+
     /// Calls a method of core, which may refuse.
     pub fn try_call(&self, method: &str, params: Value) -> Result<Value, Value> {
         let mut connection = self
@@ -163,6 +210,9 @@ impl World {
             .read_line(&mut line)
             .unwrap();
         connection.wait().unwrap();
+        if line.is_empty() {
+            return Err(json!({"code": "no_answer", "message": "core ended before it answered"}));
+        }
         let mut answer: Value = serde_json::from_str(&line).unwrap();
         if answer["error"].is_null() {
             Ok(answer["result"].take())
@@ -261,6 +311,17 @@ pub struct Window {
     pub _master: Box<dyn portable_pty::MasterPty + Send>,
 }
 
+impl Drop for Window {
+    /// It ends before its input closes: that sends ctrl+d, which would end the shell in front.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("A window at that moment:\n{}", self.screen());
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl Window {
     pub fn open(world: &World, args: &[&str]) -> Self {
         Self::sized(world, args, (120, 30))
@@ -314,6 +375,18 @@ impl Window {
             })
         });
         window
+    }
+
+    /// The terminal around the window gets another size.
+    pub fn resizes(&mut self, (cols, rows): (u16, u16)) {
+        self.size = (cols, rows);
+        let size = portable_pty::PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        self._master.resize(size).unwrap();
     }
 
     pub fn types(&self, text: &str) {

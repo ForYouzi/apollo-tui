@@ -29,7 +29,6 @@ mod engine;
 mod events;
 mod git_process;
 use ghostty_vt as ghostty;
-mod handoff_runtime;
 mod helper;
 mod import;
 mod input;
@@ -49,10 +48,10 @@ mod plugin_command;
 mod plugin_installations;
 mod plugin_paths;
 mod plugin_runs;
+mod plugin_there;
 mod popup_size;
 mod product_announcements;
 mod protocol;
-mod pty;
 mod raw_input;
 mod release_notes;
 mod remote;
@@ -64,6 +63,7 @@ mod server;
 mod session;
 mod shared;
 mod sound;
+mod start_program;
 mod terminal;
 mod terminal_effects;
 mod terminal_modes;
@@ -236,7 +236,8 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # type = "pane" opens a temporary pane and closes it when the command exits.
 # type = "popup" opens a session-modal terminal without changing the tab layout.
 # Popup width and height accept terminal cells or percentages such as "80%".
-# On Windows, command strings run through cmd.exe /d /c.
+# On Windows, command strings run through cmd.exe /d /c. A program without a folder is
+# looked for in PATH only: write .\\ before one that is in the folder of the pane.
 # [[keys.command]]
 # key = "prefix+alt+g"
 # type = "popup"
@@ -251,12 +252,9 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # workspaces = "" # e.g. "ctrl+shift" makes ctrl+shift+1..9 switch workspaces directly
 # agents = ""     # e.g. "alt" makes alt+1..9 focus agent rows directly
 
-# Size of the virtual terminal used when no client is attached.
-# Attached clients always use their own terminal size.
+# Size of new panes while no window is open.
+# A window always uses the size of its own terminal.
 [server]
-# Windows only: allow ordinary same-account clients to control an elevated server.
-# Requires a server restart.
-# allow_unelevated_clients = false
 # headless_cols = 120
 # headless_rows = 40
 
@@ -264,14 +262,14 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # directory = "~/.apollo/worktrees"
 
 [ui]
-# Sidebar width (auto-scaled based on workspace names, this sets the default)
-# sidebar_width = 26
+# Sidebar width when expanded (columns). A width set with the mouse or keys counts first.
+# sidebar_width = 40
 
 # Minimum sidebar width when expanded (columns)
 # sidebar_min_width = 18
 
 # Maximum sidebar width when expanded (columns)
-# sidebar_max_width = 36
+# sidebar_max_width = 64
 
 # Start with the sidebar collapsed. Changes take effect on the next launch.
 # sidebar_start_collapsed = true
@@ -349,15 +347,15 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 # Ordered status entries at the right edge of the desktop tab bar.
 # Supported types: zoom, hostname, datetime, text, and command.
-# Hostname, datetime, and command entries resolve on the Apollo server.
+# When you set it, it takes the place of tab_bar_right in [apollo.ui].
+# On another machine, hostname, datetime and command entries are those of that machine.
 # tab_bar_right = [{ type = "zoom" }, { type = "datetime", format = "%H:%M" }]
 # tab_bar_right_separator = " "
 
 # Title Apollo writes to the terminal it runs in, which is what window managers
 # show in title, tab, and group bars. Tokens are {hostname}, {workspace}, {tab},
 # {pane}, and {terminal_title}; {{ and }} are literal braces.
-# The title renders on the Apollo server, so {hostname} names the host the panes
-# run on even when attaching from a remote client.
+# {hostname} names the machine that the panes run on, also for another machine.
 # Set to "" to leave the outer terminal title alone.
 # window_title = "{hostname}: {workspace}"
 
@@ -425,11 +423,12 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 [session]
 # Resume supported AI-agent panes into their native conversation sessions after
-# a restart of the computer or of apollo-core. Requires official integrations that report session refs.
+# a restart of the computer or of apollo-core. For most agents their hook has to tell the
+# conversation: apollo integration install <agent>.
 # resume_agents_on_restore = true
 
 [experimental]
-# Allow launching apollo from inside a apollo-managed pane.
+# Allow launching apollo from inside an apollo-managed pane.
 # allow_nested = false
 # While prefix mode is active, temporarily switch the host input source to
 # an ASCII-capable mode so prefix commands register even when an IME is
@@ -459,7 +458,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # Matches Ghostty's default scrollback-limit behavior.
 # scrollback_limit_bytes = 10000000
 
-# Apollo client-only settings; apollo-server does not read this section.
+# More about how the window looks.
 # [apollo.ui]
 # command_palette_key = "prefix+p"
 # rename_agent_key = "prefix+a"
@@ -470,7 +469,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # tab_label = " {icon} {name}{zoom} "
 # tab_zoom_text = " ZOOM"
 # tab_caps = ["", ""]
-# tab_separator = " "
+# tab_separator = ""
 # tab_bar_new_tab_button = false
 # tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
 # tab_bar_right = [{ type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
@@ -495,12 +494,12 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # bold = true
 
 # [apollo.ui.tab_style.inactive]
-# fg = "#928374"
-# bg = "#141617"
+# fg = "#d5c4a1"
+# bg = "#504945"
 
 # [apollo.ui.tab_style.activity]
-# fg = "#fb4934"
-# bg = "#141617"
+# fg = "#ffa598"
+# bg = "#504945"
 # bold = true
 
 # [apollo.ui.tab_style.bell]
@@ -558,15 +557,6 @@ fn finish_cli(outcome: io::Result<cli::CommandOutcome>) -> io::Result<()> {
     match outcome {
         Ok(cli::CommandOutcome::Handled(code)) => std::process::exit(code),
         Ok(cli::CommandOutcome::NotCli) => Ok(()),
-        Err(err) if cli::protocol_mismatch_was_reported(&err) => std::process::exit(1),
-        Err(err) if cli::server_not_running_was_reported(&err) => {
-            if let Some(response) = cli::server_not_running_reported_response(&err) {
-                if let Ok(json) = serde_json::to_string(response) {
-                    eprintln!("{json}");
-                }
-            }
-            std::process::exit(1);
-        }
         // As a returned error, it would be printed as Rust writes it, with its quotes escaped.
         Err(err) if core::CoreError::inside(&err).is_some() => {
             eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
@@ -596,6 +586,8 @@ fn launch_workspace(args: &[String]) -> Result<Option<String>, &'static str> {
 }
 
 fn main() -> io::Result<()> {
+    #[cfg(windows)]
+    platform::look_only_in_path();
     // First: `ssh` passes its question as an argument, which is not a command.
     #[cfg(unix)]
     if let Some(code) = remote::run_if_askpass_helper() {
@@ -610,55 +602,25 @@ fn main() -> io::Result<()> {
         }
     };
     logging::start(&raw_args);
-    if !brand::IS_COMPANION {
-        #[cfg(windows)]
-        if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
-            return result;
-        }
-        if let Some(outcome) = cli::maybe_run_machine(&raw_args) {
-            return finish_cli(outcome);
-        }
+    #[cfg(windows)]
+    if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
+        return result;
     }
-    const SERVER_USAGE: &str = "usage: apollo-server [--session NAME] server";
+    if let Some(outcome) = cli::maybe_run_machine(&raw_args) {
+        return finish_cli(outcome);
+    }
     let args = match session::configure_from_args(&raw_args) {
         Ok(args) => args,
         Err(err) => {
-            if brand::IS_COMPANION {
-                eprintln!("apollo-server: {err}\n{SERVER_USAGE}");
-            } else {
-                eprintln!("error: {err}");
-                if let Some(hint) = import::rename_hint(&raw_args) {
-                    eprintln!("{hint}");
-                    std::process::exit(2);
-                }
-                eprintln!("run 'apollo --help' for usage");
+            eprintln!("error: {err}");
+            if let Some(hint) = import::rename_hint(&raw_args) {
+                eprintln!("{hint}");
+                std::process::exit(2);
             }
+            eprintln!("run 'apollo --help' for usage");
             std::process::exit(2);
         }
     };
-    if brand::IS_COMPANION {
-        match &args[1..] {
-            [cmd] if cmd == "server" => return server::headless::run_server(),
-            #[cfg(windows)]
-            [cmd, flag] if cmd == "server" && flag == "--allow-unelevated-clients" => {
-                crate::platform::allow_unelevated_clients();
-                return server::headless::run_server();
-            }
-            [flag] if flag == "--version" || flag == "-V" => {
-                platform::begin_cli_output();
-                println!("{}", brand::version_line());
-            }
-            [flag] if flag == "--help" || flag == "-h" => {
-                platform::begin_cli_output();
-                println!("{SERVER_USAGE}");
-            }
-            _ => {
-                eprintln!("{SERVER_USAGE}");
-                std::process::exit(2);
-            }
-        }
-        return Ok(());
-    }
     let (args, remote_launch) = match remote::extract_remote_args(&args) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -684,10 +646,6 @@ fn main() -> io::Result<()> {
 
     if brand::IS_APOLLO {
         let command = args.get(1..).unwrap_or_default();
-        if let Some(refusal) = brand::server_refusal(command) {
-            eprintln!("{refusal}");
-            std::process::exit(1);
-        }
         if let Some(notice) = brand::update_notice(command) {
             // Even help for these legacy commands must never enter the updater.
             if !cli::print_requested_help(&args)? {
@@ -715,10 +673,6 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    if args.get(1).map(|s| s.as_str()) == Some("server") {
-        return server::headless::run_server();
-    }
-
     // Started by a window or a command, in a terminal of core.
     if args.get(1).map(|s| s.as_str()) == Some(helper::COMMAND) {
         return helper::run(&args[2..]);
@@ -730,32 +684,6 @@ fn main() -> io::Result<()> {
         exit_if_nested_disabled(&loaded_config.config);
         logging::started();
         return client::run_client(None);
-    }
-
-    if args.get(1).map(|s| s.as_str()) == Some("update") {
-        let options = match update::parse_self_update_args(&args[2..]) {
-            Ok(options) => options,
-            Err(err) if err.starts_with("usage:") => {
-                eprintln!("{err}");
-                std::process::exit(0);
-            }
-            Err(err) => {
-                eprintln!("{err}");
-                eprintln!("usage: apollo update [--handoff]");
-                std::process::exit(2);
-            }
-        };
-        match update::self_update(options) {
-            Ok(_) => return Ok(()),
-            Err(e) => {
-                if e.starts_with("self-update is disabled") {
-                    eprintln!("{e}");
-                } else {
-                    eprintln!("update failed: {e}");
-                }
-                std::process::exit(1);
-            }
-        }
     }
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -787,7 +715,6 @@ fn main() -> io::Result<()> {
         println!("       apollo integration <subcommand> ...");
         println!("       apollo import [--from <old-session>] [--check]");
         println!();
-        let on_core = core::in_use();
         println!("Common commands:");
         for (command, description) in [
             ("apollo", "Launch or attach to the persistent session"),
@@ -804,25 +731,14 @@ fn main() -> io::Result<()> {
                 "apollo completion zsh",
                 "Generate shell completions for zsh",
             ),
-            (
-                "apollo server stop",
-                if on_core {
-                    "End what Apollo runs in apollo-core"
-                } else {
-                    "Stop the running server via the API socket"
-                },
-            ),
+            ("apollo server stop", "End what Apollo runs in apollo-core"),
             (
                 "apollo channel set <stable|preview>",
                 "Print the installer command; do not switch channels",
             ),
             (
                 "apollo server reload-config",
-                if on_core {
-                    "Read config.toml again in every window"
-                } else {
-                    "Reload config.toml in the running server"
-                },
+                "Read config.toml again in every window",
             ),
             (
                 "apollo config reset-keys",
@@ -839,24 +755,24 @@ fn main() -> io::Result<()> {
             ),
             (
                 "apollo workspace <subcommand>",
-                "Workspace helpers over the socket API",
+                "Create, list and change workspaces",
             ),
             (
                 "apollo worktree <subcommand>",
-                "Git worktree helpers over the socket API",
+                "Create, open and remove git worktrees",
             ),
-            ("apollo tab <subcommand>", "Tab helpers over the socket API"),
+            ("apollo tab <subcommand>", "Create, list and change tabs"),
             (
                 "apollo notification <subcommand>",
-                "Notification helpers over the socket API",
+                "Show a notification",
             ),
             (
                 "apollo agent <subcommand>",
-                "Agent/terminal helpers over the socket API",
+                "Start, prompt, read and name agents",
             ),
             (
                 "apollo pane <subcommand>",
-                "Pane control helpers over the socket API",
+                "Split, read and type into panes",
             ),
             (
                 "apollo session <subcommand>",
@@ -875,19 +791,17 @@ fn main() -> io::Result<()> {
         }
         println!();
         println!("Advanced commands:");
-        if on_core {
-            println!("  {:<32} Start apollo-core without a window", "apollo server");
-        } else {
-            println!("  {:<32} Start the headless server", "apollo-server server");
-        }
+        println!(
+            "  {:<32} Start apollo-core without a window",
+            "apollo server"
+        );
         println!();
         println!("Options:");
         println!("  --session <name>    Use or create a named persistent session");
         println!("  --machine <label-or-id>  Run an API command on a saved SSH machine");
-        println!("  --remote <target>   Attach through SSH to a remote Apollo server");
+        println!("  --remote <target>   Open the apollo-core of another machine through SSH");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
-        println!("  --handoff           Legacy remote option; Apollo does not replace a listener");
         println!("  --default-config    Print default configuration and exit");
         println!("  --skill             Print the agent skill file and exit");
         println!("  --version, -V       Print version and exit");
@@ -914,23 +828,7 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--default-config") {
         platform::begin_cli_output();
-        if brand::IS_APOLLO {
-            let ui = config::Config::default().ui;
-            print!(
-                "{}",
-                DEFAULT_CONFIG
-                    .replace(
-                        "# sidebar_width = 26",
-                        &format!("# sidebar_width = {}", ui.sidebar_width)
-                    )
-                    .replace(
-                        "# sidebar_max_width = 36",
-                        &format!("# sidebar_max_width = {}", ui.sidebar_max_width)
-                    )
-            );
-        } else {
-            print!("{DEFAULT_CONFIG}");
-        }
+        print!("{DEFAULT_CONFIG}");
         return Ok(());
     }
 
@@ -1009,12 +907,26 @@ fn main() -> io::Result<()> {
     exit_if_nested_disabled(&loaded_config.config);
 
     logging::started();
-    if let Err(err) = server::autodetect::auto_detect_launch(false, launch_workspace) {
+    if let Err(err) = open_window(launch_workspace) {
         tracing::error!("ended: {}", logging::known(&err));
         eprintln!("{}: {err}", env!("CARGO_BIN_NAME"));
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// Runs the state on core inside this process, and shows it in this terminal.
+fn open_window(workspace: Option<String>) -> io::Result<()> {
+    // Before core starts: without a size there is nothing to show.
+    platform::terminal_grid_size().map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("cannot attach without a usable terminal: {err}; run inside a terminal"),
+        )
+    })?;
+    import::tell_about_old_server(&core::connect()?);
+    engine::start(engine::Role::Window)?;
+    client::run_client(workspace)
 }
 
 #[cfg(test)]
@@ -1066,6 +978,106 @@ mod tests {
         }
         assert!(printed.collect_diagnostics().is_empty());
         assert!(printed.apollo.ui.diagnostics().is_empty());
+    }
+
+    /// What a person sees when nothing in the text is a comment any more. Prose is left out.
+    fn shipped_settings() -> toml::Table {
+        let is_setting = |line: &str| {
+            let name = line.split(" = ").next().unwrap_or_default();
+            let is_name = !name.is_empty()
+                && name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                });
+            let value = line.get(name.len() + 3..).unwrap_or_default();
+            let is_value = value.starts_with(['"', '[', '-']) || value.starts_with("true")
+                || value.starts_with("false") || value.starts_with(|c: char| c.is_ascii_digit());
+            // `type = "popup" opens ...` explains the keys of a command.
+            is_name && is_value && name != "type"
+        };
+        let text: String = DEFAULT_CONFIG
+            .lines()
+            .map(|line| line.trim_start_matches('#').trim_start())
+            .filter(|line| (line.starts_with('[') && line.ends_with(']')) || is_setting(line))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        toml::from_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"))
+    }
+
+    fn take(table: &mut toml::Table, path: &str) -> Option<toml::Value> {
+        match path.split_once('.') {
+            None => table.remove(path),
+            Some((first, rest)) => take(table.get_mut(first)?.as_table_mut()?, rest),
+        }
+    }
+
+    /// Every setting on its own, with its table around it.
+    fn each_setting(table: &toml::Table) -> Vec<(String, toml::Table)> {
+        let mut found = Vec::new();
+        for (name, value) in table {
+            let alone = |value| toml::Table::from_iter([(name.clone(), value)]);
+            match value.as_table() {
+                // Without its name, a theme brings its own colors.
+                Some(inner) if name != "theme" => found.extend(
+                    each_setting(inner)
+                        .into_iter()
+                        .map(|(path, one)| (format!("{name}.{path}"), alone(one.into()))),
+                ),
+                _ => found.push((name.clone(), alone(value.clone()))),
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_setting_in_the_default_config_shows_its_default() {
+        // These show how to write something that has no default.
+        const EXAMPLES: [&str; 10] = [
+            "theme.dark_name",
+            "theme.light_name",
+            "theme.custom.light",
+            "theme.custom.dark",
+            "keys.command",
+            "ui.sidebar.agents.rows_by_agent",
+            "ui.sound.path",
+            "ui.sound.done_path",
+            "ui.sound.request_path",
+            "apollo.ui.sidebar_icons",
+        ];
+        let mut settings = shipped_settings();
+        for example in EXAMPLES {
+            assert!(take(&mut settings, example).is_some(), "{example} is not shown any more");
+        }
+        let said = |mut config: config::Config| {
+            // These are unset, and count as what is shown.
+            config.terminal.kitty_graphics = Some(config.kitty_graphics_enabled());
+            config.ui.mouse_scroll_lines =
+                std::num::NonZeroUsize::new(config.ui.mouse_scroll_lines());
+            // The setting of the same name in `[ui]` takes these away.
+            let pills = config::Config::default().apollo.ui.tab_bar_right;
+            config.apollo.ui.tab_bar_right = config.apollo.ui.tab_bar_right.or(pills);
+            format!(
+                "{:?}",
+                (
+                    (config.onboarding, &config.log, &config.theme, &config.terminal),
+                    (&config.session, &config.server, &config.update, &config.ui),
+                    (&config.worktrees, &config.advanced, &config.experimental, &config.remote),
+                    (config.prefix_keys(), config.keybinds(), &config.apollo),
+                )
+            )
+        };
+        let default = said(config::Config::default());
+        let mistakes = config::mistakes_for_test(&settings.to_string());
+        assert!(mistakes.is_empty(), "{mistakes:?}");
+        let settings = each_setting(&settings);
+        assert!(settings.len() > 130, "only {} settings", settings.len());
+        let wrong: Vec<_> = settings
+            .iter()
+            .filter(|(_, one)| {
+                said(config::config_with_apollo_for_test(&one.to_string())) != default
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(wrong, [""; 0], "the shown default is another one than the real one");
     }
 
     #[test]

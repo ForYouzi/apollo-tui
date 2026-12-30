@@ -385,6 +385,12 @@ impl ClientShellState {
             })
     }
 
+    /// Whether the paths of what is in front are those of this computer. A window started with
+    /// `--remote` has one machine, which is another one, and doesn't know the saved ones.
+    fn shows_this_computer(&self) -> bool {
+        self.active_endpoint_id.is_local() && self.machine_events.is_some()
+    }
+
     pub(super) fn open_new_workspace_overlay(&mut self) {
         let source_workspace_id = self.workspace_action_id();
         let cwd = self.snapshot.as_deref().and_then(|snapshot| {
@@ -397,8 +403,13 @@ impl ClientShellState {
         });
         let suggested_name = cwd
             .as_deref()
-            .map(std::path::Path::new)
-            .map(crate::workspace::derive_label_from_cwd)
+            .map(|cwd| {
+                if self.shows_this_computer() {
+                    crate::workspace::derive_label_from_cwd(std::path::Path::new(cwd))
+                } else {
+                    crate::place::name_on_another_machine(cwd)
+                }
+            })
             .unwrap_or_else(|| "workspace".to_owned());
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
             origin: None,
@@ -1268,7 +1279,8 @@ impl ClientShellState {
             KeybindMatch::Action(KeybindAction::CloseTab) => false,
             _ => return false,
         };
-        if !self.config.confirm_close {
+        // A close for a pane that is gone already does nothing, so there is nothing to ask.
+        if !self.config.confirm_close || self.close_is_late() {
             return false;
         }
         let Some(snapshot) = self.snapshot.as_deref() else {

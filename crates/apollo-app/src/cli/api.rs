@@ -72,8 +72,9 @@ fn api_snapshot(args: &[String]) -> std::io::Result<i32> {
     })?)
 }
 
-/// Methods that only made sense with a server, and end with it.
-const GONE: [&str; 3] = ["client_shell.surface.set", "ping", "server.live_handoff"];
+/// Methods that no command runs: a window sends the first to its own state, and the import asks the
+/// old server with the other.
+const INNER: [&str; 2] = ["client_shell.surface.set", "ping"];
 
 /// Who answers a method.
 #[derive(Debug, PartialEq, Eq)]
@@ -85,14 +86,20 @@ enum Answers {
     Nobody,
 }
 
-fn who_answers(method: &str, on_core: bool) -> Answers {
+fn who_answers(method: &str) -> Answers {
     match method {
         "events.subscribe" => Answers::Stream,
-        "server.stop" if on_core => Answers::Stop,
-        method if on_core && GONE.contains(&method) => Answers::Nobody,
-        // It also says that it doesn't know a method.
+        "server.stop" => Answers::Stop,
+        method if INNER.contains(&method) => Answers::Nobody,
+        method if !Method::OPERATIONS.iter().any(|known| known.name == method) => Answers::Nobody,
         _ => Answers::Api,
     }
+}
+
+/// The methods that `api call` takes.
+pub(super) fn callable_methods() -> Vec<&'static str> {
+    let names = Method::OPERATIONS.iter().map(|known| known.name);
+    names.filter(|name| matches!(who_answers(name), Answers::Api | Answers::Stop)).collect()
 }
 
 /// The parameters on the command line; none is an empty object.
@@ -110,6 +117,16 @@ fn exit_on_a_signal() {
     if ctrlc::set_handler(|| std::process::exit(INTERRUPTED)).is_err() {
         tracing::debug!("no handler for ctrl+c");
     }
+}
+
+/// Ends what Apollo runs in the session, here or on the machine that was named.
+fn stop_session() -> Result<(), crate::core::CoreError> {
+    if super::target::is_remote() {
+        return crate::core::sessions::stop_there();
+    }
+    let others = crate::core::sessions::Running::open(None)?.stop(false)?;
+    super::server::print_others_live_on(&crate::session::display_name(), others);
+    Ok(())
 }
 
 fn api_call(args: &[String]) -> std::io::Result<i32> {
@@ -134,28 +151,29 @@ fn api_call(args: &[String]) -> std::io::Result<i32> {
         }
     };
     const ID: &str = "cli:api:call";
-    match who_answers(method, crate::core::in_use()) {
+    const NO_SUCH_PARAMETERS: &str =
+        "invalid request: method or parameters do not match the API schema";
+    let refuse = |code: &str, message: &str| {
+        let error = serde_json::json!({"code": code, "message": message});
+        super::print_response(&serde_json::json!({"id": ID, "error": error}))
+    };
+    match who_answers(method) {
         Answers::Stream => {
             eprintln!("{SUBSCRIBE_USAGE}");
             Ok(2)
         }
-        Answers::Stop if super::target::is_remote() => {
-            crate::core::sessions::stop_there()?;
-            super::print_response(&serde_json::json!({"id": ID, "result": {"type": "ok"}}))
-        }
-        Answers::Stop => {
-            let others = crate::core::sessions::Running::open(None)?.stop(false)?;
-            super::server::print_others_live_on(&crate::session::display_name(), others);
-            super::print_response(&serde_json::json!({"id": ID, "result": {"type": "ok"}}))
-        }
-        Answers::Nobody => super::print_response(&serde_json::json!({
-            "id": ID,
-            "error": {"code": "unknown_method", "message": format!("unknown method: {method}")},
-        })),
+        // An empty list would do for the parameters too, and this ends everything.
+        Answers::Stop if !params.is_object() => refuse("invalid_request", NO_SUCH_PARAMETERS),
+        Answers::Stop => match stop_session() {
+            Ok(()) => {
+                super::print_response(&serde_json::json!({"id": ID, "result": {"type": "ok"}}))
+            }
+            Err(error) => refuse("server_stop_failed", &error.to_string()),
+        },
+        Answers::Nobody => refuse("unknown_method", &format!("unknown method: {method}")),
         Answers::Api => {
             exit_on_a_signal();
             super::print_response(&super::send_json(
-                ID,
                 &serde_json::json!({"id": ID, "method": method, "params": params}),
             )?)
         }
@@ -184,7 +202,6 @@ fn api_subscribe(args: &[String]) -> std::io::Result<i32> {
     const ID: &str = "cli:api:subscribe";
     exit_on_a_signal();
     let mut lines = super::open_stream(
-        ID,
         &serde_json::json!({"id": ID, "method": "events.subscribe", "params": params}),
     )?;
     crate::platform::exit_when_output_closes()?;
@@ -283,35 +300,40 @@ mod tests {
     fn every_method_of_the_schema_has_somebody_to_answer_it() {
         for operation in Method::OPERATIONS {
             let name = operation.name;
-            let on_core = match name {
+            let who = match name {
                 "events.subscribe" => Answers::Stream,
                 "server.stop" => Answers::Stop,
-                name if GONE.contains(&name) => Answers::Nobody,
+                name if INNER.contains(&name) => Answers::Nobody,
                 _ => Answers::Api,
             };
-            assert_eq!(who_answers(name, true), on_core, "{name}");
-            let today = if name == "events.subscribe" {
-                Answers::Stream
-            } else {
-                Answers::Api
-            };
-            assert_eq!(who_answers(name, false), today, "{name}");
+            assert_eq!(who_answers(name), who, "{name}");
         }
         let list = include_str!("../../../../schema/apollo-methods.tsv");
-        let gone: Vec<_> = list
+        let mut inner: Vec<_> = list
             .lines()
-            .filter(|line| line.contains("\tgone: "))
+            .filter(|line| line.contains("\tinner: "))
             .filter_map(|line| line.split('\t').next())
             .collect();
-        assert_eq!(gone.len(), GONE.len());
-        for gone in gone {
-            assert!(GONE.contains(&gone), "{gone}");
-        }
-        for gone in GONE {
+        inner.sort_unstable();
+        assert_eq!(inner, INNER);
+        for name in INNER {
             assert!(
-                Method::OPERATIONS.iter().any(|known| known.name == gone),
-                "{gone}"
+                Method::OPERATIONS.iter().any(|known| known.name == name),
+                "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn help_and_completions_offer_what_can_be_called() {
+        let command = super::super::spec::command();
+        let call = command.find_subcommand("api").and_then(|api| api.find_subcommand("call"));
+        let method = call.unwrap().get_arguments().find(|argument| argument.get_id() == "method");
+        let offered = method.unwrap().get_possible_values();
+        assert!(offered.len() > 50, "{}", offered.len());
+        for name in offered.iter().map(clap::builder::PossibleValue::get_name) {
+            let who = who_answers(name);
+            assert!(matches!(who, Answers::Api | Answers::Stop), "{name}: {who:?}");
         }
     }
 

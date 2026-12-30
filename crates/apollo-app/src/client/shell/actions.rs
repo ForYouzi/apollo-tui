@@ -1,5 +1,8 @@
 use super::*;
 
+/// A failure has more to read than a refusal.
+const FAILURE_SHOWN: std::time::Duration = std::time::Duration::from_secs(8);
+
 impl ClientShellState {
     pub(super) fn record_binding(
         &mut self,
@@ -419,6 +422,7 @@ impl ClientShellState {
             crate::api::schema::Method::TabCreate(params) => params.focus,
             crate::api::schema::Method::PaneSplit(params) => params.focus,
             crate::api::schema::Method::AgentReattach(params) => params.focus,
+            crate::api::schema::Method::PaneMove(params) => params.focus,
             _ => false,
         };
         if let Some(pin) = self.tree.pin.as_ref() {
@@ -436,6 +440,20 @@ impl ClientShellState {
                 Method::WorkspaceCreate(t) => !t.focus,
                 Method::WorktreeOpen(t) => !t.focus,
                 Method::WorktreeCreate(t) => !t.focus,
+                Method::PaneMove(params) => {
+                    use crate::api::schema::PaneMoveDestination::{NewTab, NewWorkspace, Tab};
+                    !params.focus
+                        || match &params.destination {
+                            Tab { tab_id, .. } => self.pin_allows_target(
+                                &self.active_endpoint_id,
+                                &ClientEndpointFocusTarget::Tab(tab_id.clone()),
+                            ),
+                            NewTab { workspace_id, .. } => workspace_id
+                                .as_deref()
+                                .is_none_or(|id| pin.matches(&self.active_endpoint_id, id)),
+                            NewWorkspace { .. } => false,
+                        }
+                }
                 Method::AgentReattach(params) => {
                     !params.focus
                         || params
@@ -534,7 +552,17 @@ impl ClientShellState {
         true
     }
 
+    /// Shows an error whatever the notifications are set to. When the message has a first line of
+    /// its own, that says what failed.
     pub(crate) fn receive_endpoint_error(&mut self, message: String) -> bool {
+        if let Some((title, body)) = message.split_once('\n') {
+            let is_new =
+                self.push_endpoint_notice(ClientEndpointNoticeKind::Rejected, title, title, body);
+            if let Some(notice) = self.visible_endpoint_notice.as_mut().filter(|_| is_new) {
+                notice.deadline = std::time::Instant::now() + FAILURE_SHOWN;
+            }
+            return is_new;
+        }
         self.push_endpoint_notice(
             ClientEndpointNoticeKind::Rejected,
             "paste_rejected",
@@ -664,7 +692,13 @@ impl ClientShellState {
                 self.record_palette_success(row);
             }
         }
-        if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
+        if matches!(pending.kind, PendingEndpointKind::AgentRename) {
+            let repaint = self.finish_agent_rename(request_id, result.map(|_| ()));
+            return (repaint, Vec::new());
+        }
+        if let PendingEndpointKind::PaneLinkResolve { target }
+        | PendingEndpointKind::PanePathAt { target, click: None } = pending.kind
+        {
             return self.complete_link_hover(target, result);
         }
         if result.is_ok() {
@@ -675,11 +709,7 @@ impl ClientShellState {
             };
             self.endpoint_notice_seen.remove(&timeout_key);
         }
-        let asks = |error: &ClientShellEndpointError| error.code.as_deref() == Some("agent_blocked");
-        let message_waits = matches!(pending.kind, PendingEndpointKind::AgentMessage { .. })
-            && result.as_ref().is_err_and(asks);
-        // The box says itself that a question comes first.
-        if let Some(error) = result.as_ref().err().filter(|_| !message_waits) {
+        if let Err(error) = &result {
             if self
                 .pending_workspace_highlight
                 .as_ref()
@@ -746,7 +776,15 @@ impl ClientShellState {
                     self.tree.pending_pin = None;
                 }
             }
-            PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
+            PendingEndpointKind::PanePathAt {
+                target,
+                click: Some(click),
+            } => return self.complete_path_click(&target, click, result),
+            PendingEndpointKind::PaneLinkResolve { .. }
+            | PendingEndpointKind::PanePathAt { click: None, .. }
+            | PendingEndpointKind::AgentRename => {
+                unreachable!("handled above")
+            }
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {
                     Ok(_) => (false, Vec::new()),
@@ -896,7 +934,13 @@ impl ClientShellState {
                         self.url_click_consumes_until_up = completed_before_release;
                         (false, vec![ClientShellAction::OpenSafeWebUrl(url)])
                     }
-                    Ok(crate::api::schema::ResponseResult::PaneLinkActivated { .. }) => {
+                    Ok(crate::api::schema::ResponseResult::PaneLinkActivated { url, .. }) => {
+                        if let (None, Some(click)) = (url, &replay) {
+                            let mut outcome = ClientShellInput::default();
+                            if self.click_path(&pane_id, click, &mut outcome) {
+                                return (outcome.repaint, outcome.actions);
+                            }
+                        }
                         (false, replay_action(replay))
                     }
                     Ok(_) => {

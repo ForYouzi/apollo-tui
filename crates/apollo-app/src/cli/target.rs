@@ -42,6 +42,9 @@ pub(super) fn maybe_run(args: &[String]) -> Option<io::Result<super::CommandOutc
         {
             return super::agent::no_caller().map(super::CommandOutcome::Handled);
         }
+        if let Err(error) = crate::session::use_named() {
+            return usage_error(error);
+        }
         let core = machines::home()?;
         let profiles = EndpointCatalog::load_profiles(&core).map_err(io::Error::other)?;
         let profile = match resolve_machine(&profiles, &selector) {
@@ -104,13 +107,6 @@ pub(super) fn remote_error(error: io::Error) -> io::Error {
     })
 }
 
-pub(super) fn restart_guidance() -> String {
-    TARGET.with(|target| match target.borrow().as_ref() {
-        Some(target) => format!("Update Apollo and restart the server on machine '{}' (session {}). Stopping the server exits its pane processes.", target.profile.label, target.profile.session),
-        None => crate::session::active_restart_after_update_guidance(),
-    })
-}
-
 pub(super) fn remote_identity() -> Option<(String, String)> {
     TARGET.with(|target| {
         target.borrow().as_ref().map(|target| {
@@ -120,13 +116,6 @@ pub(super) fn remote_identity() -> Option<(String, String)> {
             )
         })
     })
-}
-
-pub(super) fn socket_label() -> String {
-    match remote_identity() {
-        Some((id, session)) => format!("machine:{id}/{session}"),
-        None => crate::api::socket_path().display().to_string(),
-    }
 }
 
 pub(super) fn remote_path_is_absolute(path: &str) -> bool {
@@ -246,7 +235,19 @@ fn validate_machine_command(args: &[String]) -> Result<(), String> {
         "status" => subcommand == "server",
         "plugin" => matches!(
             subcommand,
-            "link" | "unlink" | "enable" | "disable" | "list" | "action" | "log" | "logs" | "pane"
+            "link"
+                | "unlink"
+                | "enable"
+                | "disable"
+                | "list"
+                | "action"
+                | "log"
+                | "logs"
+                | "pane"
+                | "install"
+                | "update"
+                | "uninstall"
+                | "config-dir"
         ),
         "server" => matches!(
             subcommand,
@@ -386,11 +387,10 @@ mod tests {
             &["config", "reset-keys"],
             &["machine", "remove", "mac"],
             &["session", "delete", "default"],
-            &["server", "live-handoff"],
+            &["server", "update-agent-manifests"],
             &["agent", "attach", "w4:p1"],
             &["terminal", "attach", "w4:p1"],
             &["terminal", "session", "control", "w4:p1"],
-            &["plugin", "install", "./plugin"],
             &["integration", "install", "pi"],
             &["api", "schema", "--output", "schema.json"],
             &["status", "client"],
@@ -401,6 +401,8 @@ mod tests {
         }
         for command in [
             &["agent", "list"][..],
+            // Nobody can do it there: only core is.
+            &["plugin", "install", "owner/repo"],
             &["agent", "wait", "w4:p1"],
             &["pane", "split", "w4:p1", "--direction", "right"],
             &["workspace", "list"],

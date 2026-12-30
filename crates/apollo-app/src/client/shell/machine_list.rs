@@ -1,5 +1,5 @@
 //! The list of machines: saved ones with their state, and hosts SSH knows.
-use super::machine_box::MachineBox;
+use super::machine_box::{Ask, MachineBox};
 use super::*;
 use crate::remote::TypedMachine;
 
@@ -68,7 +68,25 @@ impl ClientShellState {
                 rows.push(self.saved_row(endpoint, address));
             }
         }
-        if view.renames {
+        if let Some(ask) = view.asks {
+            let could = self.machines_for(ask);
+            rows.retain(|row| match &row.choice {
+                Choice::Saved(id) => could.contains(id),
+                _ => false,
+            });
+            let local = self.endpoints.iter().find(|e| e.endpoint_id.is_local());
+            if let Some(local) = local.filter(|_| ask == Ask::Update) {
+                if matches(&format!("{} {THIS_COMPUTER}", local.label)) {
+                    let row = self.saved_row(local, THIS_COMPUTER.to_owned());
+                    rows.insert(
+                        0,
+                        ListRow {
+                            choice: Choice::Local,
+                            ..row
+                        },
+                    );
+                }
+            }
             return rows;
         }
         if let Some(endpoint) = self.local_to_return_to() {

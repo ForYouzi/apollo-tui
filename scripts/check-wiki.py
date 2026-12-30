@@ -144,14 +144,11 @@ def navigation(pages: dict[str, str]):
 # User-visible safeguards, not page snapshots. Both install guides must keep
 # the action and its consequence together; commands alone do not warn anyone.
 INSTALL_SAFETY = (
-    ("listener selection", "attaches to a compatible listener first", "已有服务兼容，就会优先连接"),
-    ("missing companion", "A missing sibling is an error", "缺少该文件时会报错"),
+    ("core", "a program of its own that you install once", "它是一个独立的程序，只需安装一次"),
     ("remote deployment", "installs it there](Remote#add-a-machine) only after you confirm", "只有在你确认它显示的命令后，才会[在那里安装它]"),
     ("stop loses processes", "ends the named session’s panes and live processes", "终止指定会话的窗格及其活动进程"),
-    ("executable overwrite", "don’t remove sockets or overwrite running executables", "不要删除套接字或覆盖运行中的程序"),
-    ("session backup", "Back up `session.json` and `session-history.json`", "`session-history.json` 备份到会话外"),
-    ("rollback runtime", "previous matching pair", "切回上一对匹配的程序"),
-    ("offline rollback", "restore the matching backed-up snapshot and history while the listener is stopped", "在服务停止时还原配套的快照和历史备份"),
+    ("executable overwrite", "Don’t overwrite running executables", "不要覆盖运行中的程序"),
+    ("rollback with a new core", "If the core you have is too new for it", "如果现有的 core 对它来说太新"),
 )
 
 def check(root: Path) -> list[str]:

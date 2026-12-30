@@ -34,13 +34,15 @@ const READS_IN_MS: u64 = 1500;
 #[derive(Default)]
 pub(super) struct Agents {
     pub(super) records: Records,
-    documents: HashMap<String, (Agent, u64)>,
+    pub(super) documents: HashMap<String, (Agent, u64)>,
     /// By document, and with its version.
     pub(super) metadata: HashMap<String, (Metadata, u64)>,
     pub(super) names: Names,
     names_version: u64,
     /// Changes that nobody was told about yet.
     updates: Vec<PaneStateUpdate>,
+    /// Those that this process found when its core came back.
+    found: Vec<PaneStateUpdate>,
     /// An agent came, went, or has another name.
     changed: bool,
 }
@@ -59,8 +61,7 @@ impl Agents {
 
     /// Whether the agent said which conversation it has open.
     pub(super) fn has_conversation(&self, terminal: &str) -> bool {
-        let known = self.documents.get(terminal);
-        known.is_some_and(|(agent, _)| agent.session.is_some())
+        self.document(terminal).session.is_some()
     }
 
     fn is_working(&self, terminal: &str) -> bool {
@@ -81,11 +82,14 @@ impl Agents {
             .unwrap_or_default()
     }
 
+    /// What the document and the labels say.
     pub(super) fn document(&self, terminal: &str) -> Agent {
-        self.documents
-            .get(terminal)
-            .map(|(agent, _)| agent.clone())
-            .unwrap_or_default()
+        let known = self.documents.get(terminal);
+        let mut agent = known.map(|(agent, _)| agent.clone()).unwrap_or_default();
+        if let Some(record) = self.record(terminal) {
+            agent.hear_labels(&record.labels, record.pid);
+        }
+        agent
     }
 }
 
@@ -126,15 +130,17 @@ impl App {
         self.follow_workspaces();
         self.follow_children();
         self.follow_all_agents();
+        self.hear_all_conversations();
     }
 
     /// Core started again or this process missed something.
     pub(super) fn hear_terminals(&mut self, terminals: &Value) {
         self.load_agents(terminals);
+        self.follow_all_conversations();
     }
 
     /// Reads a document about an agent, and says which terminal it is about.
-    fn read_agent(&mut self, name: &str) -> Option<String> {
+    pub(super) fn read_agent(&mut self, name: &str) -> Option<String> {
         let (value, version) = self.store()?.get(name).ok()?;
         let gone = value.is_null();
         let agent: Agent = agents::read(name, value);
@@ -165,6 +171,29 @@ impl App {
         }
     }
 
+    /// Whether [`Self::hear_document`] reads this document.
+    pub(super) fn reads_document(&self, name: &str) -> bool {
+        name == given_names::DOCUMENT
+            || name == crate::persist::plugin_registry::DOCUMENT
+            || name == super::api::AGENT_VIEW
+            || name == super::dismissed::DISMISSED && self.state.product_announcement.is_some()
+            || name.starts_with(metadata::PREFIX)
+            || name.starts_with(agents::PREFIX)
+            || self.reads_lease(name)
+    }
+
+    /// Whether [`Self::hear_terminal`] looks at the terminal after this.
+    pub(super) fn reads_record(&self, terminal: &str, kind: &str, data: &Value) -> bool {
+        let agents = self.on_core.as_ref().map(|on| &on.agents);
+        match kind {
+            "status" => {
+                data["status"].is_null() && agents.is_some_and(|agents| agents.is_working(terminal))
+            }
+            "finished" => super::background_agents::has_failed_to_start(data),
+            _ => false,
+        }
+    }
+
     pub(super) fn hear_document(&mut self, name: &str) {
         if name == given_names::DOCUMENT {
             self.read_names();
@@ -178,7 +207,7 @@ impl App {
         } else if name == super::api::AGENT_VIEW {
             self.follow_agent_view();
         } else if name == lease::document(super::agent_watch::LEASE) {
-            self.hear_lease();
+            self.ask_about_lease();
         } else if name.starts_with(agents::PREFIX) {
             if let Some(terminal) = self.read_agent(name) {
                 let id = TerminalId::of_core(&terminal);
@@ -226,6 +255,9 @@ impl App {
         }
         if matches!(kind, "status" | "turn") && !counts_on {
             self.tell_seen(&id);
+        }
+        if kind == "labels" {
+            self.hear_conversation(&id);
         }
         self.follow_program(&id, kind);
         if kind == "finished" {
@@ -472,11 +504,36 @@ impl App {
         }
     }
 
-    /// The changes since the last call, for the notifications of this window.
+    /// The changes since the last call, for the notifications of this window. What it finds when
+    /// it comes back to core waits until the other windows are back, and counts if it is still so.
     pub(crate) fn take_agent_updates(&mut self) -> Vec<PaneStateUpdate> {
-        self.agents()
-            .map(|agents| std::mem::take(&mut agents.updates))
-            .unwrap_or_default()
+        let waits = self.is_coming_back();
+        let Some(agents) = self.agents() else {
+            return Vec::new();
+        };
+        let mut updates = std::mem::take(&mut agents.updates);
+        if waits {
+            for update in updates {
+                if update.previous_state != update.state {
+                    agents.found.retain(|found| found.pane_id != update.pane_id);
+                    agents.found.push(update);
+                }
+            }
+            return Vec::new();
+        }
+        let found = std::mem::take(&mut agents.found);
+        let still = found.into_iter().filter_map(|update| self.is_still_so(update));
+        updates.splice(0..0, still.collect::<Vec<_>>());
+        updates
+    }
+
+    /// The change, unless the agent went on or a person looks at it.
+    fn is_still_so(&self, mut update: PaneStateUpdate) -> Option<PaneStateUpdate> {
+        update.ws_idx = self.find_pane(update.pane_id)?.0;
+        let workspace = &self.state.workspaces[update.ws_idx];
+        let id = workspace.terminal_id(update.pane_id)?;
+        let terminal = self.state.terminals.get(id)?;
+        (terminal.state == update.state && !self.is_looked_at(id)).then_some(update)
     }
 
     /// Takes over what a hook says about the agent in a terminal.
@@ -503,12 +560,12 @@ impl App {
         }
     }
 
-    fn recognize_agent_in(&mut self, id: &TerminalId, list: &Processes) {
+    pub(super) fn recognize_agent_in(&mut self, id: &TerminalId, list: &Processes) {
         let known = self
             .on_core
             .as_ref()
             .and_then(|on| on.agents.owner(id.as_str()));
-        match list.look_for(known) {
+        match list.look_for(known, &crate::detect::Here) {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
                 self.agent_appeared(id, agent, owner);
             }
@@ -537,7 +594,7 @@ impl App {
             return true;
         };
         self.recognize_agent_in(id, &list);
-        list.has_agent().unwrap_or(true) || is_agent(self)
+        list.has_agent(&crate::detect::Here).unwrap_or(true) || is_agent(self)
     }
 
     /// Changes what is known about the agent in a terminal, and tells core and the others.
@@ -595,12 +652,9 @@ impl App {
                 return;
             };
             let nothing = Record::default();
-            let (before, version) = on
-                .agents
-                .documents
-                .get(id.as_str())
-                .cloned()
-                .unwrap_or_default();
+            let before = on.agents.document(id.as_str());
+            let known = on.agents.documents.get(id.as_str());
+            let version = known.map_or(0, |(_, version)| *version);
             let mut terminal = terminal.clone();
             // Core looks who is in front only now and then. What it says hides an agent, but
             // only a look at the processes ends the one that the document has.
@@ -625,10 +679,14 @@ impl App {
                 None => terminal.agent_document(&before),
             };
             next.owner = owner.or(next.owner);
+            // The label can still be on its way here.
+            let same = before.about.clone().filter(|_| next.owner == before.owner);
+            next.about = next.open().or(same);
+            let program = record.pid;
             let mut metadata = terminal.metadata_document(&metadata_before);
             let mut written = Ok(());
             if before.differs(&next) {
-                written = self.write_agent(id, next, version);
+                written = self.write_agent(id, next.clone(), version);
             }
             if written.is_ok() && metadata != quiet {
                 if let Some(source) = source {
@@ -651,6 +709,7 @@ impl App {
             if let Some(report) = report {
                 self.report_hook(id, report);
             }
+            self.label_conversation(id, &before, &next, program);
             self.follow_agent(id);
             return;
         }
@@ -658,34 +717,6 @@ impl App {
             "{} was not saved as an agent: others changed it all the time",
             crate::logging::terminal(id.as_str())
         );
-    }
-
-    /// The terminals of these agents lived on, so nobody has to bring them back.
-    pub(super) fn forget_ended_conversations(&mut self) {
-        let Some(on) = &self.on_core else { return };
-        let now = SystemClock.now_ms();
-        let over: Vec<_> = on
-            .agents
-            .documents
-            .iter()
-            .filter(|(terminal, (agent, _))| {
-                let record = on.agents.record(terminal);
-                record.is_some_and(|record| record.pid.is_some())
-                    && agent.ended.as_ref().is_some_and(|ended| ended.is_over(now))
-            })
-            .map(|(terminal, (agent, version))| {
-                let mut agent = agent.clone();
-                if let Some(ended) = &mut agent.ended {
-                    (ended.session, ended.resume, ended.owner) = (None, None, None);
-                }
-                (TerminalId::of_core(terminal), agent, *version)
-            })
-            .collect();
-        for (id, agent, version) in over {
-            if self.write_agent(&id, agent, version).is_err() {
-                self.read_agent(&agents::document(id.as_str()));
-            }
-        }
     }
 
     /// Tells core how an agent is, as its hook said it.
@@ -711,7 +742,12 @@ impl App {
         }
     }
 
-    fn write_agent(&mut self, id: &TerminalId, agent: Agent, version: u64) -> Result<(), SetError> {
+    pub(super) fn write_agent(
+        &mut self,
+        id: &TerminalId,
+        agent: Agent,
+        version: u64,
+    ) -> Result<(), SetError> {
         let store = self
             .store()
             .ok_or_else(|| SetError::Failed("not on core".into()))?;

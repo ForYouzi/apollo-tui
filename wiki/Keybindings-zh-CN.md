@@ -8,13 +8,13 @@
 
 下表描述当前源码版本。旧发行版的默认值可能不同；可用 `apollo --version` 查看构建版本。
 
-在 apollo 中，先按前缀键，再按 `F10`，即可打开全局菜单，即使侧边栏已隐藏也可以。用方向键选择，按 `Enter` 打开，按 `Esc` 关闭。服务器提供发行说明时，选择 `what's new` 即可查看；有更新时该项显示为 `update ready`。如果配置已绑定 `prefix+F10`，则优先使用配置中的操作。单独按 `F10` 不受影响。
+在 apollo 中，先按前缀键，再按 `F10`，即可打开全局菜单，即使侧边栏已隐藏也可以。用方向键选择，按 `Enter` 打开，按 `Esc` 关闭。如果配置已绑定 `prefix+F10`，则优先使用配置中的操作。单独按 `F10` 不受影响。
 
 按前缀键后，`F7` 打开当前工作区的菜单，`F8` 打开当前标签页的菜单，`F9` 打开当前窗格的菜单。这些菜单与右键菜单相同：用 `Up` 或 `Down` 选择，按 `Enter` 执行，按 `Esc` 取消。如果配置中已绑定这些组合键，则优先执行配置中的操作。
 
 先按前缀键，再按 `Shift+Up` 或 `Shift+Down`，可将当前工作区向前或向后移动一位，焦点不变。父工作区与关联的工作树一起移动；子工作树不能单独移动。在列表边界不会移动。已有的快捷键配置优先。
 
-在桌面布局中展开侧边栏后，先按前缀键，再按 `Shift+Left` 或 `Shift+Right` 可将侧边栏缩窄或加宽一列。也可以用 `Ctrl+Left` 和 `Ctrl+Right`，但 macOS 默认用它们切换空间，按键可能不会到达终端。`prefix+Ctrl+Home` 恢复配置中的宽度。`prefix+F6` 可在分组排序和优先级排序之间切换；服务器提供自定义智能体视图时不可切换。关闭鼠标捕获也可使用这些快捷键，已有的快捷键配置优先。
+在桌面布局中展开侧边栏后，先按前缀键，再按 `Shift+Left` 或 `Shift+Right` 可将侧边栏缩窄或加宽一列。也可以用 `Ctrl+Left` 和 `Ctrl+Right`，但 macOS 默认用它们切换空间，按键可能不会到达终端。`prefix+Ctrl+Home` 恢复配置中的宽度。`prefix+F6` 可在分组排序和优先级排序之间切换；脚本或插件设置了自己的智能体视图时不可切换。关闭鼠标捕获也可使用这些快捷键，已有的快捷键配置优先。
 
 如需在不切换机器的情况下收起或展开某台机器的工作区，请展开桌面侧边栏，打开导航器（默认 `prefix+g`），用 `Up` 或 `Down` 选中机器标题，再按 `Space`。导航器会关闭，焦点仍在原来的窗格上。在搜索框中，`Space` 仍然输入空格。
 
@@ -22,7 +22,7 @@
 
 按 `prefix+Up` 切换到侧栏绘制顺序中的上一个智能体或终端，按 `prefix+Down` 切换到下一个智能体或终端。折叠工作区中的条目会被跳过，切换时会在侧栏中滚动显示目标行。这两个快捷键直接切换焦点；启用 `Focus workspace` 后，只在固定工作区内循环。可用 `keys.previous_agent` 和 `keys.next_agent` 重映射或禁用。如需跳过终端、只在智能体之间切换，可在命令面板中使用 **previous agent** 和 **next agent**，或自行绑定 `keys.previous_agent_only` 和 `keys.next_agent_only`（默认未绑定）。
 
-按 `prefix+Alt+Down` 或 `prefix+Alt+Up` 在索引中预览其他智能体，不切换输入窗格。按 `prefix+w` 选择树中的一行。`Up`、`Down` 只预览，不改变服务器焦点；`Left` 折叠分支，`Right` 展开分支，`h`、`l` 仍按配置切换窗格。`>` 和选中高亮标记当前预览，活动行使用焦点背景高亮。等预览标记显示后，按 `Enter` 切换到该工作区或智能体。在树选择界面中，单按 `r` 可重命名当前机器上选中的工作区，不会切换焦点。在选择界面外，默认的 `prefix+r` 重新加载配置，`prefix+Shift+R` 进入窗格大小调整模式。`W`（重命名）、`D`（关闭）、`Shift+N`（新建工作区）等工作区命令均针对屏幕上选中的工作区，确认时也不会改换目标。在经验证的 Local 连接上，选中智能体后按 `r` 可将其重命名，不会切换窗格焦点。要操作另一台机器上的工作区，请先切换机器。窗格命令需要当前焦点。选中行消失时，请按 `Up` 或 `Down` 选择附近的行，待高亮显示后再按 `Enter`。按 `Esc` 或前缀键取消。在小屏幕上或侧栏已收起、隐藏时，只会临时显示选择界面，不会改变侧栏偏好。
+按 `prefix+Alt+Down` 或 `prefix+Alt+Up` 在索引中预览其他智能体，不切换输入窗格。按 `prefix+w` 选择树中的一行。`Up`、`Down` 只预览，不移动焦点；`Left` 折叠分支，`Right` 展开分支，`h`、`l` 仍按配置切换窗格。`>` 和选中高亮标记当前预览，活动行使用焦点背景高亮。等预览标记显示后，按 `Enter` 切换到该工作区或智能体。在树选择界面中，单按 `r` 可重命名当前机器上选中的工作区，不会切换焦点。在选择界面外，默认的 `prefix+r` 重新加载配置，`prefix+Shift+R` 进入窗格大小调整模式。`W`（重命名）、`D`（关闭）、`Shift+N`（新建工作区）等工作区命令均针对屏幕上选中的工作区，确认时也不会改换目标。选中智能体后按 `r` 可将其重命名，不会切换窗格焦点。要操作另一台机器上的工作区，请先切换机器。窗格命令需要当前焦点。选中行消失时，请按 `Up` 或 `Down` 选择附近的行，待高亮显示后再按 `Enter`。按 `Esc` 或前缀键取消。在小屏幕上或侧栏已收起、隐藏时，只会临时显示选择界面，不会改变侧栏偏好。
 
 ## 控制模式
 
@@ -46,11 +46,31 @@
 
 按 `prefix+p` 可以按命令名称、分组或快捷键搜索。搜索词不分大小写，顺序不限。用 `Up` / `Down` 或 `Ctrl+p` / `Ctrl+n` 选择，按 `Enter` 或点击已显示的行来执行。`Esc` 先清除搜索词，搜索框为空时再按一次即可关闭面板。操作沿用原有的提示框和确认流程。最近使用的命令按机器分别保存，关闭窗口后仍会保留。
 
-选择 `Connect to remote` 即可[添加另一台机器](Remote-zh-CN#添加机器)，或[转到、重新连接、编辑、停用、移除已保存的机器](Remote-zh-CN#管理机器)。输入机器名称或 `you@devbox` 这样的地址也能找到它。选择 `Rename machine` 可只更改另一台机器的名称。
+每个操作在这里都有一行，旁边是它的按键。暂时不能执行的行会说明原因。下列操作没有按键：
+
+| 行 | 作用 |
+| --- | --- |
+| `Send agent to background` | 关闭当前窗格，智能体继续运行 |
+| `Bring back agent · <name>` / `Stop background agent · <name>` | 把[后台智能体](Usage-zh-CN#后台智能体)重新放回标签页，或结束它 |
+| `Send back to <agent>` | 关闭当前窗格，其中的智能体回到启动它的智能体下面 |
+| `Rename agent · <name>` | 为没有窗格的智能体命名 |
+| `Close tab (keep agents)` | 关闭标签页，其中的智能体转入后台 |
+| `Go to newest alert` | 转到最近一个等你处理或完成后还没看过的智能体 |
+| `Move pane to tab · <tab>` / `Move pane to new tab` | 在工作区内移动当前窗格 |
+| `Move pane to workspace · <workspace>` / `Move pane to new workspace` | 把当前窗格移到那里的新标签页 |
+| `Swap pane with · <pane>` | 与标签页里的另一个窗格交换位置 |
+| `Clear pane name` | 去掉你给窗格起的名称 |
+| `Send right-clicks to pane` / `Use Apollo right-click menu` | 决定窗格里的右键点击交给谁 |
+| `Collapse worktrees` / `Expand worktrees` | 折叠或展开工作区下的工作树 |
+| `Focus workspace` / `All workspaces` | 在此窗口只显示一个工作区，或显示全部 |
+
+也可以用其他常见的说法搜索，例如用 `empty terminal` 找到 `clear pane`，用 `history editor` 找到 `edit scrollback`。
+
+选择 `Connect to remote` 即可[添加另一台机器](Remote-zh-CN#添加机器)，或[转到、重新连接、编辑、停用、移除已保存的机器](Remote-zh-CN#管理机器)。输入机器名称或 `you@devbox` 这样的地址也能找到它。选择 `Rename machine` 可只更改另一台机器的名称。`Add machine`、`Disconnect machine`、`Remove machine` 和 `Update apollo-core` 各[只做一件事](Remote-zh-CN#管理机器)。
 
 使用默认标签页快捷键时，Apollo 用 `prefix+Left` 切换到上一个标签页，用 `prefix+Right` 或 `prefix+n` 切换到下一个。重新绑定或禁用标签页快捷键时不会添加相应的方向键快捷键，已有的方向键绑定也不会被覆盖。可在 `[apollo.ui]` 中设置 `command_palette_key` 来更改或禁用命令面板快捷键。
 
-若 `prefix+a` 未被占用，可按此组合键，或在命令面板中选择 `Rename agent`，[重命名当前本机智能体](Usage-zh-CN#智能体名称)。通过 `rename_agent_key` 更改组合键；设为空字符串则只保留命令面板入口。
+若 `prefix+a` 未被占用，可按此组合键，或在命令面板中选择 `Rename agent`，[重命名当前智能体](Usage-zh-CN#智能体名称)。通过 `rename_agent_key` 更改组合键；设为空字符串则只保留命令面板入口。
 
 选择 [About Apollo](Usage-zh-CN#关于-apollo) 查看诊断信息。用 `Up` / `Down`、`PageUp` / `PageDown`、`Home` 或 `End` 滚动，按 `c` 复制完整报告，按 `Esc` 关闭。
 
@@ -89,6 +109,7 @@
 | Apollo (expanded desktop sidebar) | `sidebar_narrower` | `prefix+shift+left` / `prefix+ctrl+left` |
 | Apollo (expanded desktop sidebar) | `sidebar_wider` | `prefix+shift+right` / `prefix+ctrl+right` |
 | Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |
+| Apollo (focused agent) | `rename_agent` | `prefix+a` |
 | Apollo (focused pane) | `pane_menu` | `prefix+f9` |
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
 | Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
@@ -98,7 +119,6 @@
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
 | Apollo (tree selector) | `tree_expand` | `Right` |
 | Apollo (tree selector) | `tree_fold` | `Left` |
-| Apollo (verified Local agent) | `rename_agent` | `prefix+a` |
 | Apollo (working agent) | `interrupt_agent` | `prefix+shift+i` |
 | Global | `detach` | `prefix+d` |
 | Global | `help` | `prefix+?` |

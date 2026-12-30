@@ -5,8 +5,9 @@ use super::*;
 use crate::api::schema::{
     AgentLaunchParams, EmptyParams, Method, ResponseResult, TabCreateParams, WorkspaceCreateParams,
 };
-use crate::detect::{agent_label, interactive_agent_executable, Agent};
+use crate::detect::{agent_label, Agent};
 use crate::protocol::endpoint::InstalledAgents;
+use apollo_agents::Os;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 /// The agents that people pick most, in this order. The others follow by name.
@@ -22,41 +23,11 @@ const FIRST: [Agent; 9] = [
     Agent::Grok,
 ];
 
-/// What people call an agent.
-fn name(agent: Agent) -> &'static str {
-    match agent {
-        Agent::Pi => "Pi",
-        Agent::Claude => "Claude Code",
-        Agent::Codex => "Codex",
-        Agent::Gemini => "Gemini",
-        Agent::Cursor => "Cursor",
-        Agent::Devin => "Devin",
-        Agent::Antigravity => "Antigravity",
-        Agent::Cline => "Cline",
-        Agent::Omp => "oh-my-pi",
-        Agent::Mastracode => "Mastra Code",
-        Agent::OpenCode => "OpenCode",
-        Agent::GithubCopilot => "Copilot",
-        Agent::Kimi => "Kimi",
-        Agent::Kiro => "Kiro",
-        Agent::Droid => "Droid",
-        Agent::Amp => "Amp",
-        Agent::Grok => "Grok",
-        Agent::Hermes => "Hermes",
-        Agent::Kilo => "Kilo Code",
-        Agent::Qodercli => "Qoder",
-        Agent::Qwen => "Qwen Code",
-        Agent::Letta => "Letta",
-        Agent::Maki => "Maki",
-        Agent::Muse => "Muse",
-    }
-}
-
 fn all() -> Vec<Agent> {
     let mut agents = Agent::ALL.to_vec();
     agents.sort_by_key(|agent| {
         let place = FIRST.iter().position(|first| first == agent);
-        (place.unwrap_or(FIRST.len()), name(*agent).to_lowercase())
+        (place.unwrap_or(FIRST.len()), agent.name().to_lowercase())
     });
     agents
 }
@@ -139,8 +110,9 @@ impl ClientShellState {
                     agent,
                     icon: icon.to_owned(),
                     color: color.map(|color| tree_render::signal_color(color, background)),
-                    name: name(agent),
-                    command: interactive_agent_executable(agent),
+                    name: agent.name(),
+                    // The same word on every system.
+                    command: agent.programs(Os::HERE)[0],
                     installed: is_there(agent),
                 }
             })
@@ -326,7 +298,7 @@ mod tests {
 
     #[test]
     fn every_agent_is_in_the_list_once_and_the_usual_ones_first() {
-        let names: Vec<_> = all().into_iter().map(name).collect();
+        let names: Vec<_> = all().into_iter().map(Agent::name).collect();
         assert_eq!(names.len(), Agent::ALL.len());
         assert_eq!(names[..3], ["Claude Code", "Codex", "Pi"]);
         assert_eq!(

@@ -5,10 +5,13 @@ pub(super) fn merged_config_diagnostic(
     endpoint: Option<&str>,
 ) -> Option<String> {
     match (local, endpoint) {
-        (Some(local), Some(endpoint)) if local == endpoint => {
-            Some(format!("client + endpoint: {local}"))
-        }
-        (Some(local), Some(endpoint)) => Some(format!("client: {local}\nendpoint: {endpoint}")),
+        (Some(local), Some(endpoint)) => Some(match endpoint.strip_suffix(local) {
+            // What is wrong with the saved layout stands before the same mistakes.
+            Some(before) if before.is_empty() || before.ends_with('\n') => {
+                format!("{before}client + endpoint: {local}")
+            }
+            _ => format!("client: {local}\nendpoint: {endpoint}"),
+        }),
         (Some(local), None) => Some(local.to_owned()),
         (None, Some(endpoint)) => Some(endpoint.to_owned()),
         (None, None) => None,
@@ -346,6 +349,7 @@ impl ClientShellConfig {
             tab_look: super::tab_look::TabLook::for_client(apollo_ui, apollo),
             pills: super::pills::PillBar::from_ui(apollo_ui),
             apollo_ui: apollo,
+            path_links: apollo_ui.link_detect == crate::config::LinkDetectConfig::UrlsAndPaths,
             rename_combo: apollo_ui.effective_rename_combo(),
             palette_combo: apollo_ui.effective_palette_combo(),
             sidebar_icons: super::render::sidebar::SidebarIcons::from_config(
@@ -794,6 +798,8 @@ impl ClientShellConfig {
         if self.apollo_ui && !invalid_section("apollo") {
             self.rename_combo = config.apollo.ui.effective_rename_combo();
             self.palette_combo = config.apollo.ui.effective_palette_combo();
+            self.path_links =
+                config.apollo.ui.link_detect == crate::config::LinkDetectConfig::UrlsAndPaths;
             self.sidebar_icons =
                 super::render::sidebar::SidebarIcons::from_config(&config.apollo.ui.sidebar_icons);
             self.sidebar_right =

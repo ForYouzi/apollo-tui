@@ -8,43 +8,56 @@ use super::api_helpers::pane_agent_status;
 use super::App;
 use crate::api::schema::{AgentStatus, EventData, EventEnvelope, EventKind};
 use crate::engine::Role;
-use crate::shared::hooks::{self, Agents, Heard, Waiting};
+use crate::shared::hooks::{self, Agents, Heard, News, Waiting};
 use crate::shared::lease::{self, Holder};
 use crate::shared::sync::{Clock, SystemClock};
 
-/// The lease of the process that runs the hooks of plugins for all others: the helper.
-const HOOKS_LEASE: &str = "hooks";
 /// How often a process that goes on looks for hooks that nobody runs.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
+/// How often a helper for another machine looks whether the script there still works, and whether
+/// another session changed the plugins.
+const LOOK_THERE_EVERY: Duration = Duration::from_secs(60);
+/// A document that nobody writes. Core says what time it is with every answer about one.
+const CLOCK: &str = "apollo.clock";
+/// Linux knows only the second in which it started, so a program can seem that much older.
+const LINUX_MS: u64 = 1_000;
 
 /// What this process has to do with the hooks of plugins.
 pub(super) struct PluginHooks {
     /// Whether it runs them for all.
     lease: Holder,
     look_at: Instant,
+    look_there_at: Instant,
+    /// Something about an agent could not be noted, so hooks didn't hear it.
+    untold: bool,
     /// The agents are not as they were last noted for the next holder.
     agents_changed: bool,
     /// Counts the hooks that this process gave to somebody.
     count: u64,
     /// Hooks that are over, but core didn't take that yet.
     over: Vec<String>,
+    /// The plugins of another machine did not change since they were read.
+    known: bool,
 }
 
 impl PluginHooks {
     pub(super) fn new(me: &str) -> Self {
         Self {
-            lease: Holder::new(HOOKS_LEASE, me),
+            lease: Holder::of(hooks::LEASE.to_owned(), me),
             look_at: Instant::now() + LOOK_EVERY,
+            look_there_at: Instant::now() + LOOK_THERE_EVERY,
+            untold: false,
             agents_changed: false,
             count: 0,
             over: Vec::new(),
+            known: false,
         }
     }
 }
 
 /// Whether the process with this name runs, or may do so on another computer.
 fn lives(name: &str) -> bool {
-    crate::engine::is_alive(name).unwrap_or(true)
+    name == hooks::SCRIPT || crate::engine::is_alive(name).unwrap_or(true)
 }
 
 impl App {
@@ -60,7 +73,6 @@ impl App {
         self.plugin_installation_cleanup_allowed &= crate::plugin_installations::retain_startup(
             &mut self.plugin_installation_leases,
             &folders,
-            false,
         );
         if crate::engine::role() == Some(Role::Helper) {
             self.free_lease_of_the_dead();
@@ -69,27 +81,99 @@ impl App {
             self.clean_up_plugin_files();
         }
         self.run_left_hooks(false);
+        self.look_after_hooks_there();
+    }
+
+    pub(super) fn knows_plugins(&mut self, known: bool) {
+        if let Some(on) = &mut self.on_core {
+            on.hooks.known = known;
+        }
+    }
+
+    /// Whether the plugins are as they were read. A person can change files here at any time.
+    pub(super) fn plugins_are_known(&self) -> bool {
+        let on = self.on_core.as_ref();
+        on.is_some_and(|on| on.hooks.known) && crate::core::machines::elsewhere().is_some()
+    }
+
+    /// Lets a script on another machine run the hooks while no helper does.
+    pub(super) fn look_after_hooks_there(&mut self) {
+        let Some(there) = crate::plugin_there::there() else {
+            return;
+        };
+        let plugins: Vec<_> = self.state.installed_plugins.values().cloned().collect();
+        if let Err(error) = there.follow(&plugins) {
+            tracing::error!(
+                "hooks do not run there without a window: {}",
+                crate::logging::known(&error)
+            );
+        }
+    }
+
+    /// Another session on that machine can have changed the plugins, and only the file has that.
+    fn look_at_plugins_there(&mut self) {
+        if crate::persist::plugin_registry::try_load_anew().is_ok()
+            && self.refresh_installed_plugins().is_ok()
+        {
+            self.look_after_hooks_there();
+        }
     }
 
     /// A helper that died can't give the hooks back, and the next one need not wait.
     fn free_lease_of_the_dead(&self) {
         let Some(store) = self.store() else { return };
-        let document = lease::document(HOOKS_LEASE);
-        let Ok((lease, _)) = store.get(&document) else {
+        let Ok((lease, _)) = store.get(hooks::LEASE) else {
             return;
         };
         if let Some(holder) = lease["holder"].as_str().filter(|holder| !lives(holder)) {
-            lease::give_back(store.as_ref(), &document, holder);
+            lease::give_back(store.as_ref(), hooks::LEASE, holder);
         }
     }
 
-    /// The first process on a core runs the start hooks.
+    /// Whether a session begins with this core: no terminal has a program that ran before core did.
+    /// When core restarts, or crashed and the programs lived on, it is no beginning.
+    fn session_begins(&self) -> Result<bool, String> {
+        let core = self.core().ok_or("no core")?;
+        let ask = |method: &str, params| core.call(method, params).map_err(|error| error.to_string());
+        // The time first: with it after, a slow line would make core look younger than it is. Of a
+        // document that nobody has: the others of another machine come from a copy here, which has
+        // no time.
+        let now = ask("doc.get", json!({"name": CLOCK}))?["now_ms"].as_u64();
+        let up = ask("server.status", json!({}))?["uptime_ms"].as_u64();
+        let began = now.zip(up).map(|(now, up)| now.saturating_sub(up));
+        let began = began.ok_or("core doesn't say when it began")?;
+        let is_linux = crate::place::place().facts().os == "linux";
+        let step = if is_linux { LINUX_MS } else { 0 };
+        let list = ask("terminal.list", json!({}))?;
+        for terminal in list["terminals"].as_array().into_iter().flatten() {
+            let id = terminal["address"].as_str().unwrap_or_default();
+            let made = terminal["created_ms"].as_u64().unwrap_or(0);
+            if terminal["pid"].is_null() || id.contains('/') || made >= began {
+                continue;
+            }
+            // It can have ended since.
+            let programs = core.call("terminal.processes", json!({"terminal": id}));
+            let programs = programs.unwrap_or_default();
+            let mut programs = programs["processes"].as_array().into_iter().flatten();
+            let old = programs.any(|program| {
+                let started = program["started_ms"].as_u64();
+                program["pid"] == terminal["pid"]
+                    && started.is_some_and(|started| started + step < began)
+            });
+            if old {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The first process in a session runs the start hooks.
     pub(super) fn run_start_hooks(&mut self) -> bool {
         let (Some(store), Some(me)) = (self.store(), self.my_name()) else {
             return false;
         };
         let id = self.hooks_id();
-        match hooks::start(store.as_ref(), &SystemClock, &id, &me) {
+        match hooks::start(store.as_ref(), &SystemClock, &id, &me, || self.session_begins()) {
             Ok(true) => self.run_waiting_hooks(&id, None, false),
             Ok(false) => return false,
             Err(_) => {
@@ -108,20 +192,80 @@ impl App {
 
     /// The installed plugins changed: this keeps the files of the new ones.
     pub(super) fn hear_plugins(&mut self) {
-        let _ = self.refresh_installed_plugins();
+        self.knows_plugins(false);
+        if self.refresh_installed_plugins().is_ok() {
+            self.look_after_hooks_there();
+        }
         self.heard_agents();
     }
 
     /// The process that runs the hooks of plugins for an event of this one, if there are any.
     /// Naming one with the event is what makes a hook run once, however many hear the event.
     pub(super) fn who_runs_hooks(&mut self, event: &EventEnvelope) -> Option<String> {
-        if !self.has_plugin_hooks(event.event) {
+        if !self.has_plugin_hooks(event.event) || self.is_exit_that_hooks_heard(event) {
             return None;
         }
         if self.holds_hooks() {
             return self.my_name();
         }
         self.hooks_holder().or_else(|| self.my_name())
+    }
+
+    /// Whether a script on another machine told hooks about this end of a program.
+    fn is_exit_that_hooks_heard(&self, event: &EventEnvelope) -> bool {
+        let EventData::PaneExited { pane_id, .. } = &event.data else {
+            return false;
+        };
+        crate::core::machines::elsewhere().is_some()
+            && self
+                .store()
+                .is_some_and(|store| hooks::heard_exit(store.as_ref(), pane_id))
+    }
+
+    /// Runs the hooks for something that every process finds out about an agent. The document says
+    /// in one step that hooks were told and which ones have to run, so nothing gets lost and the
+    /// script on another machine doesn't tell it too.
+    pub(super) fn run_agent_hooks(&mut self, event: &EventEnvelope) {
+        let news = match &event.data {
+            EventData::PaneAgentDetected { pane_id, agent, .. } => {
+                Some((pane_id, News::Agent(agent.as_deref())))
+            }
+            EventData::PaneAgentStatusChanged {
+                pane_id,
+                agent_status,
+                ..
+            } => Some((pane_id, News::Status(*agent_status))),
+            _ => None,
+        };
+        let about = news.and_then(|(pane, news)| {
+            let (workspace, pane) = self.parse_pane_id(pane)?;
+            let terminal = self.state.terminal_id_for_pane(workspace, pane)?;
+            Some((terminal, news, self.store()?, self.my_name()?))
+        });
+        let Some((terminal, news, store, me)) = about else {
+            self.run_plugin_event_hooks(event);
+            return;
+        };
+        let (id, waiting) = self.waiting_hooks(&me, None, Some(event));
+        let claimed = hooks::claim(
+            store.as_ref(),
+            &SystemClock,
+            terminal.as_str(),
+            news,
+            &id,
+            &waiting,
+        );
+        match claimed {
+            Ok(true) => self.run_waiting_hooks(&id, Some(event), true),
+            Ok(false) => {}
+            Err(_) => {
+                tracing::debug!("hooks of plugins hear later about an agent");
+                if let Some(on) = &mut self.on_core {
+                    on.hooks.untold = true;
+                }
+            }
+        }
+        self.heard_agents();
     }
 
     /// Ids of later ones are greater.
@@ -147,7 +291,7 @@ impl App {
             teller: self.my_name().unwrap_or_default(),
             since_ms: SystemClock.now_ms(),
             layout,
-            event: event.cloned(),
+            event: event.and_then(|event| serde_json::to_value(event).ok()),
         };
         (self.hooks_id(), waiting)
     }
@@ -193,11 +337,14 @@ impl App {
         if over || !(unsure || hooks::has(on.store.as_ref(), id, &me)) {
             return;
         }
-        match event {
-            Some(event) => self.run_plugin_event_hooks(event),
-            None => self.run_plugin_startup_hooks(),
+        let known = match event {
+            Some(event) => self.start_event_hooks(event, Some(id)),
+            None => self.start_startup_hooks(Some(id)),
+        };
+        // Else it waits until somebody can start the rest.
+        if known {
+            self.note_hooks(&[id.to_owned()], &[]);
         }
-        self.note_hooks(&[id.to_owned()], &[]);
     }
 
     /// Runs the hooks that were given to a process that is gone, and those that this one didn't
@@ -216,8 +363,14 @@ impl App {
         match hooks::take_over(store.as_ref(), &SystemClock, &me, lives, missed) {
             Ok(left) => {
                 for (id, waiting) in left {
+                    let Some(event) = waiting.event() else {
+                        continue;
+                    };
                     tracing::debug!("runs hooks of plugins that another process left");
-                    self.run_waiting_hooks(&id, waiting.event.as_ref(), false);
+                    self.run_waiting_hooks(&id, event.as_ref(), false);
+                }
+                if crate::engine::role() == Some(Role::Helper) && !hooks::wait(store.as_ref()) {
+                    self.plugin_runs.forget_marks();
                 }
             }
             Err(_) => tracing::debug!("cannot look for hooks of plugins that wait"),
@@ -250,10 +403,22 @@ impl App {
         if crate::engine::role() == Some(Role::Command) {
             return;
         }
+        let now = Instant::now();
         if self.holds_hooks() {
+            let hooks = self.on_core.as_mut().map(|on| &mut on.hooks);
+            if hooks.is_some_and(|hooks| std::mem::take(&mut hooks.untold)) {
+                self.tell_hooks_about_agents();
+            }
             self.note_agents();
         }
-        let now = Instant::now();
+        let hooks = self.on_core.as_mut().map(|on| &mut on.hooks);
+        if let Some(hooks) = hooks.filter(|hooks| now >= hooks.look_there_at) {
+            hooks.look_there_at = now + LOOK_THERE_EVERY;
+            let helps = crate::engine::role() == Some(Role::Helper);
+            if helps && crate::core::machines::elsewhere().is_some() {
+                self.look_at_plugins_there();
+            }
+        }
         match &mut self.on_core {
             Some(on) if now >= on.hooks.look_at => on.hooks.look_at = now + LOOK_EVERY,
             _ => return,
@@ -273,7 +438,7 @@ impl App {
     fn hooks_holder(&self) -> Option<String> {
         let mut answer = self
             .core()?
-            .call("doc.get", json!({"name": lease::document(HOOKS_LEASE)}))
+            .call("doc.get", json!({"name": hooks::LEASE}))
             .ok()?;
         let lease = answer["value"].take();
         let holder = lease["holder"].as_str()?;
@@ -311,10 +476,8 @@ impl App {
         panes
             .filter_map(|pane| {
                 let terminal = self.state.terminals.get(&pane.attached_terminal_id)?;
-                let heard = Heard {
-                    agent: terminal.effective_agent_label()?.to_owned(),
-                    status: pane_agent_status(terminal.state, pane.seen),
-                };
+                let status = pane_agent_status(terminal.state, pane.seen);
+                let heard = Heard::new(terminal.effective_agent_label()?, status);
                 Some((pane.attached_terminal_id.to_string(), heard))
             })
             .collect()
@@ -327,10 +490,21 @@ impl App {
             return;
         }
         let agents = self.has_agent_hooks().then(|| self.agents_by_terminal());
-        if let Some(store) = self.store() {
-            if hooks::note_agents(store.as_ref(), &SystemClock, agents.as_ref()).is_err() {
-                tracing::debug!("core did not note what hooks of plugins know about agents");
-            }
+        let (Some(store), Some(on)) = (self.store(), &self.on_core) else {
+            return;
+        };
+        let lives = |terminal: &str| on.agents.record(terminal).is_some();
+        let ended = |pane: &str| {
+            let place = self.parse_pane_id(pane);
+            let terminal = place.and_then(|(at, pane)| self.state.terminal_id_for_pane(at, pane));
+            terminal.is_some_and(|terminal| {
+                let record = on.agents.record(terminal.as_str());
+                record.is_none_or(|record| record.pid.is_none())
+            })
+        };
+        let noted = hooks::note_agents(store.as_ref(), &SystemClock, agents.as_ref(), lives, ended);
+        if noted.is_err() {
+            tracing::debug!("core did not note what hooks of plugins know about agents");
         }
     }
 
@@ -362,7 +536,7 @@ impl App {
                     agent,
                     final_status: None,
                 };
-                self.run_plugin_event_hooks(&EventEnvelope {
+                self.run_agent_hooks(&EventEnvelope {
                     event: EventKind::PaneAgentDetected,
                     data,
                 });
@@ -381,7 +555,7 @@ impl App {
                     display_agent: shown.display_agent,
                     state_labels: shown.state_labels,
                 };
-                self.run_plugin_event_hooks(&EventEnvelope {
+                self.run_agent_hooks(&EventEnvelope {
                     event: EventKind::PaneAgentStatusChanged,
                     data,
                 });
@@ -422,9 +596,7 @@ mod tests {
     fn the_next_holder_tells_only_what_the_last_one_did_not() {
         let agents = |list: &[(&str, &str, AgentStatus)]| -> Agents {
             let agents = list.iter().map(|(terminal, agent, status)| {
-                let agent = (*agent).to_owned();
-                let status = *status;
-                ((*terminal).to_owned(), Heard { agent, status })
+                ((*terminal).to_owned(), Heard::new(agent, *status))
             });
             agents.collect()
         };

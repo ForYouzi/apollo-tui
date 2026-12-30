@@ -11,7 +11,8 @@ repository = "https://github.com/ForYouzi/apollo-tui"
 
 [workspace.dependencies]
 # Of apollo-core: what Apollo TUI and the Apollo app share.
-apollo-layout = { git = "https://github.com/ForYouzi/apollo-core", rev = "445db873b5c7a450ee69c5a95ae5af102e7a497a" }
+apollo-agents = { git = "https://github.com/ForYouzi/apollo-core", rev = "456a95977cedda18bfad029f48c41229dd566ae9" }
+apollo-layout = { git = "https://github.com/ForYouzi/apollo-core", rev = "456a95977cedda18bfad029f48c41229dd566ae9" }
 
 # Internal
 ghostty-vt = { path = "crates/ghostty-vt" }
@@ -26,7 +27,6 @@ clap_complete = "4.6.12"
 crossterm = "0.29"
 ctrlc = { version = "3.5.4", features = ["termination"] }
 interprocess = "2.4.11"
-jsonc-parser = { version = "0.35.0", default-features = false, features = ["cst", "serde_json"] }
 libc = "0.2.192"
 portable-pty = "=0.9.0"
 png = "0.18.1"
@@ -46,11 +46,9 @@ unicode-segmentation = "1.14.0"
 schemars = { version = "1.2.3", features = ["derive"] }
 
 # Platform
-signal-hook = "0.4.7"
-zbus = { version = "6.11.0", default-features = false, features = ["tokio"] }
+zbus = { version = "6.11.0", default-features = false, features = ["tokio", "proxy"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 widestring = "1.2"
-wmi = { version = "0.18.4", default-features = false }
 windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Com"] }
 windows-sys = { version = "0.101.0", features = [
     "Wdk_System_Threading",

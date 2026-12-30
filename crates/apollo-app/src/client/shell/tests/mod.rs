@@ -93,6 +93,11 @@ pub(super) const DOT_CONFIGS_APOLLO: &str = include_str!(concat!(
     "/tests/fixtures/dot_configs_apollo.toml"
 ));
 
+/// An agent without anything special.
+pub(super) fn plain_agent() -> ClientShellAgent {
+    endpoints::agent("agent", AgentStatus::Idle, 1)
+}
+
 fn present_shell_test_frame(
     shell: &mut ClientShellState,
     frame: crate::client::frame_output::ComposedFrame,
@@ -337,6 +342,7 @@ fn surface_with_popup() -> PaneSurfaceFrame {
         sgr_pixel_mouse: false,
         pixel_width: 0,
         pixel_height: 0,
+        peek: None,
     }));
     surface
 }
@@ -347,6 +353,7 @@ mod chrome_context;
 mod close_pane;
 mod close_tab;
 mod control_mode;
+mod command_lines;
 mod command_palette;
 mod copy;
 mod endpoint_requests;

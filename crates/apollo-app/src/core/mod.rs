@@ -19,6 +19,7 @@ pub(crate) use find::{
     find, program_in_use, start, PROGRAM_VARIABLE, SESSION_VARIABLE,
     SOCKET_VARIABLE,
 };
+pub(crate) use typed::PAUSE;
 pub(crate) use terminal::{
     end_own, home_will_do, kill, put, run, run_own, set_pane_shell, take_left_folder, type_steps,
     Attach, CoreTerminal, Launch, Part,
@@ -31,16 +32,14 @@ pub(crate) fn command() -> Result<std::process::Command, CoreError> {
 
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 
-/// Connects this process to the core of its session, which starts if none runs.
+/// Connects this process to the core of its session, which starts if none runs. On another machine
+/// it has its connection since [`machines::work_on`].
 pub(crate) fn connect() -> Result<Arc<Core>, CoreError> {
     if let Some(core) = CORE.get() {
         return Ok(core.clone());
     }
-    let core = Core::connect(machines::command()?)?;
-    match machines::elsewhere() {
-        Some(machine) => machine.works_here(&core)?,
-        None => crate::engine::is_on(core.id()),
-    }
+    let core = Core::connect(find::command(None)?)?;
+    crate::engine::is_on(core.id());
     crate::logging::rare(format_args!("connected to apollo-core"));
     Ok(CORE.get_or_init(|| core).clone())
 }
@@ -48,12 +47,6 @@ pub(crate) fn connect() -> Result<Arc<Core>, CoreError> {
 /// Another connection to the same core, for commands that end when it closes.
 pub(crate) fn connect_apart() -> Result<Arc<Core>, CoreError> {
     Core::connect(machines::command()?)
-}
-
-/// Whether this process runs on core. The server of before stays behind a variable until nothing
-/// needs it any more.
-pub(crate) fn in_use() -> bool {
-    std::env::var_os("APOLLO_OLD_SERVER").is_none()
 }
 
 /// The core this process runs on, once [`connect`] succeeded.

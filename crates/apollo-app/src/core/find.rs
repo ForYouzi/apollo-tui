@@ -1,5 +1,6 @@
 //! Which program is apollo-core, and how to start a connection to it.
 
+use crate::start_program::StartProgram as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -42,6 +43,7 @@ pub(crate) fn program_in_use() -> Option<&'static Path> {
 pub(crate) fn find() -> Option<PathBuf> {
     let mut folders = folders();
     let told = std::env::var_os(PROGRAM_VARIABLE).map(PathBuf::from);
+    let told = told.filter(|program| program.is_absolute());
     folders.extend(told.as_deref().and_then(Path::parent).map(Path::to_path_buf));
     find_in(&folders)
 }
@@ -50,12 +52,18 @@ fn folders() -> Vec<PathBuf> {
     std::env::var_os("PATH")
         .iter()
         .flat_map(std::env::split_paths)
-        .chain(home().map(|home| home.join(".local/bin")))
+        .chain(own_folder())
         .collect()
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+/// Where core puts itself. Not every `PATH` has it.
+fn own_folder() -> Option<PathBuf> {
+    let (parent, folder) = if cfg!(windows) {
+        ("LOCALAPPDATA", r"Programs\apollo-core")
+    } else {
+        ("HOME", ".local/bin")
+    };
+    std::env::var_os(parent).map(|parent| Path::new(&parent).join(folder))
 }
 
 fn file_of(name: &str) -> String {
@@ -77,7 +85,7 @@ fn version_of(program: &Path) -> Option<String> {
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .start_and_read()
         .ok()
         .filter(|output| output.status.success())?;
     let said = String::from_utf8(output.stdout).ok()?;
@@ -138,7 +146,8 @@ pub(super) fn ask(session: Option<&str>, args: &[&str]) -> Result<Value, CoreErr
         .arg("--json")
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .stderr(Stdio::piped())
+        .start_and_read()
         .map_err(|error| CoreError::unreachable(format!("cannot start apollo-core: {error}")))?;
     if !output.status.success() {
         return Err(CoreError::from_stderr(&output.stderr));

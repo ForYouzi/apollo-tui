@@ -4,7 +4,7 @@
 
 ## 启动
 
-在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。
+在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`（Windows 上为 `%LOCALAPPDATA%\Programs\apollo-core`）；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。Apollo 应用显示同样的工作区和标签页；apollo-core 的[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)页面说明它们如何保存。
 
 ## 关于 Apollo
 
@@ -22,14 +22,14 @@
 
 ## 服务器命令
 
-- `apollo server` 启动 core 而不打开窗口，例如用于只能通过 SSH 访问的电脑。在 Windows 上，从提升权限的终端运行 `apollo server --allow-unelevated-clients`，会启动一个本账户的普通程序也能使用的 core；这些程序由此获得该 core 的权限。
+- `apollo server` 启动 core 而不打开窗口，例如用于只能通过 SSH 访问的电脑。在 Windows 上，从提升权限的终端运行 `apollo server --allow-unelevated-clients`，会启动一个本账户的普通程序也能使用的 core；这些程序由此获得该 core 的权限。它取代 0.5.8 的设置 `[server].allow_unelevated_clients`。
 - `apollo server stop` 结束 Apollo 在 core 中运行的程序，不会询问。打开的窗口会关闭。布局中的窗格会在下次启动时回来，在原来的目录中使用新的 shell。
 - core 也会停止，除非其他程序（例如 Apollo 桌面应用）在其中还有终端。这时 core 继续运行，命令会说明这一点。
 - `apollo server stop --all` 停止 core 以及其中的一切。它会先列出其他程序的终端。在终端中运行时，它会先询问再结束它们；在脚本中不询问。
-- `apollo server reload-config` 让每个打开的窗口重新读取 `config.toml`。它会显示文件中的错误；有错误的部分保留原来的设置。
-- `apollo status` 显示本程序和 core 的状态，不会启动 core。`apollo status --json` 为脚本提供相同的字段：`protocol` 是 core 的协议代数，`server_binary_stale` 表示磁盘上的 core 已更新，而旧的仍在运行。
+- `apollo server reload-config` 让每个打开的窗口和[辅助进程](#没有窗口时的智能体)重新读取 `config.toml`。文件改变时，辅助进程也会自行重新读取。该命令会显示文件中的错误；有错误的部分保留原来的设置。
+- `apollo status` 显示本程序和 core 的状态，不会启动 core。`apollo status --json` 为脚本打印同样的内容：`protocol` 是 core 的协议代数，`server_binary_stale` 表示磁盘上的 core 已更新，而旧的仍在运行。0.5.8 的字段 `detached_server_daemon`、`surface_interest` 和 `capabilities.live_handoff` 已移除。
 
-`apollo server live-handoff` 已移除。core 重启或更新时，程序会继续运行。
+core 重启或更新时，程序会继续运行。
 
 ## 会话
 
@@ -38,7 +38,7 @@
 - `apollo --session NAME` 或 `apollo session attach NAME` 在某个会话上打开窗口。`--session NAME` 也可以用于其他命令。
 - `apollo session list` 显示 core 的所有会话，状态为 `running`、`stopped` 或 `unknown`。状态为 `unknown` 时，下一行说明 core 无法判断的原因。脚本可加 `--json`。
 - `apollo session stop NAME` 与 `apollo --session NAME server stop` 相同。
-- `apollo session delete NAME` 删除已停止的会话及其中的全部内容：工作区、等待恢复的终端、文档和机器。Apollo 应用显示的是同一批工作区，所以在那里也会消失。正在运行的会话不会被删除。
+- `apollo session delete NAME` 删除已停止的会话及其中的全部内容：工作区、等待恢复的终端、文档和机器。Apollo 应用显示的是同一批工作区，所以在那里也会消失。正在运行的会话不会被删除。没有会话使用该名称时会报错。
 
 ## 在脚本中调用 API
 
@@ -55,7 +55,7 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 无论哪个窗口或命令做了更改，每个订阅者都会收到一次事件。如果订阅者与 core 的连接中断，它会把当前布局与自己所知的布局比较，然后输出变化。在此期间打开又关闭的窗格不会报告。`workspace.focused`、`tab.focused` 和 `pane.focused` 由每个窗口各自发出。`pane.scroll_changed` 需要有打开的窗口正在显示该窗格。
 
-不需要打开窗口。涉及界面显示的方法（例如 `pane.focus`）会交给打开的窗口处理。没有窗口时，`pane.scroll` 和 `pane.edit_scrollback` 返回 `no_window`。`pane.list` 不读取历史，因此会省略该窗格的 `scroll`；`pane.get` 总是包含它。方法 `ping`、`server.live_handoff`、`server.ssh_agent.register` 和 `client_shell.surface.set` 已移除；`api call` 会返回 `unknown_method`。
+不需要打开窗口。涉及界面显示的方法（例如 `pane.focus`）会交给打开的窗口处理。没有窗口时，`pane.scroll` 和 `pane.edit_scrollback` 返回 `no_window`。`pane.list` 不读取历史，因此会省略该窗格的 `scroll`；`pane.get` 总是包含它。对任何其他方法，`api call` 返回 `unknown_method`。
 
 ## 插件
 
@@ -63,9 +63,9 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 - **操作**立即在后台运行。窗口关闭后，操作会继续运行。
 - **事件钩子**对每个事件运行一次，没有打开窗口时也会运行：`apollo workspace create` 会运行 `workspace.created` 钩子。
-- **启动钩子**在 core 每次启动后运行一次，由第一个使用它的窗口或命令触发。
+- **启动钩子**在会话开始时运行一次，由第一个使用它的窗口或命令触发。core 启动且没有终端带有之前就在运行的程序时，会话才算开始：电脑启动之后，或 `server stop` 之后。如果 core 重启或崩溃而程序继续运行，启动钩子不会再次运行。其他机器上的规则相同。
 
-core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进程结束或崩溃，另一个进程会运行它：窗口或辅助进程会在约 10 秒内运行，否则由下一个命令运行。如果无法确定某个钩子是否运行过，它会再运行一次。因此崩溃后一个钩子可能运行两次；编写钩子时请确保重复运行不会造成损害。如果进程在更改中途崩溃，钩子也可能为一个并未发生的更改运行。辅助进程运行有关智能体的钩子。如果它有一段时间不在，`pane.agent_detected` 和 `pane.agent_status_changed` 钩子之后只会收到每个智能体当时的状态。只有 core 本身结束时，等待中的钩子才会丢失。
+core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进程结束或崩溃，另一个进程会运行它：窗口或辅助进程会在约 10 秒内运行，否则由下一个命令运行。钩子的每个命令在开始的那一刻都会得到一个标记，带有同一标记的命令不会开始两次。因此即使有进程在启动钩子时结束，钩子也只运行一次。如果命令本身在开始的那一刻被结束，它不会再次运行，`plugin log list` 会将其显示为已中断。如果进程在更改中途崩溃，钩子可能为一个并未发生的更改运行。辅助进程运行有关智能体的钩子。如果它有一段时间不在，`pane.agent_detected` 和 `pane.agent_status_changed` 钩子之后只会收到每个智能体当时的状态。只有 core 本身结束时，等待中的钩子才会丢失。
 
 `apollo plugin log list` 显示最近的运行及其输出和退出码。每次运行是一个文件，即状态文件夹中的 `plugin-logs/<plugin>/<number>.json`；具名会话则位于其中的 `sessions/<name>/plugin-logs/`。Apollo 为每个插件保留最近 200 次运行，输出和错误各保留 64 KiB。最多同时运行 32 个插件命令。命令结束时，运行也随之结束。命令留在后台的程序会继续运行，但它之后输出的内容不会进入日志。
 
@@ -80,17 +80,39 @@ core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进�
 | `APOLLO_PLUGIN_CONTEXT_JSON` | 启动位置：工作区、标签页、窗格、文件夹、选中的文本 |
 | `APOLLO_WORKSPACE_ID`, `APOLLO_TAB_ID`, `APOLLO_PANE_ID` | 相关的位置（如果有） |
 | `APOLLO_PLUGIN_ACTION_ID` | 用于操作 |
+| `APOLLO_PLUGIN_ENTRYPOINT_ID` | 用于插件的窗格 |
 | `APOLLO_PLUGIN_EVENT`, `APOLLO_PLUGIN_EVENT_JSON` | 用于钩子：事件名称，以及 `apollo api subscribe` 输出的事件内容 |
 | `APOLLO_PLUGIN_CLICKED_URL`, `APOLLO_PLUGIN_LINK_HANDLER_ID` | 用于链接 |
 | `APC_SESSION`, `APC_TERMINAL_ID` | core 的会话，以及窗格的终端 |
 
 `APOLLO_SOCKET_PATH` 已移除。自行写入该套接字的脚本请改用 `apollo api call`。
 
+### 其他机器上的插件
+
+插件在安装它的机器上工作。在命令前加上 `--machine <name>`：`apollo --machine office plugin install OWNER/REPO`、`plugin link /full/path`、`plugin list`、`plugin log list`。文件、列表和运行记录都在那台机器上，插件的命令和窗格也在那里运行。从 GitHub 安装时，那里需要有 Git。
+
+连接结束后，操作和钩子会继续运行。你电脑上的辅助进程会像在本机一样运行那里的钩子。没有辅助进程连接到那台机器时，Apollo 的一个小型脚本会运行 `pane.agent_detected`、`pane.agent_status_changed` 和 `pane.exited` 的钩子；会话在那里开始时，它也会运行启动钩子。它位于 core 的一个名为 `apollo-hooks` 的终端中；那里没有插件使用钩子时，它就会消失。它需要的所有内容都在那里状态文件夹的 `apollo.plugins` 文件夹中。较新的 Apollo 会把较新的脚本放到那里，较旧的 Apollo 不会改动它。其他事件的钩子由做出更改的窗口或命令运行。如果该窗口或命令在运行钩子之前就结束了，脚本会在约一分钟后运行它们。如果辅助进程不在了或失去连接，有关智能体的钩子最多等待约 20 秒。
+
+那台机器上没有 `apollo`，因此那里的插件使用 `apc`。其他程序也可能叫这个名字，因此使用 `apollo-core` 更可靠：它是同一个程序。`APC_TERMINAL_ID` 是该窗格的终端。`APOLLO_BIN_PATH` 指向一个只会说明这一点并以代码 127 结束的程序。
+
+| 这里 | 那里 |
+| --- | --- |
+| `pane list`, `agent list` | `apc ls` |
+| `pane read <pane>` | `apc read "$APC_TERMINAL_ID"` |
+| `pane run <pane> <text>` | `apc send "$APC_TERMINAL_ID" <text>` |
+| `pane send-keys <pane> <keys>` | `apc keys "$APC_TERMINAL_ID" <keys>` |
+| `pane process-info` | `apc ps "$APC_TERMINAL_ID"` |
+| `pane report-agent <pane> --state working` | `apc report working --terminal "$APC_TERMINAL_ID"` |
+| `pane report-metadata` | `apc label "$APC_TERMINAL_ID" key=value` |
+| `agent wait <agent>` | `apc wait "$APC_TERMINAL_ID"` |
+
+工作区、标签页、拆分、焦点和通知没有对应的命令。
+
 ## 工作区树
 
 右键单击侧栏中的智能体或终端名称，可打开对应的窗格菜单，不会切换焦点。选择 `Rename pane` 可更改终端名称。若要更改已连接智能体的 Apollo 名称，请选择 `Rename agent`。两个名称互不影响。只有同一标签页中的其他窗格才会显示 `Swap with focused pane`。按 `Esc` 取消。若条目在另一台机器上，请先切换到该机器。
 
-桌面侧栏先列出 **Agents**，再列出 **Terminals**。每个工作区分组以标题行开始：先是文件夹图标，然后是加粗的工作区名称，保留原始大小写。打开的文件夹表示分组已展开；关闭的文件夹表示分组已折叠。点击文件夹可折叠或展开分组。没有可折叠内容的工作区显示打开的文件夹，且没有折叠目标。标题是一行较浅的背景，工作区名称放在其中的色块标签上，标签使用工作区颜色。当前焦点所在的工作区标签为亮色，其他工作区为暗色，不含焦点的折叠分组为灰色。同一工作区同时出现在 Agents 和 Terminals 下时，只有焦点条目上方的标签为亮色。智能体和终端显示在标题下方的卡片上。活动条目是使用主题强调色的实心色块，图标、名称、状态和详情统一使用一种深色或浅色文字。标签和活动色块的两端像标签页一样倾斜。关闭 `tab_caps` 或侧栏较窄时，两端是直的。其他名称使用主题的文字颜色。智能体图标使用产品自己的颜色，例如 Claude Code 是橙色。黑色或白色标志的产品，以及颜色未知的产品，使用文字颜色。只有在颜色难以辨认时，Apollo 才会调整它。相邻智能体和终端的两行条目之间不留空行。Agents 区域与 Terminals 标题之间留一条空行。工作区颜色共有四种，更多工作区会循环使用。工作区颜色和工作区折叠状态会按端点保存，在服务器和电脑重启后保持不变。分组中的智能体分两行显示：Apollo 名称和状态，然后是原生会话名称和时长。缺少原生会话名称时，第二行依次改用报告的标题、去除修饰的终端标题、原始终端标题。空白名称和与第一行相同的名称会被跳过。后台智能体只改用报告的标题。没有可用名称时显示 `Session name unavailable`。明确为空的原生名称显示 `Unnamed session`。检查面板保留原生会话行，并在使用替代名称时追加 `· reported: <名称>`。分组中的普通终端也使用两行：名称和状态，然后是命令和运行时长。后台智能体不按工作区分组，因此保留第三行，显示所属工作区。智能体不会在普通终端列表中重复出现。两种视图中的工作区颜色一致；状态保留自己的图标和文字。`>` 和选中高亮表示键盘预览，不改变输入目标。悬停只改变行背景；活动条目保持实心。菜单或对话框接收按键时，活动色块会变回普通卡片。每个区域的标题用色块标签显示机器名称，并统计它的条目数，例如 `Agents`、`Local`、`2`。`Local` 就是这台电脑。有多台机器时，两个区域会为每台机器重新开始。列表上方的标题会跟随滚动位置变化。点击标签中的图标可折叠该机器；折叠后只保留一个标题，显示 `▸`、智能体数量和最紧急的状态。点击名称可切换到该机器。右键单击其他机器的名称可[重命名](Remote-zh-CN#管理机器)；`Local` 的名称不变。没有条目的机器共用最后一行，并显示各自的状态，例如 `lab ◐`。空间足够时显示 `reconnecting` 等文字；`+2` 表示还有两台机器，`workspaces` 视图会列出所有机器。断开的机器只显示连接状态，不显示过期窗格。在工作区列表中，带工作树的仓库父工作区也在名称前显示同样的文件夹；点击它可折叠其工作树分组。
+桌面侧栏先列出 **Agents**，再列出 **Terminals**。每个工作区分组以标题行开始：先是文件夹图标，然后是加粗的工作区名称，保留原始大小写。打开的文件夹表示分组已展开；关闭的文件夹表示分组已折叠。点击文件夹可折叠或展开分组。没有可折叠内容的工作区显示打开的文件夹，且没有折叠目标。标题是一行较浅的背景，工作区名称放在其中的色块标签上，标签使用工作区颜色。当前焦点所在的工作区标签为亮色，其他工作区为暗色，不含焦点的折叠分组为灰色。同一工作区同时出现在 Agents 和 Terminals 下时，只有焦点条目上方的标签为亮色。智能体和终端显示在标题下方的卡片上。活动条目是使用主题强调色的实心色块，图标、名称、状态和详情统一使用一种深色或浅色文字。标签和活动色块的两端像标签页一样倾斜。关闭 `tab_caps` 或侧栏较窄时，两端是直的。其他名称使用主题的文字颜色。智能体图标使用产品自己的颜色，例如 Claude Code 是橙色。黑色或白色标志的产品，以及颜色未知的产品，使用文字颜色。只有在颜色难以辨认时，Apollo 才会调整它。相邻智能体和终端的两行条目之间不留空行。Agents 区域与 Terminals 标题之间留一条空行。工作区颜色共有四种，更多工作区会循环使用。工作区颜色和工作区折叠状态按机器保存，重启后保持不变。分组中的智能体分两行显示：Apollo 名称和状态，然后是原生会话名称和时长。缺少原生会话名称时，第二行依次改用报告的标题、去除修饰的终端标题、原始终端标题。空白名称和与第一行相同的名称会被跳过。后台智能体只改用报告的标题。没有可用名称时显示 `Session name unavailable`。明确为空的原生名称显示 `Unnamed session`。检查面板保留原生会话行，并在使用替代名称时追加 `· reported: <名称>`。分组中的普通终端也使用两行：名称和状态，然后是命令和运行时长。后台智能体不按工作区分组，因此保留第三行，显示所属工作区。智能体不会在普通终端列表中重复出现。两种视图中的工作区颜色一致；状态保留自己的图标和文字。`>` 和选中高亮表示键盘预览，不改变输入目标。悬停只改变行背景；活动条目保持实心。菜单或对话框接收按键时，活动色块会变回普通卡片。每个区域的标题用色块标签显示机器名称，并统计它的条目数，例如 `Agents`、`Local`、`2`。`Local` 就是这台电脑。有多台机器时，两个区域会为每台机器重新开始。列表上方的标题会跟随滚动位置变化。点击标签中的图标可折叠该机器；折叠后只保留一个标题，显示 `▸`、智能体数量和最紧急的状态。点击名称可切换到该机器。右键单击其他机器的名称可[重命名](Remote-zh-CN#管理机器)；`Local` 的名称不变。没有条目的机器共用最后一行，并显示各自的状态，例如 `lab ◐`。空间足够时显示 `reconnecting` 等文字；`+2` 表示还有两台机器，`workspaces` 视图会列出所有机器。断开的机器只显示连接状态，不显示过期窗格。在工作区列表中，带工作树的仓库父工作区也在名称前显示同样的文件夹；点击它可折叠其工作树分组。
 
 终端命令来自现有进程观察，只显示安全的可执行文件名，不显示参数，也不读取 shell 历史。`Running:` 表示当前观察到的命令；`Last:` 表示最近观察到已完成的命令，时长保持不变。`Command unavailable` 表示没有可靠观察。探测失败不代表命令完成。短命令和 shell 内置命令可能在两次探测之间结束，因此这不是完整命令历史。按 `prefix+i`、在命令面板选择 `Inspect sidebar entry`，或在管理树行上按 `i`，可查看完整安全值，不改变输入焦点。
 
@@ -98,7 +120,7 @@ core 会在每个钩子运行前记下它。如果应该运行它的 Apollo 进�
 
 等待焦点确认时，Apollo 不会向原窗格发送输入或粘贴内容。按 `Esc` 取消，也可以用分离快捷键（默认 `prefix+d`）。如果无法确认焦点，窗口会显示提示，不会一直锁住。要跳转到此工作区以外的通知，或打开会切换焦点的工作树，请先选 `All workspaces`。
 
-要打开连接到同一本机服务器的两个窗口，在两个终端中分别运行以下命令，使用已有工作区的 ID 或准确且唯一的名称：
+要在同一个会话上打开两个窗口，在两个终端中分别运行以下命令，使用已有工作区的 ID 或准确且唯一的名称：
 
 ```sh
 apollo --workspace 'Build team'
@@ -111,7 +133,7 @@ apollo --workspace w2
 
 ## 智能体名称
 
-按 `prefix+a` 或在命令面板中选择 `Rename agent`，可为当前聚焦的智能体命名。若要在不切换焦点的情况下为另一个智能体命名，请按 `prefix+w` 打开树，选中该智能体后按 `r`。输入名称（例如 `Agent Hello`），或清空后保存以恢复原有标签。服务器拒绝时，输入内容会保留。通过键盘、命令面板或侧栏菜单重命名智能体只支持 macOS 或 Linux 上经验证的活动 Local 连接。使用 `--remote`、已保存的 SSH 端点、仅覆盖客户端套接字路径、两个套接字路径不匹配或 Windows 时不可用。
+按 `prefix+a` 或在命令面板中选择 `Rename agent`，可为当前聚焦的智能体命名。若要在不切换焦点的情况下为另一个智能体命名，请按 `prefix+w` 打开树，选中该智能体后按 `r`。输入名称（例如 `Agent Hello`），或清空后保存以恢复原有标签。名称被拒绝时，输入内容会保留。在其他机器和 Windows 上同样可用。智能体所在的机器必须显示在屏幕上。
 
 名称区分大小写，原样保留空格、标点和 Unicode 字符。名称必须是非空白的单行文本，最多 1024 个 UTF-8 字节。不能使用控制字符、换行符或 `w1:p2` 这样的窗格 ID。正在运行且已显式命名的智能体不能重名。在 shell 中，请用引号包住带空格的名称：
 
@@ -139,12 +161,12 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 `[apollo.ui]` 里的 `tab_label` 是每个标签页标签的模板。它的占位符：
 
 - `{number}`：标签页的编号；
-- `{icon}`：`tab_icons` 中焦点窗格智能体对应的图标，否则取 `default` 或留空。旧服务器不提供分屏焦点时，只有图标可以取该标签页中第一个智能体的图标；
+- `{icon}`：`tab_icons` 中焦点窗格智能体对应的图标，否则取 `default` 或留空；
 - `{name}`：优先显示手动设置的标签页名称，其次是该标签页焦点窗格中智能体的自定义名称，否则显示该标签页的目录名，后面跟 ` #n`，即该标签页在工作区里的位置；
 - `{zoom}`：标签页被放大时为 `tab_zoom_text`，否则为空。模板里没有 `{zoom}` 时，它会被追加到末尾；
 - `{status}`：标签页的智能体被阻塞时为 `!`，工作中为 `*`，其他情况为一个空格。
 
-默认模板为 `" {icon} {name}{zoom} "`，带 Powerline 端帽，不显示 `+` 新建标签页按钮。焦点在普通 shell 上时，不会借用其他分屏中的智能体名称。旧服务器不提供各标签页焦点时，无法确定焦点的分屏会显示目录名。标签页没有可用目录时，使用工作区的起始目录，再回退为 `Tab`。所有标签页相关的键见[配置](Configuration-zh-CN)。
+默认模板为 `" {icon} {name}{zoom} "`，带 Powerline 端帽，不显示 `+` 新建标签页按钮。焦点在普通 shell 上时，不会借用其他分屏中的智能体名称。标签页没有可用目录时，使用工作区的起始目录，再回退为 `Tab`。所有标签页相关的键见[配置](Configuration-zh-CN)。
 
 ## 启动智能体
 
@@ -152,11 +174,13 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 
 ![可启动的智能体列表：先是三个已安装的，再以灰色显示其余的](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/start-agent.png)
 
-每次打开列表时，Apollo 都会询问设置中的 shell，因此它知道你的 shell 所知道的程序。在另一台机器上，它询问那里的 shell。
+每次打开列表时，Apollo 都会询问设置中的 shell，因此它知道你的 shell 所知道的程序。在另一台机器上，它询问那里的 shell。在 Windows 上，无论使用哪种 shell，它都在新窗格启动时的 `PATH` 中查找，不包括 PowerShell 配置文件添加的内容。新 shell 一等待命令，Apollo 就启动智能体。如果那里有别的程序运行了 15 秒，它不会输入任何内容，并会告诉你。
 
 ## 中断智能体
 
 右键点击正在工作的智能体并选择 `Interrupt`，或按 `prefix+shift+i` 中断当前智能体。智能体会停下手中的工作并等待你，如同你按了它自己的中断键。Apollo 不会先询问。只有智能体在工作时才有这一项。
+
+在脚本中运行 `apollo agent interrupt <target>`。所有智能体都收到 `Esc`。回答中的 `outcome` 说明结果：`stopped`、`exited`、`still_working`；如果之前没有看到智能体在工作，则为 `unknown`。
 
 ## 后台智能体
 
@@ -181,7 +205,7 @@ apollo agent reattach <target> [--workspace <id>] [--tab <id> --split right|down
 apollo agent stop <target>
 ```
 
-在界面中，右键点击包含智能体的标签页并选择 `Close tab (keep agents)`，或在命令面板中运行 `Close tab (keep agents)`。后台智能体会显示在侧栏底部的 `BACKGROUND` 区域；点击或按 `Enter` 可将其重新附着到标签页，右键可选择 `Reattach`、`Interrupt` 或 `Stop`。
+在界面中，右键点击包含智能体的标签页并选择 `Close tab (keep agents)`，或在命令面板中运行 `Close tab (keep agents)`。[命令面板](Keybindings-zh-CN#命令面板)里还有 `Send agent to background`、`Bring back agent` 和 `Stop background agent`。后台智能体会显示在侧栏底部的 `BACKGROUND` 区域；点击或按 `Enter` 可将其重新附着到标签页，右键可选择 `Reattach`、`Rename agent`、`Interrupt` 或 `Stop`。
 
 ![终端列表下方的 BACKGROUND 区域中，有一个名为 benchmark 的后台智能体](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/background-agents.png)
 
@@ -195,9 +219,9 @@ apollo agent stop <target>
 
 点击它、在它上面按 `Enter`，或用切换智能体的按键转到它，即可在标签页上方的框中查看它。框中有一个文本栏：
 
-- `Enter` 把文本发送给智能体。`Shift+Enter`、`Alt+Enter` 或 `Ctrl+j` 换行，粘贴的多行文本保持多行。
+- `Enter` 把文本发送给智能体。`Shift+Enter`、`Alt+Enter` 或 `Ctrl+j` 换行，粘贴的多行文本保持多行。在智能体收到之前，例如有人正在它的终端中输入时，文本留在文本栏中并显示 `sending…`。无法送达时，文本回到文本栏，并且只有这个窗口说明原因。
 - `Tab` 把按键和鼠标交给框中的程序，再按 `Tab` 收回。智能体提问时，文本栏会说明这一点并保留你的文本：请先用按键回答。
-- 按键属于文本栏时，`Esc` 关闭框。智能体继续运行，文本栏中的文本下次仍在。`prefix+x` 随时可关闭框。
+- 按键属于文本栏时，`Esc` 关闭框。智能体继续运行，文本栏中的文本下次仍在。`prefix+x` 随时可关闭框。智能体结束时，框会说明这一点，并连同你的文本保留到你关闭它为止。
 
 ![标签页上方的框中是智能体 tests 的屏幕，下方是空的消息文本栏](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-message.png)
 
@@ -210,21 +234,27 @@ apollo agent stop <target>
 - `End` 在询问后结束该智能体。框打开时的按键是 `prefix+shift+e`。
 - `Rename agent` 更改它的名称。
 
-关闭启动它们的智能体时，其下方的智能体也会结束，除非你已保留它们。启动者已不在而自身仍在运行的智能体位于 `BACKGROUND` 区域。
+`apollo agent list` 在 `STARTED BY AGENTS` 表格中列出这些智能体，包括终端 ID 和启动者（JSON 输出中位于 `children` 字段）。`apollo agent focus`、`rename`、`reattach` 和 `stop` 接受其 ID 或列表中的名称。
+
+关闭启动它们的智能体时，其下方的智能体也会结束，除非你已保留它们。启动者已不在而自身仍在运行的智能体位于 `BACKGROUND` 区域，你留在后台的智能体所启动的智能体也在那里。
 
 ### 没有窗口时的智能体
 
-没有窗口打开时，智能体继续运行，相关命令也能使用。`apollo agent list`、`get`、`read`、`prompt`、`wait`、`start`、`rename`、`detach`、`reattach` 和 `stop` 不需要窗口，钩子的报告也不需要。没有窗口时，`apollo agent focus` 会改变下一个窗口打开的位置，该智能体也算作已看过。
+没有窗口打开时，智能体继续运行，相关命令也能使用。apollo-core 的[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)页面列出了 Apollo 认识的智能体。`apollo agent list`、`get`、`read`、`prompt`、`wait`、`start`、`rename`、`detach`、`reattach` 和 `stop` 不需要窗口，钩子的报告也不需要。没有窗口时，`apollo agent focus` 会改变下一个窗口打开的位置，该智能体也算作已看过。
 
 第一个窗口或命令会启动辅助进程：在 core 中名为 `tui-helper` 的终端里运行 `apollo helper`。它找出正在运行的智能体，并读取不报告状态的智能体的屏幕。同一时间只有一个进程这样做。它结束后，会有一个窗口在 15 秒内接手，或由下一条命令重新启动它。辅助进程不会出现在任何窗格列表中，`apc ls` 会显示它。
 
 智能体完成了工作，但还没有人在任何窗口中看过时，状态是 `done`。只要有一个拥有焦点的窗口显示了它的标签页，状态就变为 `idle`。没有窗口打开时，下一个窗口打开后会显示的标签页视为已看过。所有窗口、命令和桌面应用的结论都一致。报告错误的智能体状态是 `blocked`，因为它需要你处理，但仍可以向它发送提示。
 
-打开多个窗口时，由拥有焦点的窗口响铃、播放声音、发送通知和写入剪贴板。没有窗口拥有焦点时，由最近使用的窗口负责。没有窗口时，这些都不会发生，`apollo notification show` 会返回 `no_foreground_client`。
+打开多个窗口时，由拥有焦点的窗口响铃、播放声音、发送通知和写入剪贴板。没有窗口拥有焦点时，由最近使用的窗口负责。没有窗口时，这些都不会发生，`apollo notification show` 会返回 `no_foreground_client`；通知关闭时（默认）返回 `disabled`。
+
+与 core 或某台机器的连接断开并恢复后，窗口会等待 2 秒，再告诉你智能体在此期间的变化。只提醒一次，而且只在智能体仍处于该状态、你也没有正在查看它时才提醒。
 
 新窗格中的程序在两秒内因错误结束时，该窗格会立即消失。此时会有一条通知显示退出码和最后几行输出。
 
-如果 `apollo agent start` 失败、用时过长，或停在需要你回答的问题上，名称会重新可用。
+`apollo agent start` 会把命令输入到 shell 正在等待的窗格中。如果 shell 标记了提示符（OSC 133），而那里已经输入了内容，它会拒绝启动。如果它失败、用时过长，或停在需要你回答的问题上，名称会重新可用。
+
+`apollo agent read <agent> --lines 200` 也会读取全屏智能体（例如 Claude Code）在屏幕上方的内容。为此 core 会滚动该智能体，然后恢复它的视图；两个读取者轮流进行。智能体必须空闲，否则命令以 `agent_not_idle` 失败。当有人用 `apollo agent attach` 连接到它时，不会滚动它：脚本只得到屏幕上的行，也没有错误。如果 core 无法滚动到您要求的位置，您会得到已找到的内容，API 会返回 `truncated: true`。
 
 ## 链接
 
@@ -232,15 +262,17 @@ apollo agent stop <target>
 
 - `off`：不检测链接；
 - `urls`：网址；
-- `urls_and_paths`（默认）：网址，以及本机上存在的文件路径。
+- `urls_and_paths`（默认）：网址，以及窗格所在机器上存在的文件路径。
 
-远程端点只链接网址；标签或标题像 `ssh`、`mosh`、`et` 或 `sshpass` 的本地窗格也一样。链接检测不使用侧栏中尽力获取的命令摘要，所以本地窗格里没有标题的 ssh 会话，仍可能把打印出的路径链接到本机的同名文件。
+在其他机器上，按住 `Ctrl` 并移到路径上，就能看出它是否存在：存在时会显示下划线。`Ctrl` 单击会在那台机器上打开新标签页，位于该目录或该文件所在的目录。带空格的路径无法识别。
+
+标签或标题像 `ssh`、`mosh`、`et` 或 `sshpass` 的本地窗格只链接网址。链接检测不使用侧栏中尽力获取的命令摘要，所以本地窗格里没有标题的 ssh 会话，仍可能把打印出的路径链接到本机的同名文件。
 
 `host_hyperlinks` 决定链接何时交给你的终端：`without_mouse_capture` 只在鼠标捕获关闭时发送；`always`（默认）在开着鼠标捕获时也发送。
 
 按住 `Ctrl` 并点击链接即可打开它。普通点击不会在 Apollo 中打开链接；读取鼠标的程序会收到这次点击。终端可以用自己的手势打开它收到的链接，例如 macOS 上的 `Cmd` 点击。
 
-从 Apollo 0.1.1 起，无需鼠标即可在[复制模式](Keybindings-zh-CN#复制模式)中打开网页链接。与 Ctrl 点击相同，服务器可以通过已安装的插件处理链接；否则 Apollo 只将 HTTP 或 HTTPS 链接交给本机浏览器，不会用这种方式打开文件路径。
+从 Apollo 0.1.1 起，无需鼠标即可在[复制模式](Keybindings-zh-CN#复制模式)中打开网页链接。与 Ctrl 点击相同，已安装的插件可以处理链接；否则 Apollo 只将 HTTP 或 HTTPS 链接交给本机浏览器，不会用这种方式打开文件路径。
 
 支持 OSC 7501 的智能体可直接报告状态。收到 `state=clear` 报告或返回空闲 shell 后，该状态结束。重复的相同报告不会唤醒检测。在 macOS 和 Linux 上，已识别的智能体在窗格后台继续运行或暂停时，会保留身份和匹配的名称，直到进程退出或被替换。匹配的钩子仍可提供状态；前台屏幕不能代表后台任务。Copilot CLI 检测会将选择提示与底部控制提示配对，并检查底部 14 行中的后台智能体工作状态。
 
@@ -248,7 +280,7 @@ apollo agent stop <target>
 
 窗格里的程序可以用 Kitty 图形协议显示图像。Apollo 在你的终端里绘制它们，所以你的终端也必须支持 Kitty 图形。客户端启动时会询问你的终端是否支持 Kitty 图形；如果终端作答但不接受，Apollo 就不向它发送图像。与终端设备属性回复一起到达的回答也算数，即使排在它之后。在 `debug` 级别下，[日志](#日志)会记录图像是否开启，以及图像以数据还是文件发送。此功能默认开启。在 `[terminal]` 下设置 `kitty_graphics = false` 可关闭；改动需要重启 Apollo 才生效。
 
-开启时，窗格用 `kitty apollo <version>` 回答 XTVERSION 查询（`CSI > q`）。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图；以 `ghostty` 开头时，它还会在普通点击时打开链接。Claude Code 只在全屏渲染器（`/tui fullscreen`）中绘制缩略图。从 2.1.353 起缩略图默认开启，但使用第三方提供方或网关时除外。在这些情况下，或在 2.1.346 到 2.1.352 版中，设置 `CLAUDE_CODE_IMAGE_THUMBNAILS=1` 即可开启。Apollo 把每张缩略图按行发送为带裁剪的放置；1.6.1 之前的 SonicTerm 忽略裁剪，每一行都会把整张图压扁绘制。没有缩略图时，粘贴的图片显示为文字 `[Image #1]`。关闭图像时，窗格回答 `libghostty`。
+开启时，窗格用 `kitty apollo <version>` 回答 XTVERSION 查询（`CSI > q`）。Claude Code 只在这个名称以 `ghostty` 或 `kitty` 开头时显示图像缩略图；以 `ghostty` 开头时，它还会在普通点击时打开链接。Claude Code 只在全屏渲染器（`/tui fullscreen`）中绘制缩略图。从 2.1.353 起缩略图默认开启，但使用第三方提供方或网关时除外。在这些情况下，或在 2.1.346 到 2.1.352 版中，设置 `CLAUDE_CODE_IMAGE_THUMBNAILS=1` 即可开启。Apollo 把每张缩略图按行发送为带裁剪的放置；1.6.1 之前的 SonicTerm 忽略裁剪，每一行都会把整张图压扁绘制。没有缩略图时，粘贴的图片显示为文字 `[Image #1]`。关闭图像时，新窗格回答 `apollo <version>`。窗格会一直使用它启动时的名称。
 
 窗格还会设置 `TERM_PROGRAM=kitty` 和 `TERM_PROGRAM_VERSION=apollo <version>`，因为有些程序只读取这些变量。关闭图像时，它们是 `apollo` 和 `<version>`，这样程序就不会发送无法绘制的图像。要判断程序是否运行在 Apollo 中，请查看 `APOLLO_PANE_ID`，而不是 `TERM_PROGRAM`。
 
@@ -264,7 +296,7 @@ Apollo 不显示窗格中的 iTerm2（OSC 1337）或 Sixel 图像。
 
 设置 `host_cwd = "osc7"` 后，当聚焦的本地窗格的目录变化或焦点移动时，apollo 会用 OSC 7（`ESC ] 7 ; file://...`）把该目录报告给你的终端，让终端里新开的标签页和分屏从那里开始。这个目录是操作系统报告的窗格前台进程所在的目录。
 
-发送前，apollo 会先问服务器窗格里在运行哪些程序。只要窗格里运行着远程 shell、处在 SSH 登录中、是远程端点，或者窗格被标记为远程 shell，就不发送。它只在 macOS 和 Linux 上工作。默认值是 `osc7`；设置 `host_cwd = "off"` 可禁用。
+发送前，Apollo 会先问 core 窗格里在运行哪些程序。只要窗格里运行着远程 shell、处在 SSH 登录中、是远程端点，或者窗格被标记为远程 shell，就不发送。它只在 macOS 和 Linux 上工作。默认值是 `osc7`；设置 `host_cwd = "off"` 可禁用。
 
 ## 消息
 
@@ -276,13 +308,13 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 
 ## 配置提示条
 
-`apollo-server` 读取共享设置，并把仅供客户端使用的 `[apollo]` 表报告为未知配置段。在本地连接中，如果 Apollo 对该表的解析没有问题，Apollo 就隐藏这一条预期的提示。混合警告、不匹配的摘要和远程诊断仍会显示。`apollo config check` 会同时检查两者。
+`config.toml` 有错误时，窗口中的提示条会说明。`apollo config check` 会显示所有错误，即使没有 core 在运行。
 
-`[apollo]` 里的错误值只影响 apollo 自己的设置，并给出 `invalid apollo config` 警告：启动时 apollo 使用默认值，实时重载时保留当前设置。原版的所有设置都会保留。
+`[apollo]` 里的错误值只影响 apollo 自己的设置，并给出 `invalid apollo config` 警告：启动时 apollo 使用默认值，实时重载时保留当前设置。其他所有设置都会保留。
 
 ## 日志
 
-出问题时，请查看状态目录 `~/.local/state/apollo/` 中的 `apollo.log`。`apollo --help` 会打印它的路径。所有窗口、命令和会话都写入这一个文件：
+出问题时，请查看状态目录 `~/.local/state/apollo/`（Windows 上为 `%LOCALAPPDATA%\apollo`）中的 `apollo.log`。`apollo --help` 会打印它的路径。所有窗口、命令和会话都写入这一个文件：
 
 ```text
 2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
@@ -293,7 +325,7 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 2026-12-29T18:02:51.734Z info  tui[4242]: ended: the session was stopped
 ```
 
-每个事件占一行：UTC 时间、级别、写入者及其进程号，以及发生了什么。窗口以 `tui` 写入，命令以 `cmd` 写入，助手以 `helper` 写入。
+每个事件占一行：UTC 时间、级别、写入者及其进程号，以及发生了什么。窗口以 `tui` 写入，命令以 `cmd` 写入，辅助进程以 `helper` 写入。
 
 | 级别 | 用途 |
 | --- | --- |

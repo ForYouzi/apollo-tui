@@ -26,6 +26,8 @@ impl Window {
         );
         shell.set_pane_surface(surface());
         shell.enable_machines(tokio::sync::mpsc::channel(8).0);
+        // From here on no command is started for real.
+        recorded::take();
         shell.receive_machine_event(MachineEvent::Hosts(
             ["devbox", "gpu.lab", "ssh://old:2222"].map(str::to_owned).into(),
         ));
@@ -153,9 +155,18 @@ fn the_palette_has_one_entry_for_every_machine() {
     let (mut window, _) = Window::with_saved(ClientEndpointStatus::Attention);
     let rows = window.search("");
     assert_eq!(rows.iter().filter(|row| *row == remote[0]).count(), 1);
-    assert!(!rows.iter().any(|row| row.contains("workbox") || row.contains("devbox")), "{rows:?}");
-    for words in ["add machine", "ssh", "remote", "sign in", "reconnect"] {
-        assert!(window.search(words).contains(&remote[0].to_owned()), "{words}");
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("workbox") || row.contains("devbox")),
+        "{rows:?}"
+    );
+    assert_eq!(window.search("add machine"), ["Add machine"]);
+    for words in ["ssh", "remote", "sign in", "reconnect"] {
+        assert!(
+            window.search(words).contains(&remote[0].to_owned()),
+            "{words}"
+        );
     }
     // Any machine finds it too, and the list opens with the same search.
     for (typed, listed) in [
@@ -561,6 +572,116 @@ fn enter_does_what_the_state_of_a_machine_needs() {
     assert_eq!(window.shell.advance_machine_box(), (false, None));
     window.connect(&id);
     assert_eq!(window.shell.advance_machine_box(), (true, Some(id)));
+}
+
+/// Chooses a line of the palette, which `prefix+p` opens.
+fn choose(window: &mut Window, line: &str) -> String {
+    window.search(line);
+    window.type_text("\r");
+    window.draw()
+}
+
+/// Answers a question, once it can be read.
+fn yes(window: &mut Window) -> String {
+    window.settle();
+    window.type_text("\r");
+    window.draw()
+}
+
+#[test]
+fn the_palette_adds_disconnects_and_removes_a_machine() {
+    let view = choose(&mut Window::new(), "add machine");
+    assert!(view.contains("Add new remote machine"), "{view}");
+
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    choose(&mut window, "disconnect machine");
+    assert_eq!(recorded::take(), [format!("disable {ID}")]);
+
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    let view = choose(&mut window, "remove machine");
+    assert!(view.contains("Remove workbox?"), "{view}");
+    assert!(recorded::take().is_empty(), "it asks first");
+    window.settle();
+    window.type_text("\r");
+    assert_eq!(recorded::take(), [format!("remove {ID}")]);
+    window.changed(Ok(()));
+    assert!(
+        window.shell.overlay.is_none(),
+        "it was opened for this one thing"
+    );
+}
+
+#[test]
+fn the_palette_updates_core_here_and_on_a_machine() {
+    // Without a machine there is only this computer.
+    let mut window = Window::new();
+    let view = choose(&mut window, "update apollo-core");
+    assert!(view.contains("Update apollo-core on Local?"), "{view}");
+    assert!(view.contains("Programs go on; connections drop for a moment."), "{view}");
+    assert!(recorded::take().is_empty(), "it asks first");
+    let view = yes(&mut window);
+    assert_eq!(recorded::take(), ["update local"]);
+    assert!(view.contains("Updating apollo-core"), "{view}");
+    let view = window.changed(Ok(()));
+    assert!(window.shell.overlay.is_none());
+    assert!(view.contains("apollo-core updated on Local"), "{view}");
+
+    let (mut window, _) = Window::with_saved(ClientEndpointStatus::Online);
+    let view = choose(&mut window, "update apollo-core");
+    assert!(
+        view.contains("this computer") && view.contains("workbox"),
+        "{view}"
+    );
+    assert!(view.contains("↵ update") && !view.contains("^R"), "{view}");
+    assert!(recorded::take().is_empty(), "it asks which");
+    window.type_text("workbox\r");
+    yes(&mut window);
+    assert_eq!(recorded::take(), [format!("update {ID}")]);
+    let view = window.changed(Err("no space left".into()));
+    assert!(
+        view.contains("Could not update workbox") && view.contains("no space left"),
+        "{view}"
+    );
+}
+
+#[test]
+fn core_on_a_machine_is_updated_in_the_list() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    assert!(window.list().contains("^R update"));
+    window.type_text("\x12");
+    yes(&mut window);
+    assert_eq!(recorded::take(), [format!("update {ID}")]);
+    let view = window.changed(Ok(()));
+    assert!(
+        view.contains("Connect to remote"),
+        "back in the list: {view}"
+    );
+
+    window
+        .shell
+        .set_endpoint_status(&id, ClientEndpointStatus::Disabled);
+    assert!(!window.draw().contains("^R"), "it is off");
+    window.type_text("\x12");
+    assert!(recorded::take().is_empty());
+
+    // It goes on without the box.
+    window
+        .shell
+        .set_endpoint_status(&id, ClientEndpointStatus::Online);
+    window.type_text("\x12");
+    yes(&mut window);
+    assert_eq!(recorded::take(), [format!("update {ID}")]);
+    let update = window.shell.next_machine_box;
+    window.type_text("\x1b");
+    assert!(window.shell.overlay.is_none());
+    assert!(recorded::take().is_empty(), "it was not stopped");
+    let failed = MachineEvent::Changed(update, Err("no space left".into()));
+    assert!(window.shell.receive_machine_event(failed));
+    let view = window.draw();
+    assert!(
+        view.contains("not updated on workbox") && view.contains("no space left"),
+        "{view}"
+    );
 }
 
 #[test]
@@ -1041,6 +1162,36 @@ fn the_list_and_the_form_fit_every_window() {
         assert_inside_the_frame(&mut window, size, "a long search");
         window.type_text("\x15ssh -J jump you@new");
         assert_inside_the_frame(&mut window, size, "a refused address");
+    }
+}
+
+#[test]
+fn the_name_for_a_new_workspace_there_does_not_come_from_this_computer() {
+    let (mut window, id) = Window::with_saved(ClientEndpointStatus::Online);
+    // A folder in a repository of this computer, whose name would be suggested here.
+    let here = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
+    let suggests = |window: &mut Window, cwd: &str| {
+        let mut snapshot = snapshot();
+        snapshot.workspaces[0].new_workspace_cwd = cwd.into();
+        window.shell.set_snapshot(Box::new(snapshot));
+        window.shell.open_new_workspace_overlay();
+        let Some(ClientShellOverlay::Rename(rename)) = window.shell.overlay.take() else {
+            panic!("no question for a name");
+        };
+        rename.input.as_str().to_owned()
+    };
+    assert_ne!(suggests(&mut window, &here), "src");
+    let events = window.shell.machine_events.take();
+    assert_eq!(suggests(&mut window, &here), "src", "a window of --remote");
+    window.shell.machine_events = events;
+    window.shell.active_endpoint_id = id;
+    for (cwd, name) in [
+        (here.as_str(), "src"),
+        (r"C:\work\api", "api"),
+        ("/srv/web api/", "web api"),
+        ("/", "/"),
+    ] {
+        assert_eq!(suggests(&mut window, cwd), name);
     }
 }
 

@@ -537,7 +537,7 @@ pub(super) fn resize_popup_pane(
     let Some((_outer, inner)) = popup_pane_rects(app, area) else {
         return;
     };
-    if app.direct_attach_resize_locks.contains(&popup.terminal_id) {
+    if popup.is_over(app) || app.direct_attach_resize_locks.contains(&popup.terminal_id) {
         return;
     }
     if let Some(rt) = terminal_runtimes.get(&popup.terminal_id) {

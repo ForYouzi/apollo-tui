@@ -1,8 +1,7 @@
 //! Stable endpoint compatibility contract for client-owned shells.
 //!
 //! The endpoint generation is intentionally independent from the private
-//! binary protocol used by same-install CLI, direct-terminal, and handoff
-//! paths. Generation 1 is the compatibility floor for Local, SSH, and Cloud
+//! binary protocol used by the CLI and direct-terminal paths of one install. Generation 1 is the compatibility floor for Local, SSH, and Cloud
 //! shell endpoints and must remain available indefinitely unless retired for a
 //! security reason. New JSON fields must be optional or have serde defaults;
 //! new enum values need an `Unknown` fallback. Unknown named controls are
@@ -137,10 +136,13 @@ pub(crate) struct SessionFacts {
     pub(crate) children: std::collections::BTreeMap<String, Starter>,
     /// The agents with a pane that can go back under the one that started them, by their panes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
-    pub(crate) kept: std::collections::BTreeMap<String, Starter>,
+    pub(crate) kept: std::collections::BTreeMap<String, KeptAgent>,
     /// The agents that can be started there, once a window asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) installed_agents: Option<InstalledAgents>,
+    /// The last of its own notices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) notice: Option<OwnNotice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +152,21 @@ pub(crate) enum InstalledAgents {
     Found(Vec<String>),
     /// The shell did not say it.
     Unknown,
+}
+
+/// An agent that a person gave a tab, though another one started it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeptAgent {
+    pub(crate) terminal: String,
+    pub(crate) starter: Starter,
+}
+
+/// Something that this window asked for and that did not work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OwnNotice {
+    pub(crate) number: u64,
+    pub(crate) title: String,
+    pub(crate) why: String,
 }
 
 /// Who started an agent.
@@ -211,6 +228,16 @@ pub(crate) fn local_hostname() -> Option<&'static str> {
             .as_deref()
             .and_then(short_hostname)
             .map(str::to_owned)
+    })
+    .as_deref()
+}
+
+/// The same for the machine that this process works on.
+pub(crate) fn panes_hostname() -> Option<&'static str> {
+    static HOST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| {
+        let name = crate::place::place().hostname();
+        name.as_deref().and_then(short_hostname).map(str::to_owned)
     })
     .as_deref()
 }

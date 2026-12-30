@@ -55,12 +55,12 @@ fn api_call_prints_the_answer_or_the_error_of_a_method() {
     assert_eq!((code, error_of(&said)), (1, json!("pane_not_found")));
     let (code, said) = world.fails(&["api", "call", "workspace.get"]);
     assert_eq!((code, error_of(&said)), (1, json!("invalid_request")));
-    for gone in ["ping", "server.live_handoff", "client_shell.surface.set"] {
-        let (code, said) = world.fails(&["api", "call", gone]);
+    for inner in ["ping", "client_shell.surface.set"] {
+        let (code, said) = world.fails(&["api", "call", inner]);
         assert_eq!(
             (code, error_of(&said)),
             (1, json!("unknown_method")),
-            "{gone}"
+            "{inner}"
         );
     }
     for wrong in [
@@ -71,9 +71,20 @@ fn api_call_prints_the_answer_or_the_error_of_a_method() {
         assert_eq!(world.fails(wrong).0, 2, "{wrong:?}");
     }
 
+    for wrong in ["123", "[]", "null"] {
+        let (code, said) = world.fails(&["api", "call", "server.stop", wrong]);
+        assert_eq!(
+            (code, error_of(&said)),
+            (1, json!("invalid_request")),
+            "{wrong}"
+        );
+        assert_eq!(world.state(&world.session), "running", "{wrong}");
+    }
     let stopped = world.json(&["api", "call", "server.stop"]);
     assert_eq!(stopped["result"]["type"], "ok");
     assert_eq!(world.state(&world.session), "stopped");
+    let (code, said) = world.fails(&["api", "call", "server.stop"]);
+    assert_eq!((code, error_of(&said)), (1, json!("server_stop_failed")));
 }
 
 #[test]

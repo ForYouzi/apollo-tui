@@ -9,11 +9,12 @@ use serde_json::json;
 use super::state::{DetachedTerminalState, PopupPaneState};
 use super::terminal_targets::is_id;
 use super::{App, AppState, Mode};
-use crate::api::schema::{AgentInfo, AgentStatus, Method};
+use crate::api::schema::{AgentInfo, AgentStarter, AgentStatus, Method, StartedAgentInfo};
 use crate::detect::AgentState;
 use crate::layout::PaneId;
 use crate::popup_size::PopupSize;
 use crate::protocol::endpoint::Starter;
+use crate::protocol::{ClientShellPeek, PeekState};
 use crate::shared::apply::pane_of_terminal;
 use crate::shared::records::Records;
 use crate::shared::sync::{Clock, SystemClock};
@@ -35,6 +36,23 @@ pub(crate) struct Child {
     pub pane_id: PaneId,
     /// Who started it, who started that one, and so on. The last one is in the layout.
     pub starters: Vec<TerminalId>,
+}
+
+/// The box over the tab, which stays until a person closes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Peek {
+    /// How its program was called last, which agent it was, and who started it.
+    name: String,
+    agent: Option<String>,
+    starter: String,
+}
+
+impl PopupPaneState {
+    /// Whether it still shows a program that ended or has a tab now.
+    pub(crate) fn is_over(&self, state: &AppState) -> bool {
+        let shown = |child: &Child| child.terminal_id == self.terminal_id;
+        self.peek.is_some() && !state.children.iter().any(shown)
+    }
 }
 
 /// An agent without a pane, as the lists show it.
@@ -115,25 +133,36 @@ impl App {
 
     /// The child that a request means, by its terminal or its name.
     pub(super) fn child_target(&self, target: &str) -> Option<TerminalId> {
-        let named = |child: &&Child| {
-            let terminal = self.state.terminals.get(&child.terminal_id);
-            !is_id(target)
-                && terminal.is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
-        };
-        let children = &self.state.children;
-        let found = children
-            .iter()
-            .find(|child| child.terminal_id.as_str() == target)
-            .or_else(|| children.iter().find(named))?;
-        Some(found.terminal_id.clone())
+        let mut ids = self.state.children.iter().map(|child| &child.terminal_id);
+        if is_id(target) {
+            return ids.find(|id| id.as_str() == target).cloned();
+        }
+        let named = |id: &&TerminalId| self.shown_name(id).as_deref() == Some(target);
+        let mut found = ids.filter(named);
+        // A name that two have means neither.
+        found.next().filter(|_| found.next().is_none()).cloned()
+    }
+
+    /// The name of an agent in the lists: the one it has here, or the one its starter gave.
+    pub(super) fn shown_name(&self, id: &TerminalId) -> Option<String> {
+        let given = self.state.terminals.get(id)?.agent_name.clone();
+        given.or_else(|| self.name_from_starter(id))
     }
 
     /// Finds the programs that the panes started, and forgets those that ended.
     pub(super) fn follow_children(&mut self) {
-        let Some(on) = &self.on_core else { return };
+        let Some(on) = &mut self.on_core else { return };
+        on.look_for_orphans = true;
         let next = children(&on.agents.records, &self.state);
         if next == self.state.children {
             return;
+        }
+        let homes = self.state.children.iter();
+        let homes: Vec<_> = homes
+            .filter_map(|child| Some((child.terminal_id.clone(), self.home_of(child)?)))
+            .collect();
+        if let Some(on) = &mut self.on_core {
+            on.homes.extend(homes);
         }
         let before = std::mem::replace(&mut self.state.children, next);
         for child in before {
@@ -141,9 +170,8 @@ impl App {
             if self.child(id).is_some() || pane_of_terminal(&self.state, id).is_some() {
                 continue;
             }
-            self.note_orphan(&child);
             if self.peeked() == Some(id) {
-                self.close_popup_pane();
+                continue;
             }
             self.state.terminals.remove(id);
             self.terminal_runtimes.remove(id);
@@ -213,6 +241,7 @@ impl App {
             *seq = record.status_ms.max(*seq + 1);
             terminal.last_agent_state_change_seq = Some(*seq);
         }
+        self.note_peek(id);
         if before != after {
             self.look_at_names();
             self.render_dirty.request_generic();
@@ -220,24 +249,43 @@ impl App {
         }
     }
 
+    fn is_agent(&self, id: &TerminalId) -> bool {
+        let terminal = self.state.terminals.get(id);
+        terminal.is_some_and(TerminalState::is_agent_terminal)
+    }
+
     /// The agents among the children. Each comes after the one that started it.
     pub(crate) fn child_agents(&self) -> Vec<ChildAgent> {
-        let is_agent = |id: &TerminalId| {
-            let terminal = self.state.terminals.get(id);
-            terminal.is_some_and(TerminalState::is_agent_terminal)
-        };
         let children = self.state.children.iter();
         children
-            .filter(|child| is_agent(&child.terminal_id))
+            .filter(|child| self.is_agent(&child.terminal_id))
             .filter_map(|child| {
-                let starter = child.starters.iter().find(|id| is_agent(id));
-                let starter = starter.or(child.starters.last())?;
                 Some(ChildAgent {
                     info: self.child_info(&child.terminal_id)?,
-                    starter: self.starter(starter)?,
+                    starter: self.starter_of(child)?,
                 })
             })
             .collect()
+    }
+
+    /// The same for commands.
+    pub(super) fn started_agents(&self) -> Vec<StartedAgentInfo> {
+        let children = self.child_agents().into_iter();
+        children
+            .map(|child| StartedAgentInfo {
+                agent: child.info,
+                starter: AgentStarter {
+                    id: child.starter.id,
+                    name: child.starter.name,
+                },
+            })
+            .collect()
+    }
+
+    /// The next agent above a child, or the pane where a person started it.
+    fn starter_of(&self, child: &Child) -> Option<Starter> {
+        let agent = child.starters.iter().find(|id| self.is_agent(id));
+        self.starter(agent.or(child.starters.last())?)
     }
 
     fn starter(&self, id: &TerminalId) -> Option<Starter> {
@@ -249,7 +297,7 @@ impl App {
         })
     }
 
-    fn name_of(&self, id: &TerminalId) -> Option<String> {
+    pub(super) fn name_of(&self, id: &TerminalId) -> Option<String> {
         let terminal = self.state.terminals.get(id)?;
         let given = terminal
             .agent_name
@@ -268,8 +316,7 @@ impl App {
     /// What an agent was called by the one that started it, for one without a name here.
     pub(super) fn name_from_starter(&self, id: &TerminalId) -> Option<String> {
         let record = self.on_core.as_ref()?.agents.record(id.as_str())?;
-        let started = self.child(id).is_some() || record.label(UNTIED).is_some();
-        record.name.clone().filter(|_| started)
+        record.name.clone().filter(|_| record.parent.is_some())
     }
 
     /// The workspace that a child belongs to: that of the pane where it all began.
@@ -351,9 +398,6 @@ impl App {
         };
         let home = self.home_of(&self.state.children[at]);
         let child = self.state.children.remove(at);
-        if self.peeked() == Some(id) {
-            self.close_popup_pane();
-        }
         self.state
             .detached_terminals
             .push(without_pane(child, home));
@@ -370,29 +414,55 @@ impl App {
         has_starter
     }
 
-    /// Remembers a child that goes on although who started it is gone.
-    fn note_orphan(&mut self, child: &Child) {
-        if !self.leads() {
-            return;
-        }
-        let is_agent = self
-            .state
-            .terminals
-            .get(&child.terminal_id)
-            .is_some_and(TerminalState::is_agent_terminal);
-        let home = self.home_of(child);
-        let Some(on) = &mut self.on_core else { return };
-        let record = on.agents.record(child.terminal_id.as_str());
-        if is_agent && record.is_some_and(|record| record.pid.is_some() && !record.ends_with_parent)
-        {
-            on.orphans.push((child.terminal_id.clone(), home));
+    /// The agents that go on without a place because the program that started them is gone.
+    fn orphans(&self) -> Vec<TerminalId> {
+        let Some(on) = &self.on_core else {
+            return Vec::new();
+        };
+        let (layout, _) = on.shared.layout();
+        let records = &on.agents.records;
+        let lives = |id: &str| records.get(id).is_some_and(|record| record.pid.is_some());
+        let candidates = records.iter().filter(|(id, record)| {
+            let starter = record.parent.as_deref();
+            record.pid.is_some()
+                && !record.ends_with_parent
+                && record.label(POPUP_OF_APP).is_none()
+                && starter.is_some_and(|starter| !lives(starter))
+                && !layout.closing.contains_key(*id)
+        });
+        let ids = candidates.map(|(id, _)| TerminalId::of_core(id));
+        ids.filter(|id| pane_showing(&self.state, id).is_none())
+            .filter(|id| {
+                let mut terminal = TerminalState::new(id.clone(), "/".into());
+                self.look_at(id, &mut terminal);
+                terminal.is_agent_terminal()
+            })
+            .collect()
+    }
+
+    /// Takes over what is known about a program.
+    fn look_at(&self, id: &TerminalId, terminal: &mut TerminalState) {
+        let Some(on) = &self.on_core else { return };
+        if let Some(record) = on.agents.record(id.as_str()) {
+            terminal.follow(&Facts {
+                agent: &on.agents.document(id.as_str()),
+                record,
+                names: &on.agents.names,
+                metadata: &on.agents.metadata_of(id.as_str()),
+                now_ms: SystemClock.now_ms(),
+            });
         }
     }
 
-    /// Gives children that lost their starter a place among the agents without a pane.
+    /// Gives agents that lost their starter a place among those without a pane.
     pub(super) fn place_orphans(&mut self) {
+        let leads = self.leads();
         let Some(on) = &mut self.on_core else { return };
-        for (id, home) in std::mem::take(&mut on.orphans) {
+        if !leads || !std::mem::take(&mut on.look_for_orphans) {
+            return;
+        }
+        for id in self.orphans() {
+            let home = self.on_core.as_mut().and_then(|on| on.homes.remove(&id));
             let _ = self.change_layout(|app| {
                 let on = app.on_core.as_ref();
                 let runs = on
@@ -429,8 +499,57 @@ impl App {
 
     /// The child in the box over the tab.
     pub(super) fn peeked(&self) -> Option<&TerminalId> {
-        let popup = self.state.popup_pane.as_ref().filter(|popup| popup.peek)?;
+        let popup = self.state.popup_pane.as_ref();
+        let popup = popup.filter(|popup| popup.peek.is_some())?;
         Some(&popup.terminal_id)
+    }
+
+    /// How a child is called now. A program that is no agent any more keeps what it had.
+    fn peek_at(&self, id: &TerminalId) -> Option<Peek> {
+        let child = self.child(id).filter(|_| self.is_agent(id))?;
+        let label = self.state.terminals.get(id)?.effective_agent_label();
+        Some(Peek {
+            name: self.name_of(id)?,
+            agent: label.map(str::to_owned),
+            starter: self.starter_of(child)?.name,
+        })
+    }
+
+    fn note_peek(&mut self, id: &TerminalId) {
+        if self.peeked() != Some(id) {
+            return;
+        }
+        if let (Some(now), Some(popup)) = (self.peek_at(id), &mut self.state.popup_pane) {
+            popup.peek = Some(now);
+        }
+    }
+
+    /// What the box over the tab says about its program.
+    pub(crate) fn shown_peek(&self) -> Option<ClientShellPeek> {
+        let popup = self.state.popup_pane.as_ref()?;
+        let last = popup.peek.as_ref()?;
+        let id = &popup.terminal_id;
+        let state = match self.state.terminals.get(id) {
+            _ if popup.is_over(&self.state) => match pane_of_terminal(&self.state, id) {
+                Some(_) => PeekState::HasTab,
+                None => PeekState::Ended,
+            },
+            Some(terminal) if terminal.is_agent_terminal() => match terminal.state {
+                AgentState::Idle => PeekState::Idle,
+                AgentState::Working => PeekState::Working,
+                AgentState::Blocked => PeekState::Blocked,
+                AgentState::Unknown => PeekState::Unknown,
+            },
+            _ => PeekState::NoAgent,
+        };
+        let now = self.peek_at(id).unwrap_or_else(|| last.clone());
+        Some(ClientShellPeek {
+            name: now.name,
+            agent: now.agent,
+            starter: now.starter,
+            state,
+            message: self.messages.of(id).cloned(),
+        })
     }
 
     /// Shows a child in a box over the tab.
@@ -448,12 +567,13 @@ impl App {
         if self.terminal_runtimes.get(id).is_none() {
             return Err("this agent can't be shown");
         }
+        let peek = self.peek_at(id).ok_or("no agent runs there now")?;
         self.state.popup_pane = Some(PopupPaneState {
             pane_id,
             terminal_id: id.clone(),
             width: Some(PEEK_SIZE),
             height: Some(PEEK_SIZE),
-            peek: true,
+            peek: Some(peek),
         });
         self.state.mode = Mode::Terminal;
         self.render_dirty.request_generic();
@@ -493,5 +613,6 @@ fn without_pane(child: Child, home: Option<String>) -> DetachedTerminalState {
         origin_tab_label: None,
         seen: true,
         detached_at_unix_ms: super::agents::current_unix_ms(),
+        was: Default::default(),
     }
 }

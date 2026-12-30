@@ -186,6 +186,44 @@ fn control_mode_held_keys_repeat_movement_but_not_creation() {
 }
 
 #[test]
+fn a_late_close_key_in_control_mode_asks_nothing_about_the_next_pane() {
+    for combo in [ch('x'), ch('&')] {
+        let mut state = state();
+        // The pane in front has two others beside it.
+        let mut before = (**state.snapshot.as_ref().unwrap()).clone();
+        let front = before.focused_pane_id.clone().unwrap();
+        let front = before.panes.iter().find(|pane| pane.pane_id == front);
+        let front = front.unwrap().clone();
+        for id in ["pane_next", "pane_last"] {
+            let mut pane = front.clone();
+            (pane.pane_id, pane.focused) = (id.into(), false);
+            before.panes.push(pane);
+        }
+        before.revision += 1;
+        state.set_snapshot(Box::new(before.clone()));
+        press(&mut state, PREFIX);
+        press(&mut state, ch('u'));
+
+        // Its program ends just before the person closes it.
+        let mut after = before;
+        after.panes.retain(|pane| pane.pane_id != front.pane_id);
+        after.focused_pane_id = Some("pane_next".into());
+        after.revision += 1;
+        state.set_snapshot(Box::new(after));
+        assert!(methods(&press(&mut state, combo)).is_empty());
+        assert!(state.overlay.is_none(), "it asks about the next pane");
+        assert_eq!(state.mode, ClientShellMode::Prefix);
+
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        press(&mut state, combo);
+        assert!(matches!(
+            state.overlay,
+            Some(ClientShellOverlay::ConfirmClose(_))
+        ));
+    }
+}
+
+#[test]
 fn control_mode_confirms_a_close_once_another_key_was_used() {
     // The first key after the prefix is deliberate.
     for (combo, tab) in [(ch('x'), false), (ch('&'), true)] {

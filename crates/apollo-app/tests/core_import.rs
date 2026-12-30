@@ -159,7 +159,7 @@ fn a_saved_session_is_made_again_once() {
     assert_eq!(tab["panes"]["w2:p1"]["label"], "left");
     assert_eq!(layout["detached"][0]["pane"], "w2:p3");
     let builder = world.terminal("w2:p6");
-    let names = world.call("doc.get", json!({"name": "tui.names"}))["value"].clone();
+    let names = world.call("doc.get", json!({"name": "apollo.names"}))["value"].clone();
     assert_eq!(
         names["dormant"][&builder],
         json!({"name": "builder", "kind": "claude"})
@@ -178,8 +178,17 @@ fn a_saved_session_is_made_again_once() {
     assert_eq!(world.records().len(), 4);
 
     // The next window goes on with the conversations, in their folders.
+    let of_import = |record: &Value| record["labels"]["tui.import.run"].is_string();
+    assert!(world.records().iter().all(of_import));
     let window = world.window();
     world.until("both agents run", || world.starts().len() == 2);
+    // The app starts what an import parked, but not what a person parks later.
+    world.until("what runs is of no import any more", || {
+        let records = world.records();
+        records
+            .iter()
+            .all(|record| record["pid"].is_null() == of_import(record))
+    });
     let mut starts = world.starts();
     starts.sort();
     let started =
@@ -308,6 +317,48 @@ fn a_look_at_what_an_import_would_do_writes_nothing() {
     let before = documents();
     import(&world, &["import", "--check"]);
     assert_eq!(documents(), before);
+}
+
+#[test]
+fn the_plugins_of_before_come_along_once() {
+    let Some(world) = Desk::new("addons") else {
+        return;
+    };
+    let plugin = PathBuf::from(world.folder("plugin"));
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("apollo-plugin.toml"),
+        "id = \"example.old\"\nname = \"Old\"\nversion = \"0.1.0\"\nmin_apollo_version = \"0.2.0\"\n",
+    )
+    .unwrap();
+    // What v0.5.8 wrote about a plugin is what is written now, in a list alone.
+    let linked = world.json(&["plugin", "link", plugin.to_str().unwrap()]);
+    world.json(&["plugin", "unlink", "example.old"]);
+    let sessions = old_folder(&world, &world.session);
+    let old = sessions.ancestors().nth(2).unwrap().join("plugins.json");
+    let text = json!([linked["result"]["plugin"]]).to_string();
+    std::fs::write(&old, &text).unwrap();
+    let listed = || {
+        let answer = world.json(&["plugin", "list", "--json"]);
+        answer["result"]["plugins"].as_array().unwrap().len()
+    };
+
+    // All sessions share them, so no saved session is needed.
+    let told = |args: &[&str]| String::from_utf8(world.run(args).stdout).unwrap();
+    assert_eq!(
+        told(&["import", "--check"]),
+        "Would add 1 plugin: example.old\n\n"
+    );
+    assert_eq!(listed(), 0);
+    save(&world, &world.session);
+    let added = import(&world, &["import"]);
+    assert!(
+        added.starts_with("Added 1 plugin: example.old\n"),
+        "{added}"
+    );
+    assert_eq!(listed(), 1);
+    assert!(!import(&world, &["import"]).contains("plugin"));
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), text);
 }
 
 #[test]

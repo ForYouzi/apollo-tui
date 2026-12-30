@@ -12,7 +12,7 @@ pub(crate) use args::*;
 #[cfg(unix)]
 pub(crate) use askpass::run_if_helper as run_if_askpass_helper;
 pub(crate) use attach::*;
-pub(crate) use host::{end_lost, run_remote_client_bridge};
+pub(crate) use host::{end_because, end_lost, run_remote_client_bridge};
 pub(crate) use saved::*;
 pub(crate) use setup::*;
 pub(crate) use ssh_hosts::{

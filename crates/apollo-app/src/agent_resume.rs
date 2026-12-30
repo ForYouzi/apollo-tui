@@ -1,7 +1,7 @@
-pub(crate) mod options;
-
 use std::path::Path;
 
+use apollo_agents::resume::{self, Conversation};
+use apollo_agents::{hooks, Agent, Os};
 use serde::{Deserialize, Serialize};
 
 const MAX_SESSION_ID_LEN: usize = 512;
@@ -98,6 +98,18 @@ pub struct PersistedAgentSession {
 }
 
 impl AgentSessionRef {
+    pub(crate) fn of(conversation: &Conversation) -> Self {
+        let is_path = conversation.id().contains(['/', '\\']);
+        Self {
+            kind: if is_path {
+                AgentSessionRefKind::Path
+            } else {
+                AgentSessionRefKind::Id
+            },
+            value: conversation.id().to_owned(),
+        }
+    }
+
     pub fn id(value: impl Into<String>) -> Option<Self> {
         let value = value.into();
         valid_session_id(&value).then_some(Self {
@@ -115,23 +127,30 @@ impl AgentSessionRef {
     }
 }
 
+/// The source of an agent here.
+pub(crate) fn source_of(agent: Agent) -> String {
+    let name = hooks::name(agent);
+    format!("apollo:{}", name.replace('-', "_"))
+}
+
+/// The source here for the one that a hook says to core: `apollo.<agent>`.
+pub(crate) fn source_of_hook(by: &str) -> Option<String> {
+    let label = by.strip_prefix("apollo.")?;
+    crate::detect::parse_canonical_agent_label(label).map(source_of)
+}
+
 pub fn session_ref_from_report(
     source: &str,
     agent: &str,
     agent_session_id: Option<String>,
-    _agent_session_path: Option<String>,
+    agent_session_path: Option<String>,
 ) -> Option<AgentSessionRef> {
-    if !is_official_agent_source(source, agent) {
-        return None;
-    }
-
-    if agent == "pi" || agent == "omp" {
-        return _agent_session_path
-            .and_then(AgentSessionRef::path)
-            .or_else(|| agent_session_id.and_then(AgentSessionRef::id));
-    }
-
-    agent_session_id.and_then(AgentSessionRef::id)
+    let path = agent_session_path
+        .filter(|_| agent == "pi" || agent == "omp")
+        .and_then(AgentSessionRef::path);
+    let session = path.or_else(|| agent_session_id.and_then(AgentSessionRef::id))?;
+    // An id can be a path as well.
+    conversation_of(source, agent, &session).map(|conversation| AgentSessionRef::of(&conversation))
 }
 
 pub fn persisted_session_from_launch_args(
@@ -183,14 +202,11 @@ pub fn session_ref_from_snapshot(
     kind: AgentSessionRefKind,
     value: &str,
 ) -> Option<PersistedAgentSession> {
-    if !is_official_agent_source(source, agent) {
-        return None;
-    }
-    let session_ref = match (agent, kind) {
-        ("pi" | "omp", AgentSessionRefKind::Path) => AgentSessionRef::path(value)?,
-        (_, AgentSessionRefKind::Id) => AgentSessionRef::id(value)?,
-        _ => return None,
+    let session_ref = match kind {
+        AgentSessionRefKind::Path => AgentSessionRef::path(value)?,
+        AgentSessionRefKind::Id => AgentSessionRef::id(value)?,
     };
+    conversation_of(source, agent, &session_ref)?;
     Some(PersistedAgentSession {
         source: source.to_string(),
         agent: agent.to_string(),
@@ -198,126 +214,27 @@ pub fn session_ref_from_snapshot(
     })
 }
 
+/// The plain command that opens a conversation, without options.
 pub fn plan(source: &str, agent: &str, session_ref: &AgentSessionRef) -> Option<AgentResumePlan> {
-    if !is_official_agent_source(source, agent) {
-        return None;
-    }
-
-    let argv = match (source, agent, session_ref.kind) {
-        ("apollo:claude", "claude", AgentSessionRefKind::Id) => {
-            vec![
-                "claude".into(),
-                "--resume".into(),
-                session_ref.value.clone(),
-            ]
-        }
-        ("apollo:codex", "codex", AgentSessionRefKind::Id) => {
-            vec!["codex".into(), "resume".into(), session_ref.value.clone()]
-        }
-        ("apollo:copilot", "copilot", AgentSessionRefKind::Id) => {
-            vec!["copilot".into(), format!("--resume={}", session_ref.value)]
-        }
-        ("apollo:devin", "devin", AgentSessionRefKind::Id) => {
-            vec!["devin".into(), "--resume".into(), session_ref.value.clone()]
-        }
-        ("apollo:droid", "droid", AgentSessionRefKind::Id) => {
-            vec!["droid".into(), "--resume".into(), session_ref.value.clone()]
-        }
-        ("apollo:kimi", "kimi", AgentSessionRefKind::Id) => {
-            vec!["kimi".into(), "--session".into(), session_ref.value.clone()]
-        }
-        ("apollo:mastracode", "mastracode", AgentSessionRefKind::Id) => {
-            vec![
-                "mastracode".into(),
-                "--thread".into(),
-                session_ref.value.clone(),
-            ]
-        }
-        ("apollo:pi", "pi", AgentSessionRefKind::Path | AgentSessionRefKind::Id) => {
-            vec!["pi".into(), "--session".into(), session_ref.value.clone()]
-        }
-        ("apollo:omp", "omp", AgentSessionRefKind::Path | AgentSessionRefKind::Id) => {
-            // omp resume is `-r, --resume=<value>` (ID prefix or path); it has no
-            // `--session` flag, unlike pi.
-            vec!["omp".into(), format!("--resume={}", session_ref.value)]
-        }
-        ("apollo:hermes", "hermes", AgentSessionRefKind::Id) => {
-            vec![
-                "hermes".into(),
-                "--resume".into(),
-                session_ref.value.clone(),
-            ]
-        }
-        ("apollo:opencode", "opencode", AgentSessionRefKind::Id) => {
-            vec![
-                "opencode".into(),
-                "--session".into(),
-                session_ref.value.clone(),
-            ]
-        }
-        ("apollo:qodercli", "qodercli", AgentSessionRefKind::Id) => {
-            vec![
-                "qodercli".into(),
-                "--resume".into(),
-                session_ref.value.clone(),
-            ]
-        }
-        ("apollo:qwen", "qwen", AgentSessionRefKind::Id) => {
-            vec!["qwen".into(), "--resume".into(), session_ref.value.clone()]
-        }
-        ("apollo:kilo", "kilo", AgentSessionRefKind::Id) => {
-            vec!["kilo".into(), "--session".into(), session_ref.value.clone()]
-        }
-        ("apollo:cursor", "cursor", AgentSessionRefKind::Id) => {
-            vec![
-                if cfg!(windows) {
-                    "cursor-agent.cmd"
-                } else {
-                    "cursor-agent"
-                }
-                .into(),
-                "--resume".into(),
-                session_ref.value.clone(),
-            ]
-        }
-        ("apollo:antigravity_cli", "agy", AgentSessionRefKind::Id) => {
-            vec![
-                "agy".into(),
-                "--conversation".into(),
-                session_ref.value.clone(),
-            ]
-        }
-        ("apollo:grok", "grok", AgentSessionRefKind::Id) => {
-            vec!["grok".into(), "--resume".into(), session_ref.value.clone()]
-        }
-        ("apollo:letta", "letta", AgentSessionRefKind::Id) => {
-            if let Some(agent_id) = session_ref.value.strip_prefix("default:") {
-                if agent_id.is_empty() {
-                    return None;
-                }
-                vec![
-                    "letta".into(),
-                    "--conversation".into(),
-                    "default".into(),
-                    "--agent".into(),
-                    agent_id.into(),
-                ]
-            } else {
-                vec![
-                    "letta".into(),
-                    "--conversation".into(),
-                    session_ref.value.clone(),
-                ]
-            }
-        }
-        _ => return None,
-    };
-
+    let conversation = conversation_of(source, agent, session_ref)?;
+    let start = [conversation.agent().command(Os::HERE).to_owned()];
     Some(AgentResumePlan {
         agent: agent.to_string(),
-        argv,
+        argv: resume::resume(&conversation, &start)?,
         dedupe_key: dedupe_key(source, agent, session_ref),
     })
+}
+
+/// `None` when that is no conversation of this agent.
+pub(crate) fn conversation_of(
+    source: &str,
+    agent: &str,
+    session_ref: &AgentSessionRef,
+) -> Option<Conversation> {
+    let known = Agent::from_label(agent).filter(|_| is_official_agent_source(source, agent))?;
+    let conversation = Conversation::new(known, &session_ref.value)?;
+    let is_path = AgentSessionRef::of(&conversation).kind == AgentSessionRefKind::Path;
+    (is_path || session_ref.kind == AgentSessionRefKind::Id).then_some(conversation)
 }
 
 pub fn dedupe_key(source: &str, agent: &str, session_ref: &AgentSessionRef) -> String {
@@ -328,27 +245,8 @@ pub fn dedupe_key(source: &str, agent: &str, session_ref: &AgentSessionRef) -> S
 }
 
 pub(crate) fn is_official_agent_source(source: &str, agent: &str) -> bool {
-    matches!(
-        (source, agent),
-        ("apollo:claude", "claude")
-            | ("apollo:codex", "codex")
-            | ("apollo:copilot", "copilot")
-            | ("apollo:devin", "devin")
-            | ("apollo:droid", "droid")
-            | ("apollo:kimi", "kimi")
-            | ("apollo:omp", "omp")
-            | ("apollo:mastracode", "mastracode")
-            | ("apollo:pi", "pi")
-            | ("apollo:hermes", "hermes")
-            | ("apollo:opencode", "opencode")
-            | ("apollo:qodercli", "qodercli")
-            | ("apollo:qwen", "qwen")
-            | ("apollo:kilo", "kilo")
-            | ("apollo:cursor", "cursor")
-            | ("apollo:antigravity_cli", "agy")
-            | ("apollo:grok", "grok")
-            | ("apollo:letta", "letta")
-    )
+    Agent::from_label(agent)
+        .is_some_and(|agent| hooks::AGENTS.contains(&agent) && source_of(agent) == source)
 }
 
 fn valid_session_id(value: &str) -> bool {
@@ -654,12 +552,6 @@ mod tests {
             .argv,
             vec!["letta", "--conversation", "default", "--agent", "agent-123"]
         );
-        assert!(plan(
-            "apollo:letta",
-            "letta",
-            &AgentSessionRef::id("default:").unwrap()
-        )
-        .is_none());
     }
 
     #[test]
@@ -845,21 +737,14 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_data_not_shell_text() {
-        let id = "abc; rm -rf /";
-        let codex_plan = plan("apollo:codex", "codex", &AgentSessionRef::id(id).unwrap()).unwrap();
-        assert_eq!(codex_plan.argv, vec!["codex", "resume", id]);
-
-        let copilot_plan = plan(
-            "apollo:copilot",
-            "copilot",
-            &AgentSessionRef::id(id).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(copilot_plan.argv, vec!["copilot", "--resume=abc; rm -rf /"]);
-
-        let devin_plan = plan("apollo:devin", "devin", &AgentSessionRef::id(id).unwrap()).unwrap();
-        assert_eq!(devin_plan.argv, vec!["devin", "--resume", id]);
+    fn shell_text_is_no_id() {
+        for id in ["abc; rm -rf /", "--dangerously-skip-permissions", "a b"] {
+            let session = AgentSessionRef::id(id).unwrap();
+            assert_eq!(plan("apollo:codex", "codex", &session), None);
+            assert!(
+                session_ref_from_report("apollo:codex", "codex", Some(id.into()), None).is_none()
+            );
+        }
     }
 
     #[test]

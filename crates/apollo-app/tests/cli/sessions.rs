@@ -210,7 +210,7 @@ fn integration_commands_run_locally_when_core_does_not_run() {
     let integration_status = run_cli(&missing_socket, &["integration", "status"]);
     assert_eq!(integration_status.status.code(), Some(0));
     let status_stdout = String::from_utf8_lossy(&integration_status.stdout);
-    assert!(status_stdout.contains("pi: current (v10)"));
+    assert!(status_stdout.contains("pi: current (v12)"));
     assert!(status_stdout.contains("claude: not installed"));
 
     let integration_uninstall = run_cli(&missing_socket, &["integration", "uninstall", "pi"]);
@@ -235,7 +235,7 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
     fs::create_dir_all(&extensions_dir).unwrap();
     fs::write(
         extensions_dir.join("apollo-agent-state.ts"),
-        "// legacy apollo integration\n",
+        "// APOLLO_INTEGRATION_ID=pi\n// APOLLO_INTEGRATION_VERSION=1\n",
     )
     .unwrap();
 

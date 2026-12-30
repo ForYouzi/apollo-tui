@@ -404,7 +404,8 @@ fn append(log: &Path, line: &str) -> io::Result<()> {
 
 fn open(log: &Path) -> io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
+    // Windows locks no file that is open only for more text at its end.
+    options.create(true).append(true).read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(log).or_else(|error| {
@@ -427,7 +428,7 @@ fn move_aside(log: &Path, is_full: impl Fn(std::fs::Metadata) -> bool) -> io::Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn args(words: &str) -> Vec<String> {
@@ -551,27 +552,19 @@ mod tests {
     }
 
     /// Talk to the person who runs a command, before or after a window.
-    const TALKERS: [&str; 11] = [
+    const TALKERS: [&str; 12] = [
         "main.rs",
         "cli.rs",
         "cli/",
         "client/mod.rs",
         "client/terminal_sessions.rs",
+        "core/machines.rs",
         "import.rs",
-        "integration/registry.rs",
+        "integration/mod.rs",
         "remote.rs",
         "remote/",
         "server/headless/bootstrap.rs",
         "update.rs",
-    ];
-    /// Goes with the old server.
-    const OLD: [&str; 6] = [
-        "handoff_runtime.rs",
-        "ipc.rs",
-        "platform/macos/launchd_spawn.rs",
-        "pty/",
-        "server/autodetect.rs",
-        "server/handoff.rs",
     ];
 
     fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
@@ -585,13 +578,35 @@ mod tests {
         }
     }
 
-    #[test]
-    fn code_logs_only_here_and_only_a_text_of_its_own() {
+    /// The files of this program with their code. Tests are left out, and lines keep their numbers.
+    pub(crate) fn code() -> Vec<(String, String)> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         sources(&root, &mut files);
         sources(&root.join("../../ghostty-vt/src"), &mut files);
         assert!(files.len() > 100);
+        // They can stand anywhere in a file.
+        let tests = r"(?ms)^#\[cfg\([^\n]*\btest\b[^\n]*\]\n(pub\(crate\) )?mod \w+ \{.*?^\}$";
+        let tests = regex::Regex::new(tests).unwrap();
+        let mut code = Vec::new();
+        for file in files {
+            let name = file.strip_prefix(&root).unwrap();
+            let name = name.to_string_lossy().replace('\\', "/");
+            let is_test = name.contains("tests/") || name.ends_with("tests.rs");
+            if is_test || name == "integration/test_support.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            let text = tests.replace_all(&text, |tests: &regex::Captures| {
+                "\n".repeat(tests[0].matches('\n').count())
+            });
+            code.push((name, text.into_owned()));
+        }
+        code
+    }
+
+    #[test]
+    fn code_logs_only_here_and_only_a_text_of_its_own() {
         let wrong = |pattern: &str| regex::Regex::new(pattern).unwrap();
         let rules = [
             (
@@ -608,29 +623,14 @@ mod tests {
             ),
         ];
         let printing = wrong(r"\beprint(ln)?!|\bstderr\(\)");
-        let tests = wrong(r"(?ms)^#\[cfg\([^\n]*\btest\b[^\n]*\]\nmod \w+ \{.*?^\}$");
         let mut found = Vec::new();
-        for file in files {
-            let name = file
-                .strip_prefix(&root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            let is_test = name.contains("tests/") || name.ends_with("tests.rs");
-            if is_test || name == "logging.rs" || name == "integration/test_support.rs" {
+        for (name, text) in code() {
+            if name == "logging.rs" {
                 continue;
             }
-            let text = std::fs::read_to_string(&file).unwrap();
-            // Its tests can stand anywhere, and the lines keep their numbers.
-            let text = tests.replace_all(&text, |tests: &regex::Captures| {
-                "\n".repeat(tests[0].matches('\n').count())
-            });
-            let text = text.as_ref();
+            let text = text.as_str();
             if !TALKERS.iter().any(|talker| name.starts_with(talker)) && printing.is_match(text) {
                 found.push(format!("{name}: prints"));
-            }
-            if OLD.iter().any(|old| name.starts_with(old)) {
-                continue;
             }
             for (rule, pattern) in &rules {
                 for at in pattern.find_iter(text) {

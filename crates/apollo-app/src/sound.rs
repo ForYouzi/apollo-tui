@@ -4,6 +4,7 @@
 //! Uses afplay (macOS), Windows MediaPlayer, or decoder-capable Linux audio
 //! players — no Rust audio dependencies.
 
+use crate::start_program::StartProgram as _;
 use std::io::Write;
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::io::{Read, Result as IoResult};
@@ -124,7 +125,9 @@ fn run_player(path: &Path) -> Result<Output, String> {
 fn run_player(path: &Path) -> Result<Output, String> {
     Command::new(crate::platform::desktop::program("afplay"))
         .arg(path)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .start_and_read()
         .map_err(|e| format!("no audio player available: {e}"))
 }
 
@@ -205,7 +208,9 @@ fn run_windows_player(path: &Path) -> Result<Output, String> {
         return Err("a test plays no sound".to_owned());
     }
     windows_player_command(path, windows_media_player_script())
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .start_and_read()
         .map_err(|e| format!("Windows MediaPlayer playback failed: {e}"))
 }
 
@@ -229,7 +234,7 @@ impl AudioPlayer {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()?;
+            .start()?;
         let Some(stdout) = child.stdout.take() else {
             terminate_and_reap(&mut child)?;
             return Err(std::io::Error::other("audio player stdout was not piped"));

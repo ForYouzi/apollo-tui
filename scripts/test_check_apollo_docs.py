@@ -32,7 +32,7 @@ host_hyperlinks = "always"
 bg = "#83a598"
 ```
 
-Verify `SHA256SUMS`. Start `apollo-server --session NAME server` or use `apollo --remote <host>`.
+Verify `SHA256SUMS`. Start `apollo --session NAME` or use `apollo --remote <host>`.
 """
 WIKI = "https://github.com/ForYouzi/apollo-tui/wiki"
 CREDIT = {"README.md": "Apollo is a fork of [herdr](https://github.com/herdrdev/herdr).",
@@ -73,7 +73,7 @@ class DocsGateTest(unittest.TestCase):
         self.assertIn("docs gate ok", result.stdout)
 
     def test_each_required_term_is_named(self) -> None:
-        for term in ("link_detect", "[apollo.ui.tab_style.active]", "host_hyperlinks", "apollo --remote", "SHA256SUMS", "apollo-server --session NAME server"):
+        for term in ("link_detect", "[apollo.ui.tab_style.active]", "host_hyperlinks", "apollo --remote", "SHA256SUMS", "apollo --session NAME"):
             with self.subTest(term=term):
                 self.write("README.zh-CN.md", TEXT["README.zh-CN.md"].replace(term, "x"))
                 self.assert_fails(f"README.zh-CN.md: README lacks {term}")
@@ -111,6 +111,9 @@ class DocsGateTest(unittest.TestCase):
         # A preview is a pre-release; /releases/latest never lists one.
         self.write("README.md", TEXT["README.md"] + "\n[Download](https://github.com/o/r/releases/latest)\n")
         self.assert_fails("README.md: links releases/latest")
+        core = "https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh"
+        self.write("README.md", TEXT["README.md"] + f"\n`curl -fsSL {core} | sh`\n")
+        self.assertEqual(self.gate().returncode, 0, "core has no previews")
 
     def test_missing_readme_fails(self) -> None:
         (self.root / "README.zh-CN.md").unlink()
@@ -167,16 +170,16 @@ class GuidanceTest(unittest.TestCase):
                      ".github/MAINTAINERS", "assets/sponsors"):
             self.assertFalse((PROJECT_ROOT / name).exists(), name)
         for name in ("CLAUDE.md", "AGENTS.md", "LICENSE", "NOTICE", "install.sh", "install.ps1",
-                     "crates/apollo-app/src/integration/assets/pi/apollo-agent-state.ts", "skills/apollo/SKILL.md"):
+                     "skills/apollo/SKILL.md"):
             self.assertTrue((PROJECT_ROOT / name).is_file(), name)
 
-    def test_readmes_document_the_paired_download_and_named_runtime(self) -> None:
+    def test_readmes_document_the_download_core_and_named_sessions(self) -> None:
         for name in READMES:
             text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
-            for cmd in ("shasum -a 256 -c SHA256SUMS", "apollo-server --session NAME server", "apollo --session NAME server stop"):
+            for cmd in ("shasum -a 256 -c SHA256SUMS", "apollo-core/releases/latest/download/install.sh", "apollo --session NAME server stop"):
                 self.assertIn(cmd, text, name)
         agents = (PROJECT_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("--bin apollo --bin apollo-server", agents)
+        self.assertIn("--bin apollo`", agents)
 
     def test_issue_forms_match_apollo_contributor_policy(self) -> None:
         forms = PROJECT_ROOT / '.github' / 'ISSUE_TEMPLATE'

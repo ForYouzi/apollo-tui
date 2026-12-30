@@ -12,12 +12,6 @@ pub(super) fn dispatch_client_shell_actions(
     let mut repaint = false;
     for action in actions {
         match action {
-            shell::ClientShellAction::RenameAgent(seq) => {
-                if let Some(s) = shell.as_deref_mut() {
-                    s.dispatch_agent_rename(seq, endpoints);
-                    repaint = true;
-                }
-            }
             shell::ClientShellAction::Endpoint {
                 endpoint_id,
                 boot_id,
@@ -962,13 +956,13 @@ pub(super) fn finish_client_shell_input(
             }
             continue;
         }
-        if !active_endpoint_online {
+        // Pane input and non-focus host effects do not cross the frozen handoff boundary.
+        let arrives = active_endpoint_online && pending_activation.is_none();
+        let now = std::time::Instant::now();
+        let Some(request) = without_dropped_line(&mut state.dropped_line, request, arrives, now)
+        else {
             continue;
-        }
-        if pending_activation.is_some() {
-            // Pane input and non-focus host effects do not cross the frozen handoff boundary.
-            continue;
-        }
+        };
         write_to_server(endpoints, &request).map_err(ClientError::ConnectionLost)?;
     }
     if let Some(frame) = frame {
@@ -981,9 +975,113 @@ pub(super) fn finish_client_shell_input(
     Ok(false)
 }
 
+/// The request as it goes to the machine, if it `arrives` there. When typing was dropped, the rest
+/// of its line goes too: an Enter alone could run something.
+fn without_dropped_line(
+    dropped: &mut Option<std::time::Instant>,
+    mut request: ClientMessage,
+    arrives: bool,
+    now: std::time::Instant,
+) -> Option<ClientMessage> {
+    let (ClientMessage::ClientShellPaneInput { events, .. }
+    | ClientMessage::ClientShellPopupInput { events, .. }) = &mut request
+    else {
+        return arrives.then_some(request);
+    };
+    let mut open = dropped.is_some_and(|last| now - last <= crate::core::PAUSE);
+    events.retain(|event| match types(event) {
+        Typed::Nothing => arrives,
+        Typed::Line => !std::mem::take(&mut open) && arrives,
+        Typed::Part => {
+            open |= !arrives;
+            !open
+        }
+    });
+    *dropped = if !open { None } else { Some(now) };
+    (!events.is_empty()).then_some(request)
+}
+
+enum Typed {
+    Nothing,
+    /// Something of a line.
+    Part,
+    /// The end of one.
+    Line,
+}
+
+fn types(event: &crate::protocol::ClientPaneInputEvent) -> Typed {
+    use crate::protocol::{ClientKeyCode as Code, ClientKeyKind, ClientPaneInputEvent as Event};
+    const CONTROL: u8 = crossterm::event::KeyModifiers::CONTROL.bits();
+    match event {
+        Event::Mouse { .. } => Typed::Nothing,
+        Event::Key { kind, .. } if *kind == ClientKeyKind::Release => Typed::Nothing,
+        Event::Key {
+            code: Code::Enter, ..
+        } => Typed::Line,
+        Event::Key {
+            code: Code::Char('c'),
+            modifiers,
+            ..
+        } if modifiers & CONTROL != 0 => Typed::Line,
+        Event::Key { .. } | Event::TextCommit(_) | Event::Paste(_) => Typed::Part,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A machine goes away and comes back in the middle of a line.
+    #[test]
+    fn of_a_line_that_was_dropped_no_part_arrives_later() {
+        use crate::protocol::{
+            ClientKeyCode as Code, ClientKeyKind, ClientPaneInputEvent as Event,
+        };
+        let key = |code: Code| Event::Key {
+            code,
+            modifiers: 0,
+            kind: ClientKeyKind::Press,
+            repeat_count: 1,
+            shifted_codepoint: None,
+            generated_text: None,
+            tracks_release: false,
+            physical_key_id: None,
+            windows_record: None,
+        };
+        let text = |text: &str| {
+            let keys = text.chars().map(|one| match one {
+                '\r' => key(Code::Enter),
+                one => key(Code::Char(one)),
+            });
+            keys.collect::<Vec<_>>()
+        };
+        let begun = std::time::Instant::now();
+        let mut dropped = None;
+        let mut types = |typed: &str, arrives, after_ms| {
+            let request = ClientMessage::ClientShellPaneInput {
+                pane_id: "w1:p1".into(),
+                events: text(typed),
+            };
+            let now = begun + std::time::Duration::from_millis(after_ms);
+            match without_dropped_line(&mut dropped, request, arrives, now) {
+                Some(ClientMessage::ClientShellPaneInput { events, .. }) => events,
+                None => Vec::new(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(types("ls\rab", true, 0), text("ls\rab"));
+        assert_eq!(types("cd", false, 10), []);
+        assert_eq!(types("ef", true, 20), [], "still the same line");
+        assert_eq!(types("\r", true, 30), [], "an Enter alone runs something");
+        assert_eq!(types("ls\r", true, 40), text("ls\r"));
+
+        assert_eq!(types("x\r", false, 50), []);
+        assert_eq!(types("ls", true, 60), text("ls"), "that line had ended");
+        assert_eq!(types("x", false, 70), []);
+        assert_eq!(types("y\rls\r", true, 80), text("ls\r"));
+        assert_eq!(types("x", false, 90), []);
+        assert_eq!(types("ls", true, 1200), text("ls"), "a person began again");
+    }
 
     #[test]
     fn host_color_reaches_server_before_first_snapshot() {

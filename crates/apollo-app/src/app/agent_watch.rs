@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 
+use super::settings_watch::Look as LookAtSettings;
+use super::way_back::WaysBack;
 use super::App;
 use crate::api::schema::Method;
 use crate::core::Core;
@@ -31,8 +33,11 @@ const NEW_FAST: Duration = Duration::from_millis(1500);
 const NEW_FAST_AGAIN: Duration = Duration::from_millis(500);
 const NEW_SLOW: Duration = Duration::from_secs(8);
 const NEW_SLOW_AGAIN: Duration = Duration::from_secs(2);
-/// So often an agent has to look like none before it counts as gone.
-const MISSES: u8 = 6;
+/// So long an agent has to look like none before it counts as gone.
+const MISSED: Duration = Duration::from_secs(30);
+/// So often what is in front is looked at in a row while nobody can tell what it is.
+const UNCLEAR_FAST: u32 = 6;
+const UNCLEAR_MOST: Duration = Duration::from_secs(30);
 
 /// How long a window on another machine waits for the helper of that machine.
 const HELPER_FIRST: Duration = Duration::from_secs(5);
@@ -42,6 +47,9 @@ pub(super) struct AgentWatch {
     holds: bool,
     looks: HashMap<TerminalId, Look>,
     order: u64,
+    ways_back: WaysBack,
+    /// Whether agents go on with their conversation when their terminal comes back.
+    returns: bool,
     /// Before this it leaves the agents of another machine to the helper, and draws first.
     from: Instant,
 }
@@ -55,7 +63,8 @@ struct Look {
     asking: bool,
     /// The agent that was known when core was asked.
     asked_with: Option<Owner>,
-    misses: u8,
+    /// Since when nobody can tell what is in front, and how often that was seen.
+    unclear: Option<(Instant, u32)>,
     /// The agent has the terminal, so that its screen says how it is.
     in_front: bool,
     appeared: Option<Instant>,
@@ -69,7 +78,7 @@ impl Look {
             next: Some(now),
             asking: false,
             asked_with: None,
-            misses: 0,
+            unclear: None,
             in_front: false,
             appeared: None,
         }
@@ -83,15 +92,49 @@ impl Look {
             _ => KNOWN_AGAIN,
         }
     }
+
+    /// Notes what was seen and when to look again. An agent that is known and looked like none for too
+    /// long is gone, unless its hook told a conversation: then it is the agent for as long as it lives.
+    fn saw(&mut self, mut sight: Sight, is_known: bool, has_told: bool, now: Instant) -> Sight {
+        let (since, before) = self.unclear.unwrap_or((now, 0));
+        let looks = before + 1;
+        self.unclear = (sight == Sight::Unclear).then_some((since, looks));
+        if self.unclear.is_some() && is_known && !has_told && now.duration_since(since) >= MISSED {
+            sight = Sight::Gone;
+        }
+        self.in_front = match sight {
+            Sight::InFront(..) => true,
+            Sight::Unclear => is_known,
+            _ => false,
+        };
+        self.next = Some(match sight {
+            Sight::Gone => self.next_for_new(now),
+            Sight::Unclear if is_known => now + pause_while_unclear(looks).min(KNOWN_AGAIN),
+            Sight::Unclear => now + pause_while_unclear(looks),
+            _ => now + KNOWN_AGAIN,
+        });
+        sight
+    }
+}
+
+/// When to look again at what is unclear, after so many looks. A program that only starts the agent
+/// can be in front, and core tells no news when the agent comes.
+fn pause_while_unclear(looks: u32) -> Duration {
+    match looks.checked_sub(UNCLEAR_FAST + 1) {
+        None => NEW_FAST_AGAIN,
+        Some(slow) => Duration::from_secs(1 << slow.min(5)).min(UNCLEAR_MOST),
+    }
 }
 
 impl AgentWatch {
-    pub(super) fn new(me: &str) -> Self {
+    pub(super) fn new(me: &str, returns: bool) -> Self {
         Self {
             lease: Holder::new(LEASE, me),
             holds: false,
             looks: HashMap::new(),
             order: 0,
+            ways_back: WaysBack::default(),
+            returns,
             from: match crate::core::machines::elsewhere() {
                 Some(_) if crate::engine::has_window() => Instant::now() + HELPER_FIRST,
                 _ => Instant::now(),
@@ -148,10 +191,17 @@ impl App {
         self.on_core.as_ref().is_some_and(|on| on.watch.holds())
     }
 
-    /// Another process took or left the lease.
-    pub(super) fn hear_lease(&mut self) {
+    /// The lease changed, mostly because its holder goes on. What waits for a key must not wait for
+    /// this.
+    pub(super) fn ask_about_lease(&self) {
+        self.read_later(lease::document(LEASE), CoreNews::Lease);
+    }
+
+    /// Another process took or left the lease, or goes on with it.
+    pub(super) fn hear_lease(&mut self, mut doc: Value) {
         if let Some(watch) = self.watch() {
-            watch.lease.look_again();
+            let version = doc["version"].as_u64().unwrap_or(0);
+            watch.lease.hear(doc["value"].take(), version, &SystemClock);
         }
     }
 
@@ -173,6 +223,10 @@ impl App {
         if turned {
             tracing::debug!("{} the agents", if holds { "watches" } else { "no longer watches" });
             watch.looks.clear();
+            watch.ways_back = WaysBack::default();
+            self.lead_conversations(holds);
+            self.look_at_settings(LookAtSettings::Leads(holds));
+            let Some(watch) = self.watch() else { return };
             if holds {
                 let document = watch.lease.document().to_owned();
                 crate::engine::at_exit(move || lease::give_back(store.as_ref(), &document, &me));
@@ -186,7 +240,6 @@ impl App {
         }
         if holds {
             self.look_at_processes(&core);
-            self.forget_ended_conversations();
         }
     }
 
@@ -319,21 +372,10 @@ impl App {
             look.next = Some(now);
             return;
         }
-        let mut sight = list.look_for(known);
-        if sight == Sight::Unclear {
-            look.misses += 1;
-            // Its hook told a conversation: it is the agent for as long as it lives.
-            if look.misses >= MISSES && !has_told {
-                sight = Sight::Gone;
-            }
-        } else {
-            look.misses = 0;
-        }
-        look.in_front = matches!(sight, Sight::InFront(..) | Sight::Unclear);
-        look.next = Some(match sight {
-            Sight::Gone => look.next_for_new(now),
-            _ => now + KNOWN_AGAIN,
-        });
+        let sight = list.look_for(known, &crate::detect::Here);
+        let sight = look.saw(sight, known.is_some(), has_told, now);
+        // While it is unclear, what is known can be of an agent before this one.
+        let runs = matches!(sight, Sight::InFront(..) | Sight::Behind);
         match sight {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
                 let same = known
@@ -350,7 +392,33 @@ impl App {
             }
             _ => {}
         }
+        if runs {
+            self.write_way_back(id);
+        }
         self.aim_screen(id);
+    }
+
+    /// Says on the terminal how its agent starts again, if that is the task of this process.
+    pub(super) fn write_way_back(&self, id: &TerminalId) {
+        let (Some(core), Some(on)) = (self.core(), &self.on_core) else {
+            return;
+        };
+        let known = on
+            .agents
+            .owner(id.as_str())
+            .zip(on.agents.record(id.as_str()));
+        if let Some((runs, record)) = known.filter(|_| on.watch.holds) {
+            let (ways, returns) = (&on.watch.ways_back, on.watch.returns);
+            ways.write(&core, id.as_str(), runs, &record.labels, returns);
+        }
+    }
+
+    /// Whether agents come back from now on. Their terminals say it at once.
+    pub(super) fn agents_return(&mut self, returns: bool) {
+        let Some(watch) = self.watch() else { return };
+        watch.returns = returns;
+        let terminals: Vec<TerminalId> = self.state.terminals.keys().cloned().collect();
+        terminals.iter().for_each(|id| self.write_way_back(id));
     }
 
     /// Notes which agent runs.
@@ -480,5 +548,59 @@ impl App {
         if let Some(id) = id.filter(|_| self.leads()) {
             self.change_agent(&id, |terminal| terminal.prompt_ready(ready));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The seconds between the looks at something that stays unclear, and what comes out at the end.
+    fn looks(is_known: bool, has_told: bool, seconds: u64) -> (Vec<f32>, Sight) {
+        let start = Instant::now();
+        let (mut look, mut now) = (Look::new(Some(7), start), start);
+        let mut pauses = Vec::new();
+        loop {
+            let sight = look.saw(Sight::Unclear, is_known, has_told, now);
+            let next = look.next.unwrap();
+            if sight == Sight::Gone || next > start + Duration::from_secs(seconds) {
+                return (pauses, sight);
+            }
+            pauses.push((next - now).as_secs_f32());
+            now = next;
+        }
+    }
+
+    #[test]
+    fn what_is_unclear_is_looked_at_again_soon_and_never_forgotten() {
+        let (pauses, sight) = looks(false, false, 200);
+        let fast = [0.5; 6];
+        let slow = [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0, 30.0, 30.0];
+        assert_eq!(pauses, [&fast[..], &slow].concat());
+        assert_eq!(sight, Sight::Unclear, "an agent that comes late is still found");
+    }
+
+    #[test]
+    fn an_agent_that_looks_like_none_is_gone_unless_it_told_a_conversation() {
+        let (pauses, sight) = looks(true, false, 200);
+        assert_eq!(sight, Sight::Gone);
+        assert!((30.0..36.0).contains(&pauses.iter().sum::<f32>()), "{pauses:?}");
+        assert!(pauses.iter().all(|pause| *pause <= 5.0));
+        assert_eq!(looks(true, true, 200).1, Sight::Unclear);
+    }
+
+    #[test]
+    fn once_it_is_clear_the_count_begins_again() {
+        let now = Instant::now();
+        let mut look = Look::new(Some(7), now);
+        for _ in 0..9 {
+            look.saw(Sight::Unclear, false, false, now);
+        }
+        assert!(!look.in_front, "the screen is of no agent yet");
+        let owner = Owner { pid: 7, started_ms: 1, group: None };
+        look.saw(Sight::InFront(Agent::Claude, owner), true, false, now);
+        assert_eq!((look.in_front, look.next), (true, Some(now + KNOWN_AGAIN)));
+        look.saw(Sight::Unclear, true, false, now);
+        assert_eq!((look.in_front, look.next), (true, Some(now + NEW_FAST_AGAIN)));
     }
 }

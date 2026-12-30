@@ -1,3 +1,4 @@
+use crate::start_program::StartProgram as _;
 use std::fs;
 use std::io::{self, Write};
 use std::process::Stdio;
@@ -9,7 +10,7 @@ use serde_json::json;
 
 use super::{App, Mode};
 use crate::core::Core;
-use crate::place::{place, Place, Run};
+use crate::place::{place, Facts, Place, Run};
 
 const WRITE_THERE: Duration = Duration::from_secs(20);
 /// The most that core gives a command, in seconds.
@@ -261,7 +262,6 @@ impl App {
         let mut env = Vec::new();
         // Apollo is not on another machine.
         if place().is_here() {
-            env.extend(crate::api::socket_env());
             if let Ok(current_exe) = std::env::current_exe() {
                 env.push((
                     "APOLLO_BIN_PATH".to_string(),
@@ -319,7 +319,7 @@ impl App {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        let child = command.spawn()?;
+        let child = command.start()?;
         self.detached_process_children.push(child);
         Ok(())
     }
@@ -327,14 +327,10 @@ impl App {
     /// Starts it there and leaves it alone, as here.
     fn spawn_custom_command_there(&self, core: &Arc<Core>, command: &str) -> io::Result<()> {
         let (env, cwd) = self.custom_command_env();
-        let env: std::collections::BTreeMap<_, _> = env.into_iter().collect();
-        let mut params = if place().facts().is_windows() {
-            json!({"line": command, "timeout": MOST_THERE})
-        } else {
-            let start = r#"/bin/sh -lc "$1" </dev/null >/dev/null 2>&1 &"#;
-            json!({"argv": ["/bin/sh", "-c", start, "sh", command], "keep_background": true})
-        };
-        params["env"] = json!(env);
+        let mut params = params_there(command, place().facts());
+        for (name, value) in env {
+            params["env"][name] = json!(value);
+        }
         if let Some(cwd) = cwd {
             params["cwd"] = json!(cwd);
         }
@@ -375,10 +371,17 @@ impl App {
             Place::Here(_) => write_scrollback_temp_file(&scrollback)?,
             there => write_scrollback_there(there, &scrollback)?,
         };
-        // There the editor's own command removes it.
+        // Once the editor runs there, its own command removes the file.
         let mine = place().is_here().then(|| path.clone());
-        let forget = || mine.iter().for_each(|path| drop(fs::remove_file(path)));
-        let argv = match crate::platform::scrollback_editor_argv(&path) {
+        let forget = || {
+            if let Err(error) = place().remove_file(&path) {
+                tracing::error!(
+                    "a file with scrollback stays: {}",
+                    crate::logging::known(&error)
+                );
+            }
+        };
+        let argv = match crate::platform::scrollback_editor_argv(&path, place().facts().is_windows()) {
             Ok(argv) => argv,
             Err(err) => {
                 forget();
@@ -607,6 +610,16 @@ pub(super) fn needs_open_window() -> io::Result<()> {
     Ok(())
 }
 
+/// What core runs on another machine for a command that nobody waits for.
+fn params_there(command: &str, facts: &Facts) -> serde_json::Value {
+    if facts.is_windows() {
+        let (name, value) = crate::platform::ONLY_IN_PATH;
+        return json!({"line": command, "timeout": MOST_THERE, "env": {name: value}});
+    }
+    let start = r#"/bin/sh -lc "$1" </dev/null >/dev/null 2>&1 &"#;
+    json!({"argv": ["/bin/sh", "-c", start, "sh", command], "keep_background": true})
+}
+
 /// The same on another machine.
 fn write_scrollback_there(place: &Place, content: &str) -> io::Result<std::path::PathBuf> {
     if place.facts().is_windows() {
@@ -619,7 +632,8 @@ fn write_scrollback_there(place: &Place, content: &str) -> io::Result<std::path:
         argv: &[
             "/bin/sh",
             "-c",
-            r#"umask 077; file=$(mktemp) && cat >"$file" && echo "$file""#,
+            r#"umask 077; file=$(mktemp) || exit; trap 'rm -f "$file"; exit 1' HUP TERM
+cat >"$file" && echo "$file" || { rm -f "$file"; exit 1; }"#,
         ],
         input: Some(content.as_bytes()),
         limit: WRITE_THERE,
@@ -676,6 +690,10 @@ fn unique_scrollback_path(attempt: u32) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use super::params_there;
+    use crate::place::Facts;
     fn test_app() -> crate::app::App {
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
         crate::app::App::new(
@@ -701,6 +719,24 @@ mod tests {
 
     fn install(app: &mut crate::app::App, binding: crate::config::CustomCommandKeybind) {
         app.endpoint_commands = super::EndpointCommandRegistry::new(&[binding]);
+    }
+
+    #[test]
+    fn a_command_there_gets_the_shell_of_its_system() {
+        let on = |os: &str| Facts {
+            os: os.into(),
+            ..Facts::default()
+        };
+        let command = "start \"\" notepad.exe";
+        let windows = params_there(command, &on("windows"));
+        let env = json!({"NoDefaultCurrentDirectoryInExePath": "1"});
+        let wanted = json!({"line": command, "timeout": 3600, "env": env});
+        assert_eq!(windows, wanted);
+        let unix = params_there("say 'a b'", &on("linux"));
+        assert_eq!(unix["argv"][0], "/bin/sh");
+        assert_eq!(unix["argv"][4], "say 'a b'", "a word of its own");
+        assert_eq!(unix["keep_background"], true);
+        assert!(unix["line"].is_null());
     }
 
     #[test]

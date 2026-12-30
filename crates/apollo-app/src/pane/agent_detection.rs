@@ -123,12 +123,6 @@ struct ClassifiedText {
 }
 
 impl DetectionTextCache {
-    pub(super) fn clear(&mut self) {
-        self.text.clear();
-        self.revision = None;
-        self.classified = None;
-    }
-
     /// Returns whether the extracted text changed, not whether PTY bytes arrived.
     pub(super) fn refresh(
         &mut self,
@@ -418,23 +412,6 @@ pub(super) fn detection_update_for_publish_with_osc(
     (!detection.skip_state_update).then_some(detection)
 }
 
-pub(super) fn codex_prompt_ready(content: &str) -> bool {
-    // The composer can remain visible during a turn; this is startup evidence only.
-    let recent: String = content
-        .lines()
-        .rev()
-        .take(12)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .flat_map(str::chars)
-        .filter(|ch| !ch.is_whitespace())
-        .collect();
-    recent.contains("›AskCodextodoanything")
-        && !recent.contains("model:loading")
-        && !recent.contains("Resumingsession")
-}
-
 pub(super) fn observe_detection_content_change(bytes: &[u8], detection_content_seq: &AtomicU64) {
     if !bytes.is_empty() {
         detection_content_seq.fetch_add(1, Ordering::Relaxed);
@@ -463,8 +440,6 @@ mod tests {
             "bytes are not text changes"
         );
         sequence.store(4, Ordering::Release);
-        assert!(cache.refresh(&sequence, || ("two".into(), true)));
-        cache.clear();
         assert!(cache.refresh(&sequence, || ("two".into(), true)));
         sequence.store(6, Ordering::Release);
         assert!(cache.refresh(&sequence, || (String::new(), false)));
@@ -557,8 +532,6 @@ mod tests {
         sequence.store(2, Ordering::Release);
         cache.refresh(&sequence, || ("other output\n".into(), true));
         assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
-        cache.clear();
-        assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
         crate::detect::manifest::reload_manifests();
         assert_eq!(classify(&mut cache, Agent::Codex, "", ""), 1);
         crate::detect::manifest::reload_manifests_for_agents(&[Agent::Codex]);
@@ -627,13 +600,6 @@ mod tests {
             current_detection_content_seq: Some(current_seq),
             last_screen_scan_detection_content_seq: Some(10),
         }
-    }
-
-    #[test]
-    fn codex_startup_prompt_survives_terminal_wraps() {
-        let wrapped = "header\n› Ask Codex to do\nanything\nfooter";
-        assert!(codex_prompt_ready(wrapped));
-        assert!(!codex_prompt_ready(&format!("model: load\ning\n{wrapped}")));
     }
 
     #[test]

@@ -3,6 +3,7 @@ use crate::client::shell::machine_box::{BoxHit, MachineBox, Shown, Stage, LAUNCH
 use crate::client::shell::machine_form::{Form, HOST, LABELS, NAME, PORT, USER};
 use crate::client::shell::machine_list::ListRow;
 use crate::client::shell::start_agent::{Programs, StartAgent, StartHit};
+use crate::detect::Agent;
 use crate::protocol::CursorState;
 use crate::remote::QuestionKind;
 use crate::ui::truncate_end;
@@ -362,6 +363,9 @@ fn setup_rows(view: &MachineBox, width: u16, looks: &Looks) -> (Vec<Row>, usize)
         Stage::ConfirmRemove(_) => {
             say("It leaves the list. Its agents keep running there.", looks.base);
         }
+        Stage::ConfirmUpdate(_) => {
+            say("Programs go on; connections drop for a moment.", looks.base);
+        }
         Stage::Failed { message, hint } => {
             say(message, looks.red);
             if let Some(hint) = hint {
@@ -382,8 +386,8 @@ fn setup_rows(view: &MachineBox, width: u16, looks: &Looks) -> (Vec<Row>, usize)
     let mut focus = rows.len().saturating_sub(1);
     if let Stage::Ready { selected, .. } = view.stage {
         focus = rows.len() + selected;
-        rows.extend(LAUNCHES.iter().enumerate().map(|(index, (label, _))| Row {
-            texts: vec![(2, (*label).to_owned(), looks.bold)],
+        rows.extend(LAUNCHES.iter().enumerate().map(|(index, agent)| Row {
+            texts: vec![(2, agent.map_or("Just a terminal", Agent::name).to_owned(), looks.bold)],
             fill: (index == selected).then_some((0, width)),
             mark: (index == selected).then_some(0),
             hit: Some(BoxHit::Launch(index)),

@@ -227,12 +227,6 @@ impl App {
             .unwrap_or_default();
 
         if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(
-                &id,
-                &self.state.workspace_close_indices(ws_idx),
-            ) {
-                return response;
-            }
             if self.state.confirm_implicit_worktree_group_close(ws_idx) {
                 return encode_error(
                     id,
@@ -322,17 +316,15 @@ impl App {
             Vec::new()
         };
 
-        if closes_workspace {
-            if let Err(response) = self.require_restored_group_close_ready(&id, &close_indices) {
-                return response;
-            }
-            if !params.close_group && self.state.confirm_implicit_worktree_group_close(ws_idx) {
-                return encode_error(
-                    id,
-                    "confirmation_required",
-                    "closing this tab would close a worktree group",
-                );
-            }
+        if closes_workspace
+            && !params.close_group
+            && self.state.confirm_implicit_worktree_group_close(ws_idx)
+        {
+            return encode_error(
+                id,
+                "confirmation_required",
+                "closing this tab would close a worktree group",
+            );
         }
 
         let candidate_panes: Vec<(usize, Option<String>, crate::layout::PaneId)> =
@@ -383,6 +375,7 @@ impl App {
             };
             let terminal_id = pane_state.attached_terminal_id.clone();
             let seen = pane_state.seen;
+            let was = self.state.kind_of_pane(pane_id, pane_state);
             let should_detach = params.all_panes || self.has_to_go_on(&terminal_id, until);
             if should_detach {
                 let origin_public_pane_id = self.public_pane_id(target_ws_idx, pane_id);
@@ -408,6 +401,7 @@ impl App {
                     origin_tab_label,
                     seen,
                     detached_at_unix_ms,
+                    was,
                 };
                 newly_detached.push(detached);
             }
@@ -440,6 +434,8 @@ impl App {
             }
             self.state.clear_removed_pane_references(removed_pane_ids);
             self.state.closed_whole.insert(tab_id.clone());
+            let closed = closed_workspaces.iter().map(|(id, _)| id.clone());
+            self.state.closed_whole.extend(closed);
             self.state.selected = ws_idx;
             self.state.close_workspaces(close_indices);
             self.shutdown_detached_terminal_runtimes();
@@ -914,6 +910,8 @@ mod tests {
             detached_agents[1].origin_workspace_id.as_deref(),
             Some(child_id.as_str())
         );
+        // What the app has in it is not put back.
+        assert!(app.state.closed_whole.contains(&child_id));
         assert!(app.state.workspaces.is_empty());
         assert_eq!(app.state.detached_terminals.len(), 2);
         assert!(app.state.terminals.contains_key(&agent_term_id));

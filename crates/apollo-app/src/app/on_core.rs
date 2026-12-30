@@ -11,6 +11,7 @@ use super::agent_watch::AgentWatch;
 use super::dismissed::DISMISSED;
 use super::followed_agents::Agents;
 use super::followed_seen::Seen;
+use super::news_in_order::NewsInOrder;
 use super::plugins_on_core::PluginHooks;
 use super::recovery::Recovery;
 use super::shared_events::{of_write, SharedEvents, TOPIC as EVENT_TOPIC};
@@ -35,7 +36,7 @@ use crate::shared::metadata;
 use crate::shared::names;
 use crate::shared::records;
 use crate::shared::repair::{label_changes, missing_labels, Labels, LiveTerminal};
-use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock, Written};
+use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock};
 use crate::terminal::TerminalId;
 
 /// The settings file changed.
@@ -61,16 +62,20 @@ pub(crate) struct OnCore {
     dragged: Option<LayoutSetSplitRatioParams>,
     events: SharedEvents,
     windows: Windows,
+    pub(super) news: NewsInOrder,
     pub(super) agents: Agents,
     pub(super) watch: AgentWatch,
     pub(super) seen: Seen,
     pub(super) hooks: PluginHooks,
     pub(super) store: Arc<dyn Store>,
     pub(super) background: super::background_agents::Background,
+    pub(super) settings: Option<super::settings_watch::Asks>,
     /// What happens now is told by every process itself.
     only_here: bool,
     /// When the helper brings the layout and the terminals together again.
     repair_at: Instant,
+    /// What the first repair needs, asked before.
+    look: Option<Look>,
     /// No other repair before this.
     repaired: Option<std::time::Instant>,
     /// What core said of new terminals that have no pane here yet, so nobody asks again.
@@ -81,8 +86,10 @@ pub(crate) struct OnCore {
     /// A pane whose program is over, and that program.
     ended: Option<(PaneId, TerminalId)>,
     recovery: Recovery,
-    /// Children that go on without who started them. They have no place yet.
-    pub(super) orphans: Vec<(TerminalId, Option<String>)>,
+    /// Whether an agent can have lost the one that started it since the last look.
+    pub(super) look_for_orphans: bool,
+    /// The workspaces of children, for the time after their starter.
+    pub(super) homes: HashMap<TerminalId, String>,
     /// Programs that a command ends, and what tells that they are gone.
     ending: Vec<(TerminalId, std::sync::mpsc::Receiver<bool>)>,
 }
@@ -100,8 +107,27 @@ const REPAIR_EVERY: Duration = Duration::from_secs(30);
 const DRAG_EVERY: Duration = Duration::from_millis(100);
 /// How long what a person didn't do waits before it is written.
 const WRITE_LATER: Duration = Duration::from_millis(200);
+/// How often a repair looks at core while others change the layout.
+const LOOKS: usize = 3;
 /// How long to wait after a write that failed.
 const WRITE_AGAIN: Duration = Duration::from_secs(1);
+
+/// A list of the terminals, and the layout right after it. Both are asked at once.
+struct Look(Asked, Asked);
+
+impl Look {
+    fn ask(core: &Core) -> Result<Self, CoreError> {
+        let list = core.ask("terminal.list", json!({}))?;
+        Ok(Self(list, core.ask("doc.get", json!({"name": DOCUMENT}))?))
+    }
+
+    /// The terminals, and the version of the layout.
+    fn hear(&self, core: &Core) -> Result<(Value, u64), CoreError> {
+        let mut list = core.hear(&self.0)?;
+        let version = core.hear(&self.1)?["version"].as_u64().unwrap_or(0);
+        Ok((list["terminals"].take(), version))
+    }
+}
 
 pub(crate) struct Documents {
     core: Arc<Core>,
@@ -137,25 +163,6 @@ impl Store for Documents {
     }
 
     fn set(&self, name: &str, value: Value, version: u64, emit: &[Emit]) -> Result<u64, SetError> {
-        let asked = self.ask_to_set(name, value, version, emit)?;
-        written(self.core.hear(&asked), version)
-    }
-
-    fn begin_set(&self, name: &str, value: Value, version: u64) -> Written {
-        let asked = self.ask_to_set(name, value, version, &[]);
-        let core = self.core.clone();
-        Box::new(move || written(core.hear(&asked?), version))
-    }
-}
-
-impl Documents {
-    fn ask_to_set(
-        &self,
-        name: &str,
-        value: Value,
-        version: u64,
-        emit: &[Emit],
-    ) -> Result<Asked, SetError> {
         let params = json!({
             "name": name,
             "value": value,
@@ -173,18 +180,16 @@ impl Documents {
         if connection != now {
             return Err(SetError::Conflict);
         }
-        self.core
-            .ask_on(connection, "doc.set", params)
-            .map_err(|error| SetError::Failed(error.to_string()))
-    }
-}
-
-/// What the answer to `doc.set` means.
-fn written(answer: Result<Value, CoreError>, version: u64) -> Result<u64, SetError> {
-    match answer {
-        Ok(answer) => Ok(answer["version"].as_u64().unwrap_or(version + 1)),
-        Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
-        Err(error) => Err(SetError::Failed(error.to_string())),
+        match self.core.call_on(connection, "doc.set", params) {
+            Ok(answer) => {
+                let version = answer["version"].as_u64().unwrap_or(version + 1);
+                // An answer that was asked for before is old now.
+                self.core.heard_versions(&json!([{"name": name, "version": version}]));
+                Ok(version)
+            }
+            Err(error) if error.kind == "conflict" => Err(SetError::Conflict),
+            Err(error) => Err(SetError::Failed(error.to_string())),
+        }
     }
 }
 
@@ -227,7 +232,11 @@ impl Viewer for News {
             }
             let event = message["params"].take();
             match event["type"].as_str() {
-                Some("doc") if event["data"]["name"] == DOCUMENT => self.tell(CoreNews::Layout),
+                Some("doc") if event["data"]["name"] == DOCUMENT => {
+                    // Without a version it is always read.
+                    let version = event["data"]["version"].as_u64().unwrap_or(u64::MAX);
+                    self.tell(CoreNews::Layout(version));
+                }
                 Some("doc") => {
                     if let Some(name) = event["data"]["name"].as_str() {
                         self.tell(CoreNews::Document(name.to_owned()));
@@ -379,9 +388,6 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
     ]);
     core.open_ahead("events.subscribe", about_documents());
     core.open_ahead("events.subscribe", about_terminals());
-    if crate::engine::role() != Some(Role::Command) {
-        core.open_ahead("events.subscribe", super::recovery::about_conversations());
-    }
 }
 
 impl App {
@@ -405,24 +411,37 @@ impl App {
             write_at: None,
             dragged: None,
             events: SharedEvents::default(),
-            windows: Windows::default(),
+            windows: Windows::new(core.connection()),
+            news: NewsInOrder::default(),
+            look: None,
             repaired: None,
             created: HashMap::new(),
             leases: None,
             ended: None,
             recovery: Recovery::new(resumes_agents),
             ending: Vec::new(),
-            orphans: Vec::new(),
+            look_for_orphans: true,
+            homes: HashMap::new(),
             agents: Agents::default(),
-            watch: AgentWatch::new(&me),
+            watch: AgentWatch::new(&me, resumes_agents),
             seen: Seen::default(),
             hooks: PluginHooks::new(&me),
             background: Default::default(),
+            settings: None,
             store,
             only_here: false,
             repair_at: Instant::now() + REPAIR_EVERY,
         });
         let window = crate::engine::role() == Some(Role::Window);
+        let events = self.event_tx.clone();
+        crate::core::machines::when_away(move || {
+            let news = match crate::core::machines::elsewhere() {
+                Some(_) => CoreNews::Away,
+                // Nobody told it: core was stopped by itself.
+                None => CoreNews::Told(STOP_TOPIC.to_owned(), Box::default()),
+            };
+            let _ = events.blocking_send(AppEvent::Core(news));
+        });
         // Listen first: what changes after the first read is told.
         let news = News {
             events: self.event_tx.clone(),
@@ -445,8 +464,13 @@ impl App {
         core.heard_versions(&heard["docs"]);
         if core.has_ahead("doc.get", &json!({"name": DOCUMENT})) {
             // Only now: a terminal that starts between the two would look gone.
-            let list = ("terminal.list", json!({}));
-            core.send_ahead([list.clone(), list]);
+            if crate::engine::role() != Some(Role::Helper) {
+                core.send_ahead([("terminal.list", json!({}))]);
+            }
+            let look = Look::ask(core)?;
+            if let Some(on) = &mut self.on_core {
+                on.look = Some(look);
+            }
         }
         self.load_agents(&terminals["terminals"]);
         self.follow_layout().map_err(other)?;
@@ -455,8 +479,10 @@ impl App {
         self.follow_dismissed();
         self.follow_folders();
         self.follow_conversations(core)?;
+        self.watch_settings()?;
         self.find_place();
         if window {
+            self.ask_others_about_settings();
             self.find_other_windows();
             self.find_leases();
         }
@@ -466,27 +492,25 @@ impl App {
         Ok(())
     }
 
-    /// Says it when core could not keep the saved layout.
+    /// Notes what a window says when core could not keep the saved layout.
     fn check_documents(&mut self, core: &Core) -> std::io::Result<()> {
         let status = core.call("server.status", json!({}))?;
         if let Some(id) = status["core"]["id"].as_str() {
             self.agent_server_id = id.to_owned();
         }
         let why = status["documents_why"].as_str().unwrap_or_default();
-        let told = match status["documents"].as_str() {
+        self.layout_diagnostic = match status["documents"].as_str() {
             Some("unreadable") => {
                 return Err(std::io::Error::other(format!(
                     "apollo-core can't read its saved layout: {why}"
                 )));
             }
-            Some("recovered") => format!(
+            Some("recovered") => Some(format!(
                 "the saved layout was damaged; the one before the last change is back: {why}"
-            ),
-            Some("lost") => format!("the saved layout was damaged and is lost: {why}"),
-            _ => return Ok(()),
+            )),
+            Some("lost") => Some(format!("the saved layout was damaged and is lost: {why}")),
+            _ => None,
         };
-        self.state.config_diagnostic =
-            super::with_recovery_diagnostic(self.state.config_diagnostic.take(), Some(&told));
         Ok(())
     }
 
@@ -538,6 +562,12 @@ impl App {
         self.on_core.as_ref().map(|on| on.shared.layout())
     }
 
+    pub(super) fn has_layout(&self, version: u64) -> bool {
+        self.on_core
+            .as_ref()
+            .is_some_and(|on| on.shared.has(version, on.core.connection()))
+    }
+
     pub(super) fn recovery(&mut self) -> Option<&mut Recovery> {
         self.on_core.as_mut().map(|on| &mut on.recovery)
     }
@@ -557,16 +587,54 @@ impl App {
             return Ok(());
         };
         let (shared, core) = (on.shared.clone(), on.core.clone());
-        let live = live_terminals(&core).map_err(ChangeError::Store)?;
-        self.close_ended_panes(&live);
-        let (layout, _) = shared.layout();
-        self.give_labels(missing_labels(&layout, &live));
-        if crate::shared::repair::fits(&layout, &live, SystemClock.now_ms()) {
-            return Ok(());
+        let mut all = self.list_for_layout()?;
+        let live = all.as_ref().map(live_terminals);
+        if let Some(live) = &live {
+            self.give_labels(missing_labels(&shared.layout().0, live));
+            self.close_ended_panes(live);
         }
-        self.send_events();
-        let result = shared.repair(self, |_| live_terminals(&core));
-        self.settle(result)
+        let now_ms = SystemClock.now_ms();
+        let fits = |live: &Vec<_>| crate::shared::repair::fits(&shared.layout().0, live, now_ms);
+        let result = if live.as_ref().is_some_and(fits) {
+            Ok(())
+        } else {
+            self.send_events();
+            let result = shared.repair(self, |_| {
+                let now = list_terminals(&core)?;
+                let live = live_terminals(&now);
+                all = Some(now);
+                Ok(live)
+            });
+            self.settle(result)
+        };
+        // Like every pane they stay when whoever started them ends.
+        let layout = shared.layout().0;
+        let all = all.unwrap_or_default();
+        for terminal in crate::shared::repair::not_kept(&layout, &all) {
+            core.post(
+                "terminal.keep",
+                json!({"terminal": terminal, "keep": true, "outlive_parent": true}),
+            );
+        }
+        result
+    }
+
+    /// The terminals while the layout was as this process has it now: with another one, a new
+    /// terminal would look gone, and an old name new. `None` when others change it all the time.
+    fn list_for_layout(&mut self) -> Result<Option<Value>, ChangeError> {
+        let failed = |error: CoreError| ChangeError::Store(error.to_string());
+        for _ in 0..LOOKS {
+            let Some(on) = &mut self.on_core else {
+                return Ok(None);
+            };
+            let look = on.look.take().map_or_else(|| Look::ask(&on.core), Ok);
+            let (all, version) = look.and_then(|look| look.hear(&on.core)).map_err(failed)?;
+            if on.shared.layout().1 == version {
+                return Ok(Some(all));
+            }
+            self.follow_layout()?;
+        }
+        Ok(None)
     }
 
     fn give_labels(&self, changes: Vec<(String, Labels)>) {
@@ -595,17 +663,14 @@ impl App {
             .filter(|(_, _, id, pane)| {
                 pane.terminal.is_some()
                     && !live.iter().any(|terminal| pane.has(&terminal.id))
-                    && layout.pending.values().all(|entry| entry.pane != *id)
+                    && layout.pending.values().all(|entry| layout.resolve(&entry.pane) != *id)
             })
             .filter_map(|(_, _, _, pane)| pane.terminal.as_deref().map(TerminalId::from))
             .collect();
         for terminal in ended {
             // The change reads the layout anew: the pane can have another program there.
             if let Some(pane_id) = self.note_ended(&terminal) {
-                self.handle_internal_event(AppEvent::PaneDied {
-                    pane_id,
-                    exit_reason: crate::platform::ChildExitReason::Exited,
-                });
+                self.handle_internal_event(AppEvent::PaneDied { pane_id });
             }
         }
     }
@@ -633,9 +698,25 @@ impl App {
             return Ok(result);
         };
         self.send_events();
+        if self.is_reading_layout() {
+            // On the old one it would be written in vain. If it fails, the change says so.
+            let _ = self.follow_layout();
+        }
+        // The last step of a border comes before whatever a person does after it, and is written
+        // with that. When somebody else wrote meanwhile, the state has the old place again.
+        let step = self.on_core.as_mut().and_then(|on| on.dragged.take());
+        let intent = |app: &mut Self| {
+            if let Some(step) = step.clone() {
+                app.handle_layout_set_split_ratio(String::new(), step);
+            }
+            intent(app)
+        };
         let begun = std::time::Instant::now();
         let result = shared.change_then(self, intent, then);
         tracing::debug!("changed the layout in {} ms", begun.elapsed().as_millis());
+        if let (Err(_), Some(on)) = (&result, &mut self.on_core) {
+            on.dragged = step;
+        }
         self.settle(result)
     }
 
@@ -759,29 +840,30 @@ impl App {
             return;
         };
         let now = Instant::now();
-        if on.write_at.is_some_and(|at| now < at) || !std::mem::take(&mut on.changed) {
+        if on.write_at.is_some_and(|at| now < at) || !on.changed {
             return;
         }
+        // In between, this write would refuse the one that ends the start. A person waits for that.
+        let can_wait = on.write_at.is_some() && on.dragged.is_none();
+        if can_wait && crate::shared::repair::is_starting(&on.shared.layout().0, SystemClock.now_ms()) {
+            on.write_at = Some(now + WRITE_LATER);
+            return;
+        }
+        on.changed = false;
         // The next step of a border waits for a pause too.
-        let step = on.dragged.take();
-        on.write_at = step.is_some().then(|| now + DRAG_EVERY);
+        let is_dragged = on.dragged.is_some();
+        on.write_at = is_dragged.then(|| now + DRAG_EVERY);
         let (last, _) = on.shared.layout();
         let hidden = self.hidden_panes();
         let differs = || crate::shared::capture::capture(&self.state, &last, &hidden, 0) != last;
-        if step.is_none() && !differs() {
+        if !is_dragged && !differs() {
             return;
         }
-        let written = self.change_layout(|app| {
-            // Somebody else can have written meanwhile, and the state has the old place again.
-            if let Some(step) = step.clone() {
-                app.handle_layout_set_split_ratio(String::new(), step);
-            }
-        });
+        let written = self.change_layout(|_| ());
         if let (Err(ChangeError::Store(_) | ChangeError::Busy), Some(on)) =
             (written, &mut self.on_core)
         {
             // Core is away, or others wrote all the time.
-            on.dragged = step;
             on.write_at = Some(Instant::now() + WRITE_AGAIN);
             on.changed = true;
         }
@@ -851,6 +933,7 @@ impl App {
         }
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
+        let closes = self.closes(&request.method);
         let kept = match &request.method {
             Method::AgentDetach(target) => self.kept_child(&target.target),
             _ => None,
@@ -863,11 +946,16 @@ impl App {
             // First, so that it never ends while it has a tab.
             self.tie(id, false);
         }
-        let answer = self.answer_as_change(id, |app, _| answer(app, request.clone()));
+        let answer = self.answer_as_change(id, |app, _| {
+            app.answer_close(closes.as_ref(), request.clone(), &mut answer)
+        });
         if let Some(id) = adopted {
             if self.child(&id).is_none() {
                 self.seed_agents(&[id]);
                 self.show_missing_terminals();
+            } else {
+                // It didn't get a place.
+                self.tie(&id, true);
             }
         }
         // It ends with its starter again, but only once it is back there.
@@ -915,13 +1003,6 @@ impl App {
         if record["state"] != "live" || !record["labels"][PANE_LABEL].is_null() {
             return;
         }
-        // Like every pane it stays when whoever started it ends.
-        if record["keep"] != true || record["die_with_parent"] == true {
-            core.post(
-                "terminal.keep",
-                json!({"terminal": terminal, "keep": true, "outlive_parent": true}),
-            );
-        }
         if let Err(error) = self.repair_layout() {
             crate::logging::failing!(
                 "layout",
@@ -945,12 +1026,15 @@ impl App {
 
     pub(crate) fn handle_core_news(&mut self, news: CoreNews) {
         let result = match news {
-            CoreNews::Layout => self.follow_layout(),
+            // Most news are about what this process wrote itself.
+            CoreNews::Layout(version) if self.has_layout(version) => return,
+            CoreNews::Layout(_) => self.follow_layout(),
             CoreNews::Reconnected => {
                 self.tell_window_again();
+                self.look_at_settings(super::settings_watch::Look::Anew);
                 if let Some(core) = self.core() {
                     if let Err(error) = self.check_documents(&core) {
-                        self.state.config_diagnostic = Some(error.to_string());
+                        self.layout_diagnostic = Some(error.to_string());
                     }
                 }
                 return self.handle_core_news(CoreNews::Missed);
@@ -960,6 +1044,7 @@ impl App {
                 return self.ask_about_window(name);
             }
             CoreNews::Window(name, doc) => return self.hear_window(&name, *doc),
+            CoreNews::Lease(doc) => return self.hear_lease(*doc),
             CoreNews::Document(name) if name.starts_with(super::held_terminal::LEASE) => {
                 if let Some(leases) = self.on_core.as_mut().and_then(|on| on.leases.as_mut()) {
                     leases.insert(name);
@@ -994,8 +1079,13 @@ impl App {
                 self.hear_event(*message);
                 Ok(())
             }
+            CoreNews::Came => return,
             // The window around this state answers it.
-            CoreNews::Ask(_) | CoreNews::Told(..) | CoreNews::Ended(_) => return,
+            CoreNews::Ask(_)
+            | CoreNews::Told(..)
+            | CoreNews::Ended(_)
+            | CoreNews::Away
+            | CoreNews::Settings(_) => return,
             CoreNews::Reply(message) => {
                 self.hear_reply(*message);
                 return;
@@ -1032,11 +1122,10 @@ impl App {
         let Some(on) = &self.on_core else {
             return;
         };
-        let message = json!({"topic": topic, "data": {"from": on.me, "about": about}});
-        // A command ends right after its answer, so this has to be out before.
-        if let Err(error) = on.core.call("events.emit", message) {
-            crate::logging::core_failed!(error, "cannot tell the other windows");
-        }
+        emit(
+            &on.core,
+            json!({"topic": topic, "data": {"from": on.me, "about": about}}),
+        );
     }
 
     pub(crate) fn is_from_me(&self, message: &Value) -> bool {
@@ -1117,10 +1206,7 @@ impl App {
         };
         let events = self.event_tx.clone();
         crate::core::kill(&on.core, terminal.as_str(), move |_| {
-            let _ = events.blocking_send(AppEvent::PaneDied {
-                pane_id,
-                exit_reason: crate::platform::ChildExitReason::Exited,
-            });
+            let _ = events.blocking_send(AppEvent::PaneDied { pane_id });
             drop(ended);
         });
     }
@@ -1332,16 +1418,32 @@ impl App {
     }
 }
 
+/// Tells all processes on this core something. Core acts in the order in which it was called.
+pub(super) fn emit(core: &Core, message: Value) {
+    if crate::engine::has_window() {
+        return core.post("events.emit", message);
+    }
+    // A command ends right after its answer, so this has to be out before.
+    if let Err(error) = core.call("events.emit", message) {
+        crate::logging::core_failed!(error, "cannot tell the other windows");
+    }
+}
+
 fn other(error: ChangeError) -> std::io::Error {
     std::io::Error::other(error.to_string())
 }
 
-fn live_terminals(core: &Core) -> Result<Vec<LiveTerminal>, String> {
-    let answer = core
-        .call("terminal.list", json!({}))
-        .map_err(|error| error.to_string())?;
-    let terminals = answer["terminals"].as_array().into_iter().flatten();
-    Ok(terminals.filter_map(live_terminal).collect())
+/// Never what was asked before: a repair lists them after it read the layout.
+fn list_terminals(core: &Core) -> Result<Value, String> {
+    let asked = core.ask("terminal.list", json!({}));
+    let list = asked.and_then(|asked| core.hear(&asked));
+    list.map(|mut list| list["terminals"].take())
+        .map_err(|error| error.to_string())
+}
+
+fn live_terminals(all: &Value) -> Vec<LiveTerminal> {
+    let all = all.as_array().into_iter().flatten();
+    all.filter_map(live_terminal).collect()
 }
 
 fn live_terminal(record: &Value) -> Option<LiveTerminal> {
@@ -1466,7 +1568,7 @@ mod tests {
             lines: Lines::default(),
         };
         let layout =
-            json!({"method": "event", "params": {"type": "doc", "data": {"name": DOCUMENT}}});
+            json!({"method": "event", "params": {"type": "doc", "data": {"name": DOCUMENT, "version": 3}}});
         let missed = json!({"method": "missed", "params": {}});
         let text = format!("{layout}\n{missed}\n{layout}\n");
         let (first, rest) = text.as_bytes().split_at(30);
@@ -1478,7 +1580,7 @@ mod tests {
         while let Ok(AppEvent::Core(news)) = told.try_recv() {
             heard.push(format!("{news:?}"));
         }
-        assert_eq!(heard, ["Layout", "Missed", "Layout"]);
+        assert_eq!(heard, ["Layout(3)", "Missed", "Layout(3)"]);
     }
 
     #[test]

@@ -1,12 +1,12 @@
 //! A window on another machine: the connection between it and the process that works there.
 
+use crate::start_program::StartProgram as _;
 use super::{
     args::*,
     process::{CancellablePipe, OwnedSshChild, PipeControl},
     same_target,
 };
-use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -33,7 +33,7 @@ pub(super) const REMOTE_OUTPUT_READY_MARKER: &str = "apollo-remote-output-ready:
 pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     super::refuse_upload()?;
     // `--session` names the session there. Here it is the one of this terminal.
-    let session = crate::session::take_explicit_name();
+    let session = crate::session::take_explicit_name().map_err(io::Error::other)?;
     let core = crate::core::machines::home()?;
     let machine =
         crate::core::machines::reach(&core, &remote.target, session.as_deref(), same_target)?;
@@ -43,15 +43,10 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     let program = std::env::args()
         .next()
         .unwrap_or_else(|| "apollo".to_string());
-    let reattach_command = reattach_command(
-        &program,
-        &remote.target,
-        &session_name,
-        remote.keybindings,
-        remote.live_handoff,
-    );
+    let reattach_command =
+        reattach_command(&program, &remote.target, &session_name, remote.keybindings);
     let _bridge = super::engine_bridge(
-        vec!["--on".into(), machine.id],
+        vec!["--only".into(), machine.id],
         local_socket.clone(),
         Arc::new(AtomicBool::new(false)),
     )?;
@@ -63,36 +58,6 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         &remote.target,
         &session_name,
     )
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RemotePlatform {
-    os: &'static str,
-    arch: &'static str,
-}
-
-impl RemotePlatform {
-    fn local() -> Self {
-        let os = if cfg!(target_os = "linux") {
-            "linux"
-        } else if cfg!(target_os = "macos") {
-            "macos"
-        } else if cfg!(target_os = "windows") {
-            "windows"
-        } else {
-            "unknown"
-        };
-
-        let arch = if cfg!(target_arch = "x86_64") {
-            "x86_64"
-        } else if cfg!(target_arch = "aarch64") {
-            "aarch64"
-        } else {
-            "unknown"
-        };
-
-        Self { os, arch }
-    }
 }
 
 /// Classify only SSH authentication diagnostics, not transport failures or
@@ -115,103 +80,11 @@ pub(crate) fn ssh_error_requires_authentication(message: &str) -> bool {
             && (message.contains("sign_and_send_pubkey") || message.contains("agent")))
 }
 
-/// Enough of a file to read its executable header, PE offset included.
-const EXECUTABLE_HEADER_BYTES: u64 = 4096;
-
-fn read_executable_header(path: &Path) -> Option<Vec<u8>> {
-    let mut header = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(EXECUTABLE_HEADER_BYTES)
-        .read_to_end(&mut header)
-        .ok()?;
-    Some(header)
-}
-
-pub(crate) fn has_local_executable_header(path: &Path) -> bool {
-    read_executable_header(path)
-        .is_some_and(|header| native_header_matches(&header, &RemotePlatform::local()))
-}
-
-/// True when `header` starts a 64-bit executable that runs natively on
-/// `platform`: ELF class and machine on Linux, Mach-O cputype (or a fat slice
-/// for it) on macOS, and the PE machine on Windows.
-fn native_header_matches(header: &[u8], platform: &RemotePlatform) -> bool {
-    const ELF_X86_64: u16 = 62;
-    const ELF_AARCH64: u16 = 183;
-    const CPU_X86_64: u32 = 0x0100_0007;
-    const CPU_ARM64: u32 = 0x0100_000c;
-    const PE_X86_64: u16 = 0x8664;
-    const PE_ARM64: u16 = 0xaa64;
-    let u16_at = |offset: usize, big: bool| {
-        let bytes: [u8; 2] = header.get(offset..offset + 2)?.try_into().ok()?;
-        Some(if big {
-            u16::from_be_bytes(bytes)
-        } else {
-            u16::from_le_bytes(bytes)
-        })
-    };
-    let u32_at = |offset: usize, big: bool| {
-        let bytes: [u8; 4] = header.get(offset..offset + 4)?.try_into().ok()?;
-        Some(if big {
-            u32::from_be_bytes(bytes)
-        } else {
-            u32::from_le_bytes(bytes)
-        })
-    };
-    let x86_64 = platform.arch == "x86_64";
-    let aarch64 = platform.arch == "aarch64";
-    match (platform.os, header.get(..4)) {
-        ("linux", Some([0x7f, b'E', b'L', b'F'])) => {
-            let big = header.get(5) == Some(&2);
-            let machine = u16_at(18, big);
-            header.get(4) == Some(&2)
-                && ((x86_64 && machine == Some(ELF_X86_64))
-                    || (aarch64 && machine == Some(ELF_AARCH64)))
-        }
-        ("macos", Some(magic)) => {
-            let wanted = if x86_64 {
-                CPU_X86_64
-            } else if aarch64 {
-                CPU_ARM64
-            } else {
-                return false;
-            };
-            match magic {
-                [0xcf, 0xfa, 0xed, 0xfe] => u32_at(4, false) == Some(wanted),
-                [0xfe, 0xed, 0xfa, 0xcf] => u32_at(4, true) == Some(wanted),
-                [0xca, 0xfe, 0xba, 0xbe | 0xbf] => {
-                    let entry_len = if magic[3] == 0xbf { 32 } else { 20 };
-                    let Some(count) = u32_at(4, true) else {
-                        return false;
-                    };
-                    // Java class files share this magic; their "count" is huge.
-                    count <= 32
-                        && (0..count as usize)
-                            .any(|slice| u32_at(8 + slice * entry_len, true) == Some(wanted))
-                }
-                _ => false,
-            }
-        }
-        ("windows", Some([b'M', b'Z', ..])) => {
-            let Some(pe) = u32_at(0x3c, false).map(|offset| offset as usize) else {
-                return false;
-            };
-            let machine = u16_at(pe + 4, false);
-            header.get(pe..pe + 4) == Some(b"PE\0\0")
-                && ((x86_64 && machine == Some(PE_X86_64))
-                    || (aarch64 && machine == Some(PE_ARM64)))
-        }
-        _ => false,
-    }
-}
-
 fn reattach_command(
     program: &str,
     target: &str,
     session_name: &str,
     keybindings: RemoteKeybindings,
-    live_handoff: bool,
 ) -> String {
     let program = crate::platform::remote_reattach_program(program);
     let target = crate::platform::remote_reattach_argument(target);
@@ -219,9 +92,6 @@ fn reattach_command(
     if keybindings != RemoteKeybindings::Local {
         command.push_str(" --remote-keybindings ");
         command.push_str(keybindings.as_str());
-    }
-    if live_handoff {
-        command.push_str(" --handoff");
     }
     if session_name != crate::session::DEFAULT_SESSION_NAME {
         command.push_str(" --session ");
@@ -402,7 +272,7 @@ fn bridge_child(
     let upload_stop = Arc::new(BridgeUploadStop::new()?);
 
     let mut child =
-        OwnedSshChild(command.spawn().map_err(|err| {
+        OwnedSshChild(command.start().map_err(|err| {
             io::Error::new(err.kind(), format!("failed to start ssh bridge: {err}"))
         })?);
     let pipe_control = PipeControl::new(Arc::clone(bridge_stop));
@@ -706,7 +576,7 @@ fn run_client_process(
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()?;
+        .start_and_wait()?;
 
     if status.success() {
         Ok(())
@@ -787,6 +657,7 @@ fn sanitize_path_component(input: &str) -> String {
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Read as _;
 
     #[test]
     fn bridge_cancellation_releases_stalled_preamble_upload_and_download() {
@@ -1249,15 +1120,10 @@ mod tests {
     }
 
     #[test]
-    fn extract_remote_args_accepts_explicit_handoff() {
-        let args = vec!["apollo".into(), "--remote=dev".into(), "--handoff".into()];
-
-        let (cleaned, remote) = extract_remote_args(&args).unwrap();
-
-        assert_eq!(cleaned, vec!["apollo"]);
-        let remote = remote.unwrap();
-        assert_eq!(remote.target, "dev");
-        assert!(remote.live_handoff);
+    fn extract_remote_args_says_that_handoff_is_gone() {
+        let args = ["apollo", "--remote", "dev", "--handoff"].map(String::from);
+        let error = extract_remote_args(&args).unwrap_err();
+        assert!(error.starts_with("--handoff is gone"), "{error}");
     }
 
     #[test]
@@ -1272,18 +1138,7 @@ mod tests {
             "--remote".into(),
             "dev".into(),
             "--remote-keybindings=server".into(),
-            "--handoff".into(),
         ];
-
-        let (cleaned, remote) = extract_remote_args(&args).unwrap();
-
-        assert_eq!(cleaned, args);
-        assert!(remote.is_none());
-    }
-
-    #[test]
-    fn extract_remote_args_preserves_handoff_without_remote() {
-        let args = vec!["apollo".into(), "update".into(), "--handoff".into()];
 
         let (cleaned, remote) = extract_remote_args(&args).unwrap();
 
@@ -1370,7 +1225,6 @@ mod tests {
                 "user@host",
                 "work",
                 RemoteKeybindings::Local,
-                false,
             ),
             "target/release/apollo --remote user@host --session work"
         );
@@ -1380,7 +1234,6 @@ mod tests {
                 "host name",
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Local,
-                false,
             ),
             "apollo --remote 'host name'"
         );
@@ -1390,19 +1243,8 @@ mod tests {
                 "host",
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Server,
-                false,
             ),
             "apollo --remote host --remote-keybindings server"
-        );
-        assert_eq!(
-            reattach_command(
-                "apollo",
-                "host",
-                crate::session::DEFAULT_SESSION_NAME,
-                RemoteKeybindings::Local,
-                true,
-            ),
-            "apollo --remote host --handoff"
         );
     }
 
@@ -1416,125 +1258,12 @@ mod tests {
                 "host'name",
                 "work'name",
                 RemoteKeybindings::Local,
-                false,
             ),
             format!(
                 "& '{}' --remote 'host''name' --session 'work''name'",
                 executable.display().to_string().replace('\'', "''")
             )
         );
-    }
-
-    fn elf_header(class: u8, machine: u16) -> Vec<u8> {
-        let mut bytes = vec![0_u8; 64];
-        bytes[..4].copy_from_slice(b"\x7fELF");
-        bytes[4] = class;
-        bytes[5] = 1; // little endian
-        bytes[18..20].copy_from_slice(&machine.to_le_bytes());
-        bytes
-    }
-
-    fn macho_header(magic: [u8; 4], cputype: u32) -> Vec<u8> {
-        let mut bytes = magic.to_vec();
-        bytes.extend_from_slice(&cputype.to_le_bytes());
-        bytes.resize(64, 0);
-        bytes
-    }
-
-    fn fat_header(fat64: bool, cputypes: &[u32]) -> Vec<u8> {
-        let mut bytes = if fat64 {
-            vec![0xca, 0xfe, 0xba, 0xbf]
-        } else {
-            vec![0xca, 0xfe, 0xba, 0xbe]
-        };
-        bytes.extend_from_slice(&(cputypes.len() as u32).to_be_bytes());
-        for cputype in cputypes {
-            bytes.extend_from_slice(&cputype.to_be_bytes());
-            bytes.resize(bytes.len() + if fat64 { 28 } else { 16 }, 0);
-        }
-        bytes
-    }
-
-    fn pe_header(machine: u16) -> Vec<u8> {
-        let mut bytes = vec![0_u8; 0x100];
-        bytes[..2].copy_from_slice(b"MZ");
-        bytes[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
-        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
-        bytes[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
-        bytes
-    }
-
-    const MACHO64: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
-    const CPU_X86_64: u32 = 0x0100_0007;
-    const CPU_ARM64: u32 = 0x0100_000c;
-
-    /// The header must be native for the remote's OS and arch, not just a
-    /// known format: an x86_64 apollo (Rosetta) never seeds an arm64 remote.
-    #[test]
-    fn native_header_matches_the_remote_platform() {
-        let platform = |os, arch| RemotePlatform { os, arch };
-        let linux_x64 = platform("linux", "x86_64");
-        let linux_arm = platform("linux", "aarch64");
-        let mac_x64 = platform("macos", "x86_64");
-        let mac_arm = platform("macos", "aarch64");
-        let win_x64 = platform("windows", "x86_64");
-        let win_arm = platform("windows", "aarch64");
-        let all = [
-            &linux_x64, &linux_arm, &mac_x64, &mac_arm, &win_x64, &win_arm,
-        ];
-        let table: Vec<(&str, Vec<u8>, Vec<&RemotePlatform>)> = vec![
-            ("elf64 x86_64", elf_header(2, 62), vec![&linux_x64]),
-            ("elf64 aarch64", elf_header(2, 183), vec![&linux_arm]),
-            ("elf32 i386", elf_header(1, 3), vec![]),
-            ("elf32 claiming x86_64", elf_header(1, 62), vec![]),
-            (
-                "mach-o arm64",
-                macho_header(MACHO64, CPU_ARM64),
-                vec![&mac_arm],
-            ),
-            (
-                "mach-o x86_64",
-                macho_header(MACHO64, CPU_X86_64),
-                vec![&mac_x64],
-            ),
-            (
-                "mach-o 32-bit",
-                macho_header([0xce, 0xfa, 0xed, 0xfe], 7),
-                vec![],
-            ),
-            (
-                "fat x86_64 only",
-                fat_header(false, &[CPU_X86_64]),
-                vec![&mac_x64],
-            ),
-            (
-                "fat universal",
-                fat_header(false, &[CPU_X86_64, CPU_ARM64]),
-                vec![&mac_x64, &mac_arm],
-            ),
-            (
-                "fat64 arm64",
-                fat_header(true, &[CPU_ARM64]),
-                vec![&mac_arm],
-            ),
-            ("fat empty", fat_header(false, &[]), vec![]),
-            ("pe x86_64", pe_header(0x8664), vec![&win_x64]),
-            ("pe arm64", pe_header(0xaa64), vec![&win_arm]),
-            ("pe i386", pe_header(0x014c), vec![]),
-            ("script", b"#!/bin/sh\necho apollo\n".to_vec(), vec![]),
-            ("truncated", b"\x7fELF".to_vec(), vec![]),
-        ];
-        for (name, header, accepted) in &table {
-            for target in all {
-                assert_eq!(
-                    native_header_matches(header, target),
-                    accepted.contains(&target),
-                    "{name} for {} {}",
-                    target.os,
-                    target.arch
-                );
-            }
-        }
     }
 
     #[cfg(windows)]

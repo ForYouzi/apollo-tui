@@ -815,6 +815,9 @@ impl ClientShellState {
                 if peeks {
                     return self.route_peek_key(key, outcome);
                 }
+                if self.is_late_escape(key) {
+                    return None;
+                }
                 self.focused_pane_id().map(ClientInputTarget::Pane)
             }
             ClientShellMode::Prefix => self.route_control_mode_key(key, outcome),
@@ -1331,6 +1334,12 @@ impl ClientShellState {
         }
     }
 
+    /// Whether it knows the session, and draws the pane that gets the keys if there is one.
+    pub(crate) fn has_picture(&self) -> bool {
+        self.snapshot.is_some()
+            && (self.pane_surface.is_some() || self.focused_pane_id().is_none())
+    }
+
     pub(super) fn focused_pane_id(&self) -> Option<String> {
         self.snapshot
             .as_deref()
@@ -1360,7 +1369,7 @@ impl ClientShellState {
         {
             return None;
         }
-        if self.peeked().is_some() && (self.overlay.is_some() || !self.peek.direct) {
+        if self.peeked().is_some() && (self.overlay.is_some() || !self.peek_is_direct()) {
             return None;
         }
         if let Some(terminal_id) = self.popup_input_target().and_then(|target| match target {

@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::App;
 use crate::api::schema::{Method, PaneTarget, Request};
+use crate::detect::{agent_label, Agent};
 use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
@@ -29,6 +30,11 @@ const USED_EVERY: Duration = Duration::from_secs(1);
 const REPLY_PART: usize = 8 * 1024;
 /// How long a command waits for a window.
 const PATIENCE: Duration = Duration::from_secs(2);
+
+/// How long the other windows may need after this one until they are back too. The app waits as long.
+const ALL_BACK: Duration = Duration::from_secs(2);
+/// When this window counts as back although core never told that its document is there.
+const BACK_AT_LAST: Duration = Duration::from_secs(10);
 
 /// What a window tells the other processes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -59,6 +65,9 @@ struct OpenWindow {
     /// Whether it calls a person with a sound or a notification of the system.
     #[serde(default = "yes")]
     rings: bool,
+    /// The kinds of agents for which it does neither, as `detect::agent_label` names them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    off_for: Vec<String>,
     #[serde(default)]
     expires_ms: u64,
 }
@@ -86,15 +95,23 @@ impl OpenWindow {
 #[derive(Default)]
 pub(super) struct Windows {
     told: OpenWindow,
+    /// It told that nobody sees it: it shows another machine.
+    told_hidden: bool,
     version: u64,
     /// Writes whose answers may still come. Nobody waits for them, as only this process writes its
     /// document.
     written: std::collections::VecDeque<crate::core::Asked>,
     renew_at: Option<Instant>,
+    /// The connection to core on which this window called a person last.
+    connection: u64,
+    /// While this window comes back to core: until when it is no more than that.
+    back_at: Option<Instant>,
     used: bool,
     used_at: Option<Instant>,
     /// The window that a command found open.
     asks: Option<String>,
+    /// What was in front when a command began.
+    front: Option<Front>,
     saved: Saved,
     /// The panes that only that window has.
     asks_about: Vec<String>,
@@ -106,6 +123,22 @@ pub(super) struct Windows {
     /// Whether this process hears of every change of those.
     follows: bool,
     next_id: u64,
+}
+
+impl Windows {
+    pub(super) fn new(connection: u64) -> Self {
+        Self {
+            connection,
+            ..Self::default()
+        }
+    }
+}
+
+/// The tab and the pane where the focus is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Front {
+    tab: String,
+    pane: String,
 }
 
 struct Waiting {
@@ -135,6 +168,7 @@ fn needs_window(method: &Method) -> bool {
             | "pane.edit_scrollback"
             | "pane.link.activate"
             | "pane.link.resolve"
+            | "pane.path.at"
             | "popup.close"
             | "plugin.pane.open"
             | "plugin.pane.focus"
@@ -251,11 +285,54 @@ impl App {
             None => (None, Saved::read().place(&self.state)),
         };
         restore_view(&mut self.state, &place);
+        let place = self.go_somewhere(place);
         self.accept_current_focus_without_events();
+        let front = self.front();
+        // The layout can have a tab that the place of the window doesn't know yet. That is nothing
+        // that a command did.
+        let place = match crate::engine::role() {
+            Some(Role::Command) => view(&self.state),
+            _ => place,
+        };
         if let Some(windows) = self.windows() {
             windows.asks = asks;
+            windows.front = front;
             windows.told.view = place;
         }
+    }
+
+    fn front(&self) -> Option<Front> {
+        let at = self.state.active?;
+        let workspace = self.state.workspaces.get(at)?;
+        Some(Front {
+            tab: self.public_tab_id(at, workspace.active_tab)?,
+            pane: self.public_pane_id(at, workspace.focused_pane_id()?)?,
+        })
+    }
+
+    /// When the workspace of a place is gone, or a window was killed before it told where it was:
+    /// goes to the pane that this process runs in, else to the first workspace. Gives the place
+    /// where this process is now.
+    fn go_somewhere(&mut self, place: View) -> View {
+        let is_there = |id: &String| self.state.workspaces.iter().any(|one| one.id == *id);
+        if self.state.workspaces.is_empty() || place.workspace.as_ref().is_some_and(is_there) {
+            return place;
+        }
+        let terminal = std::env::var(crate::plugin_runs::TERMINAL_VARIABLE).unwrap_or_default();
+        let terminal = crate::terminal::TerminalId::of_core(&terminal);
+        let pane = crate::shared::apply::pane_of_terminal(&self.state, &terminal);
+        let own = pane.and_then(|pane| Some((self.find_pane(pane)?.0, pane)));
+        let at = own.map_or(0, |(at, _)| at);
+        self.state.active = Some(at);
+        self.state.selected = at;
+        if let Some((_, pane)) = own {
+            let workspace = &mut self.state.workspaces[at];
+            if let Some(tab) = workspace.find_tab_index_for_pane(pane) {
+                workspace.active_tab = tab;
+                workspace.tabs[tab].layout.focus_pane(pane);
+            }
+        }
+        view(&self.state)
     }
 
     /// The window that shows this terminal, such as that of a command, else the one used last.
@@ -271,7 +348,7 @@ impl App {
     fn open_windows(&self) -> Vec<(String, OpenWindow)> {
         let known = self.windows_seen().filter(|windows| windows.follows);
         let Some(windows) = known else {
-            return self.ask_for_windows();
+            return self.ask_for_windows().0;
         };
         let own = self.window_document().map(|name| (name, &windows.told));
         let others = windows.others.iter().map(|(name, window)| (name.clone(), window));
@@ -282,22 +359,24 @@ impl App {
             .collect()
     }
 
-    fn ask_for_windows(&self) -> Vec<(String, OpenWindow)> {
+    /// Asks core for them, and for the version of the document about this window.
+    fn ask_for_windows(&self) -> (Vec<(String, OpenWindow)>, u64) {
         let Some(core) = self.core() else {
-            return Vec::new();
+            return (Vec::new(), 0);
         };
         let names = core
             .call("doc.list", json!({"prefix": WINDOW}))
             .unwrap_or_default();
-        names["docs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|doc| {
-                let name = doc["name"].as_str()?;
-                Some((name.to_owned(), self.open_window(name)?))
-            })
-            .collect()
+        let docs = || names["docs"].as_array().into_iter().flatten();
+        let open = docs().filter_map(|doc| {
+            let name = doc["name"].as_str()?;
+            Some((name.to_owned(), self.open_window(name)?))
+        });
+        let own = self.window_document();
+        let version = docs()
+            .find(|doc| doc["name"].as_str() == own.as_deref())
+            .and_then(|doc| doc["version"].as_u64());
+        (open.collect(), version.unwrap_or(0))
     }
 
     fn open_window(&self, name: &str) -> Option<OpenWindow> {
@@ -309,8 +388,12 @@ impl App {
     /// Looks for the other open windows.
     pub(super) fn find_other_windows(&mut self) {
         let own = self.window_document();
-        let others = self.ask_for_windows();
+        let (others, version) = self.ask_for_windows();
         if let Some(windows) = self.windows() {
+            if windows.written.is_empty() {
+                // It outlives a lost line.
+                windows.version = version;
+            }
             windows.follows = crate::engine::has_window();
             windows.others = others
                 .into_iter()
@@ -321,22 +404,53 @@ impl App {
     }
 
     /// Another window told something, or closed. Nothing on this screen waits for what it says.
-    pub(super) fn ask_about_window(&self, name: String) {
+    pub(super) fn ask_about_window(&mut self, name: String) {
+        if self.window_document().as_ref() != Some(&name) {
+            return self.read_later(name.clone(), |doc| CoreNews::Window(name, doc));
+        }
+        // Its own is there again.
+        if let Some(at) = self.windows().and_then(|windows| windows.back_at.as_mut()) {
+            *at = (*at).min(Instant::now() + ALL_BACK);
+        }
+    }
+
+    /// Whether this window has its core back only now. The other ones lost it too, and until they
+    /// tell about themselves again nobody knows which one calls the person.
+    pub(super) fn is_coming_back(&mut self) -> bool {
+        let connection = self.core().map(|core| core.connection());
+        let (Some(windows), Some(connection)) = (self.windows(), connection) else {
+            return false;
+        };
+        let now = Instant::now();
+        // The news of a new connection come in any order.
+        if std::mem::replace(&mut windows.connection, connection) != connection {
+            windows.back_at = Some(now + BACK_AT_LAST);
+        }
+        windows.back_at = windows.back_at.filter(|at| now < *at);
+        windows.back_at.is_some()
+    }
+
+    pub(super) fn back_deadline(&self) -> Option<Instant> {
+        self.windows_seen()?.back_at
+    }
+
+    /// Reads a document while the main loop goes on, and tells what core has.
+    pub(super) fn read_later(
+        &self,
+        name: String,
+        news: impl FnOnce(Box<Value>) -> CoreNews + Send + 'static,
+    ) {
         let Some(core) = self.core() else {
             return;
         };
-        if self.window_document().as_ref() == Some(&name) {
-            return;
-        }
         let events = self.event_tx.clone();
-        let asked = crate::thread_spawn::spawn_named("apollo-window", move || {
+        let asked = crate::thread_spawn::spawn_named("apollo-read-later", move || {
             if let Ok(doc) = core.call("doc.get", json!({"name": name})) {
-                let news = CoreNews::Window(name, Box::new(doc));
-                let _ = events.blocking_send(AppEvent::Core(news));
+                let _ = events.blocking_send(AppEvent::Core(news(Box::new(doc))));
             }
         });
         if let Err(error) = asked {
-            tracing::debug!("cannot ask about a window: {error}");
+            tracing::debug!("cannot read a document: {error}");
         }
     }
 
@@ -398,9 +512,11 @@ impl App {
         }
         let now = Instant::now();
         let focused = self.state.outer_terminal_focus;
+        let viewer = self.has_viewer;
         let due = self.windows().is_some_and(|windows| {
             changed
                 || focused != windows.told.focused
+                || viewer == windows.told_hidden
                 || windows.renew_at.is_none_or(|at| now >= at)
                 || (windows.used
                     && windows
@@ -412,7 +528,11 @@ impl App {
         }
         let area = self.state.view.terminal_area;
         let drawn = self.drawn_terminals();
-        let shows = self.terminals_in_front();
+        let shows = if viewer {
+            self.terminals_in_front()
+        } else {
+            Vec::new()
+        };
         let mut window = OpenWindow {
             process: crate::engine::mark(),
             hides: shows
@@ -426,6 +546,7 @@ impl App {
             view: view(&self.state),
             area: [area.x, area.y, area.width, area.height],
             rings: self.rings(),
+            off_for: self.off_for(),
             ..OpenWindow::default()
         };
         let Some(name) = self.window_document() else {
@@ -434,6 +555,7 @@ impl App {
         let Some(windows) = self.windows() else {
             return;
         };
+        windows.told_hidden = !viewer;
         window.used_ms = windows.told.used_ms;
         window.expires_ms = windows.told.expires_ms;
         let moved = window.view != windows.told.view;
@@ -496,9 +618,23 @@ impl App {
     }
 
     fn rings(&self) -> bool {
+        self.state.sound.enabled || self.notifies()
+    }
+
+    /// Whether it tells a person outside of its own screen.
+    fn notifies(&self) -> bool {
         use crate::config::ToastDelivery;
         let delivery = self.state.toast_config.delivery;
-        self.state.sound.enabled || !matches!(delivery, ToastDelivery::Off | ToastDelivery::Apollo)
+        !matches!(delivery, ToastDelivery::Off | ToastDelivery::Apollo)
+    }
+
+    fn off_for(&self) -> Vec<String> {
+        if !self.rings() || self.notifies() {
+            return Vec::new();
+        }
+        let silent = |agent: &Agent| !self.state.sound.allows(Some(*agent));
+        let kinds = Agent::ALL.into_iter().filter(silent);
+        kinds.map(|agent| agent_label(agent).to_owned()).collect()
     }
 
     fn private_panes(&self) -> Vec<String> {
@@ -592,20 +728,36 @@ impl App {
         })
     }
 
-    /// Whether this is the window that acts for all: the one with the focus, else the one used
-    /// last, of those that show `terminal` if any does. Without a terminal it is about calling a
-    /// person, which some windows don't do. The app hears of a terminal's effects only
-    /// where it shows that terminal.
-    pub(crate) fn acts_for_all(&self, terminal: Option<&str>) -> bool {
-        let shows =
-            |window: &OpenWindow| terminal.is_some_and(|terminal| window.shows(terminal));
+    /// Whether this is the window that acts for all on what `terminal` asks for. The app hears of
+    /// that only where it shows the terminal.
+    fn acts_for_all(&self, terminal: &str) -> bool {
+        let shows = |window: &OpenWindow| window.shows(terminal);
+        // One that shows another machine can't act.
+        let takes_part = |window: &OpenWindow| {
+            !window.shows.is_empty() && (!window.is_of_app() || shows(window))
+        };
+        self.is_first(takes_part, shows)
+    }
+
+    /// Whether this is the window that calls a person for all, about an agent of this kind.
+    pub(crate) fn rings_for_all(&self, kind: Option<&str>) -> bool {
+        let is_off = |window: &OpenWindow| {
+            kind.is_some_and(|kind| window.off_for.iter().any(|off| off == kind))
+        };
+        self.is_first(|window| window.rings && !is_off(window), |_| false)
+    }
+
+    /// Whether this is the first of the windows that take part: the one with the focus, else one
+    /// that shows what it is about, else the one used last.
+    fn is_first(
+        &self,
+        takes_part: impl Fn(&OpenWindow) -> bool,
+        shows: impl Fn(&OpenWindow) -> bool,
+    ) -> bool {
         let first = self
             .open_windows()
             .into_iter()
-            .filter(|(_, window)| match terminal {
-                None => window.rings,
-                Some(_) => !window.is_of_app() || shows(window),
-            })
+            .filter(|(_, window)| takes_part(window))
             .max_by_key(|(name, window)| {
                 let place = (window.focused == Some(true), shows(window), window.used_ms);
                 (place, name.clone())
@@ -632,7 +784,7 @@ impl App {
                     .any(|entry| entry.terminal == id.as_str())
         });
         if shared {
-            self.acts_for_all(Some(id.as_str()))
+            self.acts_for_all(id.as_str())
         } else {
             self.terminal_runtimes.get(id).is_some()
         }
@@ -692,26 +844,35 @@ impl App {
         );
     }
 
-    /// The pane that this command put in front, if a window has to go there too.
-    pub(crate) fn follow_in_window(&mut self, respond_to: std::sync::mpsc::Sender<String>) -> bool {
+    /// The pane that this command put in front, if a window has to go there too. `focus` says that
+    /// the command chose that place, and it isn't only what was left.
+    pub(crate) fn follow_in_window(
+        &mut self,
+        focus: bool,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) -> bool {
         let new = view(&self.state);
-        let focused = self.state.active.and_then(|at| {
-            let pane = self.state.workspaces.get(at)?.focused_pane_id()?;
-            self.public_pane_id(at, pane)
-        });
-        let (Some(pane_id), Some(windows)) = (focused, self.windows()) else {
+        let front = self.front();
+        let (Some(front), Some(windows)) = (front, self.windows()) else {
             return false;
         };
         if new == windows.told.view {
             return false;
         }
-        let before = std::mem::replace(&mut windows.told.view, new.clone());
+        windows.told.view = new.clone();
         let Some(window) = windows.asks.clone() else {
             save_view(&new);
             return false;
         };
-        // Only the place in front counts: the window has its own place in every other tab.
-        if place_in_front(&before) == place_in_front(&new) && before.panes == new.panes {
+        // Only what is in front counts: the window has its own place in every other tab, and a
+        // person can have gone somewhere else since this command began.
+        let pane_id = front.pane.clone();
+        let last = windows.front.replace(front);
+        if last == windows.front {
+            return false;
+        }
+        // When what was in front is gone, the window finds its next place itself.
+        if !focus && last.is_some_and(|last| !has_pane(&self.state, &last.pane)) {
             return false;
         }
         self.ask(
@@ -722,7 +883,6 @@ impl App {
                     method: Method::PaneFocus(PaneTarget { pane_id }),
                 },
                 respond_to,
-                response_write_complete: None,
             },
         );
         true
@@ -811,13 +971,8 @@ impl App {
         Some(crate::api::ApiRequestMessage {
             request,
             respond_to,
-            response_write_complete: None,
         })
     }
-}
-
-fn place_in_front(view: &View) -> (&Option<String>, &[String]) {
-    (&view.workspace, &view.tabs)
 }
 
 /// Some requests answer late by themselves.

@@ -42,7 +42,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include the Apollo version, operating system and terminal. If relevant, include the server version and whether the connection is local or remote.
+      description: Include the Apollo version, operating system and terminal. If relevant, include what `apollo status` prints and whether the connection is local or remote.
       value: |
         - Apollo version (`apollo --version`):
         - Operating system:

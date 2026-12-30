@@ -37,13 +37,6 @@ impl Window {
     }
 }
 
-impl Drop for Window {
-    fn drop(&mut self) {
-        let _ = self.0.child.kill();
-        let _ = self.0.child.wait();
-    }
-}
-
 impl std::ops::Deref for Desk {
     type Target = World;
 
@@ -77,7 +70,8 @@ impl Desk {
         if !node.exists() {
             symlink("/bin/bash", node).unwrap();
         }
-        let script = format!("#!/usr/bin/env node\n{script}");
+        // By its path: the shell of a pane can have a real Node before it in `PATH`.
+        let script = format!("#!{}\n{script}", self.core.join("node").display());
         std::fs::write(self.core.join("claude"), script).unwrap();
     }
 
@@ -100,10 +94,18 @@ impl Desk {
         self.call("doc.get", json!({"name": "apollo.layout"}))["value"].clone()
     }
 
-    pub fn put(&self, name: &str, value: Value) {
-        let version = self.call("doc.get", json!({"name": name}))["version"].clone();
-        let params = json!({"name": name, "value": value, "version": version});
-        self.call("doc.set", params);
+    /// Changes a document. When somebody else wrote it meanwhile, it changes that.
+    pub fn change(&self, name: &str, change: impl Fn(&mut Value)) {
+        loop {
+            let mut document = self.call("doc.get", json!({"name": name}));
+            change(&mut document["value"]);
+            let params = json!({"name": name, "value": document["value"],
+                "version": document["version"]});
+            match self.try_call("doc.set", params) {
+                Ok(_) => return,
+                Err(error) => assert_eq!(error["data"]["kind"], "conflict", "{error}"),
+            }
+        }
     }
 
     /// A workspace in a folder; gives the id of its pane.
@@ -181,25 +183,44 @@ impl Desk {
         text.lines().map(str::to_owned).collect()
     }
 
-    /// What the hook of an agent writes. It says that the shell of the pane is one, which started
-    /// so much later.
+    /// What the hook of an agent does. It says that the shell of the pane is one, which started so
+    /// much later.
     pub fn conversation(&self, pane: &str, session: &str, started_ms: u64) {
-        let name = format!("tui.agent.{}", self.terminal(pane));
-        let session = json!({"kind": "id", "value": session, "source": "apollo:claude"});
         let terminal = self.terminal(pane);
         let shell = self.record(&terminal)["pid"].clone();
         let known = self.call("terminal.processes", json!({"terminal": terminal}));
-        let known = known["processes"].as_array().unwrap().iter();
-        let started = known.clone().find(|one| one["pid"] == shell).unwrap()["started_ms"].as_u64();
-        let started_ms = started.unwrap() + started_ms;
-        let owner = json!({"pid": shell, "started_ms": started_ms});
-        let options =
-            json!({"session": session["value"], "started_ms": started_ms, "argv": ["claude"]});
-        self.put(
-            &name,
-            json!({"kind": "claude", "incarnation": 1, "session": session, "owner": owner,
-                   "options": options}),
+        let mut known = known["processes"].as_array().unwrap().iter();
+        let started = known.find(|one| one["pid"] == shell).unwrap()["started_ms"].as_u64();
+        self.told(pane, session, &shell, started.unwrap() + started_ms);
+        let argv = ["claude", "--resume", session];
+        let key = format!("claude/{session}");
+        self.call(
+            "terminal.resume",
+            json!({"terminal": terminal, "argv": argv, "key": key}),
         );
+    }
+
+    /// The labels of an agent that is this process.
+    pub fn told(&self, pane: &str, session: &str, pid: &Value, started_ms: u64) {
+        let argv = r#"["claude","--resume","{conversation}"]"#;
+        let resume =
+            format!(r#"{{"agent":"claude","pid":{pid},"started_ms":{started_ms},"argv":{argv}}}"#);
+        let labels = json!({
+            "apollo.conversation": format!("claude/{session}"),
+            "apollo.conversation-pid": pid.to_string(),
+            "apollo.resume": resume,
+        });
+        let terminal = self.terminal(pane);
+        self.call(
+            "terminal.label",
+            json!({"terminal": terminal, "labels": labels}),
+        );
+    }
+
+    /// How the agent of a pane starts again, as its label says it.
+    pub fn way_back(&self, pane: &str) -> Value {
+        let labels = self.record(&self.terminal(pane))["labels"].take();
+        serde_json::from_str(labels["apollo.resume"].as_str().unwrap_or("null")).unwrap()
     }
 
     /// Core, and the processes that hold its programs: after an update the old one stays beside
@@ -232,12 +253,10 @@ impl Desk {
         while !done() {
             if Instant::now() >= end {
                 let records = self.records();
-                let short = records.iter().map(|record| {
-                    let keys = ["address", "pid", "waiting", "cwd", "argv", "labels"];
-                    let short: Vec<_> = keys.iter().map(|key| record[key].to_string()).collect();
-                    short.join(" ")
-                });
-                panic!("{what}:\n{}", short.collect::<Vec<_>>().join("\n"));
+                let known = records
+                    .iter()
+                    .map(|record| self.about_terminal(record["address"].as_str().unwrap()));
+                panic!("{what}:\n{}", known.collect::<Vec<_>>().join("\n\n"));
             }
             std::thread::sleep(Duration::from_millis(50));
         }

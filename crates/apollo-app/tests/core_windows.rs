@@ -9,6 +9,10 @@ use serde_json::Value;
 mod world;
 use world::{wait_until, Window, World};
 
+#[path = "support/slow_line.rs"]
+mod slow_line;
+use slow_line::slow_line;
+
 /// The leader key of control mode, which `esc` leaves.
 const CONTROL: &str = "\x11";
 
@@ -153,6 +157,103 @@ fn a_command_moves_the_window_used_last_and_no_other() {
     second.wait_for("home-42");
 }
 
+/// A window asks its terminal what it can do before it draws anything. Who types at once must not
+/// wait for that.
+#[test]
+fn what_is_typed_while_a_window_starts_is_not_lost() {
+    let Some(world) = World::new("early") else {
+        return;
+    };
+    let tabs = || {
+        world.json(&["tab", "list"])["result"]["tabs"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let asks = |window: &Window| {
+        wait_until("the window asks its terminal", || {
+            let shown = window.shown.lock().unwrap();
+            shown.windows(3).any(|bytes| bytes == b"\x1b[c")
+        });
+    };
+    // The first one makes the first workspace too.
+    let window = Window::open(&world, &[]);
+    asks(&window);
+    window.types("echo fir''st\r");
+    window.wait_for("first");
+    drop(window);
+
+    let window = Window::open(&world, &[]);
+    asks(&window);
+    window.types(&format!("{CONTROL}c"));
+    wait_until("a new tab", || tabs() == 2);
+    drop(window);
+
+    let window = Window::open(&world, &[]);
+    asks(&window);
+    window.types("echo ear''ly\r");
+    window.wait_for("early");
+}
+
+/// A command knows where the window was when it began. A person can go on meanwhile, so only a
+/// command that goes somewhere itself may move the window.
+#[test]
+fn a_command_that_goes_nowhere_asks_nothing_of_the_window() {
+    let Some(world) = World::new("stay") else {
+        return;
+    };
+    let window = Window::open_known(&world);
+    let folder = world.root.to_str().unwrap();
+    // It can't answer, and what it tells about itself gets old.
+    let pid = window.child.process_id().unwrap() as i32;
+    // SAFETY: the window that this test started.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let asked = world.root.join("asked");
+    let mut events = world
+        .command(
+            world.core.join("apollo-core"),
+            &["events", "--doc", "apollo.layout", "--topic", "tui.ask"],
+        )
+        .stdout(std::fs::File::create(&asked).unwrap())
+        .spawn()
+        .unwrap();
+    let heard = || std::fs::read_to_string(&asked).unwrap();
+    let follows = || heard().matches("\"follow\"").count();
+    // Until core tells this one something.
+    wait_until("somebody listens", || {
+        world.json(&["workspace", "rename", "w1", "here"]);
+        heard().contains("apollo.layout")
+    });
+
+    world.json(&["tab", "create", "--no-focus"]);
+    world.json(&["workspace", "create", "--cwd", folder, "--no-focus"]);
+    world.json(&[
+        "pane",
+        "split",
+        "w1:p1",
+        "--direction",
+        "right",
+        "--no-focus",
+    ]);
+    world.json(&["agent", "list"]);
+    world.json(&["tab", "list"]);
+    // Where the focus falls then, the window finds out itself.
+    world.json(&["pane", "close", "w1:p1"]);
+    let created = world.json(&["tab", "create", "--focus"]);
+    wait_until("the window is asked to go there", || follows() > 0);
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+    assert_eq!(follows(), 1, "{}", heard());
+    let _ = events.kill();
+    let _ = events.wait();
+    let tab = &created["result"]["tab"]["tab_id"];
+    wait_until("the window goes there", || {
+        let tabs = world.json(&["tab", "list"]);
+        let mut tabs = tabs["result"]["tabs"].as_array().unwrap().iter();
+        tabs.any(|one| one["tab_id"] == *tab && one["focused"] == true)
+    });
+}
+
 #[test]
 fn closing_and_ending_a_pane_reaches_every_window() {
     let Some(world) = World::new("close") else {
@@ -212,6 +313,46 @@ fn closing_and_ending_a_pane_reaches_every_window() {
     assert_eq!(names(&world, "workspace", "label").len(), 1);
 }
 
+/// The person goes from one window to the other, and the first one says so last.
+#[test]
+fn a_program_keeps_the_focus_while_one_of_two_windows_has_it() {
+    let Some(world) = World::new("focus") else {
+        return;
+    };
+    let first = Window::open_known(&world);
+    first.wait_for("$");
+    let heard = world.root.join("heard");
+    let reads = format!(
+        "printf '\\033[?1004h'; stty raw -echo; cat >{}",
+        heard.display()
+    );
+    let output = world.run(&["pane", "run", "w1:p1", &reads]);
+    assert!(output.status.success(), "{output:?}");
+    wait_until("the program reads", || heard.exists());
+    std::thread::sleep(Duration::from_millis(500));
+    let second = Window::open_known(&world);
+    let last = || {
+        let heard = std::fs::read(&heard).unwrap();
+        String::from_utf8_lossy(&heard[heard.len().saturating_sub(3)..]).into_owned()
+    };
+    // Each says at first that it hasn't the focus.
+    for window in [&first, &second] {
+        window.types("\x1b[O");
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    first.types("\x1b[I");
+    wait_until("the focus", || last() == "\x1b[I");
+    for (from, to) in [(&first, &second), (&second, &first)] {
+        to.types("\x1b[I");
+        std::thread::sleep(Duration::from_millis(700));
+        from.types("\x1b[O");
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(last(), "\x1b[I");
+    }
+    first.types("\x1b[O");
+    wait_until("nobody looks", || last() == "\x1b[O");
+}
+
 #[test]
 fn a_window_survives_the_death_of_core() {
     let Some(world) = World::new("death") else {
@@ -233,6 +374,28 @@ fn a_window_survives_the_death_of_core() {
     assert_eq!(names(&world, "workspace", "workspace_id").len(), 1);
     window.types(&format!("{CONTROL}d"));
     assert!(window.end().success());
+}
+
+/// Somebody stops core without Apollo. The window must not start it again.
+#[test]
+fn a_window_ends_when_core_was_stopped_and_leaves_it_stopped() {
+    let Some(world) = World::new("gone") else {
+        return;
+    };
+    let mut window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let core = |args: &[&str]| {
+        let output = world.command(world.core.join("apollo-core"), args).output();
+        String::from_utf8(output.unwrap().stdout).unwrap()
+    };
+    core(&["server", "stop"]);
+    let begun = std::time::Instant::now();
+    while window.child.try_wait().unwrap().is_none() {
+        assert!(!core(&["--json", "server", "ls"]).contains("\"running\":true"));
+        assert!(begun.elapsed().as_secs() < 30, "{}", window.screen());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(window.shows("server shut down"), "it says why");
 }
 
 #[test]
@@ -273,6 +436,105 @@ fn what_is_typed_while_core_restarts_arrives_whole_and_once() {
     }
 }
 
+/// The programs that carry the connections of the window with this process.
+fn lines(window: u32) -> Vec<i32> {
+    let pid = window.to_string();
+    let mut list = std::process::Command::new("pgrep");
+    let output = list
+        .args(["-P", &pid, "-f", "apollo-core connect"])
+        .output();
+    let text = String::from_utf8(output.unwrap().stdout).unwrap();
+    text.split_whitespace()
+        .map(|pid| pid.parse().unwrap())
+        .collect()
+}
+
+/// Ends the connections of a window, and waits until it tries to get others.
+fn cut(window: u32) {
+    let lost = lines(window);
+    assert!(!lost.is_empty());
+    for pid in &lost {
+        // SAFETY: a program of this test.
+        unsafe { libc::kill(*pid, libc::SIGKILL) };
+    }
+    wait_until("another connection", || {
+        let now = lines(window);
+        !now.is_empty() && now.iter().all(|pid| !lost.contains(pid))
+    });
+}
+
+/// Each new connection ends too, always a little later: while core opens the pane, while the window
+/// asks which program it has, and while what waited goes in.
+#[test]
+fn typing_goes_on_when_each_new_connection_ends_too() {
+    let Some(mut world) = World::new("cuts") else {
+        return;
+    };
+    slow_line(&mut world, Duration::from_millis(100));
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let file = world.root.join("lines");
+    window.types(&format!("cat >'{}'\r", file.display()));
+    wait_until("cat runs", || file.exists());
+    let line = |number: u32| format!("line {number} of sixty\n");
+    let pid = window.child.process_id().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for later in 0..6 {
+                cut(pid);
+                std::thread::sleep(Duration::from_millis(300 + 50 * later));
+            }
+        });
+        for number in 1..=60 {
+            window.types(&line(number).replace('\n', "\r"));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let typed = || std::fs::read_to_string(&file).unwrap_or_default();
+    let end = Instant::now() + Duration::from_secs(15);
+    while !typed().ends_with(&line(60)) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(typed(), (1..=60).map(line).collect::<String>());
+}
+
+/// A window that lives long sees many connections.
+#[test]
+fn a_new_connection_costs_a_window_no_thread() {
+    let Some(world) = World::new("threads") else {
+        return;
+    };
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    let pid = window.child.process_id().unwrap();
+    let threads = || {
+        let list = if cfg!(target_os = "macos") {
+            "-M"
+        } else {
+            "-L"
+        };
+        let mut threads = std::process::Command::new("ps");
+        let output = threads
+            .args([list, "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).lines().count()
+    };
+    let cuts = |count: u32| {
+        for _ in 0..count {
+            cut(pid);
+            // It opens its streams again, and what works only for a moment is over.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        threads()
+    };
+    let first = cuts(1);
+    let last = cuts(5);
+    // One thread waits ten seconds after each cut, and may tell the person then. One more for each
+    // stream would make it 20 on top.
+    assert!(last <= first + 8, "{first} threads became {last}");
+}
+
 #[test]
 fn a_window_whose_terminal_goes_leaves_nothing_behind() {
     let Some(world) = World::new("hangup") else {
@@ -285,10 +547,12 @@ fn a_window_whose_terminal_goes_leaves_nothing_behind() {
         .into_iter()
         .filter(|folder| !before.contains(folder))
         .collect();
-    let Window { mut child, .. } = window.hang_up();
-    wait_until("the window ends", || child.try_wait().unwrap().is_some());
+    let mut window = window.hang_up();
+    wait_until("the window ends", || {
+        window.child.try_wait().unwrap().is_some()
+    });
     assert!(!new.is_empty());
-    let pid = child.process_id();
+    let pid = window.child.process_id();
     assert!(
         new.iter().any(|folder| !folder.exists()),
         "{new:?} of {pid:?} is still there"
@@ -463,6 +727,62 @@ fn a_window_says_at_its_start_what_is_wrong_in_the_settings() {
     let window = Window::open(&world, &[]);
     window.wait_for("config.toml");
     window.wait_for("apollo config check");
+}
+
+#[test]
+fn a_window_says_that_the_saved_layout_was_damaged_until_it_is_right_again() {
+    let Some(world) = World::new("damaged") else {
+        return;
+    };
+    let told = "the saved layout was damaged";
+    let file = world
+        .root
+        .join("s/apollo-core")
+        .join(&world.session)
+        .join("docs.json");
+    let core = |args: &[&str]| {
+        let done = world.command(world.core.join("apollo-core"), args).output();
+        assert!(done.unwrap().status.success(), "{args:?}");
+    };
+    let new_core = || {
+        // One that ends just now gives no answer.
+        let pid = || {
+            let status = world.try_call("server.status", serde_json::json!({}));
+            status.ok()?["pid"].as_i64()
+        };
+        let old = pid().unwrap();
+        // SAFETY: the core that this test started.
+        unsafe { libc::kill(old as i32, libc::SIGKILL) };
+        wait_until("another core runs", || pid().is_some_and(|new| new != old));
+    };
+    let mut window = Window::open(&world, &[]);
+    window.wait_for("$");
+    world.create_workspace();
+    assert!(!window.screen().contains(told));
+    window.types(&format!("{CONTROL}d"));
+    window.end();
+
+    // At its start.
+    core(&["server", "stop"]);
+    std::fs::write(&file, "{broken").unwrap();
+    let window = Window::open(&world, &[]);
+    window.wait_for(told);
+    // New settings don't take it away.
+    world.configure("onboarding = false\n[ui]\nmouse_captur = false\n");
+    assert!(world.run(&["server", "reload-config"]).status.success());
+    window.wait_for("has unknown keys");
+    window.wait_for(told);
+
+    // After a change it is saved, and the next core has it.
+    world.create_workspace();
+    new_core();
+    window.wait_without(told);
+    window.wait_for("has unknown keys");
+
+    // And when it happens to an open window.
+    std::fs::write(&file, "{broken").unwrap();
+    new_core();
+    window.wait_for(told);
 }
 
 #[test]

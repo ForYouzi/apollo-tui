@@ -5,9 +5,8 @@
 //!
 //! `run`, `read_text`, `stat` and `make_folder` can take a trip to the other machine, so they are
 //! never called on the thread that draws. The path verbs only look at the text of a path.
-// The hooks of another machine need what nobody uses yet.
-#![allow(dead_code)]
 
+use crate::start_program::StartProgram as _;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -26,8 +25,10 @@ use crate::core::Core;
 const ANSWER: Duration = Duration::from_secs(20);
 /// How long something may take that is done with one path.
 const ONE_PATH: Duration = Duration::from_secs(10);
+/// A file is not any more what somebody read.
+pub(crate) const CHANGED: io::ErrorKind = io::ErrorKind::ResourceBusy;
 /// Runs the command that follows, on a machine with Windows.
-const POWERSHELL: [&str; 5] = [
+pub(crate) const POWERSHELL: [&str; 5] = [
     "powershell.exe",
     "-NoLogo",
     "-NoProfile",
@@ -86,6 +87,8 @@ pub(crate) struct Run<'a> {
     pub(crate) cwd: Option<&'a Path>,
     /// On top of the variables of this process here, and of those that programs get there.
     pub(crate) env: &'a [(&'a str, &'a str)],
+    /// Here too it gets the variables that core gives to panes, not those of this process.
+    pub(crate) as_in_panes: bool,
     pub(crate) input: Option<&'a [u8]>,
     /// After this time it is ended.
     pub(crate) limit: Duration,
@@ -157,6 +160,13 @@ pub(crate) fn place() -> &'static Place {
     PLACE.get_or_init(Place::here)
 }
 
+/// Lets a test work as if this computer had another system. Each test has a process of its own.
+#[cfg(test)]
+pub(crate) fn work_as(os: &str) {
+    let facts = Facts { os: os.to_owned(), ..Facts::of_this_computer() };
+    work_at(Place::Here(facts)).unwrap();
+}
+
 /// Lets this process work on another machine. Call it before anything asks for [`place`].
 pub(crate) fn work_at(place: Place) -> io::Result<()> {
     PLACE
@@ -177,6 +187,16 @@ impl Place {
 
     pub(crate) fn is_here(&self) -> bool {
         matches!(self, Self::Here(_))
+    }
+
+    /// Its name in the network. A core has that name unless somebody gave it another one.
+    pub(crate) fn hostname(&self) -> Option<String> {
+        match self {
+            Self::Here(_) => crate::platform::hostname(),
+            Self::There { core, .. } => {
+                core.hello()["core"]["name"].as_str().map(str::to_owned)
+            }
+        }
     }
 
     /// The home folder, as shells know it.
@@ -202,7 +222,8 @@ impl Place {
             Self::Here(_) => match crate::core::active() {
                 Some(core) => {
                     // Core has other variables than this process.
-                    let own = std::env::vars_os();
+                    let own = (!run.as_in_panes).then(std::env::vars_os);
+                    let own = own.into_iter().flatten();
                     let own = own.filter_map(|(name, value)| {
                         Some((name.into_string().ok()?, value.into_string().ok()?))
                     });
@@ -306,6 +327,56 @@ impl Place {
         }
     }
 
+    /// Writes a file that has to be as it was read, `None` when nothing was there. The error is
+    /// [`CHANGED`] when somebody else wrote it meanwhile. Nothing is written then.
+    pub(crate) fn replace(&self, path: &Path, old: Option<&[u8]>, new: &[u8]) -> io::Result<()> {
+        let Self::There { core, .. } = self else {
+            let same = match (look_here(path)?, old) {
+                (Found::File(now), Some(old)) => now == old,
+                (Found::Nothing, None) => true,
+                _ => false,
+            };
+            return if same { self.write(path, new) } else { Err(changed(path)) };
+        };
+        let mut params = json!({"path": text(path), "data": BASE64.encode(new)});
+        match old {
+            Some(old) => params["replaces"] = BASE64.encode(old).into(),
+            None => params["create"] = true.into(),
+        }
+        match core.call("file.write", params) {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind == "conflict" => Err(changed(path)),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Whether [`Self::write`] can take the place of this file, which is there. A new file would
+    /// only take the place of one of its names.
+    pub(crate) fn may_replace(&self, path: &Path) -> io::Result<()> {
+        if self.is_here() {
+            return crate::integration::check_config_target(path);
+        }
+        if self.facts().is_windows() {
+            return Ok(());
+        }
+        let ended = self.run(&Run {
+            argv: &["find", "-L", &text(path), "-maxdepth", "0", "-links", "+1"],
+            limit: ONE_PATH,
+            ..Run::default()
+        })?;
+        if !ended.succeeded() {
+            // It went away meanwhile: then its write says so.
+            return match self.stat(path)? {
+                None => Ok(()),
+                Some(_) => Err(io::Error::other(ended.failure("find"))),
+            };
+        }
+        if ended.text().is_empty() {
+            return Ok(());
+        }
+        Err(crate::integration::has_more_names(path))
+    }
+
     /// Lets everybody run a file. Windows has no such right.
     pub(crate) fn make_executable(&self, path: &Path) -> io::Result<()> {
         match self {
@@ -325,6 +396,15 @@ impl Place {
             Self::There { .. } => {
                 self.do_with(path, &["rm", "-f"], "[System.IO.File]::Delete($env:APOLLO_PATH)")
             }
+        }
+    }
+
+    /// Removes a file that has to be as it was read, else the error is [`CHANGED`]. It may be gone.
+    pub(crate) fn remove_same(&self, path: &Path, old: &[u8]) -> io::Result<()> {
+        match self.look_at(&[path.to_path_buf()]).remove(0)? {
+            Found::Nothing => Ok(()),
+            Found::File(now) if now == old => self.remove_file(path),
+            _ => Err(changed(path)),
         }
     }
 
@@ -515,6 +595,21 @@ impl Place {
         }
     }
 
+    /// The program of a command, whose path can start at `folder`. A bare name stays: the system
+    /// there looks for it.
+    pub(crate) fn program(&self, program: &str, folder: &Path) -> PathBuf {
+        let Self::There { facts, .. } = self else {
+            return crate::plugin_command::program_for_cwd(program, folder);
+        };
+        let windows = facts.is_windows();
+        if !program.contains(|c| is_separator(c, windows)) {
+            return program.into();
+        }
+        let rest = program.strip_prefix('.');
+        let rest = rest.and_then(|rest| rest.strip_prefix(|c| is_separator(c, windows)));
+        self.join(folder, rest.unwrap_or(program))
+    }
+
     /// The folder that a path is in.
     pub(crate) fn parent(&self, path: &Path) -> Option<PathBuf> {
         match self {
@@ -550,6 +645,11 @@ impl Place {
             None => path.into(),
         }
     }
+}
+
+fn changed(path: &Path) -> io::Error {
+    let why = format!("{} was changed meanwhile; try again", path.display());
+    io::Error::new(CHANGED, why)
 }
 
 fn look_here(path: &Path) -> io::Result<Found> {
@@ -625,6 +725,13 @@ fn parent(path: &str, windows: bool) -> Option<String> {
     // `/` and `C:\` keep their separator.
     let is_root = short.is_empty() || (windows && short.ends_with(':'));
     Some(if is_root { folder } else { short }.to_owned())
+}
+
+/// The last part of a path on a machine that this process knows nothing about, such as the one that
+/// a window shows. The path itself says which system it is of.
+pub(crate) fn name_on_another_machine(path: &str) -> String {
+    let windows = !path.starts_with('/');
+    name(path, windows).unwrap_or_else(|| path.to_owned())
 }
 
 fn name(path: &str, windows: bool) -> Option<String> {
@@ -713,7 +820,7 @@ fn run_here(run: &Run<'_>) -> io::Result<Ended> {
     if let Some(cwd) = run.cwd {
         command.current_dir(cwd);
     }
-    let mut child = command.spawn()?;
+    let mut child = command.start()?;
     if let (Some(mut stdin), Some(input)) = (child.stdin.take(), run.input) {
         let input = input.to_vec();
         crate::thread_spawn::spawn_named("apollo-program-input", move || {

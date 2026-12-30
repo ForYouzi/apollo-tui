@@ -245,10 +245,6 @@ fn completion_command_prints_zsh_script_without_session_startup() {
         !stdout.contains("--direction=[]"),
         "zsh completions should not suggest equals-style direction values: {stdout}"
     );
-    assert!(
-        !stdout.contains("live-handoff"),
-        "internal server handoff command should not be completed: {stdout}"
-    );
 }
 
 #[test]
@@ -413,19 +409,4 @@ fn removed_show_changelog_flag_fails_before_nested_guard() {
         !stderr.contains("nested apollo"),
         "unknown flag should be rejected before nested guard: {stderr}"
     );
-}
-
-#[test]
-fn server_live_handoff_is_refused_and_starts_nothing() {
-    let base = unique_test_dir();
-    fs::create_dir_all(&base).unwrap();
-    let handoff = run_cli(&base.join("apollo.sock"), &["server", "live-handoff"]);
-    assert_eq!(handoff.status.code(), Some(1), "{handoff:?}");
-    let stderr = String::from_utf8_lossy(&handoff.stderr);
-    assert!(
-        stderr.contains("apollo has no server to hand off"),
-        "unexpected stderr: {stderr}"
-    );
-    assert!(!base.join("apollo-core").exists(), "it started core");
-    cleanup_test_base(&base);
 }

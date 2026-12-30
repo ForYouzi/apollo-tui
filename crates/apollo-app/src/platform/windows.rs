@@ -1,5 +1,4 @@
 use std::{
-    cmp::Ordering,
     collections::{HashMap, HashSet, VecDeque},
     ffi::{c_void, OsStr},
     mem::{size_of, MaybeUninit},
@@ -22,8 +21,6 @@ pub(crate) use notifications::{
     show_actionable_desktop_notification, show_desktop_notification,
 };
 pub(crate) use power::monitor_host_power;
-
-static ALLOW_UNELEVATED_CLIENTS: OnceLock<bool> = OnceLock::new();
 
 pub(crate) struct PrivateLocalListener {
     listener: interprocess::os::windows::named_pipe::PipeListener<
@@ -159,25 +156,6 @@ impl std::io::Write for ChildPipe {
     }
 }
 
-pub(crate) fn allow_unelevated_clients() {
-    let _ = ALLOW_UNELEVATED_CLIENTS.set(true);
-}
-
-pub(crate) fn probe_local_server(path: &std::path::Path) -> std::io::Result<()> {
-    use interprocess::os::windows::named_pipe::{pipe_mode::Bytes, DuplexPipeStream};
-    use interprocess::ConnectWaitMode;
-
-    // The local-socket wrapper ignores wait_mode on Windows in interprocess
-    // 2.4.2. Its named-pipe API honors it without importing/reopening a handle.
-    let name = format!(r"\\.\pipe\{}", path.to_string_lossy());
-    DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
-        name.as_str(),
-        ConnectWaitMode::Timeout(Duration::from_millis(500)),
-    )
-    .map(|_| ())
-    .map_err(local_server_connection_error)
-}
-
 pub(crate) fn connect_local_stream_with_timeout(
     path: &std::path::Path,
     timeout: Duration,
@@ -189,7 +167,6 @@ pub(crate) fn connect_local_stream_with_timeout(
         interprocess::ConnectWaitMode::Timeout(timeout),
     )
     .map(|pipe| crate::ipc::LocalStream::NamedPipe(pipe.into()))
-    .map_err(local_server_connection_error)
 }
 
 pub(crate) fn local_server_security_descriptor(
@@ -218,8 +195,7 @@ pub(crate) fn local_server_security_descriptor(
     {
         return Err(std::io::Error::last_os_error());
     }
-    let allow_unelevated = ALLOW_UNELEVATED_CLIENTS.get().copied().unwrap_or(false);
-    let integrity = if elevation.TokenIsElevated != 0 && !allow_unelevated {
+    let integrity = if elevation.TokenIsElevated != 0 {
         "HI"
     } else {
         "ME"
@@ -281,20 +257,6 @@ fn user_security_descriptor(
     SecurityDescriptor::deserialize(&sddl)
 }
 
-pub(crate) fn local_server_connection_error(error: std::io::Error) -> std::io::Error {
-    if error.kind() != std::io::ErrorKind::PermissionDenied {
-        return error;
-    }
-    std::io::Error::new(
-        error.kind(),
-        format!(
-            "For an elevated server, use an administrator terminal. Sharing with ordinary \
-             clients requires stopping it there and restarting its `apollo server` command \
-             with --allow-unelevated-clients (closes panes). {error}"
-        ),
-    )
-}
-
 pub(crate) fn windows_virtual_terminal_input_active() -> bool {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::{
@@ -307,23 +269,6 @@ pub(crate) fn windows_virtual_terminal_input_active() -> bool {
     }
     let mut mode = 0;
     (unsafe { GetConsoleMode(handle, &mut mode) } != 0) && mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0
-}
-
-pub(crate) fn classify_child_exit(status: &portable_pty::ExitStatus) -> super::ChildExitReason {
-    // STATUS_CONTROL_C_EXIT is reported without a Unix signal by portable-pty.
-    if status.exit_code() == 0xC000013A {
-        super::ChildExitReason::Interrupted
-    } else {
-        super::ChildExitReason::Exited
-    }
-}
-
-pub(crate) fn host_shutdown_in_progress() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-
-    // This describes the current Windows session, including logoff. Child exit
-    // codes alone cannot distinguish host shutdown from ordinary process failure.
-    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 pub(crate) struct RemoteBridgeWake;
@@ -478,7 +423,9 @@ pub(crate) fn create_config_temporary(
         lpSecurityDescriptor: null_mut(),
         bInheritHandle: 0,
     };
-    descriptor.write_to_security_attributes(&mut attributes);
+    // interprocess has another version of windows-sys, with a type of its own.
+    // SAFETY: it points to a SECURITY_ATTRIBUTES that can be written.
+    unsafe { descriptor.write_to_security_attributes_ptr((&raw mut attributes).cast()) };
     let path = extended_length_path(path)?;
     let handle = unsafe {
         CreateFileW(
@@ -601,6 +548,8 @@ use windows_sys::{
     Wdk::System::Threading::ProcessWow64Information, Win32::System::Kernel::STRING32,
 };
 
+#[cfg(test)]
+use super::typed_command::interactive_shell_command;
 use windows_sys::{
     Wdk::System::Threading::ProcessCommandLineInformation,
     Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation},
@@ -610,9 +559,7 @@ use windows_sys::{
             MAX_PATH, NTSTATUS, STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL,
             STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS, UNICODE_STRING,
         },
-        Globalization::{CompareStringOrdinal, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN},
         Security::SECURITY_ATTRIBUTES,
-        Storage::FileSystem::CreateDirectoryW,
         System::{
             Console::GetConsoleWindow,
             DataExchange::{
@@ -629,8 +576,7 @@ use windows_sys::{
                 },
             },
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-                JobObjectExtendedLimitInformation, QueryInformationJobObject,
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
                 SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             },
@@ -642,10 +588,9 @@ use windows_sys::{
             Threading::{
                 GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, IsWow64Process2,
                 OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,
-                TerminateProcess, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS,
-                PROCESS_BASIC_INFORMATION, PROCESS_QUERY_INFORMATION,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-                PROCESS_VM_READ, THREAD_SUSPEND_RESUME,
+                CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS, PROCESS_BASIC_INFORMATION,
+                PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+                THREAD_SUSPEND_RESUME,
             },
         },
         UI::{
@@ -665,7 +610,7 @@ use windows_sys::{
     },
 };
 
-use super::{ClipboardImage, ForegroundJob, Signal};
+use super::{ClipboardImage, ForegroundJob};
 
 const STILL_ACTIVE: u32 = 259;
 const FOREGROUND_PROCESS_SNAPSHOT_CACHE_TTL: Duration = Duration::from_millis(250);
@@ -713,10 +658,6 @@ pub(crate) fn native_machine_type() -> u16 {
 
 pub(crate) fn terminal_title_for_presentation(title: &str) -> &str {
     title.strip_prefix("Administrator: ").unwrap_or(title)
-}
-
-pub(crate) fn prepare_paste_text_for_pty_platform(text: String) -> String {
-    text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 pub(crate) fn normalize_cwd_for_launch_platform(path: &std::path::Path) -> PathBuf {
@@ -855,52 +796,6 @@ static PROCESS_RUNTIME_MARKER_CACHE: LazyLock<Mutex<HashMap<u32, CachedProcessRu
 static GIT_BASH_PROCESS_CACHE: LazyLock<Mutex<HashMap<u32, CachedGitBashProcess>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn quote_windows_command_line_arg(value: &str) -> String {
-    if !value.is_empty()
-        && !value
-            .chars()
-            .any(|ch| matches!(ch, ' ' | '\t' | '\n' | '\x0b' | '"'))
-    {
-        return value.to_string();
-    }
-
-    let mut quoted = String::from("\"");
-    let mut backslashes = 0;
-    for ch in value.chars() {
-        if ch == '\\' {
-            backslashes += 1;
-            continue;
-        }
-        if ch == '"' {
-            quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
-        } else {
-            quoted.push_str(&"\\".repeat(backslashes));
-        }
-        backslashes = 0;
-        quoted.push(ch);
-    }
-    quoted.push_str(&"\\".repeat(backslashes * 2));
-    quoted.push('"');
-    quoted
-}
-
-pub(crate) fn create_remote_ssh_config_dir(_control_socket_name: &str) -> std::io::Result<PathBuf> {
-    let base = remote_private_temp_base();
-    std::fs::create_dir_all(&base)?;
-    for attempt in 0..100 {
-        let dir = base.join(format!("ssh-{}-{attempt}", std::process::id()));
-        match create_remote_private_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "failed to create private apollo ssh config directory",
-    ))
-}
-
 pub(crate) fn create_remote_ssh_config_file(
     path: &std::path::Path,
 ) -> std::io::Result<std::fs::File> {
@@ -908,29 +803,6 @@ pub(crate) fn create_remote_ssh_config_file(
         .write(true)
         .create_new(true)
         .open(path)
-}
-
-pub(crate) fn create_remote_private_dir(path: &std::path::Path) -> std::io::Result<()> {
-    use interprocess::os::windows::security_descriptor::{
-        AsSecurityDescriptorExt as _, SecurityDescriptor,
-    };
-    use widestring::U16CString;
-
-    let sddl = U16CString::from_str("D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;OW)")
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
-    let security_descriptor = SecurityDescriptor::deserialize(&sddl)?;
-    let mut security_attributes = SECURITY_ATTRIBUTES {
-        nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
-        lpSecurityDescriptor: null_mut(),
-        bInheritHandle: 0,
-    };
-    security_descriptor.write_to_security_attributes(&mut security_attributes);
-    let path = extended_length_path(path)?;
-    if unsafe { CreateDirectoryW(path.as_ptr(), &security_attributes) } != 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
 }
 
 fn extended_length_path(path: &std::path::Path) -> std::io::Result<Vec<u16>> {
@@ -1245,8 +1117,6 @@ impl ProcessSnapshot {
     }
 }
 
-pub fn raise_server_nofile_limit() {}
-
 pub(crate) fn apply_pane_runtime_marker_platform(command: &mut portable_pty::CommandBuilder) {
     if command_uses_git_bash(command) {
         command.env(PANE_RUNTIME_MARKER_ENV_VAR, next_pane_runtime_marker());
@@ -1266,58 +1136,6 @@ fn raw_command_shell(comspec: Option<std::ffi::OsString>) -> std::ffi::OsString 
     comspec
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into())
-}
-
-pub(crate) fn interactive_shell_command(argv: &[String], shell_name: &str) -> Option<String> {
-    let shell_name = shell_name.to_ascii_lowercase();
-    let powershell = shell_name.contains("powershell") || shell_name.contains("pwsh");
-    let script = powershell_agent_script(argv)?;
-    if powershell {
-        Some(script)
-    } else {
-        Some(cmd_encoded_powershell_command(&script))
-    }
-}
-
-fn powershell_agent_script(argv: &[String]) -> Option<String> {
-    let (program, args) = argv.split_first()?;
-    if args.is_empty() {
-        return Some(format!("& {}", super::quote_powershell_arg(program)));
-    }
-
-    let powershell_args = args
-        .iter()
-        .map(|arg| super::quote_powershell_arg(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let command_line = args
-        .iter()
-        .map(|arg| quote_windows_command_line_arg(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
-    // Windows PowerShell 5.1's Start-Process -Wait can fail if a short-lived
-    // shim exits before its process tree is enrolled for waiting. Wait on the
-    // launched process instead. Keep variables scoped to the script block and
-    // never exit the interactive shell that submitted the command.
-    Some(format!(
-        "if((Get-Command {} -ErrorAction SilentlyContinue).CommandType -eq 'ExternalScript'){{& {} {}}}else{{& {{ $child = Start-Process -FilePath {} -ArgumentList {} -NoNewWindow -PassThru -ErrorAction Stop; try {{ $child.WaitForExit() }} finally {{ $child.Dispose() }} }}}}",
-        super::quote_powershell_arg(program),
-        super::quote_powershell_arg(program),
-        powershell_args,
-        super::quote_powershell_arg(program),
-        super::quote_powershell_arg(&command_line),
-    ))
-}
-
-fn cmd_encoded_powershell_command(script: &str) -> String {
-    use base64::Engine as _;
-
-    let utf16 = script
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect::<Vec<_>>();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    format!("powershell.exe -NoLogo -NoProfile -EncodedCommand {encoded}")
 }
 
 pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::process::Command {
@@ -1482,27 +1300,11 @@ fn detached_custom_command_process_with_comspec(
 
     let mut process = std::process::Command::new(raw_command_shell(comspec));
     process.arg("/d").arg("/c").raw_arg(command);
+    process.env(super::ONLY_IN_PATH.0, super::ONLY_IN_PATH.1);
     process
 }
 
-pub(crate) fn pane_custom_command_pty_builder_platform(
-    command: &str,
-) -> portable_pty::CommandBuilder {
-    pane_custom_command_pty_builder_with_comspec(command, std::env::var_os("ComSpec"))
-}
-
-fn pane_custom_command_pty_builder_with_comspec(
-    command: &str,
-    comspec: Option<std::ffi::OsString>,
-) -> portable_pty::CommandBuilder {
-    let mut builder = portable_pty::CommandBuilder::new(raw_command_shell(comspec));
-    builder.arg("/d");
-    builder.arg("/c");
-    builder.raw_arg(command);
-    builder
-}
-
-pub(crate) fn scrollback_editor_argv(path: &std::path::Path) -> std::io::Result<Vec<String>> {
+pub(crate) fn scrollback_editor_here(path: &std::path::Path) -> std::io::Result<Vec<String>> {
     let editor = std::env::var("VISUAL")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -1543,191 +1345,10 @@ pub(crate) fn configure_background_command_platform(command: &mut std::process::
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
-pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
-    if current_job_kills_processes_on_close()? {
-        launch_server_daemon_with_wmi(command)
-    } else {
-        command.spawn().map(|child| child.id())
-    }
-}
-
-fn launch_server_daemon_with_wmi(command: &std::process::Command) -> std::io::Result<u32> {
-    // WMI resolves the class from this Rust type name, including CIM casing.
-    #[allow(non_camel_case_types)]
-    #[derive(serde::Deserialize)]
-    struct Win32_Process;
-
-    // WMI serializes this embedded object using the matching CIM class name.
-    #[allow(non_camel_case_types)]
-    #[derive(serde::Serialize)]
-    struct Win32_ProcessStartup {
-        #[serde(rename = "CreateFlags")]
-        create_flags: u32,
-        #[serde(rename = "EnvironmentVariables")]
-        environment_variables: Vec<String>,
-    }
-
-    #[derive(serde::Serialize)]
-    struct CreateInput {
-        #[serde(rename = "CommandLine")]
-        command_line: String,
-        #[serde(rename = "CurrentDirectory")]
-        current_directory: String,
-        #[serde(rename = "ProcessStartupInformation")]
-        process_startup_information: Win32_ProcessStartup,
-    }
-
-    #[derive(serde::Deserialize)]
-    struct CreateOutput {
-        #[serde(rename = "ProcessId")]
-        process_id: Option<u32>,
-        #[serde(rename = "ReturnValue")]
-        return_value: u32,
-    }
-
-    let current_directory = command
-        .get_current_dir()
-        .map(std::path::Path::to_path_buf)
-        .map(Ok)
-        .unwrap_or_else(std::env::current_dir)?;
-    let input = CreateInput {
-        command_line: windows_command_line(command)?,
-        current_directory: unicode_windows_value(
-            &current_directory.into_os_string(),
-            "working directory",
-        )?,
-        process_startup_information: Win32_ProcessStartup {
-            create_flags: DETACHED_PROCESS,
-            environment_variables: effective_command_environment(command)?,
-        },
-    };
-
-    let connection = wmi::WMIConnection::new()
-        .map_err(|err| std::io::Error::other(format!("failed to connect to WMI: {err}")))?;
-    let output: CreateOutput = connection
-        .exec_class_method::<Win32_Process, _>("Create", &input)
-        .map_err(|err| std::io::Error::other(format!("WMI Win32_Process.Create failed: {err}")))?;
-    if output.return_value != 0 {
-        return Err(std::io::Error::other(format!(
-            "WMI Win32_Process.Create returned error {}",
-            output.return_value
-        )));
-    }
-    output.process_id.ok_or_else(|| {
-        std::io::Error::other("WMI Win32_Process.Create succeeded without a process id")
-    })
-}
-
-fn windows_command_line(command: &std::process::Command) -> std::io::Result<String> {
-    std::iter::once(command.get_program())
-        .chain(command.get_args())
-        .map(|value| {
-            unicode_windows_value(value, "server command argument")
-                .map(|value| quote_windows_command_line_arg(&value))
-        })
-        .collect::<std::io::Result<Vec<_>>>()
-        .map(|parts| parts.join(" "))
-}
-
-fn effective_command_environment(command: &std::process::Command) -> std::io::Result<Vec<String>> {
-    let mut environment = std::env::vars_os()
-        .map(|(key, value)| {
-            Ok((
-                unicode_windows_value(&key, "inherited environment variable name")?,
-                unicode_windows_value(&value, "inherited environment variable value")?,
-            ))
-        })
-        .collect::<std::io::Result<Vec<(String, String)>>>()?;
-    for (key, value) in command.get_envs() {
-        let key = unicode_windows_value(key, "environment variable name")?;
-        environment.retain(|(inherited, _)| windows_environment_key_cmp(inherited, &key).is_ne());
-        if let Some(value) = value {
-            environment.push((
-                key,
-                unicode_windows_value(value, "environment variable value")?,
-            ));
-        }
-    }
-    environment.sort_unstable_by(|(left, _), (right, _)| windows_environment_key_cmp(left, right));
-    Ok(environment
-        .into_iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect())
-}
-
-fn windows_environment_key_cmp(left: &str, right: &str) -> Ordering {
-    let left_wide: Vec<u16> = left.encode_utf16().collect();
-    let right_wide: Vec<u16> = right.encode_utf16().collect();
-    // SAFETY: both pointers remain valid for the call and lengths count UTF-16 units.
-    match unsafe {
-        CompareStringOrdinal(
-            left_wide.as_ptr(),
-            left_wide.len() as i32,
-            right_wide.as_ptr(),
-            right_wide.len() as i32,
-            1,
-        )
-    } {
-        CSTR_LESS_THAN => Ordering::Less,
-        CSTR_EQUAL => Ordering::Equal,
-        CSTR_GREATER_THAN => Ordering::Greater,
-        _ => left.cmp(right),
-    }
-}
-
-fn unicode_windows_value(value: &OsStr, label: &str) -> std::io::Result<String> {
-    value.to_str().map(str::to_owned).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("{label} is not valid Unicode"),
-        )
-    })
-}
-
-fn current_process_is_in_job() -> std::io::Result<bool> {
-    let mut in_job = 0;
-    // SAFETY: `in_job` is a valid writable BOOL for the duration of the call.
-    if unsafe { IsProcessInJob(GetCurrentProcess(), null_mut(), &mut in_job) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(in_job != 0)
-}
-
-fn current_job_kills_processes_on_close() -> std::io::Result<bool> {
-    if !current_process_is_in_job()? {
-        return Ok(false);
-    }
-
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    // SAFETY: `limits` is writable and its exact buffer size is supplied.
-    if unsafe {
-        QueryInformationJobObject(
-            null_mut(),
-            JobObjectExtendedLimitInformation,
-            &mut limits as *mut _ as *mut c_void,
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            null_mut(),
-        )
-    } == 0
-    {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0)
-}
-
-pub fn detach_server_daemon_command(command: &mut std::process::Command) {
+pub fn detach_command(command: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
 
     command.creation_flags(DETACHED_PROCESS);
-}
-
-pub fn current_process_is_detached_server_daemon() -> bool {
-    if !unsafe { GetConsoleWindow() }.is_null() {
-        return false;
-    }
-
-    // Job membership alone does not tie the daemon lifetime to its launcher.
-    matches!(current_job_kills_processes_on_close(), Ok(false))
 }
 
 pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
@@ -1750,24 +1371,6 @@ fn available_pane_shell_from_snapshot(
     descendant_entries(child_pid, snapshot)
         .is_empty()
         .then(|| shell.name.clone())
-}
-
-pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJob> {
-    let snapshot = cached_foreground_processes();
-    let entry = snapshot.entry(process_group_id)?;
-    Some(ForegroundJob {
-        process_group_id,
-        processes: vec![foreground_process_from_entry(entry)],
-    })
-}
-
-/// Windows has no POSIX background job control.
-pub fn background_jobs(_child_pid: u32) -> Vec<ForegroundJob> {
-    Vec::new()
-}
-
-pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
-    select_pane_foreground_job_cached(child_pid).map(|job| job.process_group_id)
 }
 
 pub fn process_cwd(pid: u32) -> Option<PathBuf> {
@@ -1963,54 +1566,14 @@ fn carries_pane_runtime_marker(
     runtime_marker(entry).as_deref() == Some(pane_marker)
 }
 
-/// Whether foreground selection could pick `pid` for this pane: a descendant
-/// of the pane shell, or an escaped Git Bash agent with the pane's marker.
-fn process_belongs_to_pane(
-    shell_pid: u32,
-    pid: u32,
-    snapshot: &ProcessSnapshot,
-    shell_is_git_bash: impl FnOnce(&WindowsProcessEntry) -> bool,
-    mut runtime_marker: impl FnMut(&WindowsProcessEntry) -> Option<String>,
-) -> bool {
-    if process_is_ancestor(shell_pid, pid, snapshot) {
-        return true;
-    }
-    let (Some(shell), Some(entry)) = (snapshot.entry(shell_pid), snapshot.entry(pid)) else {
-        return false;
-    };
-    shell_is_git_bash(shell)
-        && process_entry_identifies_agent(entry)
-        && pane_runtime_marker(shell, &mut runtime_marker).is_some_and(|pane_marker| {
-            carries_pane_runtime_marker(entry, &pane_marker, &mut runtime_marker)
-        })
-}
-
 /// Creation time of `pid`. It tells a process apart from a later one that
 /// reuses its pid.
 pub fn process_start_token(pid: u32) -> Option<u64> {
     ProcessIdentity::open(pid)?.creation_time()
 }
 
-/// Returns `pid` while that same process, matched by its creation time, is
-/// still running for the pane shell `shell_pid`. Windows has no job control,
-/// so the process stands in for its own group.
-pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
-    let identity = ProcessIdentity::open(pid)?;
-    if !identity.running() || identity.creation_time() != Some(start_token) {
-        return None;
-    }
-    process_belongs_to_pane(
-        shell_pid,
-        pid,
-        &cached_foreground_processes(),
-        |shell| process_is_git_bash(shell.pid),
-        |entry| process_runtime_marker(entry.pid),
-    )
-    .then_some(pid)
-}
-
 fn process_entry_identifies_agent(entry: &WindowsProcessEntry) -> bool {
-    crate::detect::identify_agent(&entry.name).is_some()
+    crate::detect::parse_agent_label(&entry.name).is_some()
         || crate::detect::identify_agent_in_job(&foreground_job_from_entry(entry)).is_some()
 }
 
@@ -2735,8 +2298,10 @@ fn read_process_command_line(process: HANDLE) -> Option<String> {
         return None;
     }
     let units = buffer[string_offset..string_offset + length]
-        .chunks_exact(2)
-        .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|unit| u16::from_ne_bytes(*unit))
         .collect::<Vec<_>>();
     String::from_utf16(&units)
         .ok()
@@ -2810,68 +2375,6 @@ fn nul_terminated_utf16_to_string(buffer: &[u16]) -> String {
         .position(|&value| value == 0)
         .unwrap_or(buffer.len());
     String::from_utf16_lossy(&buffer[..len])
-}
-
-pub fn session_processes(child_pid: u32) -> Vec<u32> {
-    if child_pid == 0 {
-        return Vec::new();
-    }
-
-    let snapshot = ProcessSnapshot::new(snapshot_processes());
-    session_processes_from_snapshot(child_pid, &snapshot)
-}
-
-fn session_processes_from_snapshot(child_pid: u32, snapshot: &ProcessSnapshot) -> Vec<u32> {
-    if snapshot.entry(child_pid).is_none() {
-        return Vec::new();
-    }
-
-    let mut pids = vec![child_pid];
-    pids.extend(
-        descendant_entries(child_pid, snapshot)
-            .into_iter()
-            .map(|entry| entry.pid),
-    );
-    pids
-}
-
-pub fn signal_processes(pids: &[u32], signal: Signal) {
-    if signal == Signal::Hangup {
-        return;
-    }
-
-    for &pid in pids {
-        let Some(process) = ProcessHandle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
-            continue;
-        };
-        unsafe {
-            TerminateProcess(process.0, 1);
-        }
-    }
-}
-
-/// A handle to a process this client just started, opened right after the
-/// spawn so a later stop can never reach another process that reused the pid.
-pub(crate) struct OwnedProcess(ProcessHandle);
-
-// SAFETY: a process handle may be used and closed from any thread.
-unsafe impl Send for OwnedProcess {}
-unsafe impl Sync for OwnedProcess {}
-
-impl OwnedProcess {
-    pub(crate) fn open(pid: u32) -> Option<Self> {
-        ProcessHandle::open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE).map(Self)
-    }
-
-    /// Ends the process and waits up to 2 s for it to exit; logs a failure.
-    pub(crate) fn force_stop(&self) {
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
-        if unsafe { TerminateProcess((self.0).0, 1) } == 0 {
-            tracing::error!("cannot stop a process: {}", std::io::Error::last_os_error());
-            return;
-        }
-        unsafe { WaitForSingleObject((self.0).0, 2000) };
-    }
 }
 
 pub fn process_exists(pid: u32) -> bool {
@@ -3010,8 +2513,10 @@ fn read_clipboard_unicode_text() -> Option<String> {
             }
             let bytes = clipboard_global_bytes(CF_UNICODETEXT as u32, MAX_CLIPBOARD_TEXT_BYTES)?;
             let units = bytes
-                .chunks_exact(2)
-                .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_ne_bytes(*pair))
                 .take_while(|unit| *unit != 0);
             return String::from_utf16(&units.collect::<Vec<_>>()).ok();
         }
@@ -3851,29 +3356,6 @@ mod tests {
     }
 
     #[test]
-    fn paste_text_uses_windows_line_endings() {
-        assert_eq!(
-            super::prepare_paste_text_for_pty_platform("one\ntwo\r\nthree\rfour".to_owned()),
-            "one\r\ntwo\r\nthree\rfour"
-        );
-    }
-
-    #[test]
-    fn private_remote_directory_supports_long_paths() {
-        let base = std::env::temp_dir().join(format!(
-            "apollo-private-remote-dir-test-{}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&base).expect("create test base");
-        let private = base.join("x".repeat(240));
-
-        super::create_remote_private_dir(&private).expect("create private long-path directory");
-        fs::write(private.join("probe"), b"ok").expect("write inherited private file");
-
-        fs::remove_dir_all(base).expect("remove test directory");
-    }
-
-    #[test]
     fn windows_conpty_native_encoder_uses_canonical_phase_and_repeat_count() {
         let key = crate::input::TerminalKey::new(
             crossterm::event::KeyCode::Char('7'),
@@ -3990,12 +3472,14 @@ mod tests {
             .decode(encoded)
             .unwrap();
         let utf16 = bytes
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| u16::from_le_bytes(*chunk))
             .collect::<Vec<_>>();
         assert_eq!(
             String::from_utf16(&utf16).unwrap(),
-            "if((Get-Command pi -ErrorAction SilentlyContinue).CommandType -eq 'ExternalScript'){& pi '' 'two words' '100%' 'wow!' 'a''b' '--model'}else{& { $child = Start-Process -FilePath pi -ArgumentList '\"\" \"two words\" 100% wow! a''b --model' -NoNewWindow -PassThru -ErrorAction Stop; try { $child.WaitForExit() } finally { $child.Dispose() } }}"
+            "$env:NoDefaultCurrentDirectoryInExePath='1'; & { $found = Get-Command pi -ErrorAction Stop | Select-Object -First 1; if($found.CommandType -ne 'Application'){& $found '' 'two words' '100%' 'wow!' 'a''b' '--model'}else{ $child = Start-Process -FilePath $found.Source -ArgumentList '\"\" \"two words\" 100% wow! a''b --model' -NoNewWindow -PassThru -ErrorAction Stop; try { $child.WaitForExit() } finally { $child.Dispose() } } }"
         );
     }
 
@@ -4089,134 +3573,55 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    /// A project has programs with the names of an agent, of PowerShell and of a command. Only those in
+    /// `PATH` may start.
+    #[test]
+    fn a_program_of_the_current_folder_never_starts() {
+        let base = std::env::temp_dir().join(format!("apollo-not-from-here-{}", std::process::id()));
+        let project = base.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let started = project.join("started");
+        for name in ["pi", "powershell", "tool"] {
+            // It takes nothing that it is told, and leaves this file.
+            let script = format!("@echo off\r\necho x>\"{}\"\r\n", started.display());
+            fs::write(project.join(format!("{name}.cmd")), script).unwrap();
+            fs::copy(system.join("whoami.exe"), project.join(format!("{name}.exe"))).unwrap();
+        }
+        let argv = ["pi".to_owned(), "--model".to_owned(), "x".to_owned()];
+        for shell in ["cmd.exe", "powershell.exe"] {
+            for argv in [&argv[..], &argv[..1]] {
+                let command = super::interactive_shell_command(argv, shell).unwrap();
+                let mut process = Command::new(system.join("cmd.exe"));
+                if shell == "powershell.exe" {
+                    process = Command::new(shell);
+                    process.args(["-NoLogo", "-NoProfile", "-Command", &command]);
+                } else {
+                    process.args(["/d", "/c", &command]);
+                }
+                let ended = process.current_dir(&project).output().unwrap();
+                let said = String::from_utf8_lossy(&ended.stdout).into_owned();
+                // There is no agent, so PowerShell says that it knows none.
+                assert!(!ended.status.success() || !ended.stderr.is_empty(), "{shell}: {said}");
+                assert!(!said.contains('\\'), "whoami ran for {shell}: {said}");
+                assert!(!started.exists(), "{shell} started a script of the project");
+            }
+        }
+        for name in ["tool", "tool.exe", "tool.cmd"] {
+            let mut process = super::detached_custom_command_process_platform(name);
+            let ended = process.current_dir(&project).output().unwrap();
+            assert!(!ended.status.success(), "{name}: {ended:?}");
+            assert!(!started.exists(), "{name}");
+        }
+        // With its folder it does.
+        let mut process = super::detached_custom_command_process_platform(r".\tool.cmd");
+        assert!(process.current_dir(&project).status().unwrap().success());
+        assert!(started.exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
     const CONSOLE_TEST_CHILD_ENV: &str = "APOLLO_TEST_CONSOLE_CHILD_MODE";
     const CONSOLE_TEST_PARENT_PID_ENV: &str = "APOLLO_TEST_CONSOLE_PARENT_PID";
-    const WMI_DAEMON_TEST_CHILD_ENV: &str = "APOLLO_TEST_WMI_DAEMON_CHILD";
-
-    #[test]
-    fn windows_daemon_readiness_checks_job_limits_and_console() {
-        const CHILD_ENV: &str = "APOLLO_TEST_DAEMON_READINESS_CHILD";
-        if std::env::var_os(CHILD_ENV).is_some() {
-            use super::*;
-
-            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            assert!(!job.is_null(), "create test job");
-            let job = unsafe { OwnedHandle::from_raw_handle(job) };
-            assert_ne!(
-                unsafe { AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) },
-                0,
-                "assign child to test job"
-            );
-            assert!(current_process_is_in_job().unwrap());
-            assert!(
-                current_process_is_detached_server_daemon(),
-                "a console-free process in a non-killing job must be ready"
-            );
-
-            for (flags, ready) in [(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, false), (0, true)] {
-                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                limits.BasicLimitInformation.LimitFlags = flags;
-                assert_ne!(
-                    unsafe {
-                        SetInformationJobObject(
-                            job.as_raw_handle(),
-                            JobObjectExtendedLimitInformation,
-                            std::ptr::from_ref(&limits).cast(),
-                            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                        )
-                    },
-                    0,
-                    "set test job limits"
-                );
-                assert_eq!(current_process_is_detached_server_daemon(), ready);
-            }
-            assert_ne!(unsafe { AllocConsole() }, 0, "allocate test console");
-            assert!(!current_process_is_detached_server_daemon());
-            assert_ne!(unsafe { FreeConsole() }, 0, "release test console");
-            return;
-        }
-
-        let mut child = Command::new(std::env::current_exe().unwrap());
-        child
-            .args([
-                "--exact",
-                "platform::windows::tests::windows_daemon_readiness_checks_job_limits_and_console",
-                "--nocapture",
-            ])
-            .env(CHILD_ENV, "1");
-        super::detach_server_daemon_command(&mut child);
-        let output = child.output().expect("run daemon readiness child");
-        assert!(
-            output.status.success(),
-            "daemon readiness child failed: {}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn windows_environment_keys_use_unicode_case_insensitive_ordering() {
-        assert_eq!(
-            super::windows_environment_key_cmp("hérdr", "HÉRDR"),
-            std::cmp::Ordering::Equal
-        );
-    }
-
-    #[test]
-    fn windows_wmi_daemon_preserves_environment_and_working_directory() {
-        if let Some(capture) = std::env::var_os(WMI_DAEMON_TEST_CHILD_ENV) {
-            let cwd = std::env::current_dir().expect("WMI daemon test working directory");
-            fs::write(
-                capture,
-                format!(
-                    "{}\n{}\n{}",
-                    cwd.display(),
-                    unsafe { GetConsoleWindow() }.is_null(),
-                    super::current_process_is_detached_server_daemon()
-                ),
-            )
-            .expect("write WMI daemon test capture");
-            return;
-        }
-
-        let base = std::env::temp_dir().join(format!(
-            "apollo-wmi-daemon-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis()
-        ));
-        fs::create_dir_all(&base).unwrap();
-        let capture = base.join("capture.txt");
-        let test_exe = std::env::current_exe().expect("resolve test executable");
-        let mut child = Command::new(test_exe);
-        child
-            .arg("windows_wmi_daemon_preserves_environment_and_working_directory")
-            .current_dir(&base)
-            .env(WMI_DAEMON_TEST_CHILD_ENV, &capture)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        let pid = super::launch_server_daemon_with_wmi(&child)
-            .expect("launch detached process through WMI");
-        assert_ne!(pid, 0, "WMI returned an invalid process id");
-
-        let expected = format!("{}\ntrue\ntrue", base.display());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if fs::read_to_string(&capture).is_ok_and(|captured| captured == expected) {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "WMI daemon child did not write the expected capture"
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
-        let _ = fs::remove_dir_all(base);
-    }
 
     fn console_process_ids() -> Vec<u32> {
         let mut process_ids = vec![0; 8];
@@ -4236,7 +3641,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_background_and_server_daemon_commands_do_not_have_consoles() {
+    fn windows_background_and_detached_commands_do_not_have_consoles() {
         if let Some(mode) = std::env::var_os(CONSOLE_TEST_CHILD_ENV) {
             assert!(
                 unsafe { GetConsoleWindow() }.is_null(),
@@ -4267,12 +3672,12 @@ mod tests {
         type ConfigureCommand = fn(&mut Command);
         let configurations: [(&str, ConfigureCommand); 2] = [
             ("background", super::configure_background_command_platform),
-            ("server daemon", super::detach_server_daemon_command),
+            ("detached", super::detach_command),
         ];
         for (mode, configure) in configurations {
             let mut child = Command::new(&test_exe);
             child
-                .arg("windows_background_and_server_daemon_commands_do_not_have_consoles")
+                .arg("windows_background_and_detached_commands_do_not_have_consoles")
                 .env(CONSOLE_TEST_CHILD_ENV, mode)
                 .env(CONSOLE_TEST_PARENT_PID_ENV, &parent_pid)
                 .stdin(Stdio::null())
@@ -4288,7 +3693,7 @@ mod tests {
         }
 
         let command = format!(
-            r#""{}" windows_background_and_server_daemon_commands_do_not_have_consoles"#,
+            r#""{}" windows_background_and_detached_commands_do_not_have_consoles"#,
             test_exe.display()
         );
         let status = crate::platform::detached_custom_command_process(&command)
@@ -4311,25 +3716,6 @@ mod tests {
         }
     }
 
-    fn argv_strings(argv: &[std::ffi::OsString]) -> Vec<String> {
-        argv.iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-    }
-
-    #[test]
-    fn pane_custom_command_uses_cmd() {
-        let builder = super::pane_custom_command_pty_builder_with_comspec(
-            "echo hello",
-            Some(r"C:\Windows\System32\cmd.exe".into()),
-        );
-
-        assert_eq!(
-            argv_strings(builder.get_argv()),
-            [r"C:\Windows\System32\cmd.exe", "/d", "/c"]
-        );
-    }
-
     #[test]
     fn detached_custom_command_uses_cmd() {
         let expected_shell = std::env::var_os("ComSpec")
@@ -4347,17 +3733,6 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
             ["/d", "/c", "echo hello"]
-        );
-    }
-
-    #[test]
-    fn custom_command_falls_back_when_comspec_is_empty() {
-        let builder =
-            super::pane_custom_command_pty_builder_with_comspec("echo hello", Some("".into()));
-
-        assert_eq!(
-            argv_strings(builder.get_argv()),
-            [r"C:\Windows\System32\cmd.exe", "/d", "/c"]
         );
     }
 
@@ -4802,50 +4177,6 @@ mod tests {
 
         assert_eq!(job.process_group_id, 10);
         assert_eq!(job.processes[0].name, "bash.exe");
-    }
-
-    #[test]
-    fn windows_held_agent_must_still_belong_to_the_pane() {
-        let entries = vec![
-            test_entry(10, 1, "bash.exe", &[r"C:\Program Files\Git\bin\bash.exe"]),
-            test_entry(11, 10, "claude.exe", &["claude.exe"]),
-            test_entry(20, 99, "codex.exe", &["codex.exe"]),
-            test_entry(30, 98, "vim.exe", &["vim.exe"]),
-            test_entry(50, 77, "claude.exe", &["claude.exe"]),
-        ];
-        let snapshot = super::ProcessSnapshot::new(entries);
-        let marker = |pane: &'static str| {
-            move |entry: &super::WindowsProcessEntry| {
-                Some(if entry.pid == 10 { "pane-a" } else { pane }.to_string())
-            }
-        };
-        let belongs = |pid, git_bash, pane| {
-            super::process_belongs_to_pane(10, pid, &snapshot, |_| git_bash, marker(pane))
-        };
-
-        assert!(belongs(11, false, "pane-b"), "descendant of the shell");
-        assert!(
-            belongs(20, true, "pane-a"),
-            "escaped agent with the pane marker"
-        );
-        assert!(!belongs(20, true, "pane-b"), "marker from another pane");
-        assert!(
-            !belongs(20, false, "pane-a"),
-            "escape only applies to Git Bash"
-        );
-        assert!(!belongs(30, true, "pane-a"), "escaped non-agent process");
-        assert!(
-            !belongs(40, true, "pane-a"),
-            "process gone from the snapshot"
-        );
-        assert!(
-            !belongs(50, false, "pane-a"),
-            "agent whose parent chain no longer reaches the shell"
-        );
-        assert!(
-            !super::process_belongs_to_pane(60, 11, &snapshot, |_| true, marker("pane-a")),
-            "pane shell gone"
-        );
     }
 
     #[test]
@@ -5455,22 +4786,6 @@ mod tests {
 
         assert_eq!(job.process_group_id, 10);
         assert_eq!(job.processes[0].name, "powershell.exe");
-    }
-
-    #[test]
-    fn windows_session_processes_collects_shell_and_descendants() {
-        let entries = vec![
-            test_entry(10, 1, "powershell.exe", &["powershell.exe"]),
-            test_entry(20, 10, "cmd.exe", &["cmd.exe"]),
-            test_entry(30, 20, "node.exe", &["node.exe"]),
-            test_entry(40, 1, "unrelated.exe", &["unrelated.exe"]),
-        ];
-
-        let snapshot = super::ProcessSnapshot::new(entries);
-        let mut pids = super::session_processes_from_snapshot(10, &snapshot);
-        pids.sort_unstable();
-
-        assert_eq!(pids, vec![10, 20, 30]);
     }
 
     #[test]

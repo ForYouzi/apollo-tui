@@ -115,7 +115,12 @@ impl Facts<'_> {
                         .map(|agent| agent_label(agent).to_owned())
                         .unwrap_or(agent)
                 });
-                (by.to_owned(), agent, status?.state)
+                let source = crate::agent_resume::source_of_hook(by);
+                (
+                    source.unwrap_or_else(|| by.to_owned()),
+                    agent,
+                    status?.state,
+                )
             }
         };
         let session_ref = self
@@ -154,9 +159,6 @@ impl TerminalState {
     /// Takes over what was observed or reported about the agent. None when it doesn't count.
     pub(crate) fn hear(&mut self, event: AppEvent) -> Option<TerminalStateMutation> {
         match event {
-            AppEvent::AgentProcessDetected {
-                agent, observed_at, ..
-            } => Some(self.set_detected_agent_process_at(agent, observed_at, true)),
             AppEvent::StateChanged {
                 agent,
                 state,
@@ -240,7 +242,11 @@ impl TerminalState {
                     return None;
                 }
                 self.unclear_agent = None;
-                self.release_agent_with_mutation(&source, &agent_label, seq)
+                let released = self.release_agent_with_mutation(&source, &agent_label, seq)?;
+                // Whoever gave the command, it was for this agent.
+                self.reported_resume
+                    .take_if(|resume| resume.agent == agent_label);
+                Some(released)
             }
             AppEvent::HookMetadataReported {
                 source,
@@ -353,7 +359,11 @@ impl TerminalState {
         self.native_session_name.clone_from(&doc.name);
         self.native_session_name_seq = doc.name_seq;
         self.reported_resume = doc.resume.as_ref().map(|resume| ReportedAgentResume {
-            source: resume.source.clone(),
+            source: self
+                .hook_authority
+                .as_ref()
+                .map(|hook| hook.source.clone())
+                .unwrap_or_default(),
             agent: resume.agent.clone(),
             argv: resume.argv.clone(),
         });
@@ -524,9 +534,6 @@ impl TerminalState {
             known.cloned().unwrap_or_else(|| Ended {
                 kind: agent_label(exit.agent).to_owned(),
                 at_ms: clock::ms(exit.observed_at),
-                session: before.session.clone(),
-                resume: before.resume.clone(),
-                owner: before.owner,
             })
         });
         next.unclear = self
@@ -565,7 +572,6 @@ impl TerminalState {
             }
         });
         next.resume = self.reported_resume.as_ref().map(|resume| Resume {
-            source: resume.source.clone(),
             agent: resume.agent.clone(),
             argv: resume.argv.clone(),
         });
@@ -756,9 +762,10 @@ mod tests {
         let identity = world.terminal.verified_agent_identity("core").unwrap();
         assert_eq!((identity.incarnation, identity.session_value.as_str()), (1, "s1"));
 
-        // Another process starts from the document alone.
+        // Another process starts from the document and the labels.
         let mut other = World::with("claude");
         other.agent = serde_json::from_value(serde_json::to_value(&world.agent).unwrap()).unwrap();
+        other.agent.session.clone_from(&world.agent.session);
         other.follow();
         assert_eq!(other.terminal.verified_agent_identity("core"), Some(identity));
         assert_eq!(other.agent, world.agent);

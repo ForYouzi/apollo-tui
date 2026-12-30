@@ -54,7 +54,7 @@ impl HeadlessServer {
             let caller = data["by"].as_str().and_then(process);
             let by = caller.as_deref().unwrap_or("another program");
             crate::logging::rare(format_args!("{by} stopped the session"));
-            self.server_stop.request(ShutdownReason::ApiStop { caller });
+            self.should_quit.store(true, Ordering::Release);
             return false;
         }
         if self.app.is_from_me(data) {
@@ -68,13 +68,16 @@ impl HeadlessServer {
             self.set_api_window_title(data["title"].as_str().map(str::to_owned));
             return false;
         }
+        if topic == CONFIG_TOPIC && data["about"] == "opened" {
+            self.app.hear_of_window();
+            return false;
+        }
         let Some(request) = request(topic) else {
             return false;
         };
         self.answer_public_request(api::ApiRequestMessage {
             request,
             respond_to: std::sync::mpsc::channel().0,
-            response_write_complete: None,
         })
     }
 }

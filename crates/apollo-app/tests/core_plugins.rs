@@ -208,6 +208,43 @@ fn many_processes_change_the_plugins_at_once() {
     assert_eq!(document(&world)["value"], file);
 }
 
+/// A window that was killed left no place, or one that is gone. A command still knows where it is.
+#[test]
+fn an_action_without_a_window_has_a_workspace() {
+    let Some(world) = World::new("where") else {
+        return;
+    };
+    link(
+        &world,
+        "example.where",
+        "[[actions]]\nid = \"say\"\ntitle = \"Say\"\n\
+         command = [\"sh\", \"-c\", \"echo $APOLLO_WORKSPACE_ID $APC_TERMINAL_ID\"]\n",
+    );
+    let first = world.create_workspace();
+    let own = world.create_workspace();
+    let mut window = Window::open_known(&world);
+    window.child.kill().unwrap();
+    window.child.wait().unwrap();
+    let place = world.root.join("c/apollo-dev/sessions/acc-where/view.json");
+    let action = ["plugin", "action", "invoke", "say"];
+    for (count, saved) in [None, Some("w99")].into_iter().enumerate() {
+        for (caller, expected) in [(None, ("w1", &first)), (Some(&own), ("w2", &own))] {
+            match saved {
+                None => drop(std::fs::remove_file(&place)),
+                Some(gone) => {
+                    std::fs::write(&place, json!({"workspace": gone}).to_string()).unwrap();
+                }
+            }
+            let mut command = world.apollo(&action);
+            command.envs(caller.map(|terminal| ("APC_TERMINAL_ID", terminal)));
+            assert!(command.output().unwrap().status.success());
+            let number = 2 * count + usize::from(caller.is_some());
+            let log = finished(&world, number + 1).remove(number);
+            assert_eq!(log["stdout"], format!("{} {}\n", expected.0, expected.1));
+        }
+    }
+}
+
 #[test]
 fn an_action_is_logged_and_goes_on_without_the_window_that_ran_it() {
     let Some(world) = World::new("act") else {
@@ -314,7 +351,7 @@ fn a_hook_runs_once_however_many_processes_hear_the_event() {
         let helper = terminals
             .iter()
             .find(|one| one["labels"]["tui.helper"] == "1");
-        let lease = world.call("doc.get", json!({"name": "tui.lease.hooks"}));
+        let lease = world.call("doc.get", json!({"name": "apollo.lease.hooks"}));
         let holder = lease["value"]["holder"].as_str().unwrap_or_default();
         helper.is_some_and(|helper| holder.starts_with(&format!("{}-", helper["pid"])))
     });
@@ -356,7 +393,7 @@ fn hooks_run_in_the_process_that_has_their_lease() {
         let holder = format!("{pid}-test");
         world.call(
             "doc.set",
-            json!({"name": "tui.lease.hooks", "version": version, "ephemeral": true,
+            json!({"name": "apollo.lease.hooks", "version": version, "ephemeral": true,
                    "value": {"holder": holder, "epoch": 1, "expires_ms": expires}}),
         );
     };
@@ -879,7 +916,7 @@ fn no_start(world: &World) -> std::fs::File {
 
 /// Whether hooks wait for the process with this number.
 fn waits_for(world: &World, pid: u32) -> bool {
-    let hooks = world.call("doc.get", json!({"name": "tui.hooks"}));
+    let hooks = world.call("doc.get", json!({"name": "apollo.hooks"}));
     let waiting = hooks["value"]["waiting"].as_object();
     waiting.into_iter().flatten().any(|(_, waiting)| {
         let owner = waiting["owner"].as_str().unwrap();
@@ -949,6 +986,43 @@ fn a_hook_runs_although_the_process_that_had_it_died() {
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert_eq!(count("workspace.created"), 2);
     assert_eq!(count("startup"), 1);
+}
+
+/// A session begins when core starts and no program ran before it.
+#[test]
+fn start_hooks_run_when_a_session_begins_and_not_when_core_restarts() {
+    let Some(world) = World::new("begin") else {
+        return;
+    };
+    link(&world, "example.begin", HOOKS);
+    let starts = || {
+        let logs = logs(&world);
+        let events = events_of(&logs);
+        events.into_iter().filter(|name| *name == "startup").count()
+    };
+    world.json(&["workspace", "create"]);
+    wait_until("the start hook runs", || starts() == 1);
+    // Linux says only in which second a program started, so younger ones prove nothing.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+
+    // Its programs live on, whether core restarts as planned or crashes.
+    world.core(&["server", "restart"]);
+    world.json(&["workspace", "list"]);
+    let list = world.core(&["server", "ls"]);
+    let sessions = list["sessions"].as_array().unwrap();
+    let session = sessions.iter().find(|one| one["state"] == "running");
+    let core = session.unwrap()["pid"].as_i64().unwrap() as i32;
+    // SAFETY: the core of this test.
+    assert_eq!(unsafe { libc::kill(core, libc::SIGKILL) }, 0);
+    world.json(&["workspace", "list"]);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(starts(), 1);
+
+    world.core(&["server", "stop"]);
+    world.json(&["workspace", "list"]);
+    wait_until("the start hook runs again", || starts() == 2);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(starts(), 2);
 }
 
 /// The processes that carry the connection of this one to core.
@@ -1035,7 +1109,7 @@ fn helper_with_hooks(world: &World) -> i32 {
             return false;
         };
         found = helper["pid"].as_i64().unwrap_or_default() as i32;
-        let lease = world.call("doc.get", json!({"name": "tui.lease.hooks"}));
+        let lease = world.call("doc.get", json!({"name": "apollo.lease.hooks"}));
         let holder = lease["value"]["holder"].as_str().unwrap_or_default();
         holder.starts_with(&format!("{found}-"))
     });
@@ -1112,8 +1186,8 @@ command = ["sh", "-c", "echo found"]
     report("working");
     wait_until("the hook runs", || heard() == ["working"]);
     wait_until("the next helper can know it", || {
-        let hooks = world.call("doc.get", json!({"name": "tui.hooks"}));
-        let agents = hooks["value"]["agents"].as_object().cloned();
+        let agents = world.call("doc.get", json!({"name": "apollo.hooks"}));
+        let agents = agents["value"]["agents"].as_object().cloned();
         agents.is_some_and(|agents| agents.values().any(|agent| agent["status"] == "working"))
     });
     // SAFETY: the helper of this test's own core.

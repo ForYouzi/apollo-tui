@@ -4,7 +4,7 @@
 
 ## File
 
-apollo reads the `[apollo.ui]` table in `~/.config/apollo/config.toml`. Every key is optional. Apollo defaults to a right-hand desktop sidebar; set `sidebar_side = "left"` for the left edge. For example:
+apollo reads the `[apollo.ui]` table in `~/.config/apollo/config.toml`, or `%APPDATA%\apollo\config.toml` on Windows. Every key is optional. `apollo --default-config` lists the settings outside this table. Apollo defaults to a right-hand desktop sidebar; set `sidebar_side = "left"` for the left edge. For example:
 
 ```toml
 [apollo.ui]
@@ -43,7 +43,7 @@ Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own
 | `host_hyperlinks` | `"without_mouse_capture"` sends links to your terminal only while mouse capture is off; `"always"` sends them with it on too | `"always"` |
 | `rename_agent_key` | Prefix shortcut for Rename agent. An empty string disables only the shortcut; an invalid chord warns and uses the default. Occupied bindings and the palette opener take precedence. | `"prefix+a"` |
 | `command_palette_key` | A prefix shortcut for the command palette. An empty string disables it; an invalid shortcut warns and falls back to the default. | `"prefix+p"` |
-| `link_detect` | `"off"`, `"urls"`, or `"urls_and_paths"` for URLs and file paths that exist on this machine | `"urls_and_paths"` |
+| `link_detect` | `"off"`, `"urls"`, or `"urls_and_paths"` for URLs and file paths that exist on the machine of the pane | `"urls_and_paths"` |
 | `host_cwd` | `"off"`, or `"osc7"` to report the focused local pane's folder (macOS and Linux) | `"osc7"` |
 | `tab_label` | template with `{number}`, `{icon}`, `{name}`, `{zoom}` and `{status}` | `" {icon} {name}{zoom} "` |
 | `tab_zoom_text` | what `{zoom}` expands to on a zoomed tab | `" ZOOM"` |
@@ -54,7 +54,7 @@ Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own
 | `sidebar_icons` | table of sidebar glyph overrides: `folder_open`, `folder_closed`, `terminal`, `local` and `remote`. The last two mark this machine and the other machines. An omitted key keeps its built-in glyph. Use `"[-]"` and `"[+]"` for plain text folders. An empty string hides that icon; an empty folder icon also removes its mouse fold target, and keyboard folding still works | built-in Nerd Font folders, laptop and server, and `>_` |
 | `tab_style` | tables `active`, `inactive`, `activity` and `bell`; see Tab styles | colors listed below |
 | `tab_bar_left` | pills drawn left of the tabs; see Pills | one styled `session` pill |
-| `tab_bar_right` | pills drawn right of the tabs; replaces the server's right-hand segments | one styled `datetime` pill |
+| `tab_bar_right` | pills drawn right of the tabs; replaces `[ui].tab_bar_right` | one styled `datetime` pill |
 
 See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links. The default caps and icons need a font with those glyphs. Set `tab_caps = ["", ""]` to remove the caps from the tabs and the sidebar. The active sidebar entry has slanted ends only with the default caps. A supplied `tab_icons` table changes only the keys it lists; omitted keys keep the built-in icons. Set an icon to an empty string to hide it.
 
@@ -73,7 +73,7 @@ The focused tab takes `active`. Other tabs take `inactive`, then `bell` while th
 
 ## Pills
 
-`tab_bar_left` and `tab_bar_right` are lists of pills. A supplied list replaces that side's defaults; `[]` removes its pills. With neither right-side list set, Apollo shows the default client pills below. An explicit `[ui].tab_bar_right` instead shows the server's segments, including an empty list, if `[apollo.ui].tab_bar_right` is omitted. When both are explicit, the Apollo list wins; `[]` hides the right-side content rather than restoring the server's segments. These rules apply at startup and on reload.
+`tab_bar_left` and `tab_bar_right` are lists of pills. A supplied list replaces that side's defaults; `[]` removes its pills. With neither right-side list set, Apollo shows the default client pills below. An explicit `[ui].tab_bar_right` instead shows its own segments, including an empty list, if `[apollo.ui].tab_bar_right` is omitted. When both are explicit, the Apollo list wins; `[]` hides the right-side content rather than restoring those of `[ui].tab_bar_right`. These rules apply at startup and on reload.
 
 | Side | Type | Text or format | `fg` | `bg` | `bold` | `pad` |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -94,7 +94,7 @@ Each pill you define accepts these keys. Field defaults below apply to new pills
 
 What each type shows:
 
-- `session`: the connected server’s short hostname, not the session name, up to 19 cells. In [control mode](Keybindings#control-mode) it reads `Control Mode`; the pill grows or shrinks to fit its text, and the tabs move with it. A legacy local server uses the local hostname; a saved machine that is not connected, or whose server does not send a hostname, shows its name in the sidebar; an unknown host with `--remote` shows `Remote`;
+- `session`: the short hostname of the machine on screen, not the session name, up to 19 cells. In [control mode](Keybindings#control-mode) it reads `Control Mode`; the pill grows or shrinks to fit its text, and the tabs move with it. A saved machine that is not connected, or whose hostname is unknown, shows its name in the sidebar; an unknown host with `--remote` shows `Remote`;
 - `prefix`: the old mode label. Existing configs still load, but it draws nothing;
 - `datetime`: the current time in `format`;
 - `text`: its `text`;
@@ -116,8 +116,8 @@ Open windows take a new value when they read the settings again, with `prefix+r`
 
 When the computer restarts, or apollo-core ends, apollo-core brings every pane back in its folder as soon as it runs again. No window has to be open for that. A plain pane gets a new shell: `[terminal] default_shell` and `shell_mode` apply, as they were when the pane was made. If the folder of a pane is gone, the pane says so and waits. It starts by itself when the folder is there again. apollo-core looks at the folder of a pane about once a second, so after a crash the last `cd` can be missing.
 
-- `[session] resume_agents_on_restore` (default `true`): an agent whose conversation is known goes on with it. When two panes had the same conversation, only the newer one does; the other gets a shell. Set it to `false` to get a shell everywhere. A change counts from the next time a window reads the settings: apollo-core knows only what it was told, so agents can still come back if you change it while nothing of Apollo runs. A core that runs as root, or elevated on Windows, keeps no such commands: there every pane gets a shell.
-- Claude Code and Codex come back with the options that they were started with, such as the permission mode, the sandbox and the model, but without their first message. If one of these options is not known to Apollo, the pane gets a shell, so that no agent comes back with more rights. Other agents come back without options, unless they report their own command.
+- `[session] resume_agents_on_restore` (default `true`): an agent whose conversation is known goes on with it. When two panes had the same conversation, only the newer one does; the other gets a shell. Set it to `false` to get a shell everywhere. A change counts a few seconds after you save the file, also without an open window, and after at most about 30 seconds for agents on another machine. `apollo server reload-config` applies it sooner. For agents on another machine, the file there counts. apollo-core knows only what it was told, so agents can still come back if you change it while nothing of Apollo runs. A core that runs as root, or elevated on Windows, keeps no such commands: there every pane gets a shell.
+- Claude Code and Codex come back with the options that they were started with, such as the permission mode, the sandbox and the model, but without their first message. If one of these options is not known to Apollo, the pane gets a shell, so that no agent comes back with more rights. Other agents come back only when they were started without options, or when they report their own command. If not, the pane gets a shell.
 
 To see the old text above the new shell, set `restore_screen = true` in the config of apollo-core, `~/.config/apollo-core/config.toml`. The default is `false`, and an agent that goes on with its conversation never shows it. `[experimental] pane_history` did this before. It has no effect any more; Apollo tells you to remove it.
 

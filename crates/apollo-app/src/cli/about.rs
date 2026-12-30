@@ -4,37 +4,17 @@ use crate::api::schema::{EmptyParams, Method, Request, ResponseResult};
 use std::io::{self, IsTerminal};
 use std::time::Duration;
 
-const PROBE: Duration = Duration::from_millis(350);
-const LONGEST: Duration = Duration::from_millis(1500);
-/// On core this process builds the state itself before it can count.
-const CORE_PROBE: Duration = Duration::from_secs(2);
-const CORE_LONGEST: Duration = Duration::from_secs(4);
+/// This process builds the state itself before it can count.
+const PROBE: Duration = Duration::from_secs(2);
+const LONGEST: Duration = Duration::from_secs(4);
 
-fn collect_core() -> Option<Runtime> {
+fn collect() -> Option<Runtime> {
     let status = crate::core::sessions::status().ok()?.ok()?;
     let compatible = status.hello.is_some();
     let mut runtime = Runtime::on_core(status.version.as_deref(), compatible, status.replaced);
     if compatible {
-        count(&ApiClient::local(), CORE_PROBE, &mut runtime);
+        count(&ApiClient::local(), PROBE, &mut runtime);
     }
-    Some(runtime)
-}
-
-fn collect(client: ApiClient) -> Option<Runtime> {
-    let status = client.status_with_timeout(PROBE).ok()?;
-    let compatible = status.protocol.map(|protocol| {
-        protocol == crate::protocol::PROTOCOL_VERSION
-            && status
-                .capabilities
-                .as_ref()
-                .and_then(|c| c.endpoint_protocol_generation)
-                .is_none_or(|g| g == crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION)
-    });
-    let mut runtime = Runtime::connected(status.version.as_deref(), compatible);
-    if compatible != Some(true) {
-        return Some(runtime);
-    }
-    count(&client, PROBE, &mut runtime);
     Some(runtime)
 }
 
@@ -71,18 +51,12 @@ fn count(client: &ApiClient, probe: Duration, runtime: &mut Runtime) {
 // one-shot CLI process: the caller exits even if the OS has not returned yet.
 fn local_runtime() -> Option<Runtime> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let on_core = crate::core::in_use();
     std::thread::Builder::new()
         .spawn(move || {
-            let _ = tx.send(if on_core {
-                collect_core()
-            } else {
-                collect(ApiClient::local())
-            });
+            let _ = tx.send(collect());
         })
         .ok()?;
-    let longest = if on_core { CORE_LONGEST } else { LONGEST };
-    rx.recv_timeout(longest).ok().flatten()
+    rx.recv_timeout(LONGEST).ok().flatten()
 }
 
 pub(super) fn run(args: &[String]) -> io::Result<i32> {
@@ -125,23 +99,20 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
 
     #[test]
-    fn about_keeps_version_and_zero_counts_when_another_probe_stalls() {
+    fn about_keeps_a_zero_count_when_another_probe_stalls() {
         #[cfg(unix)]
         use interprocess::local_socket::traits::Listener as _;
         let path = std::env::temp_dir().join(format!("about-{}.sock", std::process::id()));
         let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
         let server = std::thread::spawn(move || {
             let mut stalled = None;
-            for method in ["ping", "session.snapshot", "agent.list"] {
+            for method in ["session.snapshot", "agent.list"] {
                 let mut stream = listener.accept().unwrap();
                 let mut request = String::new();
                 BufReader::new(&mut stream).read_line(&mut request).unwrap();
                 let request: serde_json::Value = serde_json::from_str(&request).unwrap();
                 assert_eq!(request["method"], method);
                 let result = match method {
-                    "ping" => {
-                        serde_json::json!({"type":"pong", "version":"0.0.1", "protocol":crate::protocol::PROTOCOL_VERSION})
-                    }
                     "session.snapshot" => {
                         stream.write_all(b"{\"private-canary\":").unwrap();
                         stalled = Some(stream);
@@ -158,13 +129,10 @@ mod tests {
             }
             drop(stalled);
         });
-        let runtime = collect(ApiClient::for_target(ConnectionTarget::SocketPath(
-            path.clone(),
-        )))
-        .unwrap();
+        let client = ApiClient::for_target(ConnectionTarget::SocketPath(path.clone()));
+        let mut runtime = Runtime::on_core(Some("0.1.0"), true, false);
+        count(&client, Duration::from_millis(350), &mut runtime);
         let data = serde_json::to_value(runtime).unwrap();
-        assert_eq!(data["version_mismatch"], true);
-        assert_eq!(data["protocol_compatible"], true);
         assert_eq!(data["background_agents"], 0);
         assert!(data["panes"].is_null());
         assert!(!data.to_string().contains("private-canary"));

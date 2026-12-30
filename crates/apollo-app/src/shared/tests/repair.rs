@@ -1,4 +1,4 @@
-use super::super::repair::repair;
+use super::super::repair::{is_starting, repair};
 use super::*;
 
 const NOW: u64 = 1_000_000;
@@ -36,6 +36,21 @@ fn all() -> Vec<LiveTerminal> {
         .iter()
         .map(|id| live(id, 100_000, &[("apollo.pane", "w1:p1")]))
         .collect()
+}
+
+#[test]
+fn a_start_goes_on_until_it_is_old_and_a_held_pane_is_none() {
+    let with = |entry: Value| {
+        let mut layout = serde_json::to_value(layout()).unwrap();
+        layout["pending"] = json!({ "op": entry });
+        Layout::read(layout).unwrap()
+    };
+    let start = with(json!({"pane": "w1:p5", "since_ms": NOW, "content": {}}));
+    assert!(is_starting(&start, NOW + 200));
+    assert!(!is_starting(&start, NOW + 60_000));
+    let held = with(json!({"pane": "w1:p2", "since_ms": NOW}));
+    assert!(!is_starting(&held, NOW + 200));
+    assert!(!is_starting(&layout(), NOW));
 }
 
 #[test]
@@ -119,8 +134,7 @@ fn a_popup_ends_when_its_window_is_gone() {
 }
 
 #[test]
-fn what_is_known_about_an_agent_waits_for_a_terminal_that_can_come_back() {
-    use super::super::conversation::{self, Candidate};
+fn the_name_of_an_agent_waits_for_a_terminal_that_can_come_back() {
     use super::super::given_names::{Names, Running};
 
     let shell = |kind, session| Running {
@@ -132,19 +146,6 @@ fn what_is_known_about_an_agent_waits_for_a_terminal_that_can_come_back() {
     let claude = shell(Some("claude"), Some("s1"));
     let mut names = Names::default();
     names.give("reviewer", claude, None);
-    let store = Fake::new();
-    store
-        .set(
-            &conversation::document("t3"),
-            json!({"terminal": "t3", "kind": "claude",
-                   "session": {"kind": "id", "value": "s1", "source": "apollo:claude", "agent": "claude"},
-                   "owner": {"pid": 7, "started_ms": 5},
-                   "options": {"session": "s1", "started_ms": 5, "argv": ["claude"]}}),
-            0,
-            &[],
-        )
-        .unwrap();
-
     // The computer shuts down, and the shells end before core. Nobody runs in them now.
     let ended = repair(&layout(), &[], NOW).layout;
     assert!(ended.workspaces.is_empty());
@@ -155,14 +156,10 @@ fn what_is_known_about_an_agent_waits_for_a_terminal_that_can_come_back() {
     // Core has the terminal again, and it waits.
     let back = repair(&ended, &all(), NOW + 86_400_000).layout;
     assert!(back.remembers("t3"));
-    let waits = Candidate {
-        terminal: "t3".into(),
-        runs: false,
-        cwd: "/src".into(),
-    };
-    let decision = conversation::decide(store.as_ref(), "t3", &[waits]).unwrap();
-    assert_eq!(decision.keeps.unwrap().plan.argv, ["claude", "--resume", "s1"]);
-    assert_eq!(names.shown("t3", Some("claude"), Some("s1"), NOW), Some("reviewer"));
+    assert_eq!(
+        names.shown("t3", Some("claude"), Some("s1"), NOW),
+        Some("reviewer")
+    );
 
     // Without core's word for it, all of that is over after a while.
     let over = repair(&ended, &[], NOW + 60_000).layout;

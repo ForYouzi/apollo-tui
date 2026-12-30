@@ -5,6 +5,8 @@ pub(crate) use apollo_layout::{
     is_old, label_changes, missing_labels, start_labels, Labels, LiveTerminal, BY_LABEL, DETACHED_LABEL, FOR_SPACE_LABEL, LIMIT_MS, OP_LABEL, PANE_LABEL,
 };
 
+use serde_json::Value;
+
 use super::layout::Layout;
 use crate::terminal::TerminalId;
 
@@ -53,4 +55,30 @@ pub(crate) fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Rep
 pub(crate) fn fits(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> bool {
     let repaired = repair(layout, live, now_ms);
     repaired.layout == *layout && repaired.kill.is_empty()
+}
+
+/// Those of `all`, as core lists them, that have a place and would end with whoever started them,
+/// or not come back with core: whoever gave them the place died before it kept them.
+pub(crate) fn not_kept<'a>(layout: &Layout, all: &'a Value) -> Vec<&'a str> {
+    let named = layout.terminals();
+    let all = all.as_array().into_iter().flatten();
+    all.filter(|record| record["state"] == "live")
+        .filter(|record| record["keep"] != true || record["die_with_parent"] == true)
+        .filter_map(|record| record["address"].as_str())
+        .filter(|terminal| named.contains(terminal))
+        .collect()
+}
+
+/// Whether somebody starts a program right now. A repair counts the same way: what is old, or of a
+/// process that is gone, is no start any more.
+pub(crate) fn is_starting(layout: &Layout, now_ms: u64) -> bool {
+    let starts = layout.pending.values().filter(|entry| entry.content.is_some());
+    let mut young = starts.filter(|entry| !is_old(entry.since_ms, now_ms)).peekable();
+    if young.peek().is_none() {
+        return false;
+    }
+    let gone = crate::engine::computer()
+        .map(|computer| apollo_layout::gone(layout, computer))
+        .unwrap_or_default();
+    young.any(|entry| entry.by.as_ref().is_none_or(|by| !gone.contains(by)))
 }

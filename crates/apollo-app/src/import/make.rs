@@ -6,10 +6,10 @@
 //!
 //! | From | To | On disk then | Who may go on | Who may end the program |
 //! |---|---|---|---|---|
-//! | nothing | started | a terminal with `tui.import`, and `tui.import.run` of this import | this import | this import |
+//! | nothing | started | a terminal with `tui.import`, `tui.import.run` of this import, and the labels of its agent | this import | this import |
 //! | started | parked | the same terminal, without a program | this import | this import |
-//! | parked | told | the documents of its agent | this import | this import |
-//! | told | placed | the layout has the panes and `imported`, in one write | every window | who closes the pane |
+//! | parked | named | the name of its agent | this import | this import |
+//! | named | placed | the layout has the panes and `imported`, in one write | every window | who closes the pane |
 //! | placed | labelled | the label `apollo.pane` | every import | who closes the pane |
 //!
 //! - Nobody sees a terminal before it is placed, and a placed one has no program: a window
@@ -27,7 +27,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{json, Value};
 
 use super::plan::{NewTerminal, Plan};
-use crate::shared::conversation;
 use crate::shared::layout::{Layout, DOCUMENT as LAYOUT};
 use crate::shared::lease::{give_back, Holder};
 use crate::shared::repair::{self, DETACHED_LABEL, PANE_LABEL};
@@ -36,10 +35,10 @@ use crate::shared::sync::{Clock, SetError, Store};
 /// Which workspace or agent of which old session a terminal was made for.
 const LABEL: &str = "tui.import";
 /// The import that made it.
-const RUN_LABEL: &str = "tui.import.run";
+pub(crate) const RUN_LABEL: &str = "tui.import.run";
 /// In the layout: `{<old session>: {<old id>: <new id>}}`, also of what was closed since.
 const IMPORTED: &str = "imported";
-const NAMES: &str = "tui.names";
+const NAMES: &str = "apollo.names";
 /// One import at a time.
 const LEASE: &str = "import";
 const TRIES: usize = 8;
@@ -178,10 +177,13 @@ impl<'a, H: Host> Maker<'a, H> {
         let mut terminals = HashMap::new();
         for new in &plan.terminals {
             self.go_on()?;
-            let labels = BTreeMap::from([
+            let mut labels = BTreeMap::from([
                 (LABEL, format!("{}/{}", self.session, new.from)),
                 (RUN_LABEL, self.me.to_owned()),
             ]);
+            if self.resumes {
+                labels.extend(new.agent_labels());
+            }
             terminals.insert(new.key.clone(), self.host.run(new, labels)?);
         }
         self.go_on()?;
@@ -189,32 +191,12 @@ impl<'a, H: Host> Maker<'a, H> {
         self.host.park(&all)?;
         for new in &plan.terminals {
             self.go_on()?;
-            self.tell_about_agent(&terminals[&new.key], new)?;
+            self.give_name(&terminals[&new.key], new)?;
         }
         Ok(terminals)
     }
 
-    /// What is known about the agent of a pane, as the agent itself would have told it.
-    fn tell_about_agent(&self, terminal: &str, new: &NewTerminal) -> Result<(), String> {
-        if self.resumes && new.agent().is_some() {
-            change(self.host, &conversation::document(terminal), |value| {
-                value["terminal"] = json!(terminal);
-                value["incarnation"] = json!(0);
-                value["session"] = json!(new.session.as_ref().map(|session| json!({
-                    "kind": session.session_ref.kind,
-                    "value": session.session_ref.value,
-                    "source": session.source,
-                    "agent": session.agent,
-                })));
-                if let Some(resume) = &new.resume {
-                    value["resume"] = json!({
-                        "source": resume.source, "agent": resume.agent, "argv": resume.argv,
-                    });
-                }
-                // Without them no agent comes back.
-                conversation::note_options(value, new.start.clone(), false);
-            })?;
-        }
+    fn give_name(&self, terminal: &str, new: &NewTerminal) -> Result<(), String> {
         if let Some(name) = &new.name {
             // It is there again as soon as such an agent runs in the pane.
             change(self.host, NAMES, |value| {

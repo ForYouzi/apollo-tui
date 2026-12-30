@@ -8,7 +8,7 @@ use super::{state::TabBarStatusSegment, App};
 use crate::config::TabBarRightEntryConfig;
 use crate::core::{Core, CoreError};
 use crate::engine::Role;
-use crate::place::place;
+use crate::place::{place, Facts};
 
 const DATETIME_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 /// For core's answer after the time of a command is over.
@@ -54,7 +54,7 @@ impl App {
                     self.state
                         .tab_bar_right
                         .push(TabBarStatusSegment::Text(sanitize_status_text(
-                            crate::platform::hostname().as_deref().unwrap_or_default(),
+                            crate::place::place().hostname().as_deref().unwrap_or_default(),
                         )));
                 }
                 TabBarRightEntryConfig::Datetime { format } => {
@@ -389,12 +389,12 @@ fn strip_terminal_control_sequences(value: &[u8]) -> Vec<u8> {
 }
 
 /// `argv` or `line` of core's `machine.exec`, for the shell that runs every custom command.
-pub(super) fn command_params(command: &str) -> Value {
-    if place().facts().is_windows() {
-        return json!({"line": command});
-    }
+fn command_params(command: &str) -> Value {
     if !place().is_here() {
-        return json!({"argv": ["/bin/sh", "-lc", command]});
+        return params_there(command, place().facts());
+    }
+    if cfg!(windows) {
+        return line_on_windows(command);
     }
     let process = crate::platform::detached_custom_command_process(command);
     let argv: Vec<_> = std::iter::once(process.get_program())
@@ -402,6 +402,20 @@ pub(super) fn command_params(command: &str) -> Value {
         .map(|word| word.to_string_lossy())
         .collect();
     json!({"argv": argv})
+}
+
+fn line_on_windows(command: &str) -> Value {
+    let (name, value) = crate::platform::ONLY_IN_PATH;
+    json!({"line": command, "env": {name: value}})
+}
+
+/// The same on another machine, whose system can be another one.
+fn params_there(command: &str, facts: &Facts) -> Value {
+    if facts.is_windows() {
+        line_on_windows(command)
+    } else {
+        json!({"argv": ["/bin/sh", "-lc", command]})
+    }
 }
 
 fn run_status_command(
@@ -449,6 +463,21 @@ mod tests {
             api_rx,
             crate::api::EventHub::default(),
         )
+    }
+
+    #[test]
+    fn a_command_there_gets_the_shell_of_its_system() {
+        let on = |os: &str| Facts {
+            os: os.into(),
+            ..Facts::default()
+        };
+        let windows = params_there("echo %OS% \"a b\"", &on("windows"));
+        let env = json!({"NoDefaultCurrentDirectoryInExePath": "1"});
+        assert_eq!(windows, json!({"line": "echo %OS% \"a b\"", "env": env}));
+        for os in ["linux", "macos"] {
+            let unix = params_there("echo \"a b\"", &on(os));
+            assert_eq!(unix, json!({"argv": ["/bin/sh", "-lc", "echo \"a b\""]}));
+        }
     }
 
     #[test]

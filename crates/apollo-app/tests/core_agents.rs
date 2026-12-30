@@ -2,12 +2,15 @@
 
 #![cfg(unix)]
 
+#[path = "support/slow_line.rs"]
+mod slow_line;
 #[path = "support/world.rs"]
 mod world;
 
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use slow_line::{line_goes_down, line_is_back, slow_line};
 use world::{wait_until, Window, World};
 
 /// Says how it is by OSC 7501. `idle 0.3` is a prompt after which it works that long and is idle.
@@ -17,6 +20,10 @@ app=$(basename "$0")
 say() { printf '\033]7501;state=%s:app=%s\007' "$1" "$app"; }
 case "$1" in
   bytes) stty raw -echo; say idle; cat >> "$HOME/bytes" ;;
+  stops)
+    stty raw -echo; say working
+    dd bs=1 count=1 2>/dev/null >"$HOME/stops"
+    say idle; stty sane ;;
   '') say idle ;;
   *) say "$1" ;;
 esac
@@ -77,9 +84,7 @@ fn run(world: &World, pane: &str, line: &str) {
         if Instant::now() > until {
             let terminal = world.result(&["pane", "get", pane])["pane"]["terminal_id"].take();
             let terminal = terminal.as_str().unwrap();
-            let screen = world.core(&["read", terminal]);
-            let processes = world.call("terminal.processes", json!({"terminal": terminal}));
-            panic!("{line} is no agent. Its screen: {screen}\nIts processes: {processes}");
+            panic!("{line} is no agent. {}", world.about_terminal(terminal));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -118,8 +123,36 @@ fn refused(world: &World, args: &[&str]) -> String {
     answer["error"]["code"].as_str().unwrap().to_owned()
 }
 
+/// The conversation on the label of a terminal.
+fn conversation(world: &World, terminal: &str) -> Value {
+    let mut record = world.call("terminal.get", json!({"terminal": terminal}));
+    record["labels"]["apollo.conversation"].take()
+}
+
 fn document(world: &World, terminal: &str) -> Value {
     world.call("doc.get", json!({"name": format!("tui.agent.{terminal}")}))["value"].take()
+}
+
+/// It said it before anybody followed its terminal, and says it only once.
+#[test]
+fn the_progress_that_an_agent_told_before_counts() {
+    let Some(world) = world("progress") else {
+        return;
+    };
+    let text = "#!/bin/sh\nprintf '\\033]9;4;1;-1\\007'\nwhile read -r word; do :; done\n";
+    program(&world, "grok", text);
+    let (pane, terminal) = pane(&world);
+    run(&world, &pane, "grok");
+    wait_until("core knows it", || {
+        world.terminal(&terminal)["progress"]["raw"] == "4;1;-1"
+    });
+    let output = world.run(&["agent", "explain", &pane, "--json"]);
+    let said = String::from_utf8(output.stdout).unwrap();
+    let why: Value = serde_json::from_str(&said).unwrap();
+    let rule = why["matched_rule"].to_string();
+    assert!(rule.contains("osc_progress_working"), "{why:#}");
+    // The helper reads it too.
+    wait_for_status(&world, &pane, "working");
 }
 
 #[test]
@@ -220,10 +253,10 @@ fn a_name_without_its_label_gets_it() {
     let (pane, terminal) = pane(&world);
     run(&world, &pane, "claude");
     // The process that gave the name died before it wrote the label.
-    let names = world.call("doc.get", json!({"name": "tui.names"}));
+    let names = world.call("doc.get", json!({"name": "apollo.names"}));
     world.call(
         "doc.set",
-        json!({"name": "tui.names", "version": names["version"],
+        json!({"name": "apollo.names", "version": names["version"],
                "value": {"live": {"reviewer": {"terminal": terminal, "kind": "claude"}}}}),
     );
     wait_until("the label", || {
@@ -272,62 +305,130 @@ fn a_wrapped_and_a_suspended_agent_stay_the_same() {
     assert!(document(&world, &terminal)["kind"].is_null());
 }
 
+/// The command that the settings of an agent have for its hook, without what it is told.
+fn hook_of(world: &World, name: &str, settings: &str) -> String {
+    let settings = world.root.join("h").join(settings);
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    works(world, &["integration", "install", name]);
+    let text = std::fs::read_to_string(settings).unwrap();
+    let start = text.find("bash '").unwrap();
+    let end = text[start..].find("' ").unwrap() + 1;
+    text[start..start + end].to_owned()
+}
+
+/// Runs its hook as the real agent does: `session one` opens a conversation, and any other word
+/// is a state.
+fn with_hook(world: &World, name: &str, hook: &str) {
+    let body = world.root.join(format!("{name}.body"));
+    let text = format!(
+        "while read -r word id; do
+  [ \"$word\" = quit ] && exit
+  printf '{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"%s\"}}' \"$id\" | {hook} \"$word\"
+done
+"
+    );
+    std::fs::write(&body, text).unwrap();
+    // A shell is no agent for its hook.
+    let start = format!(
+        "#!/bin/bash\nexec -a {name} bash '{}' \"$@\"\n",
+        body.display()
+    );
+    program(world, name, &start);
+}
+
 #[test]
-fn every_hook_reports_with_no_window_open() {
+fn a_hook_that_only_talks_to_core_is_heard_with_no_window_open() {
     let Some(world) = world("hooks") else { return };
-    let rows: Vec<Value> =
-        serde_json::from_str(include_str!("../src/integration/assets/hooks.fixture.json")).unwrap();
-    let mut done = std::collections::BTreeSet::new();
-    let mut seq = 100;
-    for row in &rows {
-        let reports = row["reports"].as_array().unwrap();
-        let target = row["target"].as_str().unwrap();
-        let Some(first) = reports.first().filter(|_| !done.contains(target)) else {
-            continue;
-        };
-        done.insert(target);
-        let name = first["options"]["agent"].as_str().unwrap();
-        program(&world, name, SILENT_AGENT);
-        if name == "letta" {
-            // A script of this name counts only when it runs in Node: here, a shell with that name.
-            let node = world.root.join("h/bin/node");
-            std::os::unix::fs::symlink("/bin/sh", &node).unwrap();
-            let script = SILENT_AGENT.replacen("/bin/sh", node.to_str().unwrap(), 1);
-            program(&world, name, &script);
-        }
+    let claude = hook_of(&world, "claude", ".claude/settings.json");
+    let kimi = hook_of(&world, "kimi", ".kimi-code/config.toml");
+    for (name, hook) in [("claude", claude), ("kimi", kimi)] {
+        with_hook(&world, name, &hook);
         let (pane, terminal) = pane(&world);
         run(&world, &pane, name);
-        if target == "opencode" {
-            // The part of the hook in its screen says first which conversation is open.
-            let mut open = first.clone();
-            open["options"]["session-start-source"] = json!("select");
-            send(&world, &pane, &open, seq);
-        }
-        for report in reports {
-            seq += 1;
-            send(&world, &pane, report, seq);
-            let options = &report["options"];
-            if let Some(state) = options["state"].as_str() {
-                let shown = status(&world, &pane);
-                let shown = if shown == "done" { "idle" } else { &shown };
-                assert_eq!(shown, state, "{report}");
+        for id in ["one", "two"] {
+            types(&world, &pane, &format!("session {id}"));
+            let until = Instant::now() + Duration::from_secs(20);
+            while agent(&world, &pane)["agent_session"]["value"] != id {
+                let about = || world.about_terminal(&terminal);
+                assert!(Instant::now() < until, "{name} {id}: {}", about());
+                std::thread::sleep(Duration::from_millis(50));
             }
-            let session = &document(&world, &terminal)["session"]["value"];
-            let told = ["agent-session-path", "agent-session-id"].map(|name| &options[name]);
-            assert!(told.contains(&session), "{report}: {session}");
         }
-
-        // An older report changes nothing. A choice on the screen of OpenCode has no order.
-        if first["options"]["session-start-source"] == "select" {
-            continue;
+        let known = document(&world, &terminal);
+        assert_eq!(conversation(&world, &terminal), format!("{name}/two"));
+        assert_eq!(known["about"], format!("{name}/two"));
+        assert!(known["session"].is_null(), "only the label has it: {known}");
+        assert_eq!(known["incarnation"], 2);
+        if name == "kimi" {
+            for state in ["working", "blocked", "working"] {
+                types(&world, &pane, state);
+                wait_for_status(&world, &pane, state);
+            }
         }
-        let before = document(&world, &terminal);
-        let mut old = first.clone();
-        old["options"]["agent-session-id"] = json!("another");
-        send(&world, &pane, &old, 5);
-        assert_eq!(document(&world, &terminal), before, "{target}");
+        // The label stays, but it is about a process that is gone.
+        types(&world, &pane, "quit");
+        wait_until("it ended", || {
+            !world.run(&["agent", "get", &pane]).status.success()
+        });
+        run(&world, &pane, name);
+        assert!(agent(&world, &pane)["agent_session"].is_null());
     }
-    assert_eq!(done.len(), 19, "{done:?}");
+}
+
+/// What the terminal of a pane says about how its agent starts again.
+fn way_back(world: &World, terminal: &str) -> Value {
+    let record = world.call("terminal.get", json!({"terminal": terminal}));
+    let label = record["labels"]["apollo.resume"].as_str().unwrap_or("null");
+    serde_json::from_str(label).unwrap()
+}
+
+/// Nobody has to open a window for it, and no hook has to be there.
+#[test]
+fn a_terminal_says_how_its_agent_starts_again() {
+    let Some(world) = world("back") else { return };
+    let hook = hook_of(&world, "claude", ".claude/settings.json");
+    with_hook(&world, "claude", &hook);
+    let (first, terminal) = pane(&world);
+    run(&world, &first, "claude --model opus --permission-mode plan");
+    // Its hook tells the folder of its settings: not every process shows it.
+    types(&world, &first, "session one");
+    wait_until("its way back is known", || {
+        !way_back(&world, &terminal).is_null()
+    });
+    let label = way_back(&world, &terminal);
+    let argv = [
+        "claude",
+        "--model",
+        "opus",
+        "--permission-mode",
+        "plan",
+        "--resume",
+    ];
+    let argv = [&argv[..], &["{conversation}"]].concat();
+    assert_eq!(
+        (&label["agent"], &label["argv"]),
+        (&json!("claude"), &json!(argv))
+    );
+    assert_eq!(label["pid"], document(&world, &terminal)["owner"]["pid"]);
+    // A later one says it again, for itself.
+    types(&world, &first, "quit");
+    wait_until("it ended", || {
+        !world.run(&["agent", "get", &first]).status.success()
+    });
+    run(&world, &first, "claude --model sonnet");
+    types(&world, &first, "session two");
+    wait_until("the way back of the next one is known", || {
+        way_back(&world, &terminal)["argv"][2] == "sonnet"
+    });
+
+    // A person who wants a shell gets one, also from core alone.
+    world.configure("onboarding = false\n[session]\nresume_agents_on_restore = false\n");
+    works(&world, &["server", "stop"]);
+    let (second, terminal) = pane(&world);
+    run(&world, &second, "claude --model opus");
+    wait_until("it says that it does not come back", || {
+        way_back(&world, &terminal)["argv"] == json!([])
+    });
 }
 
 fn send(world: &World, pane: &str, report: &Value, seq: u64) {
@@ -411,6 +512,64 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
     assert_eq!(refused(start("asker", &second, &slow)), "timeout");
     assert_eq!(agent(&world, &second)["name"], Value::Null);
     world.json(&["agent", "rename", &first, "asker"]);
+
+    // A shell that marks its prompt shows what a person has typed there.
+    let (third, _) = pane(&world);
+    let marked = r"PS1='\033]133;A\007ready> \033]133;B\007'";
+    types(&world, &third, marked);
+    let screen = || world.says(&["pane", "read", &third]);
+    // What comes before the prompt stands before it on the screen.
+    wait_until("the new prompt", || {
+        screen().lines().any(|line| line.starts_with("ready>"))
+    });
+    works(&world, &["pane", "send-text", &third, "rm -rf build "]);
+    wait_until("the unfinished line", || {
+        screen().contains("ready> rm -rf build")
+    });
+    assert_eq!(refused(start("typed", &third, &[])), "agent_pane_busy");
+    assert!(!screen().contains("build claude"));
+}
+
+/// A program that gets whole lines from the system would lose the end of a longer one.
+#[test]
+fn a_line_that_a_program_cannot_read_whole_is_refused_and_not_typed() {
+    let Some(world) = world("long") else { return };
+    let (pane, _) = pane(&world);
+    let long = "x".repeat(5000);
+    let says = |args: &[&str]| {
+        let (code, said) = world.fails(args);
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(code, 1, "{said}");
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(message.contains("bytes"), "{message}");
+        answer["error"]["code"].as_str().unwrap().to_owned()
+    };
+    let start = [
+        "agent", "start", "reviewer", "--kind", "claude", "--pane", &pane,
+    ];
+
+    // This shell leaves its line to the system.
+    types(&world, &pane, "PS1='plain> ' exec bash --norc --noediting");
+    let shown = || String::from_utf8(world.run(&["pane", "read", &pane]).stdout).unwrap();
+    wait_until("the other shell is there", || {
+        shown().trim_end().ends_with("plain>")
+    });
+    let started = says(&[&start[..], &["--", &long]].concat());
+    assert_eq!(started, "agent_start_input_failed");
+    assert!(!world.run(&["agent", "get", &pane]).status.success());
+
+    types(&world, &pane, "cat");
+    assert_eq!(says(&["pane", "run", &pane, &long]), "pane_send_failed");
+    assert_eq!(
+        says(&["pane", "send-text", &pane, &long]),
+        "pane_send_failed"
+    );
+    assert!(!shown().contains("xx"), "{}", shown());
+    works(&world, &["pane", "send-keys", &pane, "ctrl+d"]);
+
+    // Nothing is left of it: the name is free, and the shell has an empty line.
+    let started = world.result(&start);
+    assert_eq!(started["agent"]["name"], "reviewer");
 }
 
 #[test]
@@ -502,10 +661,105 @@ fn an_agent_in_the_background_goes_on_and_comes_back() {
         "agent", "reattach", "worker", "--tab", tab, "--split", "right",
     ]);
     assert_eq!(agent(&world, "worker")["terminal_id"], terminal.as_str());
-    assert_eq!(document(&world, &terminal)["session"]["value"], "p1");
+    assert_eq!(conversation(&world, &terminal), "pi/p1");
     world.json(&["agent", "detach", "worker"]);
     world.json(&["agent", "stop", "worker"]);
     assert!(detached().is_null());
+}
+
+#[test]
+fn an_agent_is_interrupted_with_the_key_it_knows() {
+    let Some(world) = world("stop") else { return };
+    let typed = |file: &str| std::fs::read(world.root.join("h").join(file)).unwrap_or_default();
+    let is_there = |file: &str| world.root.join("h").join(file).exists();
+    let interrupt = |target: &str| world.result(&["agent", "interrupt", target])["outcome"].take();
+
+    let (works_now, _) = pane(&world);
+    run(&world, &works_now, "claude stops");
+    wait_for_status(&world, &works_now, "working");
+    // Its file is there when nothing but its key ends the wait.
+    wait_until("it listens", || is_there("stops"));
+    assert_eq!(interrupt(&works_now), "stopped");
+    assert_eq!(typed("stops"), b"\x1b");
+
+    // Also one that has nothing to do gets its key, and one that never says how it is.
+    let (idle, _) = pane(&world);
+    run(&world, &idle, "claude bytes");
+    wait_until("it listens", || is_there("bytes"));
+    assert_eq!(interrupt(&idle), "unknown");
+    wait_until("the key of an idle agent", || typed("bytes") == b"\x1b");
+    let (silent, _) = pane(&world);
+    program(
+        &world,
+        "pi",
+        "#!/bin/sh\nstty raw -echo\ncat >\"$HOME/pi\"\n",
+    );
+    run(&world, &silent, "pi");
+    wait_until("it listens", || is_there("pi"));
+    assert_eq!(interrupt(&silent), "unknown");
+    wait_until("the key of a silent agent", || typed("pi") == b"\x1b");
+}
+
+#[test]
+fn a_job_after_an_agent_is_stopped_as_a_job() {
+    let Some(world) = world("stop-job") else {
+        return;
+    };
+    let (pane, terminal) = pane(&world);
+    run(&world, &pane, "claude");
+    types(&world, &pane, "quit");
+    wait_until("the agent is gone", || {
+        !world.run(&["agent", "get", &pane]).status.success()
+    });
+    program(
+        &world,
+        "job",
+        "#!/bin/sh\ntrap 'echo ctrl+c >>\"$HOME/job\"' INT\n: >\"$HOME/job\"\n\
+         while :; do sleep 0.1; done\n",
+    );
+    types(&world, &pane, "job");
+    let job = world.root.join("h/job");
+    wait_until("it listens", || job.exists());
+
+    assert_eq!(
+        refused(&world, &["agent", "interrupt", &pane]),
+        "agent_not_found"
+    );
+    assert_eq!(std::fs::read_to_string(&job).unwrap(), "");
+    let done = world.call(
+        "terminal.interrupt",
+        json!({"terminal": terminal, "timeout": 1}),
+    );
+    assert_eq!(done["key"], "ctrl+c", "{done}");
+    wait_until("the key of a job", || {
+        std::fs::read_to_string(&job).unwrap() == "ctrl+c\n"
+    });
+}
+
+#[test]
+fn a_pin_of_another_app_stays_with_its_agent() {
+    let Some(world) = world("pin") else { return };
+    let (pane, terminal) = pane(&world);
+    run(&world, &pane, "claude");
+    let label = json!({"terminal": terminal, "labels": {"apollo.pinned": "1"}});
+    world.call("terminal.label", label);
+    let pinned = |world: &World| {
+        let agents = world.call("terminal.list", json!({"all": true}));
+        let agents = agents["terminals"].as_array().unwrap().iter();
+        agents
+            .filter(|one| one["labels"]["apollo.pinned"] == "1")
+            .count()
+    };
+
+    world.json(&["agent", "rename", &pane, "worker"]);
+    assert_eq!(pinned(&world), 1);
+    world.json(&["agent", "detach", "worker"]);
+    world.json(&["agent", "reattach", "worker"]);
+    assert_eq!(pinned(&world), 1);
+    world.json(&["agent", "rename", "worker", "--clear"]);
+    works(&world, &["server", "stop"]);
+    world.json(&["workspace", "list"]);
+    assert_eq!(pinned(&world), 1, "a stop and a start");
 }
 
 #[test]
@@ -638,7 +892,7 @@ fn a_name_goes_with_its_pane_and_through_new_conversations() {
         .enumerate()
     {
         send(&world, &first, &session(id, start), seq as u64 + 1);
-        assert_eq!(document(&world, &terminal)["session"]["value"], *id);
+        assert_eq!(conversation(&world, &terminal), format!("codex/{id}"));
         assert_eq!(agent(&world, "reviewer")["terminal_id"], terminal.as_str());
     }
     let tab = world.result(&["pane", "get", &second])["pane"]["tab_id"].take();
@@ -858,7 +1112,7 @@ fn an_agent_stays_as_it_is_when_its_window_closes_and_another_opens() {
     let same = || {
         assert_eq!(status(&world, "worker"), "working");
         let now = document(&world, &terminal);
-        for field in ["kind", "incarnation", "session", "owner"] {
+        for field in ["kind", "incarnation", "about", "owner"] {
             assert_eq!(now[field], before[field], "{field} of {now}");
         }
     };
@@ -931,6 +1185,145 @@ fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
     assert_eq!(one_more("is done again"), done);
 }
 
+/// When a line drops, all windows lose core and come back one after the other. The first one is
+/// alone for a moment, and must not call the person for all.
+#[test]
+fn what_a_window_finds_when_it_is_back_waits_until_the_others_are_back() {
+    let Some(mut world) = world("again") else {
+        return;
+    };
+    slow_line(&mut world, Duration::ZERO);
+    world.configure("onboarding = false\n[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n");
+    let (hidden, _) = pane(&world);
+    pane(&world);
+    run(&world, &hidden, "claude");
+    let window = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    window.wait_for("$");
+    let client = window.child.process_id().unwrap();
+    let while_away = |line: &str, status: &str| {
+        line_goes_down(&world, client);
+        types(&world, &hidden, line);
+        wait_for_status(&world, &hidden, status);
+        line_is_back(&world, client);
+        (Instant::now(), told().len())
+    };
+    // A window of the app that has the focus, or that closed.
+    let other = |is_open: bool| {
+        let name = "apollo.window.another";
+        let version = world.call("doc.get", json!({"name": name}))["version"].take();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.unwrap().as_millis() as u64;
+        let value = json!({"shows": [], "focused": true, "used_ms": now, "rings": true,
+                           "expires_ms": now + 60_000});
+        let value = if is_open { value } else { Value::Null };
+        world.call(
+            "doc.set",
+            json!({"name": name, "version": version, "value": value, "ephemeral": true}),
+        );
+    };
+    let goes_on = |status: &str| {
+        let before = told().len();
+        types(&world, &hidden, &format!("{status} 1"));
+        let begun = Instant::now();
+        wait_until("told at once", || told().len() > before);
+        let took = begun.elapsed();
+        assert!(took < Duration::from_millis(2_500), "{took:?}");
+    };
+
+    // The other one is back a moment later, and calls the person itself.
+    let (_, before) = while_away("blocked 1", "blocked");
+    std::thread::sleep(Duration::from_millis(700));
+    other(true);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(told().len(), before, "{:#?}", told());
+    other(false);
+
+    // Over a line that stands nothing waits.
+    goes_on("idle");
+
+    // Alone it calls the person itself, and once.
+    let (back, before) = while_away("blocked 1", "blocked");
+    wait_until("told that it asks", || told().len() > before);
+    let took = back.elapsed();
+    assert!(took > Duration::from_millis(1_800), "{took:?}");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(told().len(), before + 1, "{:#?}", told());
+
+    // It went on meanwhile.
+    let (_, before) = while_away("idle 1", "done");
+    std::thread::sleep(Duration::from_millis(300));
+    types(&world, &hidden, "idle 5");
+    std::thread::sleep(Duration::from_millis(3_500));
+    assert_eq!(told().len(), before, "{:#?}", told());
+    wait_until("told that it is done", || told().len() > before);
+
+    // A person looks at it.
+    let (_, before) = while_away("blocked 1", "blocked");
+    works(&world, &["workspace", "focus", "w1"]);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(told().len(), before, "{:#?}", told());
+}
+
+/// The other window says that it does nothing for this agent, so it can't be the one that rings.
+#[test]
+fn a_window_that_is_silent_for_an_agent_leaves_it_to_the_other_one() {
+    let Some(world) = world("silent") else { return };
+    let sounds = |claude: &str| {
+        world.configure(&format!(
+            "onboarding = false\n[ui.toast]\ndelivery = \"apollo\"\ndelay_seconds = 0\n\
+             [ui.sound]\nenabled = true\n[ui.sound.agents]\nclaude = \"{claude}\"\n"
+        ));
+    };
+    let rang = || {
+        let mut asked = world::own_folders::asked_of_the_desktop();
+        asked.retain(|line| line.starts_with("afplay") || line.starts_with("paplay"));
+        asked.len()
+    };
+    sounds("off");
+    let (hidden, _) = pane(&world);
+    pane(&world);
+    run(&world, &hidden, "claude");
+    let silent = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    silent.wait_for("$");
+    let off_for = |window: &Window| {
+        let start = format!("apollo.window.{}-", window.child.process_id().unwrap());
+        let list = world.call("doc.list", json!({"prefix": start}));
+        let name = &list["docs"][0]["name"];
+        world.call("doc.get", json!({"name": name}))["value"]["off_for"].take()
+    };
+    let is_off = |window: &Window| {
+        let kinds = off_for(window);
+        kinds
+            .as_array()
+            .is_some_and(|kinds| kinds.contains(&json!("claude")))
+    };
+    assert!(is_off(&silent), "{}", off_for(&silent));
+
+    // Alone, it stays silent.
+    types(&world, &hidden, "blocked 1");
+    wait_for_status(&world, &hidden, "blocked");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rang(), 0);
+    types(&world, &hidden, "idle 1");
+
+    sounds("on");
+    let rings = Window::open_known(&world);
+    works(&world, &["workspace", "focus", "w2"]);
+    rings.wait_for("$");
+    assert!(!is_off(&rings), "{}", off_for(&rings));
+    // The silent one has the focus, so it would be the one that acts.
+    rings.types("\x1b[O");
+    silent.types("\x1b[I");
+    std::thread::sleep(Duration::from_secs(2));
+    let before = rang();
+    types(&world, &hidden, "blocked 1");
+    wait_until("the other one rings", || rang() > before);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(rang(), before + 1);
+}
+
 #[test]
 fn a_person_is_told_about_what_has_no_pane() {
     let Some(world) = world("behind") else { return };
@@ -975,6 +1368,118 @@ fn a_person_is_told_about_what_has_no_pane() {
     start("exit 0");
     std::thread::sleep(Duration::from_secs(4));
     assert_eq!(told().len(), told_before, "{:#?}", told());
+}
+
+#[test]
+fn a_program_that_fails_at_once_says_why_although_notifications_are_off() {
+    let Some(world) = world("fails") else { return };
+    pane(&world);
+    let window = Window::open_known(&world);
+    window.wait_for("$");
+    let root = json!({"type": "pane", "command": ["sh", "-c", "echo no such port; exit 3"]});
+    world.api("layout.apply", json!({"tab_label": "job", "root": root}));
+    window.wait_for("failed: exit code 3");
+    window.wait_for("no such port");
+    assert_eq!(told(), [""; 0]);
+}
+
+/// Shows 300 lines on the full screen, scrolls them with the mouse wheel, and notes that it did.
+const FULL_SCREEN: &str = r#"#!/usr/bin/env python3
+import os, re, signal, sys, tty
+rows = below = 0
+def draw(*_):
+    global rows
+    rows = os.get_terminal_size().lines
+    last = 300 - below
+    lines = "\r\n".join("line %03d" % n for n in range(last - rows + 1, last + 1))
+    os.write(1, ("\x1b[2J\x1b[H" + lines).encode())
+tty.setraw(0)
+if "claude" in sys.argv[0]:
+    os.write(1, b"\x1b]7501;state=idle:app=claude-code\x07")
+os.write(1, b"\x1b[?1049h\x1b[?1000h\x1b[?1006h")
+signal.signal(signal.SIGWINCH, draw)
+draw()
+while True:
+    wheel = re.findall(rb"\x1b\[<(6[45]);", os.read(0, 4096))
+    for way in wheel:
+        below = max(0, min(300 - rows, below + (3 if way == b"64" else -3)))
+    if wheel:
+        open(os.environ["HOME"] + "/scrolled", "a").write("x")
+    draw()
+"#;
+
+#[test]
+fn a_full_screen_agent_is_read_by_one_after_the_other() {
+    let Some(world) = world("scroll") else { return };
+    reads_a_full_screen(&world, "claude");
+}
+
+/// Only its screen says how it is.
+#[test]
+fn a_full_screen_agent_that_tells_nothing_is_read_too() {
+    let Some(world) = world("quiet") else { return };
+    reads_a_full_screen(&world, "gemini");
+}
+
+fn reads_a_full_screen(world: &World, name: &str) {
+    program(world, name, FULL_SCREEN);
+    let (id, terminal) = pane(world);
+    run(world, &id, name);
+    wait_for_status(world, &id, "idle");
+    let shows = |line: &str| {
+        let read = world.call(
+            "terminal.read",
+            json!({"terminal": terminal, "scroll": "never"}),
+        );
+        read["text"].as_str().unwrap().contains(line)
+    };
+    wait_until("it draws", || shows("line 300"));
+    let want: String = (181..=300)
+        .map(|line| format!("line {line:03}\n"))
+        .collect();
+    let read =
+        |source: &str| world.says(&["agent", "read", &id, "--lines", "120", "--source", source]);
+    for source in ["recent", "recent_unwrapped", "recent"] {
+        let both = std::thread::scope(|scope| {
+            let readers = [(); 2].map(|()| scope.spawn(|| read(source)));
+            readers.map(|reader| reader.join().unwrap())
+        });
+        for text in both {
+            assert_eq!(text.trim_end(), want.trim_end(), "{source}");
+        }
+        assert!(shows("line 300"), "its view is back");
+        // So that core reads it again.
+        world.call(
+            "terminal.send",
+            json!({"terminal": terminal, "text": "x", "force": true}),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    let whole = |lines: u32| {
+        let asked = json!({"target": id, "source": "recent", "lines": lines, "format": "text"});
+        let read = world.api("agent.read", asked)["read"].take();
+        let count = read["text"].as_str().unwrap().lines().count();
+        (count, read["truncated"] == true)
+    };
+    assert_eq!(whole(299), (299, true));
+    assert_eq!(whole(300), (300, false));
+    assert_eq!(whole(1000), (300, false));
+
+    // Whoever is attached to it keeps his view.
+    let mut attached = Window::open(world, &["agent", "attach", &id]);
+    attached.wait_for("line 300");
+    let scrolled = world.root.join("h/scrolled");
+    std::fs::remove_file(&scrolled).unwrap();
+    let text = read("recent");
+    assert!(
+        text.contains("line 300") && !text.contains("line 200"),
+        "{text}"
+    );
+    assert!(!scrolled.exists());
+    attached.types("\x02");
+    attached.types("q");
+    assert!(attached.end().success());
 }
 
 /// Tells its conversation as the hook of a real one does, right at its start.

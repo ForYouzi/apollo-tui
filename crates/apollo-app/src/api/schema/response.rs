@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::agents::{AgentInfo, DetachedAgentInfo};
+use super::agents::{AgentInfo, DetachedAgentInfo, StartedAgentInfo};
 use super::common::{ClientWindowTitleReason, NotificationShowReason};
 use super::events::EventEnvelope;
 use super::integrations::{
@@ -15,7 +15,6 @@ use super::plugins::{
     InstalledPluginInfo, PluginActionInfo, PluginCommandLogInfo, PluginInvocationContext,
     PluginPaneInfo,
 };
-use super::server::ServerCapabilities;
 use super::session::SessionSnapshot;
 use super::tabs::TabInfo;
 use super::workspaces::WorkspaceInfo;
@@ -42,12 +41,6 @@ pub struct ErrorBody {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponseResult {
-    Pong {
-        version: String,
-        protocol: u32,
-        #[serde(default)]
-        capabilities: Option<ServerCapabilities>,
-    },
     SessionSnapshot {
         snapshot: Box<SessionSnapshot>,
     },
@@ -114,6 +107,9 @@ pub enum ResponseResult {
         agents: Vec<AgentInfo>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         detached_agents: Vec<DetachedAgentInfo>,
+        /// The agents without a pane that others started.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        children: Vec<StartedAgentInfo>,
     },
     AgentView {
         active: bool,
@@ -258,6 +254,13 @@ pub enum ResponseResult {
     PaneLinkResolved {
         regions: Vec<super::panes::PaneLinkRegion>,
     },
+    /// `folder` is what the path names, or the folder of the file. Without a path there, both are
+    /// empty.
+    PanePathFound {
+        regions: Vec<super::panes::PaneLinkRegion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
     PaneLinkActivated {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
@@ -286,6 +289,10 @@ pub enum ResponseResult {
         projection_revision: u64,
     },
     Ok {},
+    AgentInterrupted {
+        /// `stopped`, `exited`, `still_working`, or `unknown` when it did not work before.
+        outcome: String,
+    },
     AgentResolved {
         identity: super::agents::AgentIdentity,
         native_name: Option<String>,

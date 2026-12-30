@@ -4024,31 +4024,6 @@
           ],
           "type": "object"
         },
-        "ServerLiveHandoffParams": {
-          "properties": {
-            "expected_protocol": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "expected_version": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "import_exe": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "type": "object"
-        },
         "SplitDirection": {
           "enum": [
             "right",
@@ -5022,22 +4997,6 @@
         {
           "properties": {
             "method": {
-              "const": "server.live_handoff",
-              "type": "string"
-            },
-            "params": {
-              "$ref": "#/schemas/request/$defs/ServerLiveHandoffParams"
-            }
-          },
-          "required": [
-            "method",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "method": {
               "const": "server.reload_config",
               "type": "string"
             },
@@ -5742,6 +5701,22 @@
         {
           "properties": {
             "method": {
+              "const": "agent.interrupt",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "agent.detach",
               "type": "string"
             },
@@ -6191,6 +6166,22 @@
           "properties": {
             "method": {
               "const": "pane.link.resolve",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneLinkActivateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.path.at",
               "type": "string"
             },
             "params": {
@@ -6894,22 +6885,6 @@
         {
           "properties": {
             "method": {
-              "const": "agent.interrupt",
-              "type": "string"
-            },
-            "params": {
-              "$ref": "#/schemas/request/$defs/AgentTarget"
-            }
-          },
-          "required": [
-            "method",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "method": {
               "const": "agent.find_installed",
               "type": "string"
             },
@@ -7441,6 +7416,22 @@
             "path"
           ],
           "type": "string"
+        },
+        "AgentStarter": {
+          "properties": {
+            "id": {
+              "description": "Its pane, or its terminal when it has none.",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
         },
         "AgentStatus": {
           "enum": [
@@ -10012,39 +10003,6 @@
           "oneOf": [
             {
               "properties": {
-                "capabilities": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/schemas/success_response/$defs/ServerCapabilities"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "default": null
-                },
-                "protocol": {
-                  "format": "uint32",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": {
-                  "const": "pong",
-                  "type": "string"
-                },
-                "version": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "type",
-                "version",
-                "protocol"
-              ],
-              "type": "object"
-            },
-            {
-              "properties": {
                 "snapshot": {
                   "$ref": "#/schemas/success_response/$defs/SessionSnapshot"
                 },
@@ -10375,6 +10333,13 @@
                 "agents": {
                   "items": {
                     "$ref": "#/schemas/success_response/$defs/AgentInfo"
+                  },
+                  "type": "array"
+                },
+                "children": {
+                  "description": "The agents without a pane that others started.",
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/StartedAgentInfo"
                   },
                   "type": "array"
                 },
@@ -11154,6 +11119,32 @@
               "type": "object"
             },
             {
+              "description": "`folder` is what the path names, or the folder of the file. Without a path there, both are\nempty.",
+              "properties": {
+                "folder": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "regions": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PaneLinkRegion"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "pane_path_found",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "regions"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "handled": {
                   "type": "boolean"
@@ -11302,6 +11293,23 @@
             },
             {
               "properties": {
+                "outcome": {
+                  "description": "`stopped`, `exited`, `still_working`, or `unknown` when it did not work before.",
+                  "type": "string"
+                },
+                "type": {
+                  "const": "agent_interrupted",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "outcome"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "identity": {
                   "$ref": "#/schemas/success_response/$defs/AgentIdentity"
                 },
@@ -11404,40 +11412,6 @@
             }
           ]
         },
-        "ServerCapabilities": {
-          "properties": {
-            "detached_server_daemon": {
-              "default": false,
-              "type": "boolean"
-            },
-            "endpoint_protocol_generation": {
-              "description": "Stable client-owned endpoint generation supported by this server.",
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "health_check": {
-              "default": false,
-              "description": "Whether this server supports endpoint health probes.",
-              "type": "boolean"
-            },
-            "live_handoff": {
-              "type": "boolean"
-            },
-            "surface_interest": {
-              "default": false,
-              "description": "Whether this server supports explicit client-shell surface interest.",
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "live_handoff"
-          ],
-          "type": "object"
-        },
         "SessionSnapshot": {
           "properties": {
             "agents": {
@@ -11514,6 +11488,22 @@
             "down"
           ],
           "type": "string"
+        },
+        "StartedAgentInfo": {
+          "description": "An agent without a pane, and the one that started it.",
+          "properties": {
+            "agent": {
+              "$ref": "#/schemas/success_response/$defs/AgentInfo"
+            },
+            "starter": {
+              "$ref": "#/schemas/success_response/$defs/AgentStarter"
+            }
+          },
+          "required": [
+            "agent",
+            "starter"
+          ],
+          "type": "object"
         },
         "TabInfo": {
           "properties": {

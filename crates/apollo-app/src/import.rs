@@ -6,6 +6,7 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
+use apollo_agents::resume;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, IsTerminal, Write};
@@ -15,7 +16,6 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::agent_resume::options;
 use crate::api::client::{ApiClient, ApiClientError, ConnectionTarget};
 use crate::api::schema::{EmptyParams, Method, PaneProcessInfoParams, PingParams, Request};
 use crate::app::on_core::Documents;
@@ -24,6 +24,7 @@ use crate::core::{Attach, Core};
 use crate::pane::{PaneLaunchEnv, PaneShellConfig};
 use crate::shared::layout::Layout;
 use crate::shared::sync::{Clock, Emit, SetError, Store, SystemClock};
+pub(crate) use make::RUN_LABEL;
 use make::{change, imported, layout, Host, Maker};
 use plan::{plan, CommandLine, NewTerminal, Plan};
 
@@ -60,12 +61,19 @@ pub(crate) fn run(args: &[String]) -> io::Result<i32> {
         }
         None => crate::session::active_name(),
     };
+    crate::platform::begin_cli_output();
     let saved = OldSession::named(from);
     let load = crate::persist::read_saved(&saved.folder);
     if let Some(diagnostic) = &load.diagnostic {
         eprintln!("{diagnostic}");
     }
-    let Some(snapshot) = load.snapshot else {
+    let core = match &load.snapshot {
+        Some(_) => Some(crate::core::connect()?),
+        None => None,
+    };
+    // All sessions share the plugins, so they come also without a saved session.
+    print!("{}", plugins(only_check));
+    let (Some(snapshot), Some(core)) = (load.snapshot, core) else {
         eprintln!(
             "No session of the old Apollo server is saved in {}.",
             saved.folder.display()
@@ -73,9 +81,8 @@ pub(crate) fn run(args: &[String]) -> io::Result<i32> {
         eprint!("{}", other_sessions(&saved));
         return Ok(1);
     };
-    crate::platform::begin_cli_output();
 
-    let host = OnCore::new(crate::core::connect()?, Config::load().config);
+    let host = OnCore::new(core, Config::load().config);
     let old = saved.ask();
     let title = saved.title();
     let command_lines = CommandLines::new(&old);
@@ -139,6 +146,22 @@ pub(crate) fn rename_hint(args: &[String]) -> Option<String> {
     Some(format!(
         "give the old session a new name: apollo --session <new-name> import --from {name}"
     ))
+}
+
+/// Brings the plugins that the old server had. All sessions share them.
+fn plugins(only_check: bool) -> String {
+    use crate::persist::plugin_registry::{add_from, file_of_before};
+    let file = file_of_before();
+    let added = add_from(&file, only_check).unwrap_or_else(|error| {
+        eprintln!("cannot bring the plugins of {}: {error}", file.display());
+        Vec::new()
+    });
+    if added.is_empty() {
+        return String::new();
+    }
+    let what = if only_check { "Would add" } else { "Added" };
+    let number = count(added.len(), "plugin");
+    format!("{what} {number}: {}\n\n", added.join(", "))
 }
 
 fn usage() -> io::Result<i32> {
@@ -259,14 +282,16 @@ impl CommandLines {
             )
             .unwrap_or_default()
         });
+        let agent = apollo_agents::Agent::from_label(agent)?;
         let processes = answer["process_info"]["foreground_processes"].as_array()?;
         processes.iter().find_map(|process| {
             let argv: Vec<String> = serde_json::from_value(process["argv"].clone()).ok()?;
-            if !options::runs(agent, &argv) {
+            if !resume::runs(agent, &argv) {
                 return None;
             }
             let pid = process["pid"].as_u64()?.try_into().ok()?;
-            let folder = crate::platform::process_variable(pid, options::folder_variable(agent)?);
+            let folder = resume::folder_variable(agent)
+                .and_then(|variable| crate::platform::process_variable(pid, variable));
             Some((argv, folder))
         })
     }

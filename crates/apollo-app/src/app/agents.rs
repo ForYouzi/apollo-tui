@@ -13,75 +13,9 @@ const INVALID_AGENT_TIMEOUT_MESSAGE: &str =
     "agent start timeout must be greater than 3000ms and at most 300000ms";
 
 /// Labels round-trip without normalization; canonical pane IDs belong to the target resolver.
-pub(crate) fn validate_agent_name(name: &str) -> Result<(), &'static str> {
-    if name.len() > 1024 {
-        return Err("Name exceeds 1024 UTF-8 bytes");
-    }
-    if name
-        .chars()
-        .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
-    {
-        return Err("Use a single line without control characters");
-    }
-    if name.trim().is_empty() {
-        return Err("Name must contain non-whitespace text");
-    }
-    if crate::workspace::public_pane_workspace(name).is_some() {
-        return Err("Name cannot be a pane ID (e.g. w1:p2)");
-    }
-    Ok(())
-}
+pub(crate) use apollo_agents::names::valid_name as validate_agent_name;
 
 impl App {
-    pub(super) fn handle_terminal_alias_event(
-        &mut self,
-        event: crate::events::AppEvent,
-    ) -> Vec<super::actions::PaneStateUpdate> {
-        if let crate::events::AppEvent::AgentProcessDetected {
-            pane_id,
-            agent,
-            observed_at,
-        } = &event
-        {
-            // Recheck only an attached, still-waiting candidate: a probe can
-            // queue while its foreground job changes. Stock detection still
-            // receives the event even when it cannot prove alias ownership.
-            if crate::brand::IS_APOLLO_SERVER {
-                let terminal_id = self
-                    .find_pane(*pane_id)
-                    .map(|(_, pane)| pane.attached_terminal_id.clone())
-                    .or_else(|| {
-                        self.state
-                            .detached_terminals
-                            .iter()
-                            .find(|detached| detached.pane_id == *pane_id)
-                            .map(|detached| detached.terminal_id.clone())
-                    });
-                if let Some(id) = terminal_id {
-                    if self
-                        .state
-                        .terminals
-                        .get(&id)
-                        .is_some_and(|t| t.dormant_alias_name().is_some())
-                    {
-                        let confirmed = self
-                            .terminal_runtimes
-                            .get(&id)
-                            .and_then(live_runtime_agent)
-                            == Some(*agent);
-                        return self.state.observe_agent_process(
-                            *pane_id,
-                            *agent,
-                            *observed_at,
-                            confirmed,
-                        );
-                    }
-                }
-            }
-        }
-        self.state.handle_app_event(event)
-    }
-
     pub(super) fn collect_agent_infos(&self) -> Vec<crate::api::schema::AgentInfo> {
         self.state
             .workspaces
@@ -143,7 +77,7 @@ impl App {
         let status = super::api_helpers::pane_agent_status(terminal.state, detached.seen);
         Some(crate::api::schema::DetachedAgentInfo {
             terminal_id: terminal.id.to_string(),
-            name: terminal.agent_name.clone(),
+            name: self.shown_name(&terminal.id),
             agent: terminal.effective_agent_label().map(str::to_string),
             display_agent: presentation.display_agent,
             title: presentation.title,
@@ -181,11 +115,7 @@ impl App {
             .enumerate()
             .filter(|(_, detached)| {
                 !super::terminal_targets::is_id(target)
-                    && self
-                        .state
-                        .terminals
-                        .get(&detached.terminal_id)
-                        .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
+                    && self.shown_name(&detached.terminal_id).as_deref() == Some(target)
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -364,8 +294,12 @@ impl App {
         let (terminal_id, pane) = match self.resolve_agent_target(target) {
             Ok(resolved) => (resolved.terminal_id, Some((resolved.ws_idx, resolved.pane_id))),
             Err(error) => {
-                let child = self.child_target(target);
-                (child.ok_or(AgentRenameError::Target(error))?.to_string(), None)
+                let detached = || {
+                    let at = self.resolve_detached_agent_index(target).ok()?;
+                    Some(self.state.detached_terminals[at].terminal_id.clone())
+                };
+                let id = self.child_target(target).or_else(detached);
+                (id.ok_or(AgentRenameError::Target(error))?.to_string(), None)
             }
         };
         if let Some(value) = name.as_deref() {
@@ -407,7 +341,13 @@ impl App {
                 }
                 self.agent_info(ws_idx, pane_id)
             }
-            None => self.child_info(&crate::terminal::TerminalId::of_core(&terminal_id)),
+            None => {
+                let id = crate::terminal::TerminalId::of_core(&terminal_id);
+                self.child_info(&id).or_else(|| {
+                    let mut detached = self.state.detached_terminals.iter();
+                    self.info_of_detached(detached.find(|detached| detached.terminal_id == id)?)
+                })
+            }
         };
         info.ok_or_else(|| {
             AgentRenameError::Target(TerminalTargetError::NotFound {
@@ -466,8 +406,12 @@ impl App {
         let shell_name = self
             .idle_shell(&terminal_id, runtime)
             .ok_or_else(|| AgentStartError::TargetBusy(params.pane_id.clone()))?;
+        if runtime.has_typed_input() {
+            return Err(AgentStartError::TypedAtPrompt(params.pane_id));
+        }
 
-        let mut argv = vec![crate::detect::interactive_agent_executable(kind).to_string()];
+        let os = apollo_agents::Os::read(&crate::place::place().facts().os);
+        let mut argv = vec![kind.command(os).to_owned()];
         argv.extend(params.args);
         let command = crate::platform::interactive_shell_command(&argv, &shell_name)
             .ok_or(AgentStartError::InvalidArgument)?;
@@ -480,10 +424,6 @@ impl App {
         if timeout <= AGENT_START_SETTLE_DELAY || timeout > MAX_AGENT_START_TIMEOUT {
             return Err(AgentStartError::InvalidTimeout);
         }
-
-        runtime
-            .validate_input_submission(&bytes)
-            .map_err(|err| AgentStartError::InputFailed(err.to_string()))?;
 
         let now = Instant::now();
         let begin = |terminal: &mut crate::terminal::TerminalState| {
@@ -602,7 +542,7 @@ impl App {
             return runtime_hosts_agent(runtime, expected);
         };
         super::agent_watch::processes(&core, id.as_str()).is_some_and(|processes| {
-            matches!(processes.look_for(None), Sight::InFront(agent, _) if agent == expected)
+            matches!(processes.look_for(None, &crate::detect::Here), Sight::InFront(agent, _) if agent == expected)
         })
     }
 
@@ -634,6 +574,10 @@ impl App {
             AgentStartError::TargetBusy(target) => crate::api::schema::ErrorBody {
                 code: "agent_pane_busy".into(),
                 message: format!("agent target pane {target} is not an available shell"),
+            },
+            AgentStartError::TypedAtPrompt(target) => crate::api::schema::ErrorBody {
+                code: "agent_pane_busy".into(),
+                message: format!("something is typed at the prompt of pane {target}; clear it first"),
             },
             AgentStartError::TargetUnavailable(target) => crate::api::schema::ErrorBody {
                 code: "agent_pane_unavailable".into(),
@@ -750,10 +694,9 @@ impl App {
             return None;
         }
         let pane = self.pane_metadata(ws_idx, pane_id)?;
-        let name = terminal.agent_name.clone();
         Some(crate::api::schema::AgentInfo {
             terminal_id: pane.terminal_id,
-            name: name.or_else(|| self.name_from_starter(&terminal.id)),
+            name: self.shown_name(&terminal.id),
             agent: pane.agent,
             title: pane.title,
             terminal_title: pane.terminal_title,
@@ -786,16 +729,18 @@ impl App {
         except_terminal_id: &str,
     ) -> Vec<crate::api::schema::AgentInfo> {
         let mut conflicts = Vec::new();
+        let has_it = |term: &crate::terminal::TerminalState| {
+            term.id.as_str() != except_terminal_id
+                && self.shown_name(&term.id).as_deref() == Some(name)
+                && !term.has_recovered_name()
+        };
         for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
             for tab in &ws.tabs {
                 for (&pane, state) in &tab.panes {
                     let Some(term) = self.state.terminals.get(&state.attached_terminal_id) else {
                         continue;
                     };
-                    if term.id.as_str() != except_terminal_id
-                        && term.agent_name.as_deref() == Some(name)
-                        && !term.has_recovered_name()
-                    {
+                    if has_it(term) {
                         if let Some(info) = self.agent_info(ws_idx, pane) {
                             conflicts.push(info);
                         }
@@ -807,14 +752,10 @@ impl App {
             let Some(term) = self.state.terminals.get(&detached.terminal_id) else {
                 continue;
             };
-            if term.id.as_str() != except_terminal_id
-                && term.agent_name.as_deref() == Some(name)
-                && !term.has_recovered_name()
-            {
-                let home = detached.origin_workspace_id.clone();
-                let mut info =
-                    self.info_without_pane(term, home.unwrap_or_else(|| "detached".into()));
-                info.agent_status = super::api_helpers::pane_agent_status(term.state, detached.seen);
+            if !has_it(term) {
+                continue;
+            }
+            if let Some(mut info) = self.info_of_detached(detached) {
                 info.tab_id = "detached".into();
                 info.pane_id = detached
                     .origin_public_pane_id
@@ -825,10 +766,7 @@ impl App {
         }
         for child in &self.state.children {
             let terminal = self.state.terminals.get(&child.terminal_id);
-            let has_name = terminal.is_some_and(|terminal| {
-                terminal.agent_name.as_deref() == Some(name) && !terminal.has_recovered_name()
-            });
-            if has_name && child.terminal_id.as_str() != except_terminal_id {
+            if terminal.is_some_and(has_it) {
                 conflicts.extend(self.child_info(&child.terminal_id));
             }
         }
@@ -836,6 +774,18 @@ impl App {
     }
 
     /// What is known about an agent that no pane shows. Its terminal stands in for the pane.
+    fn info_of_detached(
+        &self,
+        detached: &crate::app::state::DetachedTerminalState,
+    ) -> Option<crate::api::schema::AgentInfo> {
+        let term = self.state.terminals.get(&detached.terminal_id)?;
+        let home = detached.origin_workspace_id.clone();
+        let mut info = self.info_without_pane(term, home.unwrap_or_else(|| "detached".into()));
+        info.name = self.shown_name(&term.id);
+        info.agent_status = super::api_helpers::pane_agent_status(term.state, detached.seen);
+        Some(info)
+    }
+
     pub(super) fn info_without_pane(
         &self,
         term: &crate::terminal::TerminalState,
@@ -993,6 +943,8 @@ pub(super) enum AgentStartError {
     InvalidTimeout,
     TargetNotFound(String),
     TargetBusy(String),
+    /// The command would end up behind it.
+    TypedAtPrompt(String),
     TargetUnavailable(String),
     InputFailed(String),
     DuplicateName {
@@ -1010,49 +962,4 @@ pub(super) enum AgentRenameError {
         name: String,
         candidates: Vec<crate::api::schema::AgentInfo>,
     },
-}
-
-#[cfg(test)]
-mod tests {
-    use super::validate_agent_name;
-
-    #[test]
-    fn agent_names_accept_exact_single_line_labels() {
-        for name in [
-            "Agent Hello",
-            "  研发 / Q&A  ",
-            "🚀 v2.1",
-            "--clear",
-            "Review #1",
-            "a:b",
-            "w:p",
-            "w1:p",
-            "w:p1",
-            "term_ab",
-            "w1:p2 notes",
-            &"é".repeat(512),
-        ] {
-            assert!(
-                validate_agent_name(name).is_ok(),
-                "expected {name:?} to be valid"
-            );
-        }
-        for name in [
-            "",
-            "   ",
-            "\t",
-            "a\nb",
-            "a\u{85}b",
-            "a\u{2028}b",
-            "a\u{2029}b",
-            "w1:p2",
-            "wA:pZ",
-            &format!("{}x", "é".repeat(512)),
-        ] {
-            assert!(
-                validate_agent_name(name).is_err(),
-                "expected {name:?} to be invalid"
-            );
-        }
-    }
 }

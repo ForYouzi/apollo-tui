@@ -140,6 +140,11 @@ pub(super) fn read_optional_config(path: &Path) -> std::io::Result<Option<String
     }
 }
 
+/// The settings as they are written. `None` without a file.
+pub(crate) fn text() -> std::io::Result<Option<String>> {
+    read_optional_config(&config_path())
+}
+
 /// The setting `log`, for a process that needs nothing else yet.
 pub(crate) fn log_setting() -> Option<String> {
     let content = read_optional_config(&config_path()).ok()??;
@@ -158,9 +163,41 @@ impl Config {
 const OF_THE_MACHINE: [&str; 5] = ["keys", "terminal", "session", "worktrees", "advanced"];
 
 /// The settings of this computer for a window on another machine, whose own settings are `there`.
-/// Without any it has the defaults, such as its login shell.
-pub(crate) fn for_machine(here: LoadedConfig, machine: &str, there: &str) -> LoadedConfig {
-    let there = load_from_str(there);
+/// Without any (`Ok("")`) it has the defaults, such as its login shell. A window keeps what it has
+/// of a section that has a mistake, or of all when nobody could read them, and starts no agent that
+/// they may forbid. The rest of that file is about windows on that machine, so nothing is said of it.
+pub(crate) fn for_machine(
+    here: LoadedConfig,
+    machine: &str,
+    there: Result<&str, String>,
+) -> LoadedConfig {
+    let there = match there {
+        Ok(there) => there
+            .parse::<toml::Table>()
+            .map_err(|error| format!("config parse error: {error}")),
+        Err(why) => Err(format!("the settings there can't be read: {why}")),
+    };
+    let mut there = match there {
+        Ok(mut table) => {
+            table.retain(|section, _| OF_THE_MACHINE.contains(&section));
+            let mut read = load_live_config_from_table(&table);
+            for told in &mut read.diagnostics {
+                // A window that opens has nothing to keep.
+                let end = told.rfind("; keeping current ").unwrap_or(told.len());
+                told.truncate(end);
+            }
+            read.diagnostics.extend(read.config.collect_diagnostics());
+            read
+        }
+        Err(why) => LoadedConfig {
+            config: Config::default(),
+            diagnostics: vec![why],
+            invalid_sections: OF_THE_MACHINE.map(str::to_owned).to_vec(),
+        },
+    };
+    if there.invalid_sections.iter().any(|section| section == "session") {
+        there.config.session.resume_agents_on_restore = false;
+    }
     let ours = |section: &String| !OF_THE_MACHINE.contains(&section.as_str());
     let told = there.diagnostics.into_iter();
     LoadedConfig {
@@ -275,6 +312,7 @@ fn load_from_str(content: &str) -> LoadedConfig {
             ));
             if let Ok(table) = content.parse::<toml::Table>() {
                 suggest_toast_tables(&mut diagnostics, &table);
+                name_what_replaced_a_setting(&mut diagnostics);
             }
             diagnostics.extend(config.collect_diagnostics());
             LoadedConfig {
@@ -315,6 +353,11 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
     if diagnostics.is_empty() {
         return None;
     }
+    if let Some(there) = crate::core::machines::elsewhere()
+        .and_then(|machine| summary_of_a_machine(diagnostics, &machine.name))
+    {
+        return Some(there);
+    }
 
     let target = config_path()
         .file_name()
@@ -352,6 +395,20 @@ pub fn config_diagnostic_summary(diagnostics: &[String]) -> Option<String> {
     };
 
     Some(format!("{target}{impact}; apollo config check"))
+}
+
+/// The first mistake in the settings of another machine, when those here have none: a check of the
+/// file here would not find it.
+fn summary_of_a_machine(diagnostics: &[String], machine: &str) -> Option<String> {
+    let there = format!("{machine}: ");
+    if !diagnostics.iter().all(|one| one.starts_with(&there)) {
+        return None;
+    }
+    let first = diagnostics.first()?.lines().next()?;
+    Some(match diagnostics.len() - 1 {
+        0 => first.to_owned(),
+        more => format!("{first} (and {more} more)"),
+    })
 }
 
 pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
@@ -401,10 +458,13 @@ fn load_live_config_with_content() -> (Result<LoadedConfig, Vec<String>>, Option
 }
 
 fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>> {
-    let table = &content
+    let table = content
         .parse::<toml::Table>()
         .map_err(|err| vec![format!("config parse error: {err}; keeping current config")])?;
+    Ok(load_live_config_from_table(&table))
+}
 
+fn load_live_config_from_table(table: &toml::Table) -> LoadedConfig {
     let mut config = Config::default();
     let mut diagnostics = unknown_top_level_section_diagnostics(table);
     diagnostics.extend(unknown_top_level_config_key_diagnostics(table));
@@ -514,13 +574,14 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
     );
 
     suggest_toast_tables(&mut diagnostics, table);
+    name_what_replaced_a_setting(&mut diagnostics);
     diagnostics.extend(config.theme.diagnostics());
 
-    Ok(LoadedConfig {
+    LoadedConfig {
         config,
         diagnostics,
         invalid_sections,
-    })
+    }
 }
 
 fn unknown_top_level_sections_from_str(content: &str) -> (Vec<String>, Vec<String>) {
@@ -658,6 +719,16 @@ fn unknown_config_key_diagnostics(
             )
         })
         .collect()
+}
+
+/// What replaced a setting that v0.5.8 had.
+fn name_what_replaced_a_setting(diagnostics: &mut [String]) {
+    let gone = "unknown config key server.allow_unelevated_clients; ";
+    for diagnostic in diagnostics.iter_mut().filter(|text| text.starts_with(gone)) {
+        *diagnostic = format!(
+            "{gone}start core with `apollo server --allow-unelevated-clients` instead; ignoring key"
+        );
+    }
 }
 
 /// Names the tables of `[ui.toast]` where a config has another one in it.
@@ -968,6 +1039,12 @@ fn apollo_live(
 
 /// Swap stock's "unknown `[apollo]`" line for apollo's own read of it. A bad
 /// `[apollo]` value falls back alone; every stock setting is kept.
+/// Test helper: what a window says about `content`.
+#[cfg(test)]
+pub(crate) fn mistakes_for_test(content: &str) -> Vec<String> {
+    apollo_startup(load_from_str(content), content).diagnostics
+}
+
 /// Test helper: `content` parsed as the apollo bin parses it (stock
 /// sections, then `[apollo]` on its own), whatever bin the test runs in.
 #[cfg(test)]
@@ -1137,6 +1214,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_machine_has_its_own_settings_and_none_that_nobody_read() {
+        let here = || {
+            super::load_from_str(
+                "[terminal]\ndefault_shell = \"fish\"\n[keys]\nnew_tab = \"prefix+m\"\n[theme]\nname = \"nord\"\n",
+            )
+        };
+        let looks = here().config.theme.name;
+        let shell = |loaded: &super::LoadedConfig| loaded.config.terminal.default_shell.clone();
+        let resumes = |loaded: &super::LoadedConfig| loaded.config.session.resume_agents_on_restore;
+
+        let none = super::for_machine(here(), "box", Ok(""));
+        assert_eq!((shell(&none), resumes(&none)), (String::new(), true));
+        assert_eq!(none.config.theme.name, looks);
+        assert!(none.invalid_sections.is_empty() && none.diagnostics.is_empty());
+
+        let own =
+            "[terminal]\ndefault_shell = \"nu\"\n[session]\nresume_agents_on_restore = false\n";
+        let own = super::for_machine(here(), "box", Ok(own));
+        assert_eq!((shell(&own), resumes(&own)), ("nu".to_owned(), false));
+
+        let unread = super::for_machine(here(), "box", Err("denied".into()));
+        assert_eq!((shell(&unread), resumes(&unread)), (String::new(), false));
+        assert_eq!(unread.config.theme.name, looks);
+        assert_eq!(
+            unread.diagnostics,
+            ["box: the settings there can't be read: denied"]
+        );
+        let shown = |all: &[String]| super::summary_of_a_machine(all, "box");
+        assert_eq!(
+            shown(&unread.diagnostics),
+            unread.diagnostics.first().cloned()
+        );
+        let two = ["box: one\nmore of it".to_owned(), "box: two".to_owned()];
+        assert_eq!(shown(&two).as_deref(), Some("box: one (and 1 more)"));
+        assert_eq!(shown(&["one here".to_owned(), "box: two".to_owned()]), None);
+        // One mistake in the file costs nothing else, and what is not about the machine is not told.
+        let read = |there: &str| super::for_machine(here(), "box", Ok(there));
+        let shut = "[session]\nresume_agents_on_restore = false\n";
+        for more in [
+            "[apollo.ui]\ntab_zoom_text = \"Z\"\n",
+            "[ui]\nsidebar_width = \"wide\"\n",
+            "[ui.sound]\npath = \"not/here.mp3\"\n",
+        ] {
+            let loaded = read(&format!("{shut}{more}"));
+            assert_eq!((resumes(&loaded), loaded.diagnostics), (false, Vec::new()), "{more}");
+        }
+        let one = read(&format!("{shut}[terminal]\ndefault_shell = 7\n"));
+        assert_eq!((resumes(&one), &one.invalid_sections[..]), (false, &["terminal".to_owned()][..]));
+        assert!(one.diagnostics[0].starts_with("box: invalid terminal config: "));
+        assert!(!one.diagnostics[0].contains("keeping"), "{:?}", one.diagnostics);
+        let no_word = read("[session]\nresume_agents_on_restore = \"no\"\n");
+        assert!(!resumes(&no_word), "a window that opens starts no agent");
+        let broken = read(&format!("{shut}[terminal\n"));
+        assert!(!resumes(&broken));
+        assert_eq!(broken.invalid_sections, super::OF_THE_MACHINE);
+        assert!(broken.diagnostics[0].starts_with("box: config parse error: "));
+
+        // A window that reads them again keeps what it has.
+        assert!(unread.invalid_sections.contains(&"terminal".to_owned()));
+    }
+
+    #[test]
     fn the_windows_config_directory_is_the_roaming_one() {
         assert_eq!(
             super::windows_roaming_root(Some("roaming".into()), || panic!("APPDATA wins")),
@@ -1147,6 +1286,25 @@ mod tests {
             Some(PathBuf::from("profile").join("AppData").join("Roaming"))
         );
         assert_eq!(super::windows_roaming_root(None, || None), None);
+    }
+
+    #[test]
+    fn the_old_setting_for_programs_without_elevation_names_the_command() {
+        let content = "[server]\nallow_unelevated_clients = true\n";
+        let live = super::load_live_config_from_str(content).unwrap();
+        for diagnostics in [super::load_from_str(content).diagnostics, live.diagnostics] {
+            let [told] = &diagnostics[..] else {
+                panic!("{diagnostics:?}");
+            };
+            assert!(
+                told.starts_with("unknown config key server.allow_unelevated_clients; "),
+                "{told}"
+            );
+            assert!(
+                told.contains("`apollo server --allow-unelevated-clients`"),
+                "{told}"
+            );
+        }
     }
 
     #[test]

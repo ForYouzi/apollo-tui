@@ -1,3 +1,6 @@
+mod sessions;
+
+use std::io::IsTerminal as _;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -12,10 +15,11 @@ const HELP: &str = "Usage:
   apollo machine reconnect <label-or-id> [--progress json]
   apollo machine add <ssh-target> [--label <label>] [--remote-session <name>] [--progress json]
   apollo machine edit <label-or-id> [--target <ssh-target>] [--label <label>] [--progress json]
-  apollo machine rename <profile-id> --label <label>
-  apollo machine remove <profile-id>
-  apollo machine enable <profile-id>
-  apollo machine disable <profile-id>
+  apollo machine rename <label-or-id> --label <label>
+  apollo machine remove <label-or-id>
+  apollo machine enable <label-or-id>
+  apollo machine disable <label-or-id>
+  apollo machine update <label-or-id|local>
 
 Only apollo-core is needed on the other machine. Add asks before it copies apollo-core there.
 Edit connects to a new target, for example with another username. Until that works,
@@ -24,7 +28,8 @@ With --progress json, a program can guide the setup: Apollo prints one JSON obje
 step and reads the lines \"answer <text>\", \"install\" and \"save\". The command palette uses this.
 apollo-core is installed on the other machine only after \"install\".
 Changes apply automatically to open local Apollo clients.
-Removing or disabling a machine leaves what runs there running.
+Removing, disabling or updating a machine leaves what runs there running.
+Update brings a machine to the apollo-core of this computer; local gets the newest release here.
 apollo-core keeps the list, and the Apollo app shows the same one.
 SSH credentials and key material remain owned by OpenSSH.";
 
@@ -49,6 +54,7 @@ pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
         Some("remove") => remove(&args[1..]),
         Some("enable") => set_enabled(&args[1..], true),
         Some("disable") => set_enabled(&args[1..], false),
+        Some("update") => update(&args[1..]),
         Some("help" | "--help" | "-h") => {
             println!("{HELP}");
             Ok(0)
@@ -319,7 +325,8 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         session: add.session.as_deref(),
         temporary: false,
     };
-    let machine = match machines::add_here(&core, new, crate::remote::same_target) {
+    let added = machines::add_here(&core, new, crate::remote::same_target);
+    let machine = match added.and_then(|machine| choose_session(&core, new, machine)) {
         Ok(machine) => machine,
         Err(error) => {
             eprintln!("error: {error}");
@@ -329,6 +336,29 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     println!("Saved SSH machine {}. It is ready.", machine.id);
     println!("Open Apollo clients connect automatically.");
     Ok(0)
+}
+
+/// Without a name for the session, the one that runs there already, if a person can choose.
+fn choose_session(core: &Core, new: New<'_>, machine: Machine) -> std::io::Result<Machine> {
+    let person = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    if new.session.is_some() || !person {
+        return Ok(machine);
+    }
+    let chosen = sessions::choose(&machines::sessions(core, &machine), new.target);
+    if chosen
+        .as_ref()
+        .is_ok_and(|session| machine.uses(Some(session)))
+    {
+        return Ok(machine);
+    }
+    // Core can't change the session of a machine.
+    machines::remove(core, &machine.name)?;
+    let other = New {
+        name: Some(&machine.name),
+        session: Some(&chosen?),
+        ..new
+    };
+    machines::add_here(core, other, crate::remote::same_target)
 }
 
 const EDIT_USAGE: &str =
@@ -412,6 +442,13 @@ fn edit(args: &[String]) -> std::io::Result<i32> {
     if let Some(other) = taken {
         return refuse(format!("this address is already saved as '{}'", other.label));
     }
+    let named = catalog
+        .ssh
+        .iter()
+        .find(|other| other.id != profile.id && Some(other.label.as_str()) == name.as_deref());
+    if let Some(other) = named {
+        return refuse(format!("another machine is already called '{}'", other.label));
+    }
     if guided {
         return Ok(crate::remote::guided_move(&machine, &target, name.as_deref()));
     }
@@ -454,14 +491,16 @@ fn change(
     };
     if let Err(error) = change(&core, &machine) {
         eprintln!("error: {error}");
-        return Ok(2);
+        // The new name can't be had, or something failed.
+        let is_wrong_use = matches!(error.kind.as_str(), "invalid_params" | "name_taken");
+        return Ok(if is_wrong_use { 2 } else { 1 });
     }
     println!("{done} SSH machine {id}.");
     Ok(0)
 }
 
 fn rename(args: &[String]) -> std::io::Result<i32> {
-    const USAGE: &str = "usage: apollo machine rename <profile-id> --label <label>";
+    const USAGE: &str = "usage: apollo machine rename <label-or-id> --label <label>";
     let args = super::expand_equals_args(args, &["--label"]);
     let [id, flag, label] = args.as_slice() else {
         eprintln!("{USAGE}");
@@ -471,8 +510,9 @@ fn rename(args: &[String]) -> std::io::Result<i32> {
         eprintln!("{USAGE}");
         return Ok(2);
     }
-    let Some(id) = one_profile_id(std::slice::from_ref(id), USAGE)? else {
-        return Ok(2);
+    let id = match one_machine(std::slice::from_ref(id), USAGE)? {
+        Ok(id) => id,
+        Err(code) => return Ok(code),
     };
     change(id.as_str(), "Renamed", |core, machine| {
         machines::rename(core, &machine.name, &machines::plain(label))
@@ -480,8 +520,9 @@ fn rename(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn remove(args: &[String]) -> std::io::Result<i32> {
-    let Some(id) = one_profile_id(args, "usage: apollo machine remove <profile-id>")? else {
-        return Ok(2);
+    let id = match one_machine(args, "usage: apollo machine remove <label-or-id>")? {
+        Ok(id) => id,
+        Err(code) => return Ok(code),
     };
     change(id.as_str(), "Removed", |core, machine| {
         machines::remove(core, &machine.name)
@@ -490,9 +531,10 @@ fn remove(args: &[String]) -> std::io::Result<i32> {
 
 fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
     let action = if enabled { "enable" } else { "disable" };
-    let usage = format!("usage: apollo machine {action} <profile-id>");
-    let Some(id) = one_profile_id(args, &usage)? else {
-        return Ok(2);
+    let usage = format!("usage: apollo machine {action} <label-or-id>");
+    let id = match one_machine(args, &usage)? {
+        Ok(id) => id,
+        Err(code) => return Ok(code),
     };
     let done = if enabled { "Enabled" } else { "Disabled" };
     change(id.as_str(), done, |core, machine| {
@@ -500,16 +542,44 @@ fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
     })
 }
 
-fn one_profile_id(args: &[String], usage: &str) -> std::io::Result<Option<ProfileId>> {
-    let [raw] = args else {
-        eprintln!("{usage}");
-        return Ok(None);
+/// Another machine gets the core of this computer. This computer gets the newest release.
+fn update(args: &[String]) -> std::io::Result<i32> {
+    if let [local] = args {
+        if local == "local" {
+            return Ok(match machines::update_here() {
+                Ok(()) => {
+                    println!("apollo-core on this computer is the newest release.");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    1
+                }
+            });
+        }
+    }
+    let usage = "usage: apollo machine update <label-or-id|local>";
+    let id = match one_machine(args, usage)? {
+        Ok(id) => id,
+        Err(code) => return Ok(code),
     };
-    match ProfileId::parse(raw.clone()) {
-        Ok(id) => Ok(Some(id)),
+    change(id.as_str(), "Updated", |core, machine| {
+        machines::update(core, &machine.name)
+    })
+}
+
+/// The machine that the only argument names, by its name or ID, or the exit code without one.
+fn one_machine(args: &[String], usage: &str) -> std::io::Result<Result<ProfileId, i32>> {
+    let [selector] = args else {
+        eprintln!("{usage}");
+        return Ok(Err(2));
+    };
+    let (_, catalog) = load_catalog()?;
+    match super::target::find_machine(&catalog.ssh, selector) {
+        Ok(profile) => Ok(Ok(profile.id.clone())),
         Err(error) => {
             eprintln!("error: {error}");
-            Ok(None)
+            Ok(Err(1))
         }
     }
 }
@@ -648,13 +718,6 @@ mod tests {
             let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
             assert!(parse_add_args(&args).is_err(), "{args:?}");
         }
-    }
-
-    #[test]
-    fn profile_id_parser_rejects_target_text() {
-        assert!(one_profile_id(&["build.example".into()], "usage")
-            .unwrap()
-            .is_none());
     }
 
     #[test]

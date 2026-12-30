@@ -1,18 +1,21 @@
 //! The other machines. The core of this computer knows them, dials them and keeps the list, which
 //! the Apollo app shows too. A process that works on one talks to the core there.
 
+use crate::start_program::StartProgram as _;
 use std::io::IsTerminal as _;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::find::{command as connect_here, program};
 use super::{Core, CoreError, Viewer};
 use crate::config::LoadedConfig;
-use crate::place::{Facts, Place};
+use crate::place::{Facts, Place, POWERSHELL};
 use crate::session::DEFAULT_SESSION_NAME;
 
 /// How long core may dial a machine before it answers.
@@ -22,6 +25,9 @@ const DIAL: Duration = Duration::from_secs(70);
 /// line can go without an end, such as when a computer sleeps.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(10);
+
+/// Core gives a copy up after an hour.
+const UPDATE: Duration = Duration::from_secs(61 * 60);
 
 /// The longest name that core takes.
 pub(crate) const NAME_LENGTH: usize = 32;
@@ -47,6 +53,9 @@ pub(crate) struct Machine {
     pub(crate) state: String,
     #[serde(default)]
     pub(crate) why: Option<String>,
+    /// What kind of machine it is.
+    #[serde(default)]
+    pub(crate) facts: Value,
 }
 
 impl Machine {
@@ -74,14 +83,14 @@ impl Machine {
     }
 
     /// Whether it is this session there. No name means the default one.
-    fn uses(&self, session: Option<&str>) -> bool {
+    pub(crate) fn uses(&self, session: Option<&str>) -> bool {
         let named = |name: Option<&str>| name.unwrap_or(DEFAULT_SESSION_NAME).to_owned();
         named(self.session.as_deref()) == named(session)
     }
 
     fn is_too_old(&self) -> String {
         format!(
-            "apollo-core on {} is too old; update it with: apollo-core machine update {0}",
+            "apollo-core on {} is too old; update it with: apollo machine update {0}",
             self.name
         )
     }
@@ -96,13 +105,12 @@ impl Machine {
         })
         .map_err(|error| CoreError::new("busy", error.to_string()))?;
         let core = core.clone();
-        crate::thread_spawn::spawn_named("apollo-line", move || {
-            while !matches!(core.call_for("server.status", json!({}), SILENCE),
-                            Err(error) if error.kind == "timeout")
-            {
-                std::thread::sleep(LOOK_EVERY);
+        crate::thread_spawn::spawn_named("apollo-line", move || loop {
+            let answer = core.call_for("server.status", json!({}), SILENCE);
+            if answer.is_err_and(|error| error.kind == "timeout") {
+                core.hang_up();
             }
-            end_lost();
+            std::thread::sleep(LOOK_EVERY);
         })
         .map(drop)
         .map_err(|error| CoreError::new("unavailable", error.to_string()))
@@ -244,6 +252,40 @@ pub(crate) fn listed(error: &std::io::Error) -> Option<&str> {
     CoreError::inside(error)?.data["machine"].as_str()
 }
 
+/// The sessions of core there that have terminals. None when core there can't tell.
+pub(crate) fn sessions(core: &Core, machine: &Machine) -> Vec<String> {
+    // Core there needs not be in the PATH that it gives its programs.
+    let ask = r#"for core in apollo-core "$HOME/.local/bin/apollo-core" apc; do
+        command -v "$core" >/dev/null && exec "$core" --json server ls
+    done"#;
+    let ask_on_windows = r"$installed = Join-Path $env:LOCALAPPDATA 'Programs\apollo-core\apollo-core.exe'
+    foreach ($name in 'apollo-core', $installed, 'apc') {
+        $core = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($core) { & $core.Source --json server ls; exit $LASTEXITCODE }
+    }";
+    let mut params = match machine.facts["os"] == "windows" {
+        true => json!({"argv": ([&POWERSHELL[..], &[ask_on_windows]].concat())}),
+        false => json!({"argv": ["/bin/sh", "-c", ask]}),
+    };
+    params["on"] = json!(machine.name);
+    let answer = core.call("machine.exec", params).unwrap_or_default();
+    let said = base64::engine::general_purpose::STANDARD
+        .decode(answer["stdout"].as_str().unwrap_or_default())
+        .unwrap_or_default();
+    let list: Value = serde_json::from_slice(&said).unwrap_or_default();
+    let used = |session: &&Value| {
+        session["running"] == true && session["terminals"].as_u64().unwrap_or(0) > 0
+    };
+    let sessions = list["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(used);
+    sessions
+        .filter_map(|session| session["session"].as_str().map(str::to_owned))
+        .collect()
+}
+
 /// The machine once its line is up, which takes a moment after it was added or after core started.
 /// One that is off stays off. The error says why nobody can work there.
 pub(crate) fn reached(core: &Core, id: &str) -> Result<Machine, CoreError> {
@@ -299,6 +341,38 @@ pub(crate) fn rename(core: &Core, machine: &str, name: &str) -> Result<(), CoreE
     .map(drop)
 }
 
+/// Brings core on a machine to the version of the one here, and starts it again.
+pub(crate) fn update(core: &Core, name: &str) -> Result<(), CoreError> {
+    core.call_for("machine.update", json!({"machine": name}), UPDATE)
+        .map(drop)
+}
+
+/// Installs the newest core on this computer. `apollo-core update` takes none that this Apollo
+/// can't talk to.
+pub(crate) fn update_here() -> Result<(), CoreError> {
+    let output = program(None)?
+        .args(["--json", "update"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .start_and_read()
+        .map_err(|error| CoreError::new("unavailable", error.to_string()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let error = serde_json::from_str::<Value>(said.trim()).unwrap_or_default();
+    let text = |name: &str| error["error"][name].as_str().unwrap_or_default();
+    let message = text("message");
+    let message = if message.contains("protocol generation") {
+        "The newest apollo-core needs a newer Apollo. Update Apollo first.".to_owned()
+    } else if message.is_empty() {
+        said.trim().to_owned()
+    } else {
+        format!("{message}. {}", text("hint"))
+    };
+    Err(CoreError::new("refused", message))
+}
+
 /// Core forgets the machine. What runs there runs on.
 pub(crate) fn remove(core: &Core, name: &str) -> Result<(), CoreError> {
     core.call("machine.rm", json!({"machine": name, "ssh_only": true}))
@@ -328,8 +402,14 @@ pub(crate) fn move_to(
     let session = old.session.as_deref();
     let new = match add(&format!("{name:.28}-new"), session) {
         Ok(new) => {
-            remove(core, &old.name)?;
-            rename(core, &new.name, name)?;
+            // Another machine can have the name, so the old one stays until the new one has it.
+            if name == old.name {
+                remove(core, &old.name).inspect_err(|_| forget(core, &new.name))?;
+                rename(core, &new.name, name)?;
+            } else {
+                rename(core, &new.name, name).inspect_err(|_| forget(core, &new.name))?;
+                remove(core, &old.name).inspect_err(|_| forget(core, name))?;
+            }
             new
         }
         // The new address leads to the same core, which can be in the list only once.
@@ -349,6 +429,16 @@ pub(crate) fn move_to(
         Err(error) => return Err(error),
     };
     Ok(find(core, &new.id)?)
+}
+
+/// Takes a machine away that nobody wanted in the end.
+pub(crate) fn forget(core: &Core, name: &str) {
+    if let Err(error) = remove(core, name) {
+        tracing::error!(
+            "a machine stays in the list that nobody saved: {}",
+            crate::logging::known(&error)
+        );
+    }
 }
 
 fn read_all(machines: &Value) -> Vec<Machine> {
@@ -417,27 +507,109 @@ impl<L: FnMut(&Core) + Send> Viewer for Watch<L> {
     }
 }
 
-static THERE: OnceLock<Machine> = OnceLock::new();
+/// The machine and the connection to it. There is never one without the other, so nothing that is
+/// meant for another machine can happen here because the line to it is gone.
+static THERE: OnceLock<(Machine, Arc<Core>)> = OnceLock::new();
+/// This process works for a window that shows nothing but its machine.
+static IS_ALONE: AtomicBool = AtomicBool::new(false);
+type Tell = Box<dyn Fn() + Send + Sync>;
+static AWAY: OnceLock<Tell> = OnceLock::new();
 
-/// Lets this process work on another machine, which the core of this computer knows. Call it
-/// before the first [`super::connect`].
+/// Connects this process to another machine, which the core of this computer knows, and lets it
+/// work there. Call it before the first [`super::connect`].
 pub(crate) fn work_on(home: &Core, machine: Machine) -> Result<(), CoreError> {
+    let busy = || CoreError::new("busy", "this process works on a machine already");
     crate::engine::is_on(home.id());
+    let core = Core::connect_far(machine.connect()?)?;
+    machine.works_here(&core)?;
     THERE
-        .set(machine)
-        .map_err(|_| CoreError::new("busy", "this process works on a machine already"))
+        .set((machine, core.clone()))
+        .map_err(|_| busy())?;
+    super::CORE.set(core).map_err(|_| busy())?;
+    crate::logging::rare(format_args!("connected to apollo-core"));
+    Ok(())
 }
 
 /// The machine that this process works on, if it is another one.
 pub(crate) fn elsewhere() -> Option<&'static Machine> {
-    THERE.get()
+    THERE.get().map(|(machine, _)| machine)
 }
 
-/// Ends this process when the line to its machine is lost. Its window shows that, and starts the
-/// next one.
-pub(super) fn end_lost() {
-    if let Some(machine) = elsewhere() {
+/// The window of this process has no other machine to show, so both stay while this one is away.
+pub(crate) fn stay_without_line() {
+    IS_ALONE.store(true, Ordering::Release);
+}
+
+/// `tell` is called when the connection is away for long: this process stays although its machine
+/// is, or somebody stopped its session here.
+pub(crate) fn when_away(tell: impl Fn() + Send + Sync + 'static) {
+    let _ = AWAY.set(Box::new(tell));
+}
+
+/// The connection of this process is lost. It is dialed again meanwhile, and what is typed waits.
+/// After that a window with other machines shows this one as away and starts the next process for
+/// it, and one whose session somebody stopped here ends.
+pub(super) fn lost(core: &Weak<Core>) {
+    let Some(main) = core.upgrade().filter(|core| core.is_main()) else {
+        return;
+    };
+    let (core, line) = (core.clone(), main.connection());
+    let waits = crate::thread_spawn::spawn_named("apollo-line-lost", move || {
+        std::thread::sleep(super::typed::LONGEST);
+        let still = core
+            .upgrade()
+            .filter(|core| core.is_away() && core.connection() == line);
+        if still.is_none() {
+            return;
+        }
+        let stopped = !may_dial();
+        if let Some(machine) = elsewhere() {
+            if stopped || !IS_ALONE.load(Ordering::Acquire) {
+                crate::remote::end_lost(&machine.name);
+            }
+        } else if !stopped {
+            return;
+        }
+        if let Some(tell) = AWAY.get() {
+            tell();
+        }
+    });
+    if let (Err(_), Some(machine)) = (waits, elsewhere()) {
         crate::remote::end_lost(&machine.name);
+    }
+}
+
+/// Dialing starts the core of this computer. It must not do that after somebody stopped the
+/// session, or while it starts again by itself. A core that crashed leaves its socket.
+pub(super) fn may_dial() -> bool {
+    // A pipe of Windows is gone with its core, however that ended.
+    if cfg!(windows) && elsewhere().is_none() {
+        return true;
+    }
+    let Ok(session) = super::sessions::look_up(None) else {
+        return elsewhere().is_none();
+    };
+    session.is_some_and(|session| {
+        session.state != super::sessions::State::Stopped
+            || session
+                .socket
+                .is_some_and(|socket| std::path::Path::new(&socket).exists())
+    })
+}
+
+/// Ends this process when its machine needs a person, and says so to its window.
+pub(super) fn end_if_stuck() {
+    let Some(machine) = elsewhere() else {
+        return;
+    };
+    let why = match home().and_then(|home| find(&home, &machine.id)) {
+        Ok(machine) => machine.trouble(),
+        Err(error) if error.kind == "machine_unknown" => Some(error),
+        Err(_) => None,
+    };
+    let passes = |error: &CoreError| matches!(error.kind.as_str(), "connecting" | "unreachable");
+    if let Some(why) = why.filter(|why| !passes(why)) {
+        crate::remote::end_because(&why.message);
     }
 }
 
@@ -453,15 +625,46 @@ pub(crate) fn ask_settings_ahead(core: &Core) {
     core.send_ahead(elsewhere().and_then(|_| settings_file(core)));
 }
 
+/// The text of the settings on the machine of this process, empty without any.
+fn settings_there(core: &Core) -> Result<String, CoreError> {
+    let Some((method, params)) = settings_file(core) else {
+        return Ok(String::new());
+    };
+    match core.call(method, params) {
+        Ok(answer) => Ok(answer["text"].as_str().unwrap_or_default().to_owned()),
+        Err(error) if error.kind == "not_found" => Ok(String::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The settings that [`with_settings`] brings together, as they are written: here and there.
+pub(crate) fn settings_text() -> std::io::Result<(Option<String>, String)> {
+    let here = crate::config::text()?;
+    let there = match THERE.get() {
+        Some((_, core)) => settings_there(core)?,
+        None => String::new(),
+    };
+    Ok((here, there))
+}
+
 /// The settings for this process, which on another machine has some of those there.
 pub(crate) fn with_settings(here: LoadedConfig) -> LoadedConfig {
-    let (Some(machine), Some(core)) = (elsewhere(), super::active()) else {
+    let Some((machine, core)) = THERE.get() else {
         return here;
     };
-    let there = settings_file(core)
-        .and_then(|(method, params)| core.call(method, params).ok())
-        .and_then(|answer| answer["text"].as_str().map(str::to_owned));
-    crate::config::for_machine(here, &machine.name, &there.unwrap_or_default())
+    let there = settings_there(core).map_err(|error| {
+        crate::logging::failing!(
+            "settings there",
+            "cannot read the settings of a machine, so no agent starts by itself there: {}",
+            crate::logging::known(&error)
+        );
+        error.message
+    });
+    if there.is_ok() {
+        crate::logging::works("settings there");
+    }
+    let there = there.as_deref().map_err(Clone::clone);
+    crate::config::for_machine(here, &machine.name, there)
 }
 
 /// The connection to the core that this process works with.

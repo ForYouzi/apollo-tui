@@ -50,7 +50,6 @@ fn a_hundred_changes_of_two_processes_all_survive() {
 fn hundred_changes(seed: u64) -> usize {
     let (fake, mut a, b) = two();
     fake.random.store(seed, Ordering::Relaxed);
-    fake.late.store(seed % 2 == 0, Ordering::Relaxed);
     let b = Arc::new(Mutex::new((b, 0)));
     for number in 0..50 {
         // B works in the middle of A's change, at another place each time:
@@ -86,15 +85,7 @@ fn hundred_changes(seed: u64) -> usize {
             );
         }
     }
-    let mut started = fake.started.lock().unwrap().clone();
-    if fake.late.load(Ordering::Relaxed) {
-        // A shell that started with the id of another pane was ended, and another one started.
-        let mut number = 0;
-        started.retain(|_| {
-            number += 1;
-            fake.alive().contains(&format!("t{number}"))
-        });
-    }
+    let started = fake.started.lock().unwrap().clone();
     assert_eq!(started.len(), 100, "every program was started once");
     assert_eq!(started.iter().collect::<HashSet<_>>().len(), 100);
     let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();
@@ -388,13 +379,15 @@ fn what_starts_in_a_closed_tab_ends_as_soon_as_it_runs() {
             before: false,
         };
         layout.pending.insert("op-in".into(), pending(beside(&space.tabs[1].root)));
+        layout.add_moved("w70:p1".into(), space.tabs[1].root.clone());
+        layout.pending.insert("op-moved".into(), pending(beside("w70:p1")));
         layout.pending.insert("op-out".into(), pending(beside(&layout.workspaces[0].tabs[0].root.clone())));
         fake.put(DOCUMENT, serde_json::to_value(&layout).unwrap());
         a.refresh();
         let id = if by == "tab_id" { &space.tabs[1].id } else { &workspace };
         a.call(method, json!({by: id}));
         let pending = fake.layout().pending;
-        assert!(pending["op-in"].closed, "{method}");
+        assert!(pending["op-in"].closed && pending["op-moved"].closed, "{method}");
         assert!(!pending["op-out"].closed, "{method}");
     }
 }
@@ -549,6 +542,68 @@ fn a_moved_pane_has_a_new_id_and_the_old_one_finds_it() {
     b.check();
 }
 
+/// The app writes there how large it draws a pane.
+#[test]
+fn a_pane_that_moves_or_trades_places_takes_what_the_app_wrote_on_its_leaf() {
+    let (fake, mut a, _) = two();
+    let (one, two) = (a.new_workspace("one"), a.new_workspace("two"));
+    a.split(&one, Direction::Horizontal, "right");
+    a.new_tab(&one, "second");
+    let mut doc = fake.doc(DOCUMENT).0;
+    let tab = &mut doc["workspaces"][0]["tabs"][0]["layout"];
+    let (left, right) = (json!({"size": 200}), json!({"size": 90, "of_tomorrow": 1}));
+    tab["first"]["app"] = left.clone();
+    tab["second"]["app"] = right.clone();
+    fake.put(DOCUMENT, doc);
+    a.refresh();
+    let leaves = || -> Vec<(String, Value)> {
+        let doc = fake.doc(DOCUMENT).0;
+        let mut found = Vec::new();
+        for space in doc["workspaces"].as_array().unwrap() {
+            for tab in space["tabs"].as_array().unwrap() {
+                add_leaves(&tab["layout"], &mut found);
+            }
+        }
+        found
+    };
+    let leaf = |id: &str, app: &Value| (id.to_owned(), app.clone());
+
+    a.call(
+        "pane.swap",
+        json!({"source_pane_id": "w1:p1", "target_pane_id": "w1:p2"}),
+    );
+    assert_eq!(leaves(), [leaf("w1:p2", &right), leaf("w1:p1", &left)]);
+    let to = |tab: &str| json!({"type": "tab", "tab_id": tab, "split": "down"});
+    a.call(
+        "pane.move",
+        json!({"pane_id": "w1:p1", "destination": to("w1:t2"), "focus": false}),
+    );
+    assert_eq!(leaves(), [leaf("w1:p2", &right), leaf("w1:p1", &left)]);
+    a.call(
+        "pane.move",
+        json!({"pane_id": "w1:p1", "destination": to(&format!("{two}:t1")), "focus": false}),
+    );
+    assert_eq!(leaves(), [leaf("w1:p2", &right), leaf("w2:p2", &left)]);
+    a.call(
+        "pane.move",
+        json!({"pane_id": "w2:p2", "destination": {"type": "new_workspace"}, "focus": false}),
+    );
+    assert_eq!(leaves(), [leaf("w1:p2", &right), leaf("w3:p1", &left)]);
+    a.check();
+}
+
+/// The panes on whose leaf the app wrote something, and what.
+fn add_leaves(tree: &Value, found: &mut Vec<(String, Value)>) {
+    if let Some(pane) = tree["pane"].as_str() {
+        if !tree["app"].is_null() {
+            found.push((pane.to_owned(), tree["app"].clone()));
+        }
+        return;
+    }
+    add_leaves(&tree["first"], found);
+    add_leaves(&tree["second"], found);
+}
+
 #[test]
 fn swap_resize_reorder_and_rename_reach_the_other_process() {
     let (_, mut a, mut b) = two();
@@ -687,6 +742,67 @@ fn an_agent_is_detached_and_reattached_for_everybody() {
 }
 
 #[test]
+fn an_agent_that_loses_its_pane_keeps_every_field_and_gives_it_back() {
+    let (fake, mut a, mut b) = two();
+    let workspace = a.new_workspace("one");
+    a.split(&workspace, Direction::Horizontal, "right");
+    let mut layout = fake.doc(DOCUMENT).0;
+    let pane = &mut layout["workspaces"][0]["tabs"][0]["panes"]["w1:p2"];
+    let mut full = json!({
+        "terminal": pane["terminal"], "number": 2, "label": "bot", "right_click": "pane",
+        "plugin": {"plugin_id": "review", "entrypoint": "main", "of_tomorrow": 3},
+        "app": {"mod": "chat"}, "cwd": "/there", "argv": ["claude"],
+        "resume": {"argv": ["claude", "--resume"]}, "of_tomorrow": [1]
+    });
+    *pane = full.clone();
+    fake.put(DOCUMENT, layout);
+    a.refresh();
+    b.refresh();
+    let written = |id: &str| {
+        let mut layout = fake.doc(DOCUMENT).0;
+        layout["workspaces"][0]["tabs"][0]["panes"][id].take()
+    };
+    name_agent(&mut a, "w1:p2", "bot");
+    a.call("agent.detach", json!({"target": "bot"}));
+    let has = |entry: &Value, full: &Value| {
+        for (name, value) in full.as_object().unwrap() {
+            assert_eq!(&entry[name], value, "{name}: {entry:#}");
+        }
+    };
+    // Its number is free now.
+    full.as_object_mut().unwrap().remove("number");
+    has(&fake.doc(DOCUMENT).0["detached"][0], &full);
+
+    // The other process gives it a pane, and says the same when it writes again.
+    b.refresh();
+    name_agent_without_pane(&mut b, "bot");
+    let to = json!({"target": "bot", "tab_id": "w1:t1", "split": "down", "focus": true});
+    b.call("agent.reattach", to);
+    has(&written("w1:p3"), &full);
+    a.refresh();
+    for process in [&mut a, &mut b] {
+        process.call("tab.rename", json!({"tab_id": "w1:t1", "label": "again"}));
+        has(&written("w1:p3"), &full);
+        process.refresh();
+        process.check();
+    }
+    b.refresh();
+    for process in [&a, &b] {
+        let pane = process.pane("w1:p3");
+        let state = &process.app.state;
+        assert!(state.workspaces[0].pane_state(pane).unwrap().right_click_passthrough);
+        assert_eq!(state.plugin_panes[&pane].plugin_id, "review");
+    }
+}
+
+fn name_agent_without_pane(process: &mut Process, name: &str) {
+    let terminal = process.app.state.detached_terminals[0].terminal_id.clone();
+    let agent = process.app.state.terminals.get_mut(&terminal).unwrap();
+    agent.set_detected_state(Some(Agent::OpenCode), AgentState::Working);
+    agent.set_agent_name(name.into());
+}
+
+#[test]
 fn focus_and_zoom_belong_to_each_window() {
     let (fake, mut a, mut b) = two();
     let (one, two) = (a.new_workspace("one"), a.new_workspace("two"));
@@ -763,6 +879,75 @@ fn an_overlay_stays_out_of_the_layout_and_in_its_window() {
     a.call("workspace.close", json!({"workspace_id": workspace}));
     assert!(b.refresh().ended.contains(&terminal));
     b.check();
+}
+
+/// Core can lose its last writes in a crash, and then the next pane gets an id again.
+#[test]
+fn a_close_that_waited_takes_nothing_that_somebody_else_has_under_the_same_id() {
+    type Open = fn(&mut Process, &str, &str);
+    let cases: [(Value, Open); 2] = [
+        (
+            json!({"id": "r", "method": "pane.close", "params": {"pane_id": "w1:p2"}}),
+            |process, workspace, name| process.split(workspace, Direction::Horizontal, name),
+        ),
+        (
+            json!({"id": "r", "method": "tab.close", "params": {"tab_id": "w1:t2"}}),
+            |process, workspace, name| process.new_tab(workspace, name),
+        ),
+    ];
+    for (request, open) in cases {
+        let (fake, mut a, mut b) = two();
+        let workspace = a.new_workspace("one");
+        let before = fake.doc(DOCUMENT).0;
+        open(&mut a, &workspace, "mine");
+        fake.put(DOCUMENT, before);
+        fake.connection.fetch_add(1, Ordering::Relaxed);
+        b.refresh();
+        open(&mut b, &workspace, "theirs");
+        let theirs = fake.layout();
+        assert!(theirs.pane_ids().contains("w1:p2"));
+
+        let request: crate::api::schema::Request = serde_json::from_value(request).unwrap();
+        let asked = a.app.closes(&request.method);
+        let answer = a.change(|process| {
+            let app = &mut process.app;
+            app.answer_close(asked.as_ref(), request.clone(), |app, request| {
+                app.handle_api_request(request)
+            })
+        });
+        let answer = answer.unwrap();
+        assert!(answer.contains("not_found"), "{answer}");
+        assert_eq!(fake.layout(), theirs);
+        assert_eq!(a.shared.layout().0, theirs);
+        assert_eq!(fake.wrong_kills(), [] as [String; 0]);
+
+        // It is asked again for what is there now.
+        let asked = a.app.closes(&request.method);
+        let answer = a.change(|process| {
+            let app = &mut process.app;
+            app.answer_close(asked.as_ref(), request.clone(), |app, request| {
+                app.handle_api_request(request)
+            })
+        });
+        assert!(!answer.unwrap().contains("not_found"));
+        assert_eq!(fake.layout().panes().count(), 1);
+    }
+}
+
+/// Over a line that takes time, the next key would wait for each layout that is read again.
+#[test]
+fn what_a_process_wrote_itself_is_no_news_for_it() {
+    let (fake, mut a, mut b) = two();
+    a.new_workspace("one");
+    let (version, connection) = (fake.doc(DOCUMENT).1, 0);
+    let versions = 1..=version;
+    assert!(versions.clone().all(|version| a.shared.has(version, connection)));
+    assert!(!a.shared.has(version + 1, connection));
+    assert!(!versions.clone().any(|version| b.shared.has(version, connection)));
+    b.refresh();
+    assert!(b.shared.has(version, connection));
+    // Core started again: what was counted before says nothing.
+    assert!(!versions.clone().any(|version| a.shared.has(version, connection + 1)));
 }
 
 #[test]

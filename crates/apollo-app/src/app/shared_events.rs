@@ -243,10 +243,7 @@ impl App {
         if let Some(core) = self.core() {
             for message in self.messages(&events) {
                 let message = json!({"topic": message.topic, "data": message.data});
-                // The next one must not overtake it, and a command ends right after its answer.
-                if let Err(error) = core.call("events.emit", message) {
-                    crate::logging::core_failed!(error, "cannot tell the other windows an event");
-                }
+                super::on_core::emit(&core, message);
             }
         }
         events.into_iter().for_each(|told| self.told(told));
@@ -496,6 +493,6 @@ mod tests {
         );
         let silent = of_write(DOCUMENT, 8, &[]);
         assert_eq!(silent[0]["data"], json!({"layout": 8}));
-        assert!(of_write("tui.names", 8, &[]).is_empty());
+        assert!(of_write("apollo.names", 8, &[]).is_empty());
     }
 }

@@ -20,5 +20,7 @@ if [ "${RUNNER_OS:-}" = Windows ]; then
   powershell -NoProfile -ExecutionPolicy Bypass -File "$source/scripts/fetch-conpty.ps1" -Dest "$(cygpath -w "$programs")"
 else
   cp "$source/target/release/apollo-core" "$programs/"
+  # Its short name, which its installers make too: the hooks of agents call it.
+  ln -sf apollo-core "$programs/apc"
 fi
 "$programs/apollo-core" --version

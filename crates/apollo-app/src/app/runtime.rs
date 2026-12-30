@@ -247,16 +247,15 @@ impl App {
             include_git_refresh
                 .then(|| self.git_refresh_deadline())
                 .flatten(),
-            self.restored_worktree_validation_retry_at,
             self.next_auto_update_check,
             self.next_agent_manifest_update_check,
             self.agent_metadata_deadline,
             self.pending_agent_resume_deadline,
             self.pending_host_appearance_deadline,
-            self.session_save_deadline,
             self.next_tab_bar_status_deadline(),
             self.silent_writer_deadline(),
             self.write_deadline(),
+            self.back_deadline(),
             render_deadline,
         ]
         .into_iter()
