@@ -696,11 +696,13 @@ fn a_whole_setup_needs_only_the_keyboard() {
     window.type_text("\r");
     assert_eq!(recorded::take(), ["answer yes", "answer wr\u{f6}ng x", "answer s\tcret!"]);
 
-    let command = "curl -fsSL https://example/install.sh | sh";
+    let command = "curl -fsSL https://core/install.sh | sh\ncurl -fsSL https://example/install.sh | sh";
     let view = window.step(SetupStep::Missing {
         command: command.into(),
     });
-    assert!(view.contains(command), "{view}");
+    for command in command.lines() {
+        assert!(view.contains(command), "{view}");
+    }
     assert!(recorded::take().is_empty(), "nothing is installed without a yes");
     let copied = window.type_text("c");
     assert!(matches!(

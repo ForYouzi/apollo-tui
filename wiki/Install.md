@@ -110,23 +110,40 @@ Choose an unused session name in place of `NAME`. Run `apollo-server --session N
 
 ### What returns
 
-After a server stop, crash, or machine restart, run `apollo --session NAME` with the same session name. If no compatible listener is running, Apollo starts its matching local server and restores that session's saved workspaces, tabs, pane layout, working directories, labels, and detached agents. This is on-demand restore, not a boot service that starts every saved session. Detaching a client while its server stays alive leaves the existing processes running.
+Your programs run in apollo-core, not in Apollo. They go on when every window closes. After a stop or crash of apollo-core, or a restart of the computer, run `apollo` again, with `--session NAME` for a named session. The window brings back that session's workspaces, tabs, splits, folders, names and background agents, one pane after the other. Only a window does this: a command such as `apollo pane list` shows everything and starts nothing. A command that types into a pane or reads it brings that one pane back.
 
-A restarted server creates fresh shell and agent processes; it cannot restore process memory or unsaved work. `[session].resume_agents_on_restore` defaults to `true`. Supported agents with saved native session references can reopen their own conversations, including `claude --resume <id>` and `copilot --resume=<id>`. This requires the provider's executable and saved conversation to remain available. Set the option to `false` to disable automatic agent resume.
+Every pane gets a new shell or its agent again. Process memory and unsaved work are gone. `[session].resume_agents_on_restore` is `true` by default: an agent whose conversation is known goes on with it, for example with `claude --resume <id>`. Its program and its saved conversation must still be there. If the folder of a pane is gone, the pane says so and waits; Apollo never starts it in another folder. See [After a restart](Configuration#after-a-restart) for the settings.
 
-Saved Apollo agent names and aliases are not proof that an agent is running. Aliases become active only after matching live agent evidence confirms their owner and any saved native session reference. Native session titles remain unavailable until the current agent reports them. A missing working directory or shell leaves an unavailable pane with an error; a missing provider or failed resume command reports its error in that pane. Apollo does not substitute an unrelated conversation. Other restored panes remain usable.
+The name of an agent stays hidden until the same kind of agent runs in that pane again, with the same conversation if it is known.
 
-### Checkpoints
+### Where the layout is saved
 
-The first unsaved session change schedules a save to begin after five seconds. Continuous changes do not push that deadline back. This is a save-start target, not a disk-completion guarantee; an in-progress save or I/O delay can take longer. A clean server stop waits for an in-progress save and synchronously saves the latest state before exit, or keeps the final pane-exit checkpoint if nothing changed afterward. Save errors are logged.
+apollo-core saves the layout at every change, with a copy of the state before. The folder of a pane is saved about a second after its shell changes it. After a power loss, the last change can be missing.
 
-A forced kill or power loss can recover only the last completed checkpoint. Changes since that checkpoint, process memory, and unsaved provider data can be lost. Save important work in the tools running inside the panes; Apollo's layout snapshot does not replace their backups.
+### A damaged layout
 
-### Damaged snapshots
+If the saved layout is damaged, apollo-core takes its copy. The window then says that the last change is missing, or that the layout is lost. While the file can't be read at all, Apollo doesn't start and changes nothing. Solve the problem that it names and try again.
 
-When `session.json` is corrupt, Apollo looks for the newest valid supported copy in `session-snapshots` and `session-backups` under that same session directory. It does not search other named sessions. Recovery leaves the corrupt primary in place until the writer preserves it before replacement. If preservation fails, the writer does not overwrite it. Without a usable copy, Apollo shows a notice and protects the original before any later replacement.
+## Move from apollo-server
 
-A missing `session.json` does not trigger backup recovery, so an intentionally cleared session is not brought back. A primary snapshot from a newer format, or a read error other than a missing file, blocks both recovery and session writes for that server run. The client shows a recovery or protection notice. Keep the affected files, resolve the version or access problem, and restart the same session when safe; stopping it ends its live processes. Do not delete the primary or copy another session's files over it to dismiss the notice.
+Before 1.0.0, programs ran in `apollo-server`. A running program can't move to apollo-core, so it stays there until you end it.
+
+If an old server runs when you open the first window, Apollo says once what is in it and how to open it with the old version. Press Enter to go on.
+
+`apollo import` makes the workspaces of the old server again on apollo-core: tabs, splits, folders, names, background agents, and the conversations of agents. It reads the old saved files and changes none of them. It never touches a running old server.
+
+- `apollo import --check` only says what would be made, and what can't come along: the running programs, the text on the screens, and folders that are gone.
+- If the old server has ended, its agents go on with their conversations in the next window. If it still runs, the panes get a shell, and the import prints the command of each conversation. End the agent in the old server before you use it.
+- You can run the import again. What it made before is not made twice, also when you closed it since.
+- `apollo --session NAME import` imports a named session. apollo-core allows 1 to 32 of `a-z 0-9 - _ .` in a name. For an old name that doesn't fit, choose a new one: `apollo --session NEW import --from OLD`.
+
+When you need the old server no longer, stop it with its own version and delete the old files in `~/.config/apollo`: `session.json`, `session-history.json`, `session-snapshots`, `session-backups`, and the same ones in `sessions/NAME`. Keep `config.toml` and `plugins.json`.
+
+To go back, install the last version with `apollo-server`; its saved session is as it was:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh -s -- --version 0.5.8
+```
 
 ## Switch or roll back
 

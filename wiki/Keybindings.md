@@ -59,7 +59,7 @@ Press the prefix, then `[` (the default copy-mode binding). Move the cursor onto
 
 ## Over --remote
 
-With `apollo --remote <host>`, `--remote-keybindings local` (the default) keeps the keybindings from your local config, and `--remote-keybindings server` uses the remote server's. See [Remote](Remote#keybindings).
+With `apollo --remote <host>`, `--remote-keybindings local` (the default) keeps the keybindings from your local config, and `--remote-keybindings server` uses those of the remote machine. See [Remote](Remote#keybindings).
 
 ## Binding table
 

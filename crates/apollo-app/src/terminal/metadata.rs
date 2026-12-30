@@ -2,10 +2,13 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::detect::AgentState;
+use crate::shared::clock::serde_ms;
+use crate::shared::metadata::Metadata;
 
 use super::{TerminalState, TerminalStateMutation};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AgentMetadata {
     pub source: String,
     pub agent_label: Option<String>,
@@ -13,12 +16,36 @@ pub struct AgentMetadata {
     pub title: Option<String>,
     pub display_agent: Option<String>,
     pub state_labels: HashMap<String, String>,
+    #[serde(with = "serde_ms")]
     pub reported_at: Instant,
+    #[serde(with = "serde_ms")]
     title_reported_at: Option<Instant>,
+    #[serde(with = "serde_ms")]
     display_agent_reported_at: Option<Instant>,
+    #[serde(with = "serde_ms")]
     state_label_reported_at: HashMap<String, Instant>,
     pub ttl: Option<Duration>,
+    #[serde(skip)]
     expiry_event_pending: bool,
+}
+
+impl Default for AgentMetadata {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            agent_label: None,
+            applies_to_source: None,
+            title: None,
+            display_agent: None,
+            state_labels: HashMap::new(),
+            reported_at: Instant::now(),
+            title_reported_at: None,
+            display_agent_reported_at: None,
+            state_label_reported_at: HashMap::new(),
+            ttl: None,
+            expiry_event_pending: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +80,103 @@ impl EffectivePresentation {
     }
 }
 
+/// What a refused report has to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MetadataLimit {
+    Tokens,
+    Sources,
+}
+
 impl TerminalState {
+    /// Takes over the tokens of a report, and notes its order. None when the report is too late.
+    /// Else whether a token changed.
+    pub(crate) fn take_metadata_tokens(
+        &mut self,
+        source: &str,
+        agent_label: Option<&str>,
+        applies_to_source: Option<&str>,
+        seq: Option<u64>,
+        tokens: Option<HashMap<String, Option<String>>>,
+        ttl: Option<Duration>,
+    ) -> Result<Option<bool>, MetadataLimit> {
+        if self.metadata_report_blocked_by_process_exit(source, agent_label, applies_to_source)
+            || !self.metadata_report_sequence_is_fresh(source, seq)
+        {
+            return Ok(None);
+        }
+        if tokens.as_ref().is_some_and(|tokens| {
+            self.metadata_tokens.key_count_after_patch(tokens)
+                > crate::app::MAX_METADATA_TOKEN_KEYS_PER_RESOURCE
+        }) {
+            return Err(MetadataLimit::Tokens);
+        }
+        let agent = Self::metadata_report_agent(source, agent_label, applies_to_source);
+        match self.accept_metadata_report(source, seq, tokens.is_some(), agent) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(()) => return Err(MetadataLimit::Sources),
+        }
+        let changed =
+            tokens.is_some_and(|tokens| self.metadata_tokens.patch(tokens, ttl, Instant::now()));
+        if changed {
+            self.revision = self.revision.saturating_add(1);
+        }
+        Ok(Some(changed))
+    }
+
+    /// Takes over what the document says, without a change of what is shown until the caller
+    /// computes it.
+    pub(super) fn follow_metadata(&mut self, saved: &Metadata, now: Instant) {
+        if self.metadata_tokens.follow(&saved.tokens, now) {
+            self.revision = self.revision.saturating_add(1);
+        }
+        let mut next: HashMap<String, AgentMetadata> = HashMap::new();
+        for (source, metadata) in &saved.reports {
+            let shown = self
+                .agent_metadata
+                .get(source)
+                .filter(|shown| shown.reported_at == metadata.reported_at);
+            let mut metadata = metadata.clone();
+            metadata.expiry_event_pending = match shown {
+                Some(shown) => shown.expiry_event_pending,
+                None if self.agent_metadata_is_expired(&metadata, now) => continue,
+                None => {
+                    metadata.ttl.is_some() && self.agent_metadata_is_visible_ignoring_ttl(&metadata)
+                }
+            };
+            next.insert(source.clone(), metadata);
+        }
+        self.agent_metadata = next;
+        self.metadata_report_sequences = saved.seq.clone().into_iter().collect();
+        self.metadata_report_agents = saved
+            .agents
+            .iter()
+            .filter_map(|(source, agent)| {
+                Some((source.clone(), crate::detect::parse_agent_label(agent)?))
+            })
+            .collect();
+        self.metadata_token_sequence_sources = saved.token_sources.iter().cloned().collect();
+    }
+
+    /// The document that says what this state says. What it doesn't know comes from `before`.
+    pub(crate) fn metadata_document(&self, before: &Metadata) -> Metadata {
+        Metadata {
+            of: self.id.to_string(),
+            tokens: self.metadata_tokens.clone(),
+            seq: self.metadata_report_sequences.clone().into_iter().collect(),
+            reports: self.agent_metadata.clone().into_iter().collect(),
+            agents: self
+                .metadata_report_agents
+                .iter()
+                .map(|(source, agent)| {
+                    (source.clone(), crate::detect::agent_label(*agent).to_owned())
+                })
+                .collect(),
+            token_sources: self.metadata_token_sequence_sources.iter().cloned().collect(),
+            ..before.clone()
+        }
+    }
+
     pub(crate) fn metadata_report_sequence_is_fresh(&self, source: &str, seq: Option<u64>) -> bool {
         crate::metadata_tokens::sequence_is_fresh(&self.metadata_report_sequences, source, seq)
     }
@@ -191,15 +314,9 @@ impl TerminalState {
                     source: report.source.clone(),
                     agent_label: report.agent_label.clone(),
                     applies_to_source: report.applies_to_source.clone(),
-                    title: None,
-                    display_agent: None,
-                    state_labels: HashMap::new(),
                     reported_at: now,
-                    title_reported_at: None,
-                    display_agent_reported_at: None,
-                    state_label_reported_at: HashMap::new(),
                     ttl: report.ttl,
-                    expiry_event_pending: false,
+                    ..AgentMetadata::default()
                 });
             if report.clear_title {
                 metadata.title = None;

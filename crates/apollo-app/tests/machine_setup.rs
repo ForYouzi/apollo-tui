@@ -38,9 +38,6 @@ if [ "$last" = 'command -v apollo' ]; then
     exit 0
 fi
 case "$last" in
-    'tee '*) cat >/dev/null; exit 0 ;;
-esac
-case "$last" in
     *'apollo-remote-output-ready:1'*) script=$last ;;
     *) script=$(cat) ;;
 esac
@@ -51,21 +48,12 @@ case "$script" in
         echo candidates >>"$FAKE_ROOT/probes"
         if [ "$FAKE_INSTALLED" != missing ]; then echo /home/remote/.local/bin/apollo; fi ;;
     *'status client --json'*)
-        if [ "$FAKE_INSTALLED" = new ] || [ -f "$FAKE_ROOT/installed" ]; then
-            printf '%s\n' "$FAKE_CLIENT_STATUS"
-        else
-            echo '{"version":"0.8.2","protocol":20}'
-        fi ;;
-    *'status server --json'*)
-        if [ -f "$FAKE_ROOT/stopped" ] || [ "$FAKE_SERVER_STOPPED" = yes ]; then
-            echo '{"running":false}'
-        elif [ "$FAKE_STRICT_HOST_KEY_FAILURE" = yes ]; then
-            echo '{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}}'
-        else
-            echo '{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"detached_server_daemon":true}}'
-        fi ;;
-    *'server live-handoff'*) echo handoff >>"$FAKE_ROOT/actions"; exit 1 ;;
-    *'server stop'*) echo stop >>"$FAKE_ROOT/actions"; touch "$FAKE_ROOT/stopped" ;;
+        case "$FAKE_INSTALLED" in
+            new) printf '%s\n' "$FAKE_CLIENT_STATUS" ;;
+            without-core) printf '%s\n' "$FAKE_CLIENT_STATUS" | sed 's/"core_found":true/"core_found":false/' ;;
+            with-server) printf '%s\n' "$FAKE_CLIENT_STATUS" | sed 's/"core_found":true,//; s/"version":"[^"]*"/"version":"0.5.8"/' ;;
+            *) echo '{"version":"0.0.2","protocol":20}' ;;
+        esac ;;
     *'session list --json'*)
         echo sessions >>"$FAKE_ROOT/probes"
         if [ "$FAKE_SESSIONS" = failed ]; then echo 'session query denied' >&2; exit 1; fi
@@ -73,10 +61,8 @@ case "$script" in
     *'remote-client-bridge'*)
         printf '%s\n' "$script" >"$FAKE_ROOT/start-command"
         echo start >>"$FAKE_ROOT/actions"; echo 'test startup failure' >&2; exit 1 ;;
-    *'mkdir -p'*) printf '/fake/tmp\000/fake/apollo\000' ;;
-    *'chmod 755'*) echo install >>"$FAKE_ROOT/actions"; touch "$FAKE_ROOT/installed" ;;
+    *'command -v apollo-core'*) exit 1 ;;
     *'command -v apollo'*) if [ "$FAKE_INSTALLED" != missing ]; then echo /home/remote/.local/bin/apollo; fi ;;
-    *'test -x '*) exit 1 ;;
     *) echo "unexpected fake SSH script: $script" >&2; exit 1 ;;
 esac
 "#;
@@ -99,7 +85,6 @@ struct SetupOptions<'a> {
     noninteractive: bool,
     windows: bool,
     windows_transport_failure: bool,
-    server_stopped: bool,
 }
 
 fn setup(installed: &str, answer: &str, handoff: bool) -> SetupResult {
@@ -159,6 +144,8 @@ fn setup_options(
         .output()
         .unwrap();
     assert!(status.status.success());
+    let mut status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    status["core_found"] = true.into();
 
     let pair = native_pty_system().openpty(PtySize::default()).unwrap();
     let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_apollo"));
@@ -199,14 +186,7 @@ fn setup_options(
             "no"
         },
     );
-    command.env(
-        "FAKE_SERVER_STOPPED",
-        if options.server_stopped { "yes" } else { "no" },
-    );
-    command.env(
-        "FAKE_CLIENT_STATUS",
-        String::from_utf8(status.stdout).unwrap(),
-    );
+    command.env("FAKE_CLIENT_STATUS", status.to_string());
     for name in [
         "APOLLO_ENV",
         "APOLLO_SESSION",
@@ -368,7 +348,10 @@ fn machine_add_fresh_host_directs_to_installer_and_saves_nothing() {
     assert_eq!(result.prompts, 0, "{}", result.output);
     assert!(
         result.output.contains("no matching Apollo")
-            && result.output.contains("install.sh")
+            && result.output.contains("apollo-tui/master/install.sh")
+            && result
+                .output
+                .contains("apollo-core/releases/latest/download/install.sh")
             && result.output.contains("machine was not saved"),
         "{}",
         result.output
@@ -450,7 +433,6 @@ fn machine_add_discovers_sessions_once_and_prepares_the_selected_session() {
             SetupOptions {
                 sessions: Some(sessions),
                 selection,
-                server_stopped: true,
                 ..Default::default()
             },
         );
@@ -543,7 +525,6 @@ fn machine_add_skips_discovery_for_scripts_and_explicit_sessions() {
                 noninteractive,
                 explicit_session,
                 sessions: Some("failed"),
-                server_stopped: true,
                 ..Default::default()
             },
         );
@@ -597,7 +578,9 @@ fn machine_setup_old_install_refuses_without_remote_changes() {
     assert_eq!(result.prompts, 0, "{}", result.output);
     assert!(result.actions.is_empty(), "{}", result.output);
     assert!(
-        result.output.contains("no matching Apollo")
+        result
+            .output
+            .contains("Apollo 0.0.2 on fake-host is too old")
             && result.output.contains("install.sh")
             && result.output.contains("machine was not saved"),
         "{}",
@@ -617,22 +600,21 @@ fn machine_setup_old_install_enter_cancels_without_remote_changes() {
 }
 
 #[test]
-fn machine_setup_new_install_old_server_refuses_stop_or_handoff() {
-    for (answer, handoff) in [("\n", false), ("y\n", false), ("\n", true)] {
-        let result = setup("new", answer, handoff);
-        assert!(!result.success, "{answer:?} {handoff}: {}", result.output);
-        assert_eq!(result.prompts, 0, "{answer:?} {handoff}: {}", result.output);
-        assert!(
-            result.actions.is_empty(),
-            "{answer:?} {handoff}: {}",
-            result.output
-        );
-        assert!(
-            result.output.contains(
-                "the remote apollo server on fake-host is a different version (v0.8.2); update it with apollo on that host"
-            ),
-            "{answer:?} {handoff}: {}",
-            result.output
-        );
+fn an_apollo_with_a_server_or_without_core_says_what_to_install() {
+    for (installed, says) in [
+        ("with-server", "Apollo 0.5.8 on fake-host is too old for Apollo"),
+        (
+            "without-core",
+            "apollo-core is not installed on fake-host; install it there with: curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh",
+        ),
+    ] {
+        for remote in [false, true] {
+            let result = setup(installed, "y\n", remote);
+            assert!(!result.success, "{installed} {remote}: {}", result.output);
+            assert_eq!(result.prompts, 0, "{installed} {remote}: {}", result.output);
+            assert!(result.actions.is_empty(), "{installed} {remote}: {}", result.output);
+            let output = result.output.replace("\r\n", "");
+            assert!(output.contains(says), "{installed} {remote}: {output}");
+        }
     }
 }

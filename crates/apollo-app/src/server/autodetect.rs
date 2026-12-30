@@ -410,6 +410,7 @@ pub fn auto_detect_launch(saved_federation: bool, workspace: Option<String>) -> 
         )
     })?;
     if crate::core::in_use() {
+        crate::import::tell_about_old_server(&crate::core::connect()?);
         crate::engine::start(crate::engine::Role::Window)?;
         return crate::client::run_client(workspace);
     }
