@@ -109,7 +109,7 @@ fn short_name(folders: &[PathBuf]) -> &'static str {
     }
 }
 
-fn program(session: Option<&str>) -> Result<Command, CoreError> {
+pub(super) fn program(session: Option<&str>) -> Result<Command, CoreError> {
     let program = find().ok_or_else(|| {
         CoreError::new(
             "missing",

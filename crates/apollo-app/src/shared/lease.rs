@@ -139,12 +139,12 @@ pub(crate) struct Owner {
 
 impl Owner {
     /// Whether it still works: it has not given its lease back, and has renewed it or still
-    /// runs here. Core forgets all leases when it starts again.
+    /// runs on this computer. Core forgets all leases when it starts again.
     pub(crate) fn lives(&self, store: &dyn Store, clock: &dyn Clock) -> bool {
         let Ok((value, _)) = store.get(&self.lease) else {
             return true;
         };
-        let runs = || crate::engine::runs(&self.process);
+        let runs = || crate::engine::has_mark(&self.process) == Some(true);
         if value.is_null() {
             return runs();
         }

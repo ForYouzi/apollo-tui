@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use apollo_layout::{
     label_changes, start_labels, Done, Intent, Layout, Pane, Split, Spot, What, Writer, DOCUMENT,
 };
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 #[path = "support/world.rs"]
@@ -63,6 +64,15 @@ impl Line {
     }
 }
 
+impl Drop for Other {
+    /// Whoever closes this client finds all it did.
+    fn drop(&mut self) {
+        if !std::thread::panicking() && !self.unheard.is_empty() {
+            let _ = self.layout();
+        }
+    }
+}
+
 impl Drop for Line {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -75,6 +85,10 @@ struct Other {
     line: Line,
     news: Line,
     id: u64,
+    /// The newest layout this client knows. It works on that, and reads it again on a conflict.
+    known: Option<(Layout, u64)>,
+    /// Calls whose answers nobody waits for.
+    unheard: Vec<u64>,
 }
 
 impl Other {
@@ -88,35 +102,58 @@ impl Other {
             line: Line::open(world),
             news,
             id: 0,
+            known: None,
+            unheard: Vec::new(),
         }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
         self.id += 1;
         self.line.send(self.id, method, &params);
-        let (_, mut answer) = self.line.next();
-        assert_eq!(answer["id"], self.id);
+        let mut answer = loop {
+            let (_, answer) = self.line.next();
+            let id = answer["id"].as_u64().unwrap();
+            if id == self.id {
+                break answer;
+            }
+            assert!(answer["error"].is_null(), "{answer}");
+            self.unheard.retain(|one| *one != id);
+        };
         match answer["error"].take() {
             Value::Null => Ok(answer["result"].take()),
             error => Err(error),
         }
     }
 
+    /// A call that must work, and whose answer nothing waits for.
+    fn tell(&mut self, method: &str, params: &Value) {
+        self.id += 1;
+        self.line.send(self.id, method, params);
+        self.unheard.push(self.id);
+    }
+
     fn layout(&mut self) -> (Layout, u64) {
         let mut doc = self.call("doc.get", json!({"name": DOCUMENT})).unwrap();
         let version = doc["version"].as_u64().unwrap();
-        (Layout::read(doc["value"].take()).unwrap(), version)
+        let read = (Layout::read(doc["value"].take()).unwrap(), version);
+        self.known = Some(read.clone());
+        read
     }
 
     /// Writes one intent, on whatever is there when it gets in.
     fn does(&mut self, intent: &Intent) -> Done {
         loop {
-            let (before, version) = self.layout();
+            let (before, version) = match self.known.take() {
+                Some(known) => known,
+                None => self.layout(),
+            };
             let done = before.apply(intent).unwrap();
             let write = json!({"name": DOCUMENT, "value": done.layout, "version": version});
             match self.call("doc.set", write) {
                 Err(error) => assert_eq!(error["data"]["kind"], "conflict", "{error}"),
-                Ok(_) => {
+                Ok(answer) => {
+                    let version = answer["version"].as_u64().unwrap();
+                    self.known = Some((done.layout.clone(), version));
                     for (terminal, labels) in label_changes(&before, &done.layout) {
                         let labels: serde_json::Map<_, _> = labels
                             .into_iter()
@@ -125,11 +162,10 @@ impl Other {
                             })
                             .collect();
                         let label = json!({"terminal": terminal, "labels": labels});
-                        self.call("terminal.label", label).unwrap();
+                        self.tell("terminal.label", &label);
                     }
                     for terminal in &done.kill {
-                        self.call("terminal.kill", json!({"terminal": terminal}))
-                            .unwrap();
+                        self.tell("terminal.kill", &json!({"terminal": terminal}));
                     }
                     return done;
                 }
@@ -296,7 +332,8 @@ fn a_person_closes_one_client_and_goes_on_in_the_other() {
     let send = |terminal: &str, text: &str| {
         world.call(
             "terminal.write",
-            json!({"terminal": terminal, "text": text}),
+            json!({"terminal": terminal,
+                   "data": base64::engine::general_purpose::STANDARD.encode(text)}),
         );
     };
     send(&first, "echo typed-$((40+2))\r");
@@ -532,8 +569,12 @@ fn a_script_hears_what_the_app_changes() {
         now_ms: 1,
     });
     let mut again = 0;
+    let mut said = Vec::new();
     loop {
-        let (_, line) = heard.recv_timeout(PATIENCE).expect("no such event");
+        let Ok((_, line)) = heard.recv_timeout(PATIENCE) else {
+            panic!("nobody said that the workspace closed: {said:#?}");
+        };
+        said.push(line.clone());
         again += usize::from(line.contains("renamed-here") && line.contains("renamed\""));
         if line.contains("workspace_closed") || line.contains("workspace.closed") {
             break;

@@ -21,6 +21,8 @@ use crate::layout::PaneId;
 use crate::terminal::TerminalId;
 
 const TRIES: usize = 8;
+/// A change of a person or a script goes on for this long when others write at the same time.
+const PATIENCE_MS: u64 = 3_000;
 
 /// A topic that goes out with a write, so nobody sees one without the other.
 #[derive(Debug, Clone, PartialEq)]
@@ -564,13 +566,15 @@ impl Shared {
         host: &mut H,
         step: &mut impl FnMut(&Self, &mut H) -> Result<Step<R>, ChangeError>,
     ) -> Result<R, ChangeError> {
-        for round in 0..TRIES {
+        let mut waited = 0;
+        for round in 0.. {
             if round > 0 {
-                self.core().pause();
+                waited += self.core().pause();
             }
             match self.round(host, round > 0, step) {
                 Ok(result) => return Ok(result),
-                Err(Trouble::Conflict) => {}
+                Err(Trouble::Conflict) if waited < PATIENCE_MS => {}
+                Err(Trouble::Conflict) => break,
                 Err(Trouble::Error(err)) => return Err(err),
             }
         }
@@ -904,7 +908,10 @@ impl Core {
         (moved, unused)
     }
 
-    fn pause(&self) {
-        self.clock.sleep_ms(5 + self.clock.random() % 40);
+    /// Waits a moment, and says how long.
+    fn pause(&self) -> u64 {
+        let ms = 5 + self.clock.random() % 40;
+        self.clock.sleep_ms(ms);
+        ms
     }
 }

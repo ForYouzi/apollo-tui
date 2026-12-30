@@ -125,3 +125,17 @@ pub(crate) fn validate_remote_target(target: &str) -> Result<&str, String> {
     }
     Ok(target)
 }
+
+/// Setting this asked upstream to copy its own program to the other machine.
+const UPLOAD_VARIABLE: &str = "APOLLO_REMOTE_BINARY";
+
+/// Nothing of Apollo runs on another machine, so it uploads nothing.
+pub(crate) fn refuse_upload() -> std::io::Result<()> {
+    match std::env::var_os(UPLOAD_VARIABLE) {
+        Some(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{UPLOAD_VARIABLE} is not supported: Apollo does not upload itself, and the other machine needs only apollo-core"),
+        )),
+        None => Ok(()),
+    }
+}
