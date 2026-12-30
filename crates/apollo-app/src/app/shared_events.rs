@@ -192,7 +192,7 @@ impl App {
                 let message = json!({"topic": message.topic, "data": message.data});
                 // The next one must not overtake it, and a command ends right after its answer.
                 if let Err(error) = core.call("events.emit", message) {
-                    tracing::warn!(%error, "could not tell the others an event");
+                    crate::logging::core_failed!(error, "cannot tell the other windows an event");
                 }
             }
         }
@@ -263,7 +263,10 @@ impl App {
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "an event of another apollo is not readable");
+                    tracing::debug!(
+                        "an event of another window is not readable: {}",
+                        crate::logging::known(&error)
+                    );
                 }
             }
         }

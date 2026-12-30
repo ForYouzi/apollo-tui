@@ -628,7 +628,10 @@ pub(crate) fn kill(core: &Arc<Core>, id: &str, ended: impl FnOnce(bool) + Send +
         ended(gone);
     });
     if let Err(error) = ending {
-        tracing::warn!(%error, "could not start the end of a terminal");
+        tracing::error!(
+            "cannot start a thread for the end of a terminal: {}",
+            crate::logging::known(&error)
+        );
     }
 }
 

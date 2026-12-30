@@ -122,8 +122,16 @@ pub(crate) fn read<T: DeserializeOwned + Default>(name: &str, value: Value) -> T
     if value.is_null() {
         return T::default();
     }
-    serde_json::from_value(value).unwrap_or_else(|error| {
-        tracing::warn!(%error, name, "a document is not readable");
-        T::default()
-    })
+    let what = format!("document {name}");
+    match serde_json::from_value(value) {
+        Ok(read) => {
+            crate::logging::works(&what);
+            read
+        }
+        Err(error) => {
+            let error = crate::logging::known(&error);
+            crate::logging::failing!(&what, "{what} counts as empty: {error}");
+            T::default()
+        }
+    }
 }

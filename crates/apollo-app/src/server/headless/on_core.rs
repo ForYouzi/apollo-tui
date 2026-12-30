@@ -147,7 +147,10 @@ impl HeadlessServer {
             let _ = respond_to.send(answer);
         });
         if let Err(error) = waiting {
-            warn!(%error, "could not answer a command");
+            tracing::error!(
+                "cannot start a thread to answer a command: {}",
+                crate::logging::known(&error)
+            );
         }
     }
 }

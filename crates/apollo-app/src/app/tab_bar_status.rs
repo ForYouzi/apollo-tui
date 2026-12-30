@@ -167,7 +167,7 @@ impl App {
             });
             match started {
                 Ok(_) => {
-                    crate::logging::over("status commands");
+                    crate::logging::works("status commands");
                     runtime.running = true;
                 }
                 Err(error) => crate::logging::failing!(
@@ -208,18 +208,14 @@ impl App {
         };
         runtime.running = false;
 
-        let what = format!("tab bar {segment_index}");
+        let what = format!("the command at place {} of the tab bar", segment_index + 1);
         let output = match result {
             Ok(output) => {
-                crate::logging::over(&what);
+                crate::logging::works(&what);
                 output
             }
             Err(_) => {
-                let place = segment_index + 1;
-                crate::logging::failing!(
-                    &what,
-                    "the command at place {place} of the tab bar failed"
-                );
+                crate::logging::failing!(&what, "{what} failed");
                 None
             }
         };

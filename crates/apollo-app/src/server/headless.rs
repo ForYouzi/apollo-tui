@@ -28,9 +28,6 @@ use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::ListenerNonblockingMode;
 use ratatui::layout::Rect;
 use tokio::sync::mpsc;
-#[cfg(windows)]
-use tracing::error;
-use tracing::{debug, info, warn};
 
 use base64::Engine;
 use bytes::Bytes;
@@ -275,12 +272,19 @@ fn spawn_windows_client_accept_thread(
         let mut next_client_id = 1_u64;
         while !should_quit.load(Ordering::Acquire) {
             let stream = match listener.accept() {
-                Ok(stream) => stream,
+                Ok(stream) => {
+                    crate::logging::works("window socket");
+                    stream
+                }
                 Err(err) => {
                     if should_quit.load(Ordering::Acquire) {
                         break;
                     }
-                    error!(err = %err, "client listener accept failed");
+                    crate::logging::failing!(
+                        "window socket",
+                        "windows cannot connect: {}",
+                        crate::logging::known(&err)
+                    );
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 }
@@ -290,7 +294,7 @@ fn spawn_windows_client_accept_thread(
             next_client_id = next_client_id.saturating_add(1);
 
             if let Err(err) = stream.set_nonblocking(true) {
-                warn!(err = %err, "failed to set client stream nonblocking");
+                tracing::debug!("a window could not connect: {}", crate::logging::known(&err));
                 continue;
             }
 
@@ -303,11 +307,14 @@ fn spawn_windows_client_accept_thread(
                     &server_event_tx,
                     &should_quit,
                 ) {
-                    debug!(client_id, err = %err, "client handshake failed");
+                    tracing::debug!("a window could not connect: {}", crate::logging::known(&err));
                 }
             });
             if let Err(err) = spawned {
-                warn!(client_id, err = %err, "failed to spawn client connection thread; dropping connection");
+                tracing::error!(
+                    "cannot start a thread for a window: {}",
+                    crate::logging::known(&err)
+                );
             }
         }
     })
@@ -334,7 +341,6 @@ impl HeadlessServer {
         let listener = bind_local_listener(&client_path)?;
         restrict_socket_permissions(&client_path)?;
         let client_socket_identity = socket_file_identity(&client_path)?;
-        info!(path = %client_path.display(), "client protocol socket listening");
 
         // Set non-blocking on Unix so we can poll it from the event loop.
         #[cfg(unix)]
@@ -710,7 +716,6 @@ impl HeadlessServer {
             self.app.save_session_on_shutdown();
         }
 
-        info!("headless server exiting");
         Ok(())
     }
 
@@ -979,7 +984,7 @@ impl HeadlessServer {
             .retain(|_, controller_id| *controller_id != client_id);
         if let Some(mut removed) = removed {
             let held_inputs = removed.drain_shell_held_inputs();
-            self.release_client_shell_inputs(client_id, held_inputs);
+            self.release_client_shell_inputs(held_inputs);
             if let ClientConnectionMode::TerminalAttach { terminal_id } = removed.mode {
                 self.terminal_attach_owners.remove(&terminal_id);
                 if let Some(terminal_id) = self.terminal_id_by_string(&terminal_id) {
@@ -1004,7 +1009,6 @@ impl HeadlessServer {
 
     fn release_client_shell_inputs(
         &mut self,
-        client_id: u64,
         held_inputs: Vec<crate::server::clients::ClientShellHeldInput>,
     ) {
         for held in held_inputs {
@@ -1030,8 +1034,8 @@ impl HeadlessServer {
                     apply_client_popup_input_events(runtime, &[held.release])
                 }
             };
-            if let Err(err) = result {
-                warn!(client_id, err = %err, "client shell teardown release failed");
+            if result.is_err() {
+                tracing::debug!("a key that a window held stays down in a terminal");
             }
         }
     }
@@ -1184,7 +1188,10 @@ impl HeadlessServer {
                 if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
                     let payload = paste_payload_for_runtime(runtime, &path);
                     if let Err(err) = runtime.try_send_bytes(Bytes::from(payload)) {
-                        warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach clipboard image paste failed");
+                        tracing::error!(
+                            "an image did not reach the pane: {}",
+                            crate::logging::known(&err)
+                        );
                     }
                 }
                 true
@@ -1218,11 +1225,13 @@ impl HeadlessServer {
                 ) else {
                     return foreground_changed | geometry_changed;
                 };
-                if let Err(err) = apply_client_pane_input_events(
+                if apply_client_pane_input_events(
                     runtime,
                     &[protocol::ClientPaneInputEvent::Paste(path)],
-                ) {
-                    warn!(client_id, pane_id, err = %err, "client shell clipboard image paste failed");
+                )
+                .is_err()
+                {
+                    tracing::error!("an image did not reach the pane");
                 }
                 true
             }
@@ -1254,11 +1263,13 @@ impl HeadlessServer {
                 let Some(runtime) = self.app.terminal_runtimes.get(&popup_terminal_id) else {
                     return foreground_changed | geometry_changed;
                 };
-                if let Err(err) = apply_client_popup_input_events(
+                if apply_client_popup_input_events(
                     runtime,
                     &[protocol::ClientPaneInputEvent::Paste(path)],
-                ) {
-                    warn!(client_id, terminal_id, err = %err, "client shell popup clipboard image paste failed");
+                )
+                .is_err()
+                {
+                    tracing::error!("an image did not reach the pane");
                 }
                 true
             }
@@ -1312,7 +1323,6 @@ impl HeadlessServer {
         let Some(client) = self.clients.get_mut(&client_id) else {
             return false;
         };
-        let (cols, rows) = client.terminal_size;
         client.mode = ClientConnectionMode::TerminalObserve {
             terminal_id: terminal_id.clone(),
         };
@@ -1325,11 +1335,14 @@ impl HeadlessServer {
 
         if let Some(runtime) = self.runtime_for_terminal_id_string(&terminal_id) {
             if let Err(error) = runtime.follow() {
-                warn!(%error, terminal_id = %terminal_id, "could not show a terminal");
+                crate::logging::core_failed!(
+                    error,
+                    "cannot show {}",
+                    crate::logging::terminal(&terminal_id)
+                );
             }
         }
 
-        info!(client_id, cols, rows, terminal_id = %terminal_id, "terminal observe client connected");
         true
     }
 
@@ -1363,10 +1376,10 @@ impl HeadlessServer {
             return false;
         };
 
-        if let Err(err) =
-            apply_terminal_attach_scroll(runtime, source, direction, lines, column, row, modifiers)
+        if apply_terminal_attach_scroll(runtime, source, direction, lines, column, row, modifiers)
+            .is_err()
         {
-            warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach scroll failed");
+            tracing::debug!("input did not reach a terminal");
         }
         true
     }
@@ -1415,8 +1428,8 @@ impl HeadlessServer {
             modifiers,
             lines: lines.max(1),
         };
-        if let Err(err) = apply_client_pane_input_events(runtime, &[event]) {
-            warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach mouse input failed");
+        if apply_client_pane_input_events(runtime, &[event]).is_err() {
+            tracing::debug!("input did not reach a terminal");
         }
         true
     }
@@ -1603,7 +1616,10 @@ impl HeadlessServer {
         let serialized = match Self::frame_server_message(&msg) {
             Ok(framed) => framed,
             Err(err) => {
-                warn!(err = %err, "failed to serialize message for clients");
+                tracing::debug!(
+                    "a message for a window could not be made: {}",
+                    crate::logging::known(&err)
+                );
                 return;
             }
         };
@@ -1612,7 +1628,6 @@ impl HeadlessServer {
         for (&client_id, client) in &mut self.clients {
             if let Some(writer) = &client.writer {
                 if writer.control.send(serialized.clone()).is_err() {
-                    debug!(client_id, "client writer channel closed during broadcast");
                     broken_clients.push(client_id);
                 }
             }
@@ -1629,7 +1644,10 @@ impl HeadlessServer {
         let serialized = match Self::frame_server_message(&msg) {
             Ok(framed) => framed,
             Err(err) => {
-                warn!(err = %err, "failed to serialize message for client shells");
+                tracing::debug!(
+                    "a message for a window could not be made: {}",
+                    crate::logging::known(&err)
+                );
                 return false;
             }
         };
@@ -1671,7 +1689,10 @@ impl HeadlessServer {
         let serialized = match Self::frame_server_message(&msg) {
             Ok(framed) => framed,
             Err(err) => {
-                warn!(client_id, err = %err, "failed to serialize message for client");
+                tracing::debug!(
+                    "a message for a window could not be made: {}",
+                    crate::logging::known(&err)
+                );
                 return false;
             }
         };
@@ -1679,10 +1700,6 @@ impl HeadlessServer {
         if let Some(client) = self.clients.get(&client_id) {
             if let Some(writer) = &client.writer {
                 if writer.control.send(serialized).is_err() {
-                    debug!(
-                        client_id,
-                        "client writer channel closed during targeted send"
-                    );
                     self.remove_client_and_resize_if_needed(client_id);
                     return false;
                 }
@@ -1853,7 +1870,6 @@ impl HeadlessServer {
             self.promote_latest_remaining_client();
         }
 
-        info!(client_id, cols, rows, terminal_id = %terminal_id, "terminal attach client connected");
         self.terminal_attach_owners
             .insert(terminal_id.clone(), client_id);
         self.app
@@ -1865,7 +1881,11 @@ impl HeadlessServer {
         if let Some(runtime) = self.app.terminal_runtimes.get(&real_terminal_id) {
             runtime.resize(rows, cols, cell_size.width_px, cell_size.height_px);
             if let Err(error) = runtime.use_alone() {
-                warn!(%error, terminal_id = %terminal_id, "could not show a terminal");
+                crate::logging::core_failed!(
+                    error,
+                    "cannot show {}",
+                    crate::logging::terminal(&terminal_id)
+                );
             }
         }
         true
@@ -1906,10 +1926,6 @@ impl HeadlessServer {
                     }
                     return false;
                 }
-                info!(
-                    client_id,
-                    cols, rows, cell_width_px, cell_height_px, "direct terminal client connected"
-                );
                 let last_activity = self.allocate_activity_stamp();
                 let observed = crate::kitty_graphics::HostCellSize {
                     width_px: cell_width_px,
@@ -1957,16 +1973,6 @@ impl HeadlessServer {
                     }
                     return false;
                 }
-                info!(
-                    client_id,
-                    cols = surface_cols,
-                    rows = surface_rows,
-                    cell_width_px,
-                    cell_height_px,
-                    surface_active,
-                    render_encoding = ?protocol::RenderEncoding::SemanticFrame,
-                    "client connected"
-                );
                 if crate::kitty_graphics::is_enabled() && !crate::kitty_graphics::are_shown() {
                     self.app.apply_host_graphics_to_panes();
                 }
@@ -2019,7 +2025,10 @@ impl HeadlessServer {
                     ) {
                         Ok(message) => Some(message),
                         Err(err) => {
-                            warn!(client_id, err = %err, "failed to encode endpoint agent view");
+                            tracing::debug!(
+                                "a message for a window could not be made: {}",
+                                crate::logging::known(&err)
+                            );
                             return false;
                         }
                     },
@@ -2029,7 +2038,10 @@ impl HeadlessServer {
                     match crate::protocol::endpoint::snapshot_message(&seed_snapshot) {
                         Ok(message) => message,
                         Err(err) => {
-                            warn!(client_id, err = %err, "failed to encode endpoint snapshot");
+                            tracing::debug!(
+                                "a message for a window could not be made: {}",
+                                crate::logging::known(&err)
+                            );
                             return false;
                         }
                     };
@@ -2038,7 +2050,10 @@ impl HeadlessServer {
                 ) {
                     Ok(message) => message,
                     Err(err) => {
-                        warn!(client_id, err = %err, "failed to encode agent completions");
+                        tracing::debug!(
+                            "a message for a window could not be made: {}",
+                            crate::logging::known(&err)
+                        );
                         return false;
                     }
                 };
@@ -2119,11 +2134,6 @@ impl HeadlessServer {
             ),
             ServerEvent::ClientInput { client_id, data } => {
                 if self.handoff_in_progress {
-                    debug!(
-                        client_id,
-                        len = data.len(),
-                        "ignored direct terminal input during handoff"
-                    );
                     return false;
                 }
                 let Some(ClientConnection {
@@ -2134,8 +2144,8 @@ impl HeadlessServer {
                     return false;
                 };
                 if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
-                    if let Err(err) = apply_terminal_attach_input(runtime, data) {
-                        warn!(client_id, terminal_id = %terminal_id, err = %err);
+                    if apply_terminal_attach_input(runtime, data).is_err() {
+                        tracing::debug!("input did not reach a terminal");
                     }
                 }
                 true
@@ -2170,12 +2180,6 @@ impl HeadlessServer {
                 extension,
                 data,
             } => {
-                debug!(
-                    client_id,
-                    len = data.len(),
-                    extension = %extension,
-                    "client clipboard image received"
-                );
                 let Some(terminal_id) = self.clipboard_image_terminal(client_id, &target) else {
                     return false;
                 };
@@ -2186,7 +2190,7 @@ impl HeadlessServer {
                 match crate::core::put(core, &terminal_id, &name, &data) {
                     Ok(path) => self.paste_client_clipboard_image_path(client_id, target, path),
                     Err(err) => {
-                        warn!(client_id, err = %err, "failed to store a client clipboard image");
+                        tracing::error!("an image was not kept: {}", crate::logging::known(&err));
                         true
                     }
                 }
@@ -2199,10 +2203,6 @@ impl HeadlessServer {
                 cell_height_px,
                 pixel_mouse,
             } => {
-                info!(
-                    client_id,
-                    cols, rows, cell_width_px, cell_height_px, pixel_mouse, "client resize"
-                );
                 let observed = crate::kitty_graphics::HostCellSize {
                     width_px: cell_width_px,
                     height_px: cell_height_px,
@@ -2441,8 +2441,8 @@ impl HeadlessServer {
                         );
                     }
                     let scroll_before = runtime.scroll_metrics();
-                    if let Err(err) = apply_client_pane_input_events(runtime, &releases) {
-                        warn!(client_id, pane_id, err = %err, "targeted client shell release failed");
+                    if apply_client_pane_input_events(runtime, &releases).is_err() {
+                        tracing::debug!("input did not reach a terminal");
                     }
                     return runtime.scroll_metrics() != scroll_before;
                 }
@@ -2474,8 +2474,8 @@ impl HeadlessServer {
                 if keyboard_forwarded {
                     self.note_interactive_input(runtime_pane_id, Instant::now());
                 }
-                if let Err(err) = input_result {
-                    warn!(client_id, pane_id, err = %err, "targeted client shell input failed");
+                if input_result.is_err() {
+                    tracing::debug!("input did not reach a terminal");
                 }
                 foreground_changed | geometry_changed || scroll_changed
             }
@@ -2532,8 +2532,8 @@ impl HeadlessServer {
                         );
                     }
                     let scroll_before = runtime.scroll_metrics();
-                    if let Err(err) = apply_client_popup_input_events(runtime, &releases) {
-                        warn!(client_id, terminal_id, err = %err, "targeted client popup release failed");
+                    if apply_client_popup_input_events(runtime, &releases).is_err() {
+                        tracing::debug!("input did not reach a terminal");
                     }
                     return runtime.scroll_metrics() != scroll_before;
                 }
@@ -2563,8 +2563,8 @@ impl HeadlessServer {
                 if keyboard_forwarded {
                     self.note_interactive_input(popup_pane_id, Instant::now());
                 }
-                if let Err(err) = input_result {
-                    warn!(client_id, terminal_id, err = %err, "targeted client popup input failed");
+                if input_result.is_err() {
+                    tracing::debug!("input did not reach a terminal");
                 }
                 foreground_changed | geometry_changed || scroll_changed
             }
@@ -2662,13 +2662,11 @@ impl HeadlessServer {
                 navigation_changed | geometry_changed
             }
             ServerEvent::ClientDetach { client_id } => {
-                info!(client_id, "client detached");
                 self.send_terminal_stream_detach_shutdown(client_id);
                 self.remove_client_and_resize_if_needed(client_id);
                 true
             }
             ServerEvent::ClientDisconnected { client_id } => {
-                info!(client_id, "client disconnected");
                 self.remove_client_and_resize_if_needed(client_id);
                 true
             }
@@ -3180,7 +3178,6 @@ impl HeadlessServer {
             && toast_after != toast_before
         {
             if let Some(toast) = &toast_after {
-                debug!(title = %toast.title, body = %toast.context, "forwarding toast notification from API request");
                 self.send_notify_to_foreground_client(
                     toast_notify_kind(self.app.state.toast_config.delivery)
                         .expect("toast forwarding requires a client notification kind"),
@@ -3230,14 +3227,6 @@ impl HeadlessServer {
             let agent = terminal_after.effective_known_agent();
             let agent_label = terminal_after.effective_agent_label().map(str::to_string);
 
-            debug!(
-                ws_idx,
-                pane_id = pane_id.raw(),
-                prev_state = ?prev_state,
-                new_state = ?new_state,
-                agent = ?agent,
-                "pane effective state changed during API request, checking notification"
-            );
             self.forward_semantic_agent_transition(
                 *ws_idx,
                 *pane_id,
@@ -3298,7 +3287,6 @@ impl HeadlessServer {
                     *prev_state,
                     new_state,
                 ) {
-                    debug!(sound = ?sound, "forwarding sound notification from API request");
                     self.send_notify_to_foreground_client(
                         protocol::NotifyKind::Sound,
                         sound_notify_message(sound),

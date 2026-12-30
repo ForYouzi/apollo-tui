@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::traits::{ListenerExt as _, Stream as _};
-use tracing::{debug, error, info, warn};
+use tracing::debug;
 
 #[cfg(all(test, unix))]
 use std::fs;
@@ -15,7 +15,7 @@ use crate::api::schema::{
 };
 use crate::api::subscriptions::ActiveSubscription;
 use crate::api::wait::{prompt_agent, wait_for_agent, wait_for_event, wait_for_output};
-use crate::api::{request_changes_ui, socket_path, ApiRequestMessage, ApiRequestSender, EventHub};
+use crate::api::{socket_path, ApiRequestMessage, ApiRequestSender, EventHub};
 use crate::ipc::{
     bind_local_listener, is_connection_closed_error, local_stream_peer_closed,
     poll_local_stream_read, remove_socket_file_if_owned, set_local_stream_polling,
@@ -47,7 +47,10 @@ impl Drop for ServerHandle {
 
         if let Err(err) = self.remove_socket_file_if_owned() {
             if err.kind() != std::io::ErrorKind::NotFound {
-                warn!(path = %self.path.display(), err = %err, "failed to remove api socket on shutdown");
+                tracing::debug!(
+                    "cannot remove the socket of the commands: {}",
+                    crate::logging::known(&err)
+                );
             }
         }
     }
@@ -90,7 +93,6 @@ fn start_server_inner(
     let listener = bind_local_listener(&path)?;
     restrict_socket_permissions(&path)?;
     let identity = socket_file_identity(&path)?;
-    info!(path = %path.display(), "api server listening");
 
     let running = Arc::new(AtomicBool::new(true));
     let listener_running = Arc::clone(&running);
@@ -114,12 +116,14 @@ fn start_server_inner(
                         capabilities,
                         server_stop.as_ref(),
                     ) {
-                        warn!(err = %err, "api connection failed");
+                        tracing::debug!(
+                            "the connection of a command failed: {}",
+                            crate::logging::known(&err)
+                        );
                     }
                 });
             },
         );
-        debug!("api server thread exiting");
     });
     let thread = match spawned {
         Ok(thread) => thread,
@@ -142,7 +146,7 @@ fn start_server_inner(
 /// connection is dropped; the accept loop keeps serving.
 fn spawn_connection_handler(work: impl FnOnce() + Send + 'static) {
     if let Err(err) = crate::thread_spawn::spawn_named("apollo-api-conn", work) {
-        warn!(err = %err, "failed to spawn api connection thread; dropping connection");
+        tracing::error!("cannot start a thread for a command: {}", crate::logging::known(&err));
     }
 }
 
@@ -157,7 +161,7 @@ fn run_accept_loop<S>(
         match stream {
             Ok(stream) => {
                 if consecutive_errors > 0 {
-                    info!(consecutive_errors, "api listener accept recovered");
+                    tracing::info!("commands can connect again");
                     consecutive_errors = 0;
                 }
                 handle(stream);
@@ -169,7 +173,7 @@ fn run_accept_loop<S>(
                 // Accept errors such as ECONNABORTED or EMFILE are transient;
                 // exiting would leave the socket file with no listener.
                 if consecutive_errors == 0 {
-                    error!(err = %err, "api listener accept failed; retrying");
+                    tracing::error!("commands cannot connect: {}", crate::logging::known(&err));
                 }
                 consecutive_errors = consecutive_errors.saturating_add(1);
                 std::thread::sleep(error_backoff);
@@ -347,8 +351,6 @@ fn handle_connection_with_stop(
 
     let request_id = request.id.clone();
     let method = api_method_name(&request.method);
-    let changes_ui = request_changes_ui(&request);
-    crate::logging::api_request_started(&request_id, method, changes_ui);
 
     match request.method {
         Method::EventsSubscribe(params) => {
@@ -360,17 +362,7 @@ fn handle_connection_with_stop(
                 event_hub,
                 running,
             );
-            match &result {
-                Ok(()) => crate::logging::api_request_completed(
-                    &request_id,
-                    method,
-                    "stream_closed",
-                    changes_ui,
-                ),
-                Err(err) => {
-                    crate::logging::api_request_failed(&request_id, method, &err.to_string())
-                }
-            }
+            tell_answered(method, "stream_closed", &result);
             result
         }
         Method::EventsWait(params) => {
@@ -382,7 +374,7 @@ fn handle_connection_with_stop(
                 event_hub,
                 running,
             )?;
-            finish_wait_response(&mut stream, response, &request_id, method, changes_ui)
+            finish_wait_response(&mut stream, response, method)
         }
         Method::AgentPrompt(params) => {
             let response = prompt_agent(
@@ -393,7 +385,7 @@ fn handle_connection_with_stop(
                 event_hub,
                 running,
             )?;
-            finish_wait_response(&mut stream, response, &request_id, method, changes_ui)
+            finish_wait_response(&mut stream, response, method)
         }
         Method::AgentWait(params) => {
             let response = wait_for_agent(
@@ -404,12 +396,12 @@ fn handle_connection_with_stop(
                 event_hub,
                 running,
             )?;
-            finish_wait_response(&mut stream, response, &request_id, method, changes_ui)
+            finish_wait_response(&mut stream, response, method)
         }
         Method::PaneWaitForOutput(params) => {
             let response =
                 wait_for_output(request_id.clone(), params, &mut stream, api_tx, running)?;
-            finish_wait_response(&mut stream, response, &request_id, method, changes_ui)
+            finish_wait_response(&mut stream, response, method)
         }
         method_body => {
             let (response_write_tx, response_write_rx) = std::sync::mpsc::channel();
@@ -429,17 +421,7 @@ fn handle_connection_with_stop(
             );
             let result = write_text_line_allow_disconnect(&mut stream, &response);
             let _ = response_write_tx.send(());
-            match &result {
-                Ok(()) => crate::logging::api_request_completed(
-                    &request_id,
-                    method,
-                    api_response_outcome(&response),
-                    changes_ui,
-                ),
-                Err(err) => {
-                    crate::logging::api_request_failed(&request_id, method, &err.to_string())
-                }
-            }
+            tell_answered(method, api_response_outcome(&response), &result);
             result
         }
     }
@@ -448,30 +430,25 @@ fn handle_connection_with_stop(
 fn finish_wait_response(
     stream: &mut LocalStream,
     response: Option<String>,
-    request_id: &str,
     method: &'static str,
-    changes_ui: bool,
 ) -> std::io::Result<()> {
     let Some(response) = response else {
-        crate::logging::api_request_completed(
-            request_id,
-            method,
-            "client_disconnected",
-            changes_ui,
-        );
+        tell_answered(method, "client_disconnected", &Ok(()));
         return Ok(());
     };
     let result = write_text_line_allow_disconnect(stream, &response);
-    match &result {
-        Ok(()) => crate::logging::api_request_completed(
-            request_id,
-            method,
-            api_response_outcome(&response),
-            changes_ui,
-        ),
-        Err(err) => crate::logging::api_request_failed(request_id, method, &err.to_string()),
-    }
+    tell_answered(method, api_response_outcome(&response), &result);
     result
+}
+
+fn tell_answered(method: &'static str, outcome: &'static str, sent: &std::io::Result<()>) {
+    match sent {
+        Ok(()) => debug!("answered {method}: {outcome}"),
+        Err(error) => debug!(
+            "the answer to {method} was not sent: {}",
+            crate::logging::known(error)
+        ),
+    }
 }
 
 /// The companion never transfers a session to a replacement executable. Check

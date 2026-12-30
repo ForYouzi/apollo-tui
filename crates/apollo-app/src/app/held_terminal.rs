@@ -163,9 +163,9 @@ impl App {
         match held.take(false) {
             Ok(()) => None,
             Err(NotHeld::Taken) => self.held.take().map(|held| held.terminal),
-            Err(NotHeld::Failed(error)) => {
+            Err(NotHeld::Failed(_)) => {
                 // Core is away. It forgets the lease when it starts again.
-                tracing::warn!(%error, "the control of a terminal was not renewed");
+                tracing::debug!("the control of a terminal was not renewed");
                 held.renew_at = Instant::now() + RENEW;
                 None
             }

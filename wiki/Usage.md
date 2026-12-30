@@ -243,6 +243,9 @@ When something goes wrong, look into `apollo.log` in the state folder, `~/.local
 2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
 2026-12-29T17:31:40.007Z error tui[4242]: cannot show a notification: No such file or directory (os error 2)
 2026-12-29T17:32:08.310Z info  tui[4242]: machine "office" is out of reach
+2026-12-29T18:02:51.660Z info  cmd[5151]: stops session default
+2026-12-29T18:02:51.671Z info  tui[4242]: cmd[5151] stopped the session
+2026-12-29T18:02:51.734Z info  tui[4242]: ended: the session was stopped
 ```
 
 Each event is one line: the time in UTC, the level, who wrote it with its process ID, and what happened. A window writes as `tui`, a command as `cmd`, and the helper as `helper`.
@@ -250,7 +253,7 @@ Each event is one line: the time in UTC, the level, who wrote it with its proces
 | Level | What it is for |
 | --- | --- |
 | `error` | Something failed, and you lost something or may have to act |
-| `info` | Rare events: a window started, or ended and why; a machine is there or away; an update; a plugin that failed. This is the default |
+| `info` | Rare events: a window started, or ended and why; Apollo-core is connected or lost; who stopped a session; a machine is there or away; an update; a plugin that failed. This is the default |
 | `debug` | What helps to find a fault |
 
 Set the level with `log` in the [settings](Configuration#log), or for one start with `APOLLO_LOG=debug apollo`. Programs in panes don't get that variable.

@@ -51,13 +51,10 @@ impl Level {
     fn of(metadata: &Metadata<'_>) -> Option<Self> {
         Some(match *metadata.level() {
             tracing::Level::ERROR => Self::Error,
-            // The old server keeps its lines until it goes.
-            tracing::Level::WARN | tracing::Level::INFO if crate::brand::IS_COMPANION => Self::Info,
-            // Fields: this one was not gone through yet.
-            tracing::Level::INFO if metadata.fields().len() == 1 => Self::Info,
-            tracing::Level::WARN | tracing::Level::INFO => Self::Debug,
+            tracing::Level::INFO => Self::Info,
             tracing::Level::DEBUG => Self::Debug,
-            tracing::Level::TRACE => return None,
+            // Nobody here uses them.
+            tracing::Level::WARN | tracing::Level::TRACE => return None,
         })
     }
 
@@ -166,32 +163,34 @@ pub(crate) fn is_command() -> bool {
 pub(crate) fn started() {
     let session = crate::session::display_name();
     let version = crate::build_info::version();
+    rare(format_args!("started, apollo {version}, session {session}"));
+}
+
+/// A rare event of a process that stays: `info`. A command comes and goes, so there it is `debug`.
+pub(crate) fn rare(text: fmt::Arguments<'_>) {
     if is_command() {
-        tracing::debug!("started, apollo {version}, session {session}");
+        tracing::debug!("{text}");
     } else {
-        tracing::info!("started, apollo {version}, session {session}");
+        tracing::info!("{text}");
     }
+}
+
+/// How the lines of this process begin: `tui[4242]`.
+pub(crate) fn own_name() -> String {
+    let who = OWN.get().map_or("cmd", |own| own.who);
+    format!("{who}[{}]", std::process::id())
 }
 
 /// Its last line, with the reason. Only the first one counts: it is nearest to the cause.
 pub(crate) fn ended(why: &str) {
     static ENDED: AtomicBool = AtomicBool::new(false);
-    if ENDED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    if is_command() {
-        tracing::debug!("ended: {why}");
-    } else {
-        tracing::info!("ended: {why}");
+    if !ENDED.swap(true, Ordering::Relaxed) {
+        rare(format_args!("ended: {why}"));
     }
 }
 
 /// Where the log is.
 pub(crate) fn path() -> PathBuf {
-    // The old server keeps its own log until it goes.
-    if crate::brand::IS_COMPANION {
-        return crate::session::data_dir().join("apollo-server.log");
-    }
     crate::config::state_dir().join(FILE)
 }
 
@@ -210,7 +209,15 @@ pub(crate) fn over(what: &str) -> bool {
     going_on.remove(what)
 }
 
-/// `what` failed and is tried again: one `error` when that begins, and `debug` until it is `over`.
+/// `what` works. When it failed before, its last line says that this is over.
+pub(crate) fn works(what: &str) {
+    if over(what) {
+        tracing::info!("{what}: works again");
+    }
+}
+
+/// `what` failed and is tried again: one `error` when that begins, and `debug` until it
+/// [`works`] or is `over`.
 macro_rules! failing {
     ($what:expr, $($text:tt)*) => {
         if $crate::logging::began($what) {
@@ -221,6 +228,29 @@ macro_rules! failing {
     };
 }
 pub(crate) use failing;
+
+/// A call of core failed, and somebody lost something: `error` with the reason, or `debug` when
+/// only the connection is lost, which has its own line.
+macro_rules! core_failed {
+    ($error:expr, $text:literal $(, $name:expr)*) => {
+        if $crate::logging::is_lost(&$error) {
+            tracing::debug!(concat!($text, ": {}"), $($name,)* $crate::logging::known(&$error))
+        } else {
+            tracing::error!(concat!($text, ": {}"), $($name,)* $crate::logging::known(&$error))
+        }
+    };
+}
+pub(crate) use core_failed;
+
+/// Whether only the connection to core is lost.
+pub(crate) fn is_lost(error: &(dyn std::error::Error + 'static)) -> bool {
+    if let Some(error) = error.downcast_ref::<io::Error>() {
+        return error.get_ref().is_some_and(|inner| is_lost(inner));
+    }
+    error
+        .downcast_ref::<crate::core::CoreError>()
+        .is_some_and(|error| error.kind == "lost")
+}
 
 /// What a log can have of an error that may come from anywhere: the words of the system or of the
 /// source, the code that core gave, where a parser stopped, or else only its kind.
@@ -241,6 +271,14 @@ pub(crate) fn known(error: &(dyn std::error::Error + 'static)) -> String {
             format!("apollo-core: {code}")
         } else {
             "apollo-core: another error".to_owned()
+        };
+    }
+    if let Some(error) = error.downcast_ref::<crate::shared::sync::ChangeError>() {
+        use crate::shared::sync::ChangeError::{Busy, Store, Unreadable};
+        return match error {
+            Busy => error.to_string(),
+            Unreadable(_) => "it is not readable".to_owned(),
+            Store(_) => "apollo-core did not take it".to_owned(),
         };
     }
     if let Some(error) = error.downcast_ref::<crate::protocol::FramingError>() {
@@ -294,8 +332,7 @@ impl Subscriber for Log {
         };
         let mut text = Text::default();
         event.record(&mut text);
-        let text = format!("{}{}", text.message, text.fields);
-        let line = line(time::OffsetDateTime::now_utc(), level, own.who, &text);
+        let line = line(time::OffsetDateTime::now_utc(), level, own.who, &text.0);
         // Nobody can help when that fails, and the screen belongs to the panes.
         let _ = append(&path(), &line);
     }
@@ -310,21 +347,14 @@ impl Subscriber for Log {
 }
 
 #[derive(Default)]
-struct Text {
-    message: String,
-    fields: String,
-}
+struct Text(String);
 
 impl Visit for Text {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        // Other fields can hold anything, so only the old server writes them.
-        let _ = if field.name() == "message" {
-            write!(self.message, "{value:?}")
-        } else if crate::brand::IS_COMPANION {
-            write!(self.fields, " {}={value:?}", field.name())
-        } else {
-            Ok(())
-        };
+        // Other fields can hold anything.
+        if field.name() == "message" {
+            let _ = write!(self.0, "{value:?}");
+        }
     }
 }
 
@@ -383,235 +413,6 @@ fn move_aside(log: &Path, is_full: impl Fn(std::fs::Metadata) -> bool) -> io::Re
         std::fs::rename(log, &older)?;
     }
     Ok(())
-}
-
-pub(crate) fn api_request_started(request_id: &str, method: &'static str, changes_ui: bool) {
-    let event = "api.request.start";
-    let subsystem = "api";
-    let outcome = "started";
-    let message = "api request received";
-    if changes_ui && !is_routine_api_method(method) {
-        tracing::info!(
-            event,
-            subsystem,
-            outcome,
-            request_id,
-            method,
-            changes_ui,
-            "{message}"
-        );
-    } else {
-        tracing::debug!(
-            event,
-            subsystem,
-            outcome,
-            request_id,
-            method,
-            changes_ui,
-            "{message}"
-        );
-    }
-}
-
-pub(crate) fn api_request_completed(
-    request_id: &str,
-    method: &'static str,
-    outcome: &'static str,
-    changes_ui: bool,
-) {
-    let event = "api.request.complete";
-    let subsystem = "api";
-    let message = "api request completed";
-    if outcome != "ok" || (changes_ui && !is_routine_api_method(method)) {
-        tracing::info!(event, subsystem, outcome, request_id, method, "{message}");
-    } else {
-        tracing::debug!(event, subsystem, outcome, request_id, method, "{message}");
-    }
-}
-
-fn is_routine_api_method(method: &str) -> bool {
-    matches!(
-        method,
-        "pane.get"
-            | "pane.read"
-            | "pane.list"
-            | "workspace.list"
-            | "tab.list"
-            | "pane.report_agent"
-            | "pane.report_agent_session"
-            | "pane.report_metadata"
-    )
-}
-
-pub(crate) fn api_request_failed(request_id: &str, method: &'static str, err: &str) {
-    tracing::warn!(
-        event = "api.request.fail",
-        subsystem = "api",
-        outcome = "error",
-        request_id,
-        method,
-        err,
-        "api request failed"
-    );
-}
-
-pub(crate) fn api_wait_started(request_id: &str, pane_id: &str, timeout_ms: Option<u64>) {
-    tracing::info!(
-        event = "api.wait.start",
-        subsystem = "api",
-        outcome = "started",
-        request_id,
-        pane_id,
-        timeout_ms,
-        "api output wait started"
-    );
-}
-
-pub(crate) fn api_wait_completed(request_id: &str, pane_id: &str, outcome: &'static str) {
-    tracing::info!(
-        event = "api.wait.complete",
-        subsystem = "api",
-        outcome,
-        request_id,
-        pane_id,
-        "api output wait finished"
-    );
-}
-
-pub(crate) fn api_wait_timed_out(request_id: &str, pane_id: &str) {
-    tracing::warn!(
-        event = "api.wait.timeout",
-        subsystem = "api",
-        outcome = "timeout",
-        request_id,
-        pane_id,
-        "api output wait timed out"
-    );
-}
-
-pub(crate) fn pane_spawn_started(
-    pane_id: u32,
-    rows: u16,
-    cols: u16,
-    scrollback_limit_bytes: usize,
-) {
-    tracing::info!(
-        event = "pane.spawn.start",
-        subsystem = "pane",
-        outcome = "started",
-        pane_id,
-        rows,
-        cols,
-        scrollback_limit_bytes,
-        "spawning pane terminal"
-    );
-}
-
-pub(crate) fn pane_spawned(pane_id: u32, pid: u32) {
-    tracing::info!(
-        event = "pane.spawned",
-        subsystem = "pane",
-        outcome = "ok",
-        pane_id,
-        pid,
-        "pane child spawned"
-    );
-}
-
-pub(crate) fn pane_exited(pane_id: u32, status: &str) {
-    tracing::info!(
-        event = "pane.exit",
-        subsystem = "pane",
-        outcome = "completed",
-        pane_id,
-        status,
-        "pane child exited"
-    );
-}
-
-pub(crate) fn pane_exit_failed(pane_id: u32, err: &str) {
-    tracing::error!(
-        event = "pane.exit",
-        subsystem = "pane",
-        outcome = "error",
-        pane_id,
-        err,
-        "pane child wait failed"
-    );
-}
-
-pub(crate) fn workspace_renamed(workspace_id: &str) {
-    tracing::info!(
-        event = "workspace.rename",
-        subsystem = "workspace",
-        outcome = "ok",
-        workspace_id,
-        "workspace renamed"
-    );
-}
-
-pub(crate) fn tab_renamed(workspace_id: &str, tab_id: &str) {
-    tracing::info!(
-        event = "tab.rename",
-        subsystem = "tab",
-        outcome = "ok",
-        workspace_id,
-        tab_id,
-        "tab renamed"
-    );
-}
-
-pub(crate) fn session_saved(path: &Path, workspaces: usize) {
-    tracing::info!(
-        event = "persist.save",
-        subsystem = "persist",
-        outcome = "ok",
-        path = %path.display(),
-        workspaces,
-        "session saved"
-    );
-}
-
-pub(crate) fn session_save_failed(path: &Path, err: &str) {
-    tracing::error!(
-        event = "persist.save",
-        subsystem = "persist",
-        outcome = "error",
-        path = %path.display(),
-        err,
-        "failed to save session"
-    );
-}
-
-pub(crate) fn session_cleared(path: &Path) {
-    tracing::info!(
-        event = "persist.clear",
-        subsystem = "persist",
-        outcome = "ok",
-        path = %path.display(),
-        "session cleared"
-    );
-}
-
-pub(crate) fn session_clear_failed(path: &Path, err: &str) {
-    tracing::error!(
-        event = "persist.clear",
-        subsystem = "persist",
-        outcome = "error",
-        path = %path.display(),
-        err,
-        "failed to clear session"
-    );
-}
-
-pub(crate) fn session_restored(workspaces: usize, outcome: &'static str) {
-    tracing::info!(
-        event = "persist.restore",
-        subsystem = "persist",
-        outcome,
-        workspaces,
-        "session restore evaluated"
-    );
 }
 
 #[cfg(test)]
@@ -732,6 +533,10 @@ mod tests {
         );
         assert_eq!(known(&core("SECRET")), "apollo-core: another error");
         assert_eq!(known(&std::fmt::Error), "an error of another kind");
+        let store = crate::shared::sync::ChangeError::Store("SECRET".to_owned());
+        assert_eq!(known(&store), "apollo-core did not take it");
+        assert!(is_lost(&core("lost")) && is_lost(&io::Error::from(core("lost"))));
+        assert!(!is_lost(&core("not_found")) && !is_lost(&store));
     }
 
     /// Talk to the person who runs a command, before or after a window.
@@ -748,33 +553,14 @@ mod tests {
         "server/headless/bootstrap.rs",
         "update.rs",
     ];
-    /// Not gone through yet.
-    const LATER: [&str; 25] = [
-        "api/",
-        "app/agent_resume.rs",
-        "app/agent_watch.rs",
-        "app/api.rs",
-        "app/api/",
-        "app/followed_",
-        "app/on_core.rs",
-        "app/plugins_on_core.rs",
-        "app/recovery.rs",
-        "app/session.rs",
-        "app/shared_events.rs",
-        "app/windows.rs",
-        "app/worktrees.rs",
-        "core/",
-        "engine.rs",
-        "import.rs",
-        "kitty_graphics.rs",
-        "pane",
-        "persist/",
+    /// Goes with the old server.
+    const OLD: [&str; 6] = [
+        "handoff_runtime.rs",
+        "ipc.rs",
         "platform/macos/launchd_spawn.rs",
-        "plugin_runs.rs",
         "pty/",
-        "remote/",
-        "server/",
-        "shared/",
+        "server/autodetect.rs",
+        "server/handoff.rs",
     ];
 
     fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
@@ -829,7 +615,7 @@ mod tests {
             if !TALKERS.iter().any(|talker| name.starts_with(talker)) && printing.is_match(text) {
                 found.push(format!("{name}: prints"));
             }
-            if LATER.iter().any(|later| name.starts_with(later)) {
+            if OLD.iter().any(|old| name.starts_with(old)) {
                 continue;
             }
             for (rule, pattern) in &rules {

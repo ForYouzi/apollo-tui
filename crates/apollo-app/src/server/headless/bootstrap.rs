@@ -9,13 +9,13 @@ pub fn run_server() -> io::Result<()> {
         && args.get(2).map(String::as_str) == Some("--handoff-import");
     let process_context = crate::platform::prepare_server_process(handoff_import);
     if let Some(warning) = launcher_warning {
-        warn!("{warning}");
+        tracing::debug!("{warning}");
     }
     match process_context {
-        Ok(true) => info!("server using persistent user service context"),
+        Ok(true) => tracing::debug!("runs as a service of its own"),
         Ok(false) => {}
         Err(err) => {
-            warn!(%err, "could not select persistent user service context; retaining inherited context")
+            tracing::debug!("runs without its own service: {}", crate::logging::known(&err))
         }
     }
     crate::platform::raise_server_nofile_limit();
@@ -88,11 +88,6 @@ pub fn run_server() -> io::Result<()> {
             Err(err) => return Err(err),
         };
 
-        info!(
-            api_socket = %api::socket_path().display(),
-            client_socket = %client_socket_path().display(),
-            "apollo server started"
-        );
         print_ready_message(&api::socket_path(), &client_socket_path());
         server.app.run_plugin_startup_hooks();
 
@@ -162,19 +157,14 @@ fn seed_startup_workspace_if_empty(app: &mut app::App) {
     };
 
     if !app.state.workspaces.is_empty() {
-        info!(
-            cwd = %cwd.display(),
-            "restored session already has workspaces; ignoring startup cwd"
-        );
         return;
     }
 
     match app.create_workspace_with_options(cwd.clone(), true) {
         Ok(_) => {
-            info!(cwd = %cwd.display(), "created startup workspace");
         }
         Err(err) => {
-            warn!(cwd = %cwd.display(), err = %err, "failed to create startup workspace");
+            tracing::error!("cannot make the first space: {}", crate::logging::known(&err));
             app.state.mode = app::Mode::Navigate;
         }
     }
@@ -255,9 +245,9 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
         server.app.unpause_handoff_readers();
         server.pending_handoff_repaint_nudge = true;
         if let Err(err) = crate::server::handoff::report_owned(&mut received.stream) {
-            warn!(err = %err, "failed to report handoff ownership; continuing as owner");
+            tracing::debug!("the old server was not told: {}", crate::logging::known(&err));
         }
-        info!("handoff import server started");
+        tracing::debug!("took over from an old server");
         print_ready_message(&api::socket_path(), &client_socket_path());
         server.app.run_plugin_startup_hooks();
         server.run().await

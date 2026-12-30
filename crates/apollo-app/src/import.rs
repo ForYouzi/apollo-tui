@@ -609,7 +609,10 @@ pub(crate) fn tell_about_old_server(core: &Arc<Core>) {
         value["sessions"][import.saved.title()]["told_ms"] = json!(SystemClock.now_ms());
     });
     if let Err(error) = told {
-        tracing::warn!(%error, "the notice about the old server will come again");
+        tracing::debug!(
+            "the notice about the old server comes again: {}",
+            crate::logging::known(&error)
+        );
     }
     // The window covers it at once.
     if io::stdin().is_terminal() && out.is_terminal() {

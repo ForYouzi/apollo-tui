@@ -74,10 +74,6 @@ impl App {
             if self.on_core.is_none() && self.terminal_runtimes.get(terminal_id).is_none() {
                 continue;
             }
-            tracing::debug!(
-                terminal_id = %terminal_id,
-                "shutting down terminal runtime before worktree removal"
-            );
             *self
                 .pending_worktree_remove_runtime_exits
                 .entry(*pane_id)

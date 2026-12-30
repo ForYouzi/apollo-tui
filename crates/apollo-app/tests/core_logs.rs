@@ -17,11 +17,12 @@ use world::{wait_until, Window, World, PATIENCE};
 /// In everything that no log may have.
 const SECRET: &str = "xyzzy-geheim";
 
-/// A line of the log: its level, who wrote it, and its text.
+/// A line of the log: its level, who wrote it with its number, and its text.
 #[derive(Debug, Clone, PartialEq)]
 struct Entry {
     level: String,
     who: String,
+    pid: u32,
     text: String,
 }
 
@@ -104,15 +105,16 @@ fn entry(line: &str) -> Entry {
         let (level, rest) = line.get(25..)?.split_at_checked(6)?;
         let (who, text) = rest.split_once("]: ")?;
         let (who, pid) = who.split_once('[')?;
+        let pid = pid.parse().ok()?;
         let good = shape == "0000-00-00T00:00:00.000Z "
             && ["error ", "info  ", "debug "].contains(&level)
             && ["tui", "cmd", "helper"].contains(&who)
-            && pid.parse::<u32>().is_ok()
             && !text.is_empty()
             && !text.contains(char::is_control);
         good.then(|| Entry {
             level: level.trim_end().to_owned(),
             who: who.to_owned(),
+            pid,
             text: text.to_owned(),
         })
     })();
@@ -139,15 +141,14 @@ fn open(world: &World) -> Window {
 }
 
 /// Saves a machine whose `ssh` always says a secret and fails.
-fn save_machine_out_of_reach(world: &mut World, label: &str) {
-    let bin = world.root.join("bin");
-    std::fs::create_dir(&bin).unwrap();
+fn save_machine_out_of_reach(world: &World, label: &str) {
+    // First in the PATH of every test.
+    let bin = world.root.join("h/bin");
+    std::fs::create_dir_all(&bin).unwrap();
     let ssh = bin.join("ssh");
     let script = format!("#!/bin/sh\necho 'ssh: {SECRET}: Connection refused' >&2\nexit 255\n");
     std::fs::write(&ssh, script).unwrap();
     std::fs::set_permissions(ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let path = format!("{}:{}:/usr/bin:/bin", bin.display(), world.core.display());
-    world.more.push(("PATH", path));
     let saved = json!({"version": 1, "ssh": [{
         "id": "0123456789abcdef0123456789abcdef", "label": label, "target": SECRET,
         "session": "default", "enabled": true,
@@ -165,7 +166,7 @@ fn what_nobody_may_read_is_in_no_log_even_at_debug() {
         return;
     };
     set_level(&mut world, Some("debug"));
-    save_machine_out_of_reach(&mut world, "office");
+    save_machine_out_of_reach(&world, "office");
     let window = open(&world);
 
     // Typed, printed, a title, the clipboard, and the arguments of a program.
@@ -305,10 +306,10 @@ fn the_level_changes_while_a_window_runs_and_the_variable_is_for_one_start() {
 
 #[test]
 fn an_everyday_session_is_a_few_lines() {
-    let Some(mut world) = World::new("lday") else {
+    let Some(world) = World::new("lday") else {
         return;
     };
-    save_machine_out_of_reach(&mut world, "Büro");
+    save_machine_out_of_reach(&world, "Büro");
     let mut window = open(&world);
     let folder = world.root.to_str().unwrap();
     let made = world.json(&["workspace", "create", "--cwd", folder, "--label", "店面"]);
@@ -339,4 +340,62 @@ fn an_everyday_session_is_a_few_lines() {
     let last = &window[window.len() - 1].text;
     assert_eq!(last, "ended: a person left", "{entries:#?}");
     assert!(entries.iter().all(|entry| entry.level != "debug"));
+}
+
+#[test]
+fn a_window_says_that_core_is_lost_and_back_and_who_stopped_the_session() {
+    let Some(world) = World::new("lstop") else {
+        return;
+    };
+    let mut window = open(&world);
+    let other = open(&world);
+    let (pid, closed) = (window.child.process_id(), other.child.process_id());
+    close(other);
+    let said_by = |who: Option<u32>| {
+        let mut entries = entries(&world);
+        entries.retain(|entry| Some(entry.pid) == who);
+        assert!(entries.iter().all(|entry| entry.level == "info"));
+        entries.into_iter().map(|entry| entry.text).collect()
+    };
+    let texts: Vec<String> = said_by(closed);
+    let ended = "ended: the computer, its terminal or another program ended it";
+    assert_eq!(texts[1..], ["connected to apollo-core", ended]);
+
+    let core = world.call("server.status", json!({}))["pid"].as_i64();
+    // SAFETY: the core of this test only.
+    unsafe { libc::kill(core.unwrap() as i32, libc::SIGKILL) };
+    let back = "connected to apollo-core again";
+    wait_until("core is back", || {
+        said_by(pid).iter().any(|text| text == back)
+    });
+    assert!(world.run(&["server", "stop"]).status.success());
+    window.end();
+
+    let stopped = entries(&world).into_iter().find(|entry| entry.who == "cmd");
+    let stopped = stopped.expect("a line of the command");
+    assert_eq!(stopped.text, format!("stops session {}", world.session));
+    assert_eq!(
+        said_by(pid)[1..],
+        [
+            "connected to apollo-core".to_owned(),
+            "lost apollo-core, tries to connect again".to_owned(),
+            back.to_owned(),
+            format!("cmd[{}] stopped the session", stopped.pid),
+            "ended: the session was stopped".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_topic_that_stops_a_session_gives_the_log_no_text() {
+    let Some(world) = World::new("ltold") else {
+        return;
+    };
+    let mut window = open(&world);
+    let told = json!({"topic": "tui.stop", "data": {"by": SECRET}});
+    calls(&world, [("events.emit", told)]);
+    window.end();
+    let said = said(&world, "tui", "info");
+    assert!(said.contains(&"another program stopped the session".to_owned()));
+    assert!(!log(&world).contains(SECRET));
 }

@@ -243,6 +243,9 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
 2026-12-29T17:31:40.007Z error tui[4242]: cannot show a notification: No such file or directory (os error 2)
 2026-12-29T17:32:08.310Z info  tui[4242]: machine "office" is out of reach
+2026-12-29T18:02:51.660Z info  cmd[5151]: stops session default
+2026-12-29T18:02:51.671Z info  tui[4242]: cmd[5151] stopped the session
+2026-12-29T18:02:51.734Z info  tui[4242]: ended: the session was stopped
 ```
 
 每个事件占一行：UTC 时间、级别、写入者及其进程号，以及发生了什么。窗口以 `tui` 写入，命令以 `cmd` 写入，助手以 `helper` 写入。
@@ -250,7 +253,7 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 | 级别 | 用途 |
 | --- | --- |
 | `error` | 有操作失败，你丢失了内容，或可能需要处理 |
-| `info` | 少见的事件：窗口启动，或结束及其原因；机器连上或离线；更新；插件失败。这是默认级别 |
+| `info` | 少见的事件：窗口启动，或结束及其原因；Apollo-core 已连接或失去连接；谁停止了会话；机器连上或离线；更新；插件失败。这是默认级别 |
 | `debug` | 有助于查找故障的信息 |
 
 用[设置](Configuration-zh-CN#日志)中的 `log` 选择级别，或用 `APOLLO_LOG=debug apollo` 只为一次启动选择。窗格里的程序不会得到这个变量。

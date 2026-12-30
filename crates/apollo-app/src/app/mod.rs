@@ -511,10 +511,8 @@ impl App {
             restored_terminals = terminals;
             restored_terminal_runtimes = terminal_runtimes.into();
             if ws.is_empty() && detached.is_empty() {
-                crate::logging::session_restored(0, "empty");
                 (Vec::new(), Vec::new(), None, 0)
             } else {
-                crate::logging::session_restored(ws.len(), "ok");
                 let active = snap.active.filter(|&i| i < ws.len());
                 let selected = snap.selected.min(ws.len().saturating_sub(1));
                 (ws, detached, active, selected)

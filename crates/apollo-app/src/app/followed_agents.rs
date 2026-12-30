@@ -537,10 +537,14 @@ impl App {
                 written = self.write_metadata(&about, &metadata, metadata_version);
             }
             match written {
-                Ok(()) => {}
+                Ok(()) => crate::logging::works("agents"),
                 Err(SetError::Conflict) => continue,
-                Err(SetError::Failed(error)) => {
-                    tracing::warn!(error, terminal = id.as_str(), "an agent was not saved");
+                Err(SetError::Failed(_)) => {
+                    crate::logging::failing!(
+                        "agents",
+                        "{} was not saved as an agent",
+                        crate::logging::terminal(id.as_str())
+                    );
                     return;
                 }
             }
@@ -550,7 +554,10 @@ impl App {
             self.follow_agent(id);
             return;
         }
-        tracing::warn!(terminal = id.as_str(), "an agent is being changed by others");
+        tracing::error!(
+            "{} was not saved as an agent: others changed it all the time",
+            crate::logging::terminal(id.as_str())
+        );
     }
 
     /// Tells core how an agent is, as its hook said it.
@@ -566,7 +573,13 @@ impl App {
         report["terminal"] = json!(id.as_str());
         match core.call("terminal.report", report) {
             Ok(answer) => self.take_record(&answer["terminal"]),
-            Err(error) => tracing::warn!(%error, terminal = id.as_str(), "a report was lost"),
+            Err(error) => {
+                crate::logging::core_failed!(
+                    error,
+                    "a report about {} was lost",
+                    crate::logging::terminal(id.as_str())
+                );
+            }
         }
     }
 
@@ -607,6 +620,7 @@ impl App {
             let Ok(value) = serde_json::to_value(&next) else { break };
             match store.set(given_names::DOCUMENT, value, version, &[]) {
                 Ok(version) => {
+                    crate::logging::works("agent names");
                     if let Some(agents) = self.agents() {
                         agents.names = next;
                         agents.names_version = version;
@@ -616,8 +630,11 @@ impl App {
                     break;
                 }
                 Err(SetError::Conflict) => {}
-                Err(SetError::Failed(error)) => {
-                    tracing::warn!(error, "the names of the agents were not saved");
+                Err(SetError::Failed(_)) => {
+                    crate::logging::failing!(
+                        "agent names",
+                        "the names of the agents were not saved"
+                    );
                     self.follow_all_agents();
                     break;
                 }
@@ -812,7 +829,13 @@ impl App {
             let params = json!({"terminal": id.as_str(), "labels": labels});
             match core.call("terminal.label", params) {
                 Ok(record) => self.take_record(&record),
-                Err(error) => tracing::warn!(%error, terminal = id.as_str(), "no label for a name"),
+                Err(error) => {
+                    crate::logging::core_failed!(
+                        error,
+                        "core has no name for the agent of {}",
+                        crate::logging::terminal(id.as_str())
+                    );
+                }
             }
         }
     }

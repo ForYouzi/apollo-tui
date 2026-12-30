@@ -2570,7 +2570,7 @@ async fn run_client_loop(
     }
 
     // Clean exit (Ctrl+C). Send Detach before closing.
-    logging::ended("it was told to end");
+    logging::ended("the computer, its terminal or another program ended it");
     let detach = ClientMessage::Detach;
     let _ = write_to_server(&mut write_stream, &detach);
     let _ = io::stdout().flush();

@@ -24,7 +24,7 @@ fn append_codex_paste_boundary(runtime: &crate::terminal::TerminalRuntime, text:
     let keys = match crate::app::api_helpers::encode_api_keys(runtime, &["right".to_string()]) {
         Ok(keys) => keys,
         Err(key) => {
-            tracing::warn!(key = %key, "failed to encode Codex paste boundary key");
+            tracing::debug!("a key could not be encoded");
             return;
         }
     };
@@ -204,7 +204,7 @@ impl App {
             let _ = waiter_respond_to.send(response);
         });
         if let Err(err) = spawned {
-            tracing::warn!(err = %err, "failed to spawn agent prompt thread");
+            tracing::error!("cannot start a thread for a prompt: {}", crate::logging::known(&err));
             let _ = respond_to.send(encode_error(
                 validated.id,
                 "agent_prompt_failed",

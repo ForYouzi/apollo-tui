@@ -154,7 +154,7 @@ impl App {
             return;
         }
         self.git_refresh_spawn_retry_pending = false;
-        crate::logging::over("git");
+        crate::logging::works("git");
         self.git_refresh_in_flight = true;
         self.git_identity_refresh_requested = false;
         if refresh_repo_discovery {
