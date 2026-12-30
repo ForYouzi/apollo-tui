@@ -313,7 +313,6 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
                 tab_id: "tab_1".into(),
                 workspace_id: "ws_1".into(),
                 can_keep_agents: false,
-                can_start_agents: false,
             },
             x: 35,
             y: 8,

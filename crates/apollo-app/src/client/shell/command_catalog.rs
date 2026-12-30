@@ -309,8 +309,7 @@ impl ClientShellState {
                         Some("no visible active machine header")
                     }
                 }
-                StartAgent => (!self.supports_endpoint_method_name("agent.launch"))
-                    .then_some("not supported by endpoint"),
+                StartAgent => None,
                 InterruptAgent if self.working_agent().is_none() => Some("no working agent"),
                 InterruptAgent => None,
                 KeepAgent | EndAgent if self.peeked().is_none() => Some(spec.context),

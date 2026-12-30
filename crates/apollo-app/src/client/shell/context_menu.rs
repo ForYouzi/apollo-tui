@@ -65,15 +65,14 @@ impl ClientContextMenuOverlay {
                 ),
             ],
             ClientContextMenuTarget::Tab {
-                can_keep_agents,
-                can_start_agents,
-                ..
+                can_keep_agents, ..
             } => {
-                let mut items = vec![item("New tab", Action::NewTab)];
-                if *can_start_agents {
-                    items.push(item("Start an agent...", Action::StartAgent));
-                }
-                items.extend([item("Rename", Action::Rename), item("Close", Action::Close)]);
+                let mut items = vec![
+                    item("New tab", Action::NewTab),
+                    item("Start an agent...", Action::StartAgent),
+                    item("Rename", Action::Rename),
+                    item("Close", Action::Close),
+                ];
                 if *can_keep_agents {
                     items.push(item("Close tab (keep agents)", Action::CloseKeepAgents));
                 }
@@ -280,7 +279,6 @@ impl ClientShellState {
                 tab_id,
                 workspace_id,
                 can_keep_agents,
-                can_start_agents: self.supports_endpoint_method_name("agent.launch"),
             },
             x,
             y,

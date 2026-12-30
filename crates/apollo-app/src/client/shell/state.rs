@@ -710,7 +710,6 @@ pub(super) enum ClientContextMenuTarget {
         tab_id: String,
         workspace_id: String,
         can_keep_agents: bool,
-        can_start_agents: bool,
     },
     Pane {
         pane_id: String,
