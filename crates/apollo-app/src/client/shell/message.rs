@@ -61,7 +61,9 @@ impl MessageKind {
 
     pub(super) fn of_notice(kind: ClientEndpointNoticeKind) -> Self {
         match kind {
-            ClientEndpointNoticeKind::Unsupported | ClientEndpointNoticeKind::Rejected => {
+            ClientEndpointNoticeKind::Unsupported
+            | ClientEndpointNoticeKind::Rejected
+            | ClientEndpointNoticeKind::Failed => {
                 Self::Error
             }
             ClientEndpointNoticeKind::Timeout | ClientEndpointNoticeKind::Unavailable => {

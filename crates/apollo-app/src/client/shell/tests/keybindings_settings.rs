@@ -695,6 +695,33 @@ fn unavailable_endpoint_method_is_disabled_without_disconnect() {
 }
 
 #[test]
+fn a_failure_is_shown_long_enough_and_again() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    state.set_snapshot(Box::new(snapshot()));
+    let fails: [fn(&mut ClientShellState); 2] = [
+        |state| {
+            let _ = state.receive_endpoint_error("make failed\nno such port".into());
+        },
+        |state| {
+            let failed = vec!["a.zip was not copied".to_owned()];
+            state.show_files_copied(&ClientEndpointId::Local, &[], failed);
+        },
+    ];
+    for fail in fails {
+        for _ in 0..2 {
+            let before = std::time::Instant::now();
+            fail(&mut state);
+            let notice = state.visible_endpoint_notice.as_ref().unwrap();
+            assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Failed);
+            assert!(notice.deadline >= before + std::time::Duration::from_secs(8));
+        }
+        state.visible_endpoint_notice = None;
+        fail(&mut state);
+        assert!(state.visible_endpoint_notice.take().is_some());
+    }
+}
+
+#[test]
 fn generic_endpoint_failures_and_control_errors_are_visible() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(snapshot()));
