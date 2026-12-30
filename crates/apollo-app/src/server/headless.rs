@@ -499,6 +499,10 @@ impl HeadlessServer {
             self.app.sync_focus_events();
             self.app.sync_session_save_schedule();
             self.app.sync_core();
+            if self.tell_agent_updates() {
+                needs_render = true;
+                needs_full_render = true;
+            }
 
             // 4. Accept new client connections.
             self.accept_client_connections()?;
@@ -810,7 +814,7 @@ impl HeadlessServer {
         });
         let Some(client_id) = self.foreground_client_id else {
             self.effective_size = self.headless_size;
-            self.app.state.outer_terminal_focus = None;
+            self.app.state.outer_terminal_focus = crate::engine::focus_at_start();
             self.app.state.host_cell_size = crate::kitty_graphics::HostCellSize::default();
             self.sync_runtime_view_geometry();
             let server_keybindings = self.server_keybindings.clone();
@@ -821,7 +825,7 @@ impl HeadlessServer {
         let Some(client) = self.clients.get(&client_id) else {
             self.foreground_client_id = None;
             self.effective_size = self.headless_size;
-            self.app.state.outer_terminal_focus = None;
+            self.app.state.outer_terminal_focus = crate::engine::focus_at_start();
             self.app.state.host_cell_size = crate::kitty_graphics::HostCellSize::default();
             self.sync_runtime_view_geometry();
             let server_keybindings = self.server_keybindings.clone();
@@ -975,7 +979,6 @@ impl HeadlessServer {
         if let Some(mut removed) = removed {
             let held_inputs = removed.drain_shell_held_inputs();
             self.release_client_shell_inputs(client_id, held_inputs);
-            crate::server::clipboard_image::remove_files(removed.staged_clipboard_files);
             if let ClientConnectionMode::TerminalAttach { terminal_id } = removed.mode {
                 self.terminal_attach_owners.remove(&terminal_id);
                 if let Some(terminal_id) = self.terminal_id_by_string(&terminal_id) {
@@ -1125,51 +1128,41 @@ impl HeadlessServer {
             .map(|resolved| resolved.terminal_id)
     }
 
-    fn client_clipboard_image_target_is_valid(
+    /// The terminal that gets the image, if the client may paste there.
+    fn clipboard_image_terminal(
         &self,
         client_id: u64,
         target: &protocol::ClientClipboardImageTarget,
-    ) -> bool {
+    ) -> Option<String> {
+        let client = self.clients.get(&client_id)?;
         match target {
-            protocol::ClientClipboardImageTarget::DirectTerminal => {
-                self.clients.get(&client_id).is_some_and(|client| {
-                    matches!(client.mode, ClientConnectionMode::TerminalAttach { .. })
-                })
-            }
+            protocol::ClientClipboardImageTarget::DirectTerminal => match &client.mode {
+                ClientConnectionMode::TerminalAttach { terminal_id } => Some(terminal_id.clone()),
+                _ => None,
+            },
             protocol::ClientClipboardImageTarget::Pane(pane_id) => {
-                !self.handoff_in_progress
-                    && self.app.state.popup_pane.is_none()
-                    && self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
-                    && self.app.parse_pane_id(pane_id).is_some()
+                if self.handoff_in_progress
+                    || self.app.state.popup_pane.is_some()
+                    || !client.is_active_shell_client()
+                {
+                    return None;
+                }
+                let (workspace_index, pane_id) = self.app.parse_pane_id(pane_id)?;
+                self.app
+                    .state
+                    .workspaces
+                    .get(workspace_index)?
+                    .pane_state(pane_id)
+                    .map(|pane| pane.attached_terminal_id.to_string())
             }
             protocol::ClientClipboardImageTarget::Popup(terminal_id) => {
-                !self.handoff_in_progress
-                    && self
-                        .clients
-                        .get(&client_id)
-                        .is_some_and(ClientConnection::is_active_shell_client)
-                    && self
-                        .app
-                        .state
-                        .popup_pane
-                        .as_ref()
-                        .is_some_and(|popup| popup.terminal_id.as_str() == terminal_id)
+                let popup = self.app.state.popup_pane.as_ref()?;
+                (!self.handoff_in_progress
+                    && client.is_active_shell_client()
+                    && popup.terminal_id.as_str() == terminal_id)
+                    .then(|| terminal_id.clone())
             }
         }
-    }
-
-    fn stage_client_clipboard_image(
-        &self,
-        client_id: u64,
-        extension: &str,
-        data: &[u8],
-    ) -> std::io::Result<crate::server::clipboard_image::StagedClipboardImage> {
-        let staged = crate::server::clipboard_image::stage(client_id, extension, data)?;
-        info!(client_id, bytes = data.len(), path = %staged.paste_text, "staged client clipboard image");
-        Ok(staged)
     }
 
     fn paste_client_clipboard_image_path(
@@ -2148,30 +2141,17 @@ impl HeadlessServer {
                     extension = %extension,
                     "client clipboard image received"
                 );
-                if !self.client_clipboard_image_target_is_valid(client_id, &target) {
+                let Some(terminal_id) = self.clipboard_image_terminal(client_id, &target) else {
                     return false;
-                }
-                match self.stage_client_clipboard_image(client_id, &extension, &data) {
-                    Ok(staged) => {
-                        let routed = self.paste_client_clipboard_image_path(
-                            client_id,
-                            target,
-                            staged.paste_text,
-                        );
-                        if routed {
-                            if let Some(client) = self.clients.get_mut(&client_id) {
-                                client.staged_clipboard_files.push(staged.path);
-                            } else {
-                                crate::server::clipboard_image::remove_files(vec![staged.path]);
-                                return false;
-                            }
-                        } else {
-                            crate::server::clipboard_image::remove_files(vec![staged.path]);
-                        }
-                        routed
-                    }
+                };
+                let Some(core) = crate::core::active() else {
+                    return false;
+                };
+                let name = format!("clipboard.{extension}");
+                match crate::core::put(core, &terminal_id, &name, &data) {
+                    Ok(path) => self.paste_client_clipboard_image_path(client_id, target, path),
                     Err(err) => {
-                        warn!(client_id, err = %err, "failed to stage client clipboard image");
+                        warn!(client_id, err = %err, "failed to store a client clipboard image");
                         true
                     }
                 }
@@ -3428,12 +3408,7 @@ fn client_pane_input_has_interaction(events: &[protocol::ClientPaneInputEvent]) 
 
 impl Drop for HeadlessServer {
     fn drop(&mut self) {
-        let staged_files = self
-            .clients
-            .drain()
-            .flat_map(|(_, client)| client.staged_clipboard_files)
-            .collect::<Vec<_>>();
-        crate::server::clipboard_image::remove_files(staged_files);
+        self.clients.clear();
         let _ = self.cleanup_sockets();
     }
 }

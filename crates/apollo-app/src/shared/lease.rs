@@ -100,6 +100,14 @@ impl Holder {
     }
 }
 
+/// Whether anybody has the lease now.
+pub(crate) fn is_held(store: &dyn Store, clock: &dyn Clock, what: &str) -> bool {
+    store.get(&document(what)).is_ok_and(|(value, _)| {
+        serde_json::from_value::<Lease>(value)
+            .is_ok_and(|lease| lease.expires_ms > clock.now_ms())
+    })
+}
+
 /// Gives a lease back, if `me` has it. It keeps its epoch for the next holder.
 pub(crate) fn give_back(store: &dyn Store, document: &str, me: &str) {
     let Ok((value, version)) = store.get(document) else {

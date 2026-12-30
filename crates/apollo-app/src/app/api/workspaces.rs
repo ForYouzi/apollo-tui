@@ -258,54 +258,16 @@ impl App {
             Ok(tokens) => tokens,
             Err(message) => return encode_error(id, "invalid_metadata_token", message),
         };
-        let Some(workspace) = self.state.workspaces.get_mut(index) else {
-            return workspace_not_found(id, &params.workspace_id);
-        };
-        if !crate::metadata_tokens::sequence_is_fresh(
-            &workspace.metadata_token_sequences,
-            &source,
-            params.seq,
-        ) {
-            return encode_success(id, ResponseResult::Ok {});
-        }
-        if workspace.metadata_tokens.key_count_after_patch(&tokens)
-            > super::super::api_helpers::MAX_METADATA_TOKEN_KEYS_PER_RESOURCE
-        {
-            return encode_error(
-                id,
-                "metadata_token_limit",
-                format!(
-                    "workspace metadata may contain at most {} tokens",
-                    super::super::api_helpers::MAX_METADATA_TOKEN_KEYS_PER_RESOURCE
-                ),
-            );
-        }
-        match crate::metadata_tokens::accept_sequence(
-            &mut workspace.metadata_token_sequences,
-            &source,
-            params.seq,
-        ) {
-            Ok(true) => {}
-            Ok(false) => return encode_success(id, ResponseResult::Ok {}),
-            Err(()) => {
-                return encode_error(
-                    id,
-                    "metadata_sequence_source_limit",
-                    format!(
-                        "workspace metadata may track at most {} sequenced sources",
-                        crate::metadata_tokens::MAX_SEQUENCE_SOURCES
-                    ),
-                );
+        match self.change_workspace_metadata(index, &source, params.seq, &tokens, ttl) {
+            Ok(changed) => {
+                if changed {
+                    self.sync_agent_metadata_deadline();
+                    self.emit_workspace_token_updated(index);
+                }
+                encode_success(id, ResponseResult::Ok {})
             }
+            Err(limit) => super::super::api_helpers::metadata_limit(id, "workspace", limit),
         }
-        let changed = workspace
-            .metadata_tokens
-            .patch(tokens, ttl, std::time::Instant::now());
-        if changed {
-            self.sync_agent_metadata_deadline();
-            self.emit_workspace_token_updated(index);
-        }
-        encode_success(id, ResponseResult::Ok {})
     }
 
     pub(super) fn handle_workspace_close(

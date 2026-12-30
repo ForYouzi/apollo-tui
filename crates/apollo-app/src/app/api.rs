@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 mod agent_view;
+pub(super) use agent_view::AGENT_VIEW;
 mod agents;
 mod env;
 mod integrations;
@@ -104,6 +105,25 @@ impl App {
         &mut self,
         ev: AppEvent,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
+        if self.on_core.is_some() {
+            // What a pane sees goes to core, and comes back to all processes from there.
+            match ev {
+                AppEvent::StateChanged {
+                    pane_id,
+                    agent,
+                    state,
+                    ..
+                } => {
+                    self.screen_changed(pane_id, agent, state);
+                    return Vec::new();
+                }
+                AppEvent::CodexPromptObserved { pane_id, ready } => {
+                    self.prompt_seen(pane_id, ready);
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
         match ev {
             AppEvent::Core(news) => {
                 self.handle_core_news(news);
@@ -169,11 +189,6 @@ impl App {
         if exit == Some(WorktreeRuntimeExit::Expected) {
             return Vec::new();
         }
-        let terminal = |app: &Self| {
-            app.find_pane(pane_id)
-                .map(|(_, pane)| pane.attached_terminal_id.clone())
-        };
-        let ended = terminal(self);
         let mut released = Vec::new();
         let updates = self
             .change_layout(|app| {
@@ -186,11 +201,10 @@ impl App {
                             return Vec::new();
                         }
                     }
-                    // Another process gives the pane a new program, or did so already.
-                    None if app.is_pane_held(pane_id) || terminal(app) != ended => {
-                        if let Some(ended) = &ended {
-                            app.terminal_runtimes.remove(ended);
-                        }
+                    // Another process gave the pane a new program already, or is about to.
+                    None if !app.still_ended(pane_id) => return Vec::new(),
+                    None if app.is_pane_held(pane_id) => {
+                        app.look_away(pane_id);
                         return Vec::new();
                     }
                     None => {}
@@ -963,9 +977,10 @@ impl App {
     }
 
     pub(super) fn deliver_event(&mut self, event: crate::api::schema::EventEnvelope) {
-        // Token updates bypass plugin hooks so a hook cannot refresh its own
-        // token and recursively trigger workspace.updated.
-        if event.event != crate::api::schema::EventKind::WorkspaceMetadataUpdated {
+        // On core every process hears all events, and the helper runs the hooks. Token updates
+        // bypass them so that a hook cannot refresh its own token and trigger itself.
+        let runs_hooks = crate::engine::role().is_none_or(|role| role == crate::engine::Role::Helper);
+        if runs_hooks && event.event != crate::api::schema::EventKind::WorkspaceMetadataUpdated {
             self.run_plugin_event_hooks(&event);
         }
         self.event_hub.push(event);
@@ -1126,13 +1141,6 @@ impl App {
                     id: request.id,
                     result: ResponseResult::Ok {},
                 }
-            }
-            Method::ServerSshAgentRegister(_) => {
-                return responses::encode_error(
-                    request.id,
-                    "connection_local_only",
-                    "SSH agent registration requires a persistent local JSON API connection",
-                );
             }
             Method::ServerLiveHandoff(_) => {
                 let response = ErrorResponse {

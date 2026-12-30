@@ -188,6 +188,13 @@ struct Open {
 const NOWHERE: u32 = 0;
 const CLOSED: u32 = u32::MAX;
 
+/// A call that is on its way.
+pub(crate) struct Asked {
+    method: &'static str,
+    id: u64,
+    answer: Receiver<Reply>,
+}
+
 struct Waiting {
     reply: Sender<Reply>,
     /// Receives the channel that the answer opens.
@@ -372,6 +379,16 @@ impl Core {
         self.wait(method, id, &answer, CALL_TIMEOUT)
     }
 
+    /// Sends a call now; [`Self::hear`] waits for what comes of it.
+    pub(crate) fn ask(&self, method: &'static str, params: Value) -> Result<Asked, CoreError> {
+        let (id, answer) = self.send_call(method, params, None)?;
+        Ok(Asked { method, id, answer })
+    }
+
+    pub(crate) fn hear(&self, asked: &Asked) -> Reply {
+        self.wait(asked.method, asked.id, &asked.answer, CALL_TIMEOUT)
+    }
+
     fn wait(&self, method: &str, id: u64, answer: &Receiver<Reply>, timeout: Duration) -> Reply {
         answer.recv_timeout(timeout).unwrap_or_else(|_| {
             lock(&self.shared).waiting.remove(&id);
@@ -498,6 +515,8 @@ impl Core {
         let mut shared = lock(&self.shared);
         if kind == CLOSE {
             if let Some(stream) = shared.streams.remove(&channel) {
+                // The number can be another terminal's later.
+                stream.channel.store(CLOSED, Ordering::Release);
                 let _ = stream.items.send(item);
             }
         } else if let Some(stream) = shared.streams.get(&channel) {
@@ -603,6 +622,7 @@ impl Core {
                 // Only a terminal that is gone has ended. Another one can wait for its recovery.
                 let ended = matches!(error.kind.as_str(), "not_found" | "finished");
                 let reason = if ended { "exited" } else { "unavailable" };
+                open.channel.store(CLOSED, Ordering::Release);
                 let _ = open.items.send(Item::Close(json!({"reason": reason})));
             }
         }

@@ -203,9 +203,33 @@ pub(super) const METADATA_TTL_MAX_MS: u64 = 86_400_000;
 pub(super) const METADATA_SOURCE_MAX_CHARS: usize = 80;
 const METADATA_TTL_MIN_MS: u64 = 1;
 const MAX_METADATA_TOKEN_KEYS_PER_REQUEST: usize = 16;
-pub(super) const MAX_METADATA_TOKEN_KEYS_PER_RESOURCE: usize = 32;
+pub(crate) const MAX_METADATA_TOKEN_KEYS_PER_RESOURCE: usize = 32;
 const MAX_METADATA_TOKEN_KEY_LEN: usize = 32;
 const MAX_METADATA_TOKEN_VALUE_LEN: usize = 80;
+
+/// The answer to a report that asks for more than there is room for. `what` is `pane` or
+/// `workspace`.
+pub(super) fn metadata_limit(
+    id: String,
+    what: &str,
+    limit: crate::terminal::MetadataLimit,
+) -> String {
+    use crate::terminal::MetadataLimit;
+    let (code, text) = match limit {
+        MetadataLimit::Tokens => (
+            "metadata_token_limit",
+            format!("{what} metadata may contain at most {MAX_METADATA_TOKEN_KEYS_PER_RESOURCE} tokens"),
+        ),
+        MetadataLimit::Sources => (
+            "metadata_sequence_source_limit",
+            format!(
+                "{what} metadata may track at most {} sequenced sources",
+                crate::metadata_tokens::MAX_SEQUENCE_SOURCES
+            ),
+        ),
+    };
+    super::api::responses::encode_error(id, code, text)
+}
 
 pub(super) fn normalize_metadata_source(value: String) -> Result<String, &'static str> {
     let value = value.trim();

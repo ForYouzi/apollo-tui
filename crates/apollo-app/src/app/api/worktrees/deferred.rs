@@ -3,12 +3,13 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::api::schema::{
-    EventData, EventEnvelope, EventKind, Method, Request, ResponseResult, WorktreeCreateParams,
+    EventData, EventEnvelope, EventKind, Method, PaneTarget, Request, ResponseResult, WorktreeCreateParams,
     WorktreeRemoveParams,
 };
 use crate::app::actions::PaneStateUpdate;
 use crate::app::App;
 use crate::events::{ApiWorktreeAddRequest, ApiWorktreeRemoveRequest, AppEvent, WorktreeTurn};
+use crate::layout::PaneId;
 use crate::shared::sync::SystemClock;
 
 use super::super::responses::{encode_error, encode_success};
@@ -382,20 +383,14 @@ impl App {
         respond_to: std::sync::mpsc::Sender<String>,
         lease: Option<RepositoryLease>,
     ) {
-        let (ws_idx, space) = match self.worktree_remove_target(&params) {
-            Ok(target) => target,
-            Err(err) => return Self::send_api_response(respond_to, err.answer(id)),
-        };
-
         // After the in-flight check: a running removal makes the checkout look dirty.
         #[cfg(windows)]
-        {
-            if !params.force
-                && crate::worktree::checkout_has_dirty_files(
-                    &space.checkout_path,
-                    params.trust_repository,
-                )
-                .unwrap_or(false)
+        if let (false, Ok((_, space))) = (params.force, self.worktree_remove_target(&params)) {
+            if crate::worktree::checkout_has_dirty_files(
+                &space.checkout_path,
+                params.trust_repository,
+            )
+            .unwrap_or(false)
             {
                 Self::send_api_response(
                     respond_to,
@@ -409,29 +404,32 @@ impl App {
             }
         }
 
+        let ends =
+            Self::should_shutdown_workspace_terminal_runtimes_for_worktree_remove(params.force);
         let (ended, all_ended) = std::sync::mpsc::channel();
         let mut shutdown_panes = Vec::new();
-        let mut target = (ws_idx, space);
-        if Self::should_shutdown_workspace_terminal_runtimes_for_worktree_remove(params.force) {
-            // Another process may have moved a pane out meanwhile. What the layout says in this
-            // change is what ends.
-            let claimed = self
-                .change_layout(|app| {
-                    let target = app.worktree_remove_target(&params)?;
-                    Ok((app.claim_panes_for_worktree_remove(target.0), target))
-                })
-                .unwrap_or_else(|error| Err(ApiFailure::from(error)));
-            let programs = match claimed {
-                Ok((programs, newest)) => {
-                    target = newest;
-                    programs
-                }
-                Err(err) => return Self::send_api_response(respond_to, err.answer(id)),
-            };
-            shutdown_panes = self.end_programs_for_worktree_remove(programs, &ended);
-        }
+        // Another process may have moved a pane meanwhile. The newest layout says what ends, and
+        // it can't change before these programs are told to.
+        let claimed = self
+            .change_layout_then(
+                |app| {
+                    let (ws_idx, space) = app.worktree_remove_target(&params)?;
+                    let programs = app.claim_panes_for_worktree_remove(ws_idx, ends);
+                    Ok((ws_idx, space, programs))
+                },
+                |app, claimed| {
+                    if let (true, Ok((_, _, programs))) = (ends, claimed) {
+                        shutdown_panes = app.end_programs_for_worktree_remove(programs, &ended);
+                    }
+                },
+            )
+            .unwrap_or_else(|error| Err(ApiFailure::from(error)));
         drop(ended);
-        let (ws_idx, space) = target;
+        let (ws_idx, space, programs) = match claimed {
+            Ok(claimed) => claimed,
+            Err(err) => return Self::send_api_response(respond_to, err.answer(id)),
+        };
+        let panes = programs.into_iter().map(|(pane_id, _)| pane_id).collect();
         let workspace_internal_id = self.state.workspaces[ws_idx].id.clone();
         let checkout_key = crate::worktree::canonical_or_original(&space.checkout_path);
 
@@ -452,6 +450,7 @@ impl App {
             id,
             operation_id,
             checkout_key,
+            panes,
             shutdown_panes,
             respond_to,
             lease,
@@ -690,15 +689,24 @@ impl App {
                         .cloned()
                         .map(|space| self.worktree_info_for_membership(&space, None));
                 }
-                self.close_removed_linked_worktree_workspace(ws_idx);
-                self.shutdown_detached_terminal_runtimes();
-                self.emit_event(EventEnvelope {
-                    event: EventKind::WorkspaceClosed,
-                    data: EventData::WorkspaceClosed {
-                        workspace_id: workspace_id.clone(),
-                        workspace: workspace_snapshot.clone(),
-                    },
-                });
+                let (gone, came_later): (Vec<_>, Vec<_>) = self
+                    .state
+                    .pane_ids_for_workspace(ws_idx)
+                    .into_iter()
+                    .partition(|pane_id| api.panes.contains(pane_id));
+                if came_later.is_empty() {
+                    self.close_removed_linked_worktree_workspace(ws_idx);
+                    self.shutdown_detached_terminal_runtimes();
+                    self.emit_event(EventEnvelope {
+                        event: EventKind::WorkspaceClosed,
+                        data: EventData::WorkspaceClosed {
+                            workspace_id: workspace_id.clone(),
+                            workspace: workspace_snapshot.clone(),
+                        },
+                    });
+                } else {
+                    self.close_panes_of_removed_worktree(ws_idx, &gone);
+                }
             } else if let Some(snapshot) = workspace_snapshot.as_ref() {
                 workspace_id = snapshot.workspace_id.clone();
             }
@@ -728,6 +736,20 @@ impl App {
                 forced: result.forced,
             },
         )
+    }
+
+    /// The checkout is gone and other panes came into the workspace meanwhile: it stays for them.
+    fn close_panes_of_removed_worktree(&mut self, ws_idx: usize, panes: &[PaneId]) {
+        for pane_id in panes {
+            if let Some(pane_id) = self.public_pane_id(ws_idx, *pane_id) {
+                if let Err(error) = self.close_pane(String::new(), &PaneTarget { pane_id }) {
+                    tracing::warn!(error, "a pane of a removed worktree stays");
+                }
+            }
+        }
+        self.state.workspaces[ws_idx].worktree_space = None;
+        self.state.mark_session_dirty();
+        self.emit_workspace_updated(ws_idx);
     }
 
     fn restore_shutdown_worktree_panes(

@@ -5537,6 +5537,7 @@ fn terminal_attach_client_exits_when_worktree_remove_succeeds() {
                     id: "req".into(),
                     operation_id: 7,
                     checkout_key,
+                    panes: vec![pane_id],
                     shutdown_panes: vec![pane_id],
                     respond_to,
                     lease: None,

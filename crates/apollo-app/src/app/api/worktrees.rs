@@ -2581,9 +2581,9 @@ mod tests {
         let (runtime, _input_rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
         app.terminal_runtimes.insert(terminal_id.clone(), runtime);
 
-        let programs = app.claim_panes_for_worktree_remove(0);
+        let programs = app.claim_panes_for_worktree_remove(0, true);
         let (ended, _) = std::sync::mpsc::channel();
-        let shutdown_panes = app.end_programs_for_worktree_remove(programs, &ended);
+        let shutdown_panes = app.end_programs_for_worktree_remove(&programs, &ended);
         assert_eq!(shutdown_panes, vec![pane_id]);
 
         let checkout_key = crate::worktree::canonical_or_original(&checkout);
@@ -2605,6 +2605,7 @@ mod tests {
                 id: "req".into(),
                 operation_id: 7,
                 checkout_key,
+                panes: shutdown_panes.clone(),
                 shutdown_panes,
                 respond_to,
                 lease: None,
@@ -2693,6 +2694,7 @@ mod tests {
                 id: "req".into(),
                 operation_id: 7,
                 checkout_key: crate::worktree::canonical_or_original(&checkout),
+                panes: vec![child_pane_id],
                 shutdown_panes: vec![child_pane_id],
                 respond_to,
                 lease: None,
@@ -2764,6 +2766,7 @@ mod tests {
                 id: "req".into(),
                 operation_id: 7,
                 checkout_key: crate::worktree::canonical_or_original(&checkout),
+                panes: vec![child_pane_id],
                 shutdown_panes: vec![child_pane_id],
                 respond_to,
                 lease: None,

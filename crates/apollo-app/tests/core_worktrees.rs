@@ -48,6 +48,15 @@ fn at_checkout(repo: &Path, script: &str) {
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Says that it started, and waits for a sign to go on.
+fn waits(started: &Path, go: &Path) -> String {
+    format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
+        started.display(),
+        go.display()
+    )
+}
+
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_else(|| panic!("no text: {value}"))
 }
@@ -78,11 +87,11 @@ fn start(world: &World, args: &[&str]) -> Child {
     command.spawn().unwrap()
 }
 
-/// The terminals of core that run.
+/// The terminals of core that run, without that of the helper.
 fn running(world: &World) -> Vec<String> {
     let list = world.call("terminal.list", json!({"all": true}));
     let live = list["terminals"].as_array().unwrap().iter();
-    live.filter(|one| one["state"] == "live")
+    live.filter(|one| one["state"] == "live" && one["labels"]["tui.helper"].is_null())
         .map(|one| text(&one["address"]).to_owned())
         .collect()
 }
@@ -271,14 +280,7 @@ fn a_killed_process_holds_up_the_next_one_no_longer_than_its_lease() {
     };
     let repo = repository(&world);
     let (started, go) = (repo.with_file_name("started"), repo.with_file_name("go"));
-    at_checkout(
-        &repo,
-        &format!(
-            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
-            started.display(),
-            go.display()
-        ),
-    );
+    at_checkout(&repo, &waits(&started, &go));
     let cwd = repo.to_str().unwrap();
     let mut first = start(
         &world,
@@ -379,56 +381,131 @@ fn a_new_worktree_is_in_front_of_the_window_before_the_command_answers() {
 }
 
 #[test]
-fn a_removal_ends_only_what_is_in_the_workspace_when_its_turn_comes() {
-    let Some(world) = World::new("stale") else {
+fn a_program_that_moved_out_of_a_worktree_outlives_it() {
+    let Some(world) = World::new("out") else {
         return;
     };
     let repo = repository(&world);
-    let made = create(&world, &repo, "old");
-    let workspace = text(&made["workspace"]["workspace_id"]).to_owned();
-    let pane = text(&made["root_pane"]["pane_id"]).to_owned();
-    let kept = text(&made["root_pane"]["terminal_id"]).to_owned();
-    let split = world.result(&["pane", "split", &pane, "--direction", "right", "--no-focus"]);
-    let ended = text(&split["pane"]["terminal_id"]).to_owned();
-
-    let (started, go) = (repo.with_file_name("started"), repo.with_file_name("go"));
-    at_checkout(
-        &repo,
-        &format!(
-            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
-            started.display(),
-            go.display()
-        ),
-    );
     let cwd = repo.to_str().unwrap();
-    let mut busy = start(
-        &world,
-        &["worktree", "create", "--cwd", cwd, "--branch", "busy"],
+    for refused in [false, true] {
+        let name = if refused { "locked" } else { "gone" };
+        let made = create(&world, &repo, name);
+        let workspace = text(&made["workspace"]["workspace_id"]).to_owned();
+        let pane = text(&made["root_pane"]["pane_id"]).to_owned();
+        let editor = text(&made["root_pane"]["terminal_id"]).to_owned();
+        let split = world.result(&["pane", "split", &pane, "--direction", "right"]);
+        let ended = text(&split["pane"]["terminal_id"]).to_owned();
+        if refused {
+            git(
+                &repo,
+                &["worktree", "lock", text(&made["worktree"]["path"])],
+            );
+        }
+
+        // The removal has read the layout and waits for another process.
+        let (started, go) = (repo.with_file_name("started"), repo.with_file_name("go"));
+        at_checkout(&repo, &waits(&started, &go));
+        let busy = format!("busy-{name}");
+        let mut busy = start(
+            &world,
+            &["worktree", "create", "--cwd", cwd, "--branch", &busy],
+        );
+        wait_until("git works", || started.exists());
+        let mut remove = start(
+            &world,
+            &["worktree", "remove", "--workspace", &workspace, "--force"],
+        );
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(remove.try_wait().unwrap().is_none(), "it did not wait");
+        assert_eq!(
+            world.terminal(&ended)["state"],
+            "live",
+            "nothing ends before"
+        );
+        let out = json!({"pane_id": pane, "destination": {"type": "new_workspace"}});
+        assert_eq!(
+            call(&world, "pane.move", out)["move_result"]["changed"],
+            true
+        );
+        std::fs::write(&go, "").unwrap();
+        assert!(busy.wait().unwrap().success());
+        assert_eq!(remove.wait().unwrap().success(), !refused);
+        let live = running(&world);
+        assert!(live.contains(&editor) && !live.contains(&ended), "{live:?}");
+        let left = workspaces(&world);
+        let stays = left
+            .iter()
+            .any(|one| one["workspace_id"] == workspace.as_str());
+        assert_eq!(stays, refused, "{left:?}");
+        assert_layout_fits(&world);
+        for file in [started, go, repo.join(".git/hooks/post-checkout")] {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_program_that_moved_into_a_worktree_while_git_removes_it_lives() {
+    let Some(world) = World::new("into") else {
+        return;
+    };
+    let repo = repository(&world);
+    let (started, go) = (repo.with_file_name("started"), repo.with_file_name("go"));
+    // A git that waits before it removes a worktree.
+    let slow = repo.with_file_name("slow");
+    std::fs::create_dir(&slow).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' worktree remove '*) {} ;; esac\nPATH=/usr/bin:/bin exec git \"$@\"\n",
+        waits(&started, &go)
     );
-    wait_until("git works", || started.exists());
-    let mut remove = start(
-        &world,
-        &["worktree", "remove", "--workspace", &workspace, "--force"],
-    );
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(remove.try_wait().unwrap().is_none(), "it did not wait");
-    assert_eq!(
-        world.terminal(&ended)["state"],
-        "live",
-        "nothing ends before"
-    );
-    let moved = call(
-        &world,
-        "pane.move",
-        json!({"pane_id": pane, "focus": false, "destination": {"type": "new_workspace"}}),
-    );
-    assert_eq!(moved["move_result"]["changed"], true, "{moved}");
-    std::fs::write(&go, "").unwrap();
-    assert!(busy.wait().unwrap().success());
-    assert!(remove.wait().unwrap().success());
-    let live = running(&world);
-    assert!(live.contains(&kept) && !live.contains(&ended), "{live:?}");
-    assert_layout_fits(&world);
+    std::fs::write(slow.join("git"), script).unwrap();
+    std::fs::set_permissions(slow.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = world
+        .environment()
+        .into_iter()
+        .find(|(name, _)| *name == "PATH")
+        .unwrap()
+        .1;
+
+    for force in [true, false] {
+        let made = create(&world, &repo, if force { "forced" } else { "clean" });
+        let workspace = text(&made["workspace"]["workspace_id"]).to_owned();
+        let program = text(&made["root_pane"]["terminal_id"]).to_owned();
+        let other = world.result(&["workspace", "create", "--cwd", "/", "--label", "other"]);
+        let editor = text(&other["root_pane"]["terminal_id"]).to_owned();
+        let mut args = vec!["worktree", "remove", "--workspace", &workspace];
+        args.extend(force.then_some("--force"));
+        let mut remove = world
+            .apollo(&args)
+            .env("PATH", format!("{}:{path}", slow.display()))
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_until("git works", || started.exists());
+        let into = json!({"pane_id": other["root_pane"]["pane_id"], "destination": {
+            "type": "tab", "tab_id": made["tab"]["tab_id"], "split": "down",
+        }});
+        assert_eq!(
+            call(&world, "pane.move", into)["move_result"]["changed"],
+            true
+        );
+        std::fs::write(&go, "").unwrap();
+        assert!(remove.wait().unwrap().success());
+        assert!(!Path::new(text(&made["worktree"]["path"])).exists());
+        let live = running(&world);
+        assert!(
+            live.contains(&editor) && !live.contains(&program),
+            "{live:?}"
+        );
+        let panes = world.result(&["pane", "list", "--workspace", &workspace])["panes"].take();
+        assert_eq!(panes.as_array().unwrap().len(), 1, "{panes}");
+        assert_eq!(panes[0]["terminal_id"], editor.as_str());
+        let kept = call(&world, "workspace.get", json!({"workspace_id": workspace}));
+        assert!(kept["workspace"]["worktree"].is_null(), "{kept}");
+        assert_layout_fits(&world);
+        std::fs::remove_file(&started).unwrap();
+        std::fs::remove_file(&go).unwrap();
+    }
 }
 
 #[test]
