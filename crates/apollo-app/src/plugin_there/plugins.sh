@@ -236,8 +236,11 @@ logs() {
         [ -z "$plugin" ] || [ "$(line "$run/plugin")" = "$plugin" ] || continue
         most=$((most - 1))
         code=$(line "$run/code")
-        [ "$code" != - ] || goes_on "$run" || code=$(line "$run/code")
-        [ "$code" != - ] || goes_on "$run" || code=lost
+        if [ "$code" = - ] && ! goes_on "$run"; then
+            # It can have ended just now.
+            code=$(line "$run/code")
+            [ "$code" != - ] || code=lost
+        fi
         out=$(size "$run/out") err=$(size "$run/err")
         echo "$number $(line "$run/started") $(line "$run/ended") $code $out $err"
         cat "$run/about"
@@ -643,31 +646,35 @@ ask() {
 # Whether a session begins: no terminal has a program that ran before this core did. It is no
 # beginning when core restarts or crashed and the programs lived on. 2: core doesn't say.
 begins() {
+    # The time first: with it after, core would look younger than it is.
     facts=$({
+        ask doc.get '{"name":"apollo.clock"}'
         ask server.status '{}'
         ask terminal.list '{}'
-        ask doc.get '{"name":"apollo.hooks"}'
     } | "$core" connect) || return 2
+    # Linux knows only the second in which it started, so a program can seem that much older.
+    step=0
+    [ ! -r /proc/self/stat ] || step=1000
     # shellcheck disable=SC2016
     old=$(printf '%s\n' "$facts" | awk "$JSON"'
         !answer($0) { exit 1 }
-        NR == 1 { up = V["result|uptime_ms"] }
-        NR == 2 { for (i = 0; (at = "result|terminals|" i) in V; i++) {
-            if (V[at "|pid"] !~ /^[0-9]/ || V[at "|address"] ~ /\//) continue
-            PID[++n] = V[at "|pid"]; ID[n] = text(V[at "|address"]); MADE[n] = V[at "|created_ms"]
-        } }
-        NR == 3 {
-            start = V["result|now_ms"] - up
+        NR == 1 { now = V["result|now_ms"] }
+        NR == 2 {
+            start = now - V["result|uptime_ms"]
             printf "%.0f\n", start
-            for (i = 1; i <= n; i++) if (MADE[i] + 0 < start) print ID[i], PID[i], MADE[i]
+        }
+        NR == 3 {
+            for (i = 0; (at = "result|terminals|" i) in V; i++)
+                if (V[at "|pid"] ~ /^[0-9]/ && V[at "|address"] !~ /\// && V[at "|created_ms"] + 0 < start)
+                    print text(V[at "|address"]), V[at "|pid"]
         }') || return 2
     start=$(printf '%s\n' "$old" | head -n 1)
-    printf '%s\n' "$old" | sed 1d | while read -r id pid made; do
+    printf '%s\n' "$old" | sed 1d | while read -r id pid; do
         ask terminal.processes "{\"terminal\":\"$id\"}" | "$core" connect |
-            awk -v pid="$pid" -v made="$made" -v start="$start" "$JSON"'{
+            awk -v pid="$pid" -v step="$step" -v start="$start" "$JSON"'{
                 if (!answer($0)) exit
                 for (i = 0; (at = "result|processes|" i) in V; i++)
-                    if (V[at "|pid"] == pid && ((at = V[at "|started_ms"]) + 1000 < start + 0 || at + 0 < made + 1000)) print "old"
+                    if (V[at "|pid"] == pid && V[at "|started_ms"] + step < start + 0) print "old"
             }'
     done | grep -q old && return 1
     return 0
