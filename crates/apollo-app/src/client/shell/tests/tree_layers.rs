@@ -409,13 +409,12 @@ fn tree_layers_only_the_section_with_the_focus_has_a_bright_pill() {
 }
 
 #[test]
-fn tree_layers_the_active_entry_is_a_solid_slanted_block_in_both_views() {
+fn tree_layers_the_active_entry_has_a_tint_and_a_wide_edge_in_both_views() {
     for management in [false, true] {
-        for (caps, right) in [(true, true), (true, false), (false, true)] {
+        for right in [true, false] {
             let mut shell = populated_tree_shell();
             shell.config.sidebar_right = right;
             shell.sidebar_width = 40;
-            shell.config.tab_look.caps = if caps { slants() } else { None };
             focus_pane(&mut shell, 1, "alpha-child");
             if management {
                 preview_tree(&mut shell, 0);
@@ -423,46 +422,74 @@ fn tree_layers_the_active_entry_is_a_solid_slanted_block_in_both_views() {
             }
             let frame = shell.compose(120, 40).unwrap();
             let buf = frame.to_ratatui_buffer().unwrap();
-            let context = format!("management={management} caps={caps} right={right}");
-            let [_, card, ..] = shell.tree.highlights.backgrounds();
-            let accent = shell.config.palette.accent;
+            let context = format!("management={management} right={right}");
+            let tint = shell.tree.highlights.active_background();
             let row = item_row(&shell, "alpha-child").unwrap();
             assert_eq!(row.height, 2);
-            for (y, left, end) in [
-                (row.y, row.x + 1, row.right() - 1),
-                (row.y + 1, row.x, row.right() - 2),
-            ] {
+            for y in row.y..row.bottom() {
                 for x in row.x..row.right() {
-                    let cell = &buf[(x, y)];
-                    if !caps || (left < x && x < end) {
-                        assert_eq!(cell.bg, accent, "{context} {x},{y}");
-                        assert_ne!(cell.symbol(), "┃", "{context}");
-                    } else {
-                        assert_eq!(cell.bg, card, "{context} {x},{y}");
-                    }
+                    assert_eq!(buf[(x, y)].bg, tint, "{context} {x},{y}");
                 }
-                if caps {
-                    assert_eq!(buf[(left, y)].symbol(), "\u{e0ba}", "{context}");
-                    assert_eq!(buf[(end, y)].symbol(), "\u{e0bc}", "{context}");
-                    assert_eq!((buf[(left, y)].fg, buf[(end, y)].fg), (accent, accent));
-                    assert_eq!(buf[(end - 1, y)].symbol(), " ", "text keeps off the slope");
-                }
+                let edge = &buf[(row.x, y)];
+                assert_eq!((edge.symbol(), edge.fg), ("▌", shell.config.palette.mauve), "{context}");
             }
-            // One ink for the icon, the name and the status.
-            let name = cell_symbol_position(&frame, row, "alpha-agent");
-            assert_eq!(name, (row.x + 6, row.y), "{context}");
-            for text in ["blocked", "!"] {
-                assert_eq!(buf[cell_symbol_position(&frame, row, text)].fg, buf[name].fg);
-            }
-            assert_eq!(buf[(row.x + 4, row.y)].fg, buf[name].fg);
-            let detail = &buf[cell_symbol_position(&frame, row, "checking")];
-            assert!(!detail.modifier.contains(Modifier::DIM), "{context}");
-            // The next column belongs to the divider or the panes.
+            assert_eq!(cell_symbol_position(&frame, row, "alpha-agent"), (row.x + 5, row.y));
+            assert_eq!(cell_symbol_position(&frame, row, "Needs you · ≥0m"), (row.x + 5, row.y + 1));
             if row.right() < buf.area.right() {
-                assert_ne!(buf[(row.right(), row.y)].bg, accent, "{context}");
+                assert_ne!(buf[(row.right(), row.y)].bg, tint, "{context}");
             }
         }
     }
+}
+
+#[test]
+fn times_draw_the_screen_again_at_most_twice_a_minute() {
+    let mut shell = populated_tree_shell();
+    // Their minutes are full 5 and 20 seconds from now.
+    shell.endpoints[0].facts = None;
+    let ages = [("alpha-child".to_owned(), 55_000), ("pane_2".to_owned(), 40_000)].into();
+    let now = std::time::Instant::now();
+    shell.tree.times.get_mut(&ClientEndpointId::Local).unwrap().told(&ages, now);
+    shell.tree.dirty = true;
+    shell.compose(120, 40).unwrap();
+    let after = |seconds| now + std::time::Duration::from_secs(seconds);
+    assert!(!shell.tick_tree_age(after(25)));
+    assert!(shell.tick_tree_age(after(40)));
+}
+
+#[test]
+fn by_priority_the_workspace_stands_in_front_or_behind_the_status() {
+    use crate::api::schema::ShownNames;
+    let names = |agent: &str, short: &str, given| ShownNames { agent: agent.into(), short: short.into(), given };
+    let mut shell = populated_tree_shell();
+    shell.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    shell.endpoints[0].facts = Some(std::sync::Arc::new(crate::protocol::endpoint::SessionFacts {
+        names: [
+            ("alpha-child".to_owned(), names("alpha-space · Command palette styles", "Command palette styles", false)),
+            ("pane_2".to_owned(), names("App dev", "App dev", true)),
+        ]
+        .into(),
+        ..Default::default()
+    }));
+    shell.tree.dirty = true;
+    let row = |shell: &mut ClientShellState, width: u16, pane: &str| {
+        shell.config.sidebar_max_width = 64;
+        shell.sidebar_width = width;
+        let frame = shell.compose(140, 40).unwrap();
+        let rect = item_row(shell, pane).unwrap();
+        let buf = frame.to_ratatui_buffer().unwrap();
+        [rect.y, rect.y + 1].map(|y| {
+            let text: String = (rect.x..rect.right()).map(|x| buf[(x, y)].symbol()).collect();
+            text.trim_end().chars().skip(5).collect::<String>()
+        })
+    };
+    assert_eq!(row(&mut shell, 56, "alpha-child"), ["alpha-space · Command palette styles", "Needs you · ≥0m"]);
+    assert_eq!(row(&mut shell, 28, "alpha-child"), ["alp… · Command pale…", "Needs you · ≥0m"]);
+    assert_eq!(row(&mut shell, 56, "pane_2"), ["App dev", "Working · beta-space · ≥0m"]);
+    assert_eq!(row(&mut shell, 28, "pane_2"), ["App dev", "Working · bet… · ≥0m"]);
+    shell.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Spaces;
+    assert_eq!(row(&mut shell, 56, "alpha-child"), ["Command palette styles", "Needs you · ≥0m"]);
+    assert_eq!(row(&mut shell, 56, "pane_2"), ["App dev", "Working · ≥0m"]);
 }
 
 #[test]
@@ -578,7 +605,7 @@ fn tree_layers_terminal_icon_override_replaces_the_default_mark() {
     shell.config.sidebar_icons = icons_from("[apollo.ui.sidebar_icons]\nterminal = \"$\"\n");
     let buf = shell.compose(120, 40).unwrap().to_ratatui_buffer().unwrap();
     let row = item_row(&shell, "pane_1").unwrap();
-    assert_eq!(buf[(row.x + 4, row.y)].symbol(), "$");
+    assert_eq!(buf[(row.x + 3, row.y)].symbol(), "$");
 }
 
 #[test]
@@ -603,7 +630,7 @@ fn tree_layers_workspace_without_items_keeps_a_folder_but_no_fold_target() {
 }
 
 #[test]
-fn tree_layers_entries_are_cards_without_colored_lines() {
+fn tree_layers_entries_are_cards_with_a_thin_edge() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         if management {
@@ -616,19 +643,19 @@ fn tree_layers_entries_are_cards_without_colored_lines() {
             let row = item_row(&shell, pane).unwrap();
             assert_eq!(row.height, 2, "{pane} management={management}");
             for y in row.y..row.bottom() {
-                for x in row.x..row.x + 4 {
-                    assert_eq!(buf[(x, y)].symbol(), " ", "{pane} management={management}");
+                for (x, symbol) in (row.x..row.x + 3).zip(["▎", " ", " "]) {
+                    assert_eq!(buf[(x, y)].symbol(), symbol, "{pane} management={management}");
                 }
                 for x in row.x..row.right() {
                     assert_eq!(buf[(x, y)].bg, card, "{pane} management={management}");
                 }
             }
-            assert_ne!(buf[(row.x + 4, row.y)].symbol(), " ", "the icon starts at column 4");
+            assert_ne!(buf[(row.x + 3, row.y)].symbol(), " ", "the icon starts at column 3");
         }
         let agent = item_row(&shell, "alpha-child").unwrap();
         let name = cell_symbol_position(&frame, agent, "alpha-agent");
-        assert_eq!(name, (agent.x + 6, agent.y));
-        let blocked = cell_symbol_position(&frame, agent, "blocked");
+        assert_eq!(name, (agent.x + 5, agent.y));
+        let blocked = cell_symbol_position(&frame, agent, "Needs you");
         assert_ne!(buf[blocked].fg, buf[name].fg, "status keeps its own color");
     }
 }
@@ -830,7 +857,7 @@ fn only_the_active_entry_and_its_workspace_are_bright() {
                     assert!(workspace.modifier.contains(Modifier::BOLD), "{context}");
                     assert!(agent.modifier.contains(Modifier::BOLD), "{context}");
                     if at == active {
-                        assert_eq!((workspace.bg, agent.bg), (*color, palette.accent), "{context}");
+                        assert_eq!((workspace.bg, agent.bg), (*color, shell.tree.highlights.active_background()), "{context}");
                     } else {
                         assert_ne!(workspace.bg, *color, "{context}");
                         assert_eq!((agent.fg, agent.bg), (palette.text, card), "{context}");
@@ -841,10 +868,8 @@ fn only_the_active_entry_and_its_workspace_are_bright() {
                 if management {
                     assert!(pin.height > 2, "the box is on screen");
                     let (workspace, agent, ..) = names[active];
-                    let agent = buf[cell_symbol_position(&frame, pin, agent)].fg;
-                    let workspace = buf[cell_symbol_position(&frame, pin, workspace)].fg;
-                    assert_eq!(agent, workspace);
-                    assert_ne!(agent, palette.text);
+                    cell_symbol_position(&frame, pin, agent);
+                    cell_symbol_position(&frame, pin, workspace);
                 }
             }
         }
@@ -1203,7 +1228,7 @@ fn priority_order_is_not_broken_by_folded_workspaces_of_another_machine() {
     assert_eq!(titles.len(), 2, "{titles:?}");
     assert!(titles[0].contains("build-host") && titles[1].contains("Local"), "{titles:?}");
     let at = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();
-    assert!(at("! blocked") < at("\u{f07b} beta-space"), "urgent agents stay first");
+    assert!(at("Needs you") < at("\u{f07b} beta-space"), "urgent agents stay first");
     assert!(shell.endpoints.iter().any(|endpoint| endpoint.endpoint_id == remote));
 }
 

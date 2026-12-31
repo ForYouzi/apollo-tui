@@ -10,11 +10,7 @@ struct TreeHighlight {
     row: Style,
     status: [Color; 5],
     identity: Color,
-    /// The workspace color for the active agent or terminal name.
-    name: Option<Color>,
     workspace_inks: [Color; 4],
-    /// Set on the solid active entry: its second line, and one ink for all marks.
-    solid: Option<Color>,
 }
 
 #[derive(Default)]
@@ -102,6 +98,12 @@ impl TreeHighlights {
         [self.strip, self.card, self.selected, self.hovered].map(|c| c.row.bg.unwrap())
     }
 
+    /// The tint of the entry that holds the input focus.
+    #[cfg(test)]
+    pub(super) fn active_background(&self) -> Color {
+        self.active.row.bg.unwrap()
+    }
+
     pub(super) fn refresh(&mut self, p: &Palette) {
         let selection = sidebar::workspace_selection_background(p);
         if self.inputs.as_ref() == Some(p) {
@@ -148,9 +150,7 @@ impl TreeHighlights {
             TreeHighlight {
                 status,
                 identity: signal_color(p.blue, bg),
-                name: None,
                 workspace_inks: workspaces.map(|c| signal_color(c, bg)),
-                solid: None,
                 row: Style::default().fg(readable(p.text, bg, 4.5)).bg(bg),
             }
         };
@@ -161,16 +161,11 @@ impl TreeHighlights {
         self.selected = style(selected);
         self.hovered = style(hover);
         self.focused = style(p.active_row_bg);
-        // One dark (or light) ink on the solid accent: a status color would not be readable.
-        let ink = readable(p.accent_foreground(), p.accent, 4.5);
-        self.active = TreeHighlight {
-            status: [ink; 5],
-            identity: ink,
-            workspace_inks: [ink; 4],
-            solid: Some(signal_color(mix(ink, p.accent, 0.18), p.accent)),
-            row: Style::default().fg(ink).bg(p.accent),
-            ..style(p.accent)
-        };
+        // As in the Apollo app: a light tint of the accent, on which every color stays.
+        self.active = style(match (card, p.accent) {
+            (Color::Rgb(..), Color::Rgb(..)) => mix(card, p.accent, 36.0 / 255.0),
+            _ => p.active_row_bg,
+        });
         self.bright_pills = workspaces.map(|c| (c, readable(p.fill_foreground(), c, 4.5)));
         self.dim_pills = workspaces.map(|c| {
             let fill = match base {
@@ -236,8 +231,19 @@ pub(super) fn leans(caps: Option<&[String; 2]>) -> bool {
     caps.is_some_and(|[left, right]| [left.as_str(), right.as_str()] == SLANTS)
 }
 
-/// Shape the two ends of an already painted block like a tab. Slanted ends form
-/// one slope over all rows; other caps fit one row only. Without caps it stays straight.
+/// The edge of an agent or terminal in the color of its workspace: wide where the person is.
+pub(super) fn draw_edge(buffer: &mut Buffer, rect: Rect, ink: Color, here: bool, row: Style) {
+    let (edge, ink) = match row.bg {
+        _ if here => ("▌", ink),
+        Some(back @ Color::Rgb(..)) => ("▎", mix(back, ink, 0.6)),
+        _ => ("▎", ink),
+    };
+    for y in rect.y..rect.bottom() {
+        put_cells(buffer, rect.x, y, rect.right(), edge, row.fg(ink));
+    }
+}
+
+/// Shape the two ends of an already painted pill like a tab. Without caps it stays straight.
 fn shape_ends(
     buffer: &mut Buffer,
     rect: Rect,
@@ -246,21 +252,13 @@ fn shape_ends(
     caps: Option<&[String; 2]>,
 ) {
     let Some([left, right]) = caps else { return };
-    let lean = leans(caps);
     // A fill without a color would draw the ends in the text color.
-    if fill == Color::Reset || (rect.height > 1 && !lean) || rect.width < 2 * rect.height {
+    if fill == Color::Reset || rect.width < 2 {
         return;
     }
     let outside = Style::reset().fg(fill).bg(behind);
-    for y in rect.y..rect.bottom() {
-        let shift = rect.bottom() - 1 - y;
-        let (first, last) = (rect.x + shift, rect.right() - rect.height + shift);
-        for x in (rect.x..first).chain(last + 1..rect.right()) {
-            buffer[(x, y)].set_symbol(" ").set_style(outside);
-        }
-        buffer[(first, y)].set_symbol(left).set_style(outside);
-        buffer[(last, y)].set_symbol(right).set_style(outside);
-    }
+    buffer[(rect.x, rect.y)].set_symbol(left).set_style(outside);
+    buffer[(rect.right() - 1, rect.y)].set_symbol(right).set_style(outside);
 }
 
 #[path = "notebook.rs"]
@@ -307,7 +305,7 @@ impl TreeView<'_> {
         let pinned = !index && content.height >= 7;
         let focus = self.active.and(tree.focus.as_ref());
         let pin_height = if pinned && focus.is_some() {
-            content.height.saturating_sub(3).clamp(1, 3)
+            content.height.saturating_sub(3).clamp(1, 2)
         } else if pinned {
             1
         } else {
@@ -330,23 +328,20 @@ impl TreeView<'_> {
                 );
             }
             if let Some(f) = focus {
-                let mut colors = tree.highlights.card;
-                if let Some(ink) = f
-                    .workspace_ink
-                    .and_then(|i| colors.workspace_inks.get(i))
-                    .copied()
-                {
-                    colors.name = Some(ink);
-                }
+                let colors = tree.highlights.card;
                 let rect = Rect::new(content.x, content.y + 1, content.width, pin_height);
                 buffer.set_style(rect, colors.row);
-                let x = rect.x + 2;
-                let right = rect.right() - row_pad(rect.width);
+                let x = (rect.x + 3).min(rect.right());
+                let right = (rect.right() - row_pad(rect.width)).max(x);
+                let name = match f.terminal {
+                    Some(_) => format!("{} · {}", f.workspace_label, f.name),
+                    None => f.name.clone(),
+                };
                 Note {
                     cli: f.cli,
-                    name: &f.name,
-                    task: &f.task,
-                    workspace: &f.workspace_label,
+                    name: &name,
+                    prefix: "",
+                    place: &f.workspace_label,
                     status: f.status,
                     age: f.age,
                     terminal: f.terminal.as_ref(),
@@ -361,6 +356,9 @@ impl TreeView<'_> {
                 );
                 if let Some(bg) = colors.row.bg {
                     buffer.set_style(rect, Style::default().bg(bg));
+                }
+                if let Some(ink) = f.workspace_ink {
+                    draw_edge(buffer, rect, colors.workspace_inks[ink], true, colors.row);
                 }
             } else {
                 put_cells(
@@ -610,12 +608,6 @@ impl TreeView<'_> {
                     highlight.row.bg.unwrap_or(palette.sidebar_bg),
                 ))
             };
-            // Only the active name is colored; everything else is plain text.
-            let name_ink = row
-                .workspace_ink
-                .and_then(|i| highlight.workspace_inks.get(i))
-                .copied()
-                .filter(|_| row.focused);
             let banded = row.workspace_ink.is_some();
             let header = banded && matches!(row.kind, RowKind::Workspace { .. });
             let item = banded && entry;
@@ -623,11 +615,11 @@ impl TreeView<'_> {
                 RowKind::Workspace { indented: true, .. } => 2,
                 _ => 0,
             };
-            // Columns: pill end 0, preview/select marker 1, folder 2, item text 4.
+            // Columns: pill end or edge 0, preview/select marker 1, folder 2, item text 3.
             let x = if header {
                 rect.x + 2 + indent
             } else if item {
-                rect.x + 4
+                rect.x + 3
             } else {
                 rect.x + 3 + if index { 0 } else { row.depth }
             }
@@ -779,20 +771,18 @@ impl TreeView<'_> {
                 }
                 RowKind::Agent {
                     below,
-                    detail,
                     age,
                     cli,
-                    workspace,
+                    place,
                 } => {
                     let mut colors = highlight;
                     colors.row = style;
-                    colors.name = name_ink;
                     let x = notebook::draw_below(buffer, (x, rect.y, right), *below, colors);
                     Note {
                         cli: *cli,
                         name: &row.label,
-                        task: detail,
-                        workspace,
+                        prefix: "",
+                        place,
                         status: Some(row.status),
                         age: *age,
                         terminal: None,
@@ -806,15 +796,14 @@ impl TreeView<'_> {
                         &mut hits.tree_age_deadline,
                     );
                 }
-                RowKind::Terminal { detail, workspace } => {
+                RowKind::Terminal { detail } => {
                     let mut colors = highlight;
                     colors.row = style;
-                    colors.name = name_ink;
                     Note {
                         cli: None,
                         name: &row.label,
-                        task: &detail.text,
-                        workspace,
+                        prefix: "",
+                        place: "",
                         status: None,
                         age: None,
                         terminal: Some(detail),
@@ -830,9 +819,9 @@ impl TreeView<'_> {
                 }
                 RowKind::DetachedAgent {
                     terminal_id,
-                    detail,
                     workspace,
                     cli,
+                    age,
                 } => {
                     let prefix = put_cells(buffer, x, rect.y, right, "bg ", secondary);
                     let mut colors = highlight;
@@ -840,10 +829,10 @@ impl TreeView<'_> {
                     Note {
                         cli: *cli,
                         name: &row.label,
-                        task: detail,
-                        workspace,
+                        prefix: "",
+                        place: workspace,
                         status: Some(row.status),
-                        age: None,
+                        age: *age,
                         terminal: None,
                     }
                     .draw(
@@ -871,9 +860,10 @@ impl TreeView<'_> {
             if let Some((rect, (fill, ink))) = pill {
                 buffer.set_style(rect, Style::default().fg(ink).bg(fill));
                 shape_ends(buffer, rect, fill, behind, caps);
-            } else if highlight.solid.is_some() {
-                let behind = tree.highlights.card.row.bg.unwrap_or(palette.sidebar_bg);
-                shape_ends(buffer, rect, palette.accent, behind, caps);
+            }
+            if let Some(ink) = row.workspace_ink.filter(|_| item) {
+                let ink = highlight.workspace_inks[ink];
+                draw_edge(buffer, rect, ink, row.focused, highlight.row);
             }
             hits.tree_rows.push((rect, row.id.clone()));
         }
@@ -908,7 +898,7 @@ mod highlight_tests {
                     .map(|cli| notebook::brand_color(cli).unwrap_or(palette.text));
                 let icons = brands.map(|brand| signal_color(brand, bg));
                 let inks = colors.workspace_inks.into_iter().chain(icons);
-                for ink in inks.chain(colors.status).chain(colors.solid).chain(colors.row.fg) {
+                for ink in inks.chain(colors.status).chain(colors.row.fg) {
                     let ratio = contrast(ink, bg).unwrap();
                     assert!(ratio >= 4.5, "{name}/{state}: {ink:?} on {bg:?} is {ratio:.1}");
                 }
@@ -924,7 +914,7 @@ mod highlight_tests {
                 assert_ne!(highlights.bright_pills[slot].0, highlights.dim_pills[slot].0);
             }
             // The three layers and both pointers are told apart by their backgrounds.
-            let layers = [card, strip, bg(highlights.hovered), palette.accent];
+            let layers = [card, strip, bg(highlights.hovered), bg(highlights.active)];
             for (at, layer) in layers.iter().enumerate() {
                 assert!(!layers[..at].contains(layer), "{name}: {layers:?}");
             }
@@ -966,30 +956,34 @@ mod highlight_tests {
     }
 
     #[test]
-    fn a_block_is_shaped_like_a_tab_and_stays_inside_its_cells() {
+    fn a_pill_is_shaped_like_a_tab_and_stays_inside_its_cells() {
         let caps = |left: &str, right: &str| [left.to_owned(), right.to_owned()];
-        let slants = caps(SLANTS[0], SLANTS[1]);
-        let round = caps("(", ")");
-        let draw = |rect: Rect, caps: Option<&[String; 2]>| {
-            let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 3));
-            for y in rect.y..rect.bottom() {
-                put_cells(&mut buffer, rect.x, y, rect.right(), "xxxxxxxx", Style::default());
-            }
-            shape_ends(&mut buffer, rect, Color::Yellow, Color::Black, caps);
-            (0..3)
-                .map(|y| (0..10).map(|x| buffer[(x, y)].symbol()).collect::<String>())
-                .collect::<Vec<_>>()
+        let draw = |width: u16, caps: Option<&[String; 2]>| {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 1));
+            put_cells(&mut buffer, 1, 0, 1 + width, "xxxxxxxx", Style::default());
+            shape_ends(&mut buffer, Rect::new(1, 0, width, 1), Color::Yellow, Color::Black, caps);
+            (0..10).map(|x| buffer[(x, 0)].symbol()).collect::<String>()
         };
         let [l, r] = SLANTS;
-        let two = Rect::new(1, 0, 8, 2);
-        assert_eq!(draw(two, Some(&slants))[0], format!("  {l}xxxxx{r} "));
-        assert_eq!(draw(two, Some(&slants))[1], format!(" {l}xxxxx{r}  "));
-        let three = Rect::new(1, 0, 8, 3);
-        assert_eq!(draw(three, Some(&slants))[0], format!("   {l}xxxx{r} "));
-        assert_eq!(draw(three, Some(&slants))[2], format!(" {l}xxxx{r}   "));
-        assert_eq!(draw(two, None)[0], " xxxxxxxx ");
-        assert_eq!(draw(two, Some(&round))[1], " xxxxxxxx ", "round ends fit one row only");
-        assert_eq!(draw(Rect::new(1, 0, 8, 1), Some(&round))[0], " (xxxxxx) ");
-        assert_eq!(draw(Rect::new(1, 0, 3, 2), Some(&slants))[0], " xxx      ", "too narrow");
+        assert_eq!(draw(8, Some(&caps(l, r))), format!(" {l}xxxxxx{r} "));
+        assert_eq!(draw(8, Some(&caps("(", ")"))), " (xxxxxx) ");
+        assert_eq!(draw(8, None), " xxxxxxxx ");
+        assert_eq!(draw(1, Some(&caps(l, r))), " x        ", "too narrow");
+    }
+
+    #[test]
+    fn an_edge_has_the_color_of_the_workspace_and_is_wider_where_you_are() {
+        let row = Style::default().bg(Color::Rgb(0, 0, 0)).fg(Color::Rgb(9, 9, 9));
+        let draw = |ink: Color, here: bool, row: Style| {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2));
+            draw_edge(&mut buffer, Rect::new(0, 0, 4, 2), ink, here, row);
+            assert_eq!(buffer[(0, 0)], buffer[(0, 1)], "both lines");
+            assert_eq!(buffer[(1, 0)].symbol(), " ");
+            (buffer[(0, 0)].symbol().to_owned(), buffer[(0, 0)].fg)
+        };
+        let green = Color::Rgb(0, 200, 0);
+        assert_eq!(draw(green, true, row), ("▌".into(), green));
+        assert_eq!(draw(green, false, row), ("▎".into(), Color::Rgb(0, 120, 0)));
+        assert_eq!(draw(Color::Green, false, Style::default()).1, Color::Green, "a theme without known colors");
     }
 }

@@ -9,7 +9,7 @@ pub(super) fn render_collapsed(
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) {
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
+    let rows = agent_rows(endpoints, active_endpoint_id, config, None);
     for (index, row) in rows.into_iter().take(area.height as usize).enumerate() {
         let rect = Rect::new(area.x, area.y + index as u16, area.width, 1);
         if row.agent.focused {
@@ -50,6 +50,7 @@ pub(super) fn render_expanded(
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
+    (tree, now): (&tree::Tree, std::time::Instant),
     hits: &mut ShellHitMap,
 ) {
     if !super::agent_sidebar::render_agent_panel_header(
@@ -61,7 +62,7 @@ pub(super) fn render_expanded(
     ) {
         return;
     }
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
+    let rows = agent_rows(endpoints, active_endpoint_id, config, Some((tree, now)));
     super::agent_sidebar::render_agent_list(
         buffer,
         area,
@@ -122,7 +123,12 @@ impl ClientShellState {
         if body_height == 0 {
             return;
         }
-        let rows = agent_rows(&self.endpoints, &self.active_endpoint_id, &self.config);
+        let rows = agent_rows(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            &self.config,
+            Some((&self.tree, std::time::Instant::now())),
+        );
         let Some(target) = rows
             .iter()
             .position(|row| &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id)
@@ -158,6 +164,7 @@ fn agent_rows(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    times: Option<(&tree::Tree, std::time::Instant)>,
 ) -> Vec<EndpointAgentRow> {
     let mut rendered_rows = endpoints
         .iter()
@@ -167,11 +174,16 @@ fn agent_rows(
                     .agents
                     .iter()
                     .filter_map(|agent| {
+                        let age = times.and_then(|(tree, now)| {
+                            let age = tree.age(&endpoint.endpoint_id, &agent.pane_id)?;
+                            Some(age.label(now))
+                        });
                         super::agent_sidebar::agent_row(
                             (snapshot, endpoint.facts.as_deref()),
                             &agent.pane_id,
                             config,
                             Some(&endpoint.label),
+                            age.as_deref(),
                         )
                     })
                     .map(|agent| ((endpoint.endpoint_id.clone(), agent.pane_id.clone()), agent))

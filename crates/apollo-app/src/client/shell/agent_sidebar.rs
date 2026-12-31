@@ -169,6 +169,7 @@ pub(super) fn agent_row(
     pane_id: &str,
     config: &ClientShellConfig,
     machine: Option<&str>,
+    age: Option<&str>,
 ) -> Option<AgentRow> {
     let agent = snapshot
         .agents
@@ -208,6 +209,8 @@ pub(super) fn agent_row(
     let rows = crate::ui::sidebar_agent_rows(
         &config.agents,
         crate::ui::AgentTokenContext {
+            status: super::tree_render::notebook::status_word(agent.agent_status),
+            status_time: age,
             machine,
             workspace: &workspace.label,
             tab: tab_label,

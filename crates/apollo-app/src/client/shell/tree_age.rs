@@ -3,6 +3,9 @@ use super::*;
 use crate::api::schema::AgentStatus;
 use std::time::{Duration, Instant};
 
+/// The least time between two frames that only show newer times, as in the Apollo app.
+pub(super) const REDRAW: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Copy)]
 pub(super) struct Age {
     status: AgentStatus,
@@ -39,6 +42,8 @@ pub(super) struct Ages {
     boot: String,
     generation: Option<u64>,
     agents: HashMap<String, Age>,
+    /// Those in the background, by their terminals.
+    background: HashMap<String, Age>,
     /// The terminals of agents that got a tab, by their panes.
     kept: HashMap<String, String>,
 }
@@ -86,16 +91,20 @@ impl Ages {
     }
     /// Core knows since when: also from before this window was there.
     pub(super) fn told(&mut self, ages_ms: &std::collections::BTreeMap<String, u64>, now: Instant) {
+        self.background.clear();
         for (pane, ms) in ages_ms {
-            let since = now.checked_sub(Duration::from_millis(*ms));
-            if let (Some(age), Some(since)) = (self.agents.get_mut(pane), since) {
+            let Some(since) = now.checked_sub(Duration::from_millis(*ms)) else { continue };
+            if let Some(age) = self.agents.get_mut(pane) {
                 age.since = since;
                 age.lower_bound = false;
+            } else {
+                let age = Age { status: AgentStatus::Unknown, since, lower_bound: false };
+                self.background.insert(pane.clone(), age);
             }
         }
     }
     pub(super) fn get(&self, pane: &str) -> Option<Age> {
-        self.agents.get(pane).copied()
+        self.agents.get(pane).or_else(|| self.background.get(pane)).copied()
     }
 }
 
@@ -136,11 +145,13 @@ mod tests {
         let now = Instant::now() + Duration::from_secs(3600);
         ages.observe(None, &shot, now);
         assert_eq!(ages.get(&pane).unwrap().label(now), "≥0m");
-        ages.told(&[(pane.clone(), 12 * 60_000), ("gone".to_owned(), 1)].into(), now);
+        ages.told(&[(pane.clone(), 12 * 60_000), ("t9".to_owned(), 3 * 3_600_000)].into(), now);
         assert_eq!(ages.get(&pane).unwrap().label(now), "12m");
         ages.observe(None, &shot, now + Duration::from_secs(60));
         assert_eq!(ages.get(&pane).unwrap().label(now + Duration::from_secs(60)), "13m");
-        assert!(ages.get("gone").is_none());
+        assert_eq!(ages.get("t9").unwrap().label(now), "3h", "one in the background");
+        ages.told(&Default::default(), now);
+        assert!(ages.get("t9").is_none());
     }
 
     #[test]

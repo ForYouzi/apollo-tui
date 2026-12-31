@@ -948,7 +948,10 @@ impl ClientShellState {
         }
         let graphics = self.compose_graphics(layout, &occlusion);
         if self.overlay.is_none() {
-            self.tree.deadline = self.hits.tree_age_deadline;
+            // Many agents would each have a minute of their own.
+            let soonest = self.last_composed_at.map(|at| at + tree_age::REDRAW);
+            let next = self.hits.tree_age_deadline;
+            self.tree.deadline = next.map(|next| soonest.map_or(next, |at| next.max(at)));
         }
         Some(crate::client::frame_output::ComposedFrame {
             frame,

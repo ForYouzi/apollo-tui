@@ -1,5 +1,5 @@
 use super::*;
-use crate::api::schema::{AgentDetails, TerminalCommandInfo, TerminalCommandStatus};
+use crate::api::schema::{TerminalCommandInfo, TerminalCommandStatus};
 use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts};
 
 fn install_facts(shell: &mut ClientShellState, facts: SessionFacts) {
@@ -75,213 +75,6 @@ fn edge_bands_plain_terminals_have_two_lines_in_both_views() {
             1,
             "plain terminals appear once in management and everyday views"
         );
-    }
-}
-
-#[test]
-fn edge_bands_native_name_is_not_a_terminal_title_or_alias_in_either_view() {
-    for management in [false, true] {
-        for (native, expected) in [
-            (None, "checking tests"),
-            (Some(""), "Unnamed session"),
-            (Some("Native session"), "Native session"),
-        ] {
-            let mut shell = populated_tree_shell();
-            shell.config.sidebar_max_width = 64;
-            shell.sidebar_width = 60;
-            install_facts(
-                &mut shell,
-                SessionFacts {
-                    agent_details: [(
-                        "alpha-child".into(),
-                        AgentDetails {
-                            native_name: native.map(str::to_owned),
-                        },
-                    )]
-                    .into(),
-                    ..Default::default()
-                },
-            );
-            if management {
-                preview_tree(&mut shell, 0);
-            }
-            let frame = shell.compose(140, 40).unwrap();
-            let row = pane_rect(&shell, "alpha-child");
-            assert_eq!(row.height, 2);
-            assert_eq!(cell_symbol_position(&frame, row, "alpha-agent").1, row.y);
-            assert_eq!(cell_symbol_position(&frame, row, expected).1, row.y + 1);
-            cell_symbol_position(&frame, header_above(&shell, row), "alpha-space");
-            let text = sidebar_only(&frame_rows(&frame).join("\n"), row);
-            assert!(
-                native.is_none() || !text.contains("checking tests"),
-                "a terminal title never replaces a reported native name"
-            );
-        }
-    }
-}
-
-fn set_alpha_titles(
-    shell: &mut ClientShellState,
-    title: Option<&str>,
-    stripped: Option<&str>,
-    raw: Option<&str>,
-) {
-    let mut snap = shell.snapshot.clone().unwrap();
-    let alpha = snap
-        .agents
-        .iter_mut()
-        .find(|a| a.pane_id == "alpha-child")
-        .unwrap();
-    alpha.title = title.map(str::to_owned);
-    alpha.terminal_title_stripped = stripped.map(str::to_owned);
-    alpha.terminal_title = raw.map(str::to_owned);
-    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
-}
-
-#[test]
-fn edge_bands_missing_native_name_falls_back_to_reported_names_in_both_views() {
-    for management in [false, true] {
-        for (native, title, stripped, raw, expected) in [
-            (None, Some("Fix login"), Some("stripped"), Some("raw"), "Fix login"),
-            (None, Some("alpha-agent"), Some("stripped"), Some("raw"), "stripped"),
-            (None, Some("  "), Some("alpha-agent"), Some("raw title"), "raw title"),
-            (None, None, None, Some("alpha-agent"), "Session name unavailable"),
-            (None, None, None, None, "Session name unavailable"),
-            (Some(""), Some("Fix login"), None, None, "Unnamed session"),
-            (Some("Native"), Some("Fix login"), None, None, "Native"),
-        ] {
-            let mut shell = populated_tree_shell();
-            shell.config.sidebar_max_width = 64;
-            shell.sidebar_width = 60;
-            set_alpha_titles(&mut shell, title, stripped, raw);
-            install_facts(
-                &mut shell,
-                SessionFacts {
-                    agent_details: native
-                        .map(|native| {
-                            (
-                                "alpha-child".into(),
-                                AgentDetails {
-                                    native_name: Some(native.to_owned()),
-                                },
-                            )
-                        })
-                        .into_iter()
-                        .collect(),
-                    ..Default::default()
-                },
-            );
-            if management {
-                preview_tree(&mut shell, 0);
-            }
-            let frame = shell.compose(140, 40).unwrap();
-            let row = pane_rect(&shell, "alpha-child");
-            assert_eq!(
-                cell_symbol_position(&frame, row, expected).1,
-                row.y + 1,
-                "management={management} expected={expected}"
-            );
-        }
-    }
-}
-
-#[test]
-fn edge_bands_focused_agent_card_uses_the_same_session_detail_in_both_views() {
-    for management in [false, true] {
-        for (native, expected) in [
-            (None, "Fix login"),
-            (Some(""), "Unnamed session"),
-            (Some("Native"), "Native"),
-        ] {
-            let mut shell = populated_tree_shell();
-            shell.config.sidebar_max_width = 64;
-            shell.sidebar_width = 60;
-            let mut snap = shell.snapshot.clone().unwrap();
-            snap.focused_pane_id = Some("alpha-child".into());
-            shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
-            set_alpha_titles(&mut shell, Some("Fix login"), None, None);
-            install_facts(
-                &mut shell,
-                SessionFacts {
-                    agent_details: native
-                        .map(|native| {
-                            (
-                                "alpha-child".into(),
-                                AgentDetails {
-                                    native_name: Some(native.to_owned()),
-                                },
-                            )
-                        })
-                        .into_iter()
-                        .collect(),
-                    ..Default::default()
-                },
-            );
-            if management {
-                preview_tree(&mut shell, 0);
-            }
-            let frame = shell.compose(140, 40).unwrap();
-            assert_eq!(
-                shell.tree.focus.as_ref().map(|f| f.task.as_str()),
-                Some(expected),
-                "management={management}"
-            );
-            // Index view marks the focused roster row; management pins a card under "Focused pane".
-            let card = if management {
-                let side = shell.layout(140, 40).sidebar;
-                let header = cell_symbol_position(&frame, side, "Focused pane").1;
-                Rect::new(side.x, header + 1, side.width, 3)
-            } else {
-                pane_rect(&shell, "alpha-child")
-            };
-            assert_eq!(
-                cell_symbol_position(&frame, card, expected).1,
-                card.y + 1,
-                "management={management} expected={expected}"
-            );
-            let text = sidebar_only(&frame_rows(&frame).join("\n"), card);
-            assert!(
-                native.is_none() || !text.contains("Fix login"),
-                "a reported title never replaces a native name: {text}"
-            );
-        }
-    }
-}
-
-#[test]
-fn edge_bands_background_agent_falls_back_to_reported_title_in_both_views() {
-    for management in [false, true] {
-        for (native, title, expected) in [
-            (None, Some("Fix login"), "Fix login"),
-            (None, Some("Background builder"), "Session name unavailable"),
-            (None, Some(" "), "Session name unavailable"),
-            (Some(""), Some("Fix login"), "Unnamed session"),
-            (Some("Native bg"), Some("Fix login"), "Native bg"),
-        ] {
-            let mut shell = populated_tree_shell();
-            shell.config.sidebar_max_width = 64;
-            shell.sidebar_width = 60;
-            let mut detached = test_detached_agent("bg-1", "Background builder", Some("ws_1"));
-            detached.native_session_name = native.map(str::to_owned);
-            detached.title = title.map(str::to_owned);
-            install_facts(
-                &mut shell,
-                SessionFacts {
-                    detached_agents: vec![detached],
-                    ..Default::default()
-                },
-            );
-            if management {
-                preview_tree(&mut shell, 0);
-            }
-            let frame = shell.compose(140, 50).unwrap();
-            let row = pane_rect(&shell, "bg-1");
-            assert_eq!(
-                cell_symbol_position(&frame, row, expected).1,
-                row.y + 1,
-                "management={management} expected={expected}"
-            );
-        }
     }
 }
 
@@ -380,10 +173,14 @@ fn edge_bands_contiguous_workspace_runs_preserve_priority_and_custom_order() {
             assert!(shell.hits.tree_rows.iter().any(|(header, id)| {
                 header.height == 1 && header.bottom() == row.y
                     && matches!(&id.target, ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == workspace)
-            }), "each contiguous run needs its own workspace band, custom={custom}");
+            }) == custom, "only an order of one's own has a band for each run, custom={custom}");
         }
         let text = sidebar_only(&frame_rows(&frame).join("\n"), shell.hits.workspace_body);
         assert!(text.contains("Terminals"));
+        if !custom {
+            let lines: Vec<_> = text.lines().map(str::trim_end).collect();
+            assert!(lines.contains(&"▎    Needs you · alpha-space · ≥0m"), "{text}");
+        }
     }
 }
 
@@ -412,18 +209,18 @@ fn edge_bands_everyday_workspace_header_fold_does_not_redirect_input() {
 }
 
 #[test]
-fn edge_bands_background_agents_keep_native_name_and_honest_workspace_in_both_views() {
+fn edge_bands_background_agents_have_their_status_and_honest_workspace_in_both_views() {
     for management in [false, true] {
         let mut shell = populated_tree_shell();
         shell.config.sidebar_max_width = 64;
         shell.sidebar_width = 60;
-        let mut detached = test_detached_agent("bg-1", "Background builder", Some("ws_1"));
-        detached.native_session_name = Some("Background session".into());
+        let detached = test_detached_agent("bg-1", "Background builder", Some("ws_1"));
         let orphan = test_detached_agent("bg-2", "Background orphan", Some("gone"));
         install_facts(
             &mut shell,
             SessionFacts {
                 detached_agents: vec![detached, orphan],
+                status_ages_ms: [("bg-1".to_owned(), 3 * 60_000)].into(),
                 ..Default::default()
             },
         );
@@ -432,13 +229,13 @@ fn edge_bands_background_agents_keep_native_name_and_honest_workspace_in_both_vi
         }
         let frame = shell.compose(140, 50).unwrap();
         for (id, name, workspace) in [
-            ("bg-1", "Background session", "alpha-space"),
-            ("bg-2", "Session name unavailable", "Workspace unavailable"),
+            ("bg-1", "Background builder", "Working · alpha-space · 3m"),
+            ("bg-2", "Background orphan", "Working · Workspace unavailable"),
         ] {
             let row = pane_rect(&shell, id);
-            assert_eq!(row.height, 3);
-            assert_eq!(cell_symbol_position(&frame, row, name).1, row.y + 1);
-            assert_eq!(cell_symbol_position(&frame, row, workspace).1, row.y + 2);
+            assert_eq!(row.height, 2);
+            assert_eq!(cell_symbol_position(&frame, row, name).1, row.y);
+            assert_eq!(cell_symbol_position(&frame, row, workspace).1, row.y + 1);
             assert!(shell
                 .hits
                 .detached_agents

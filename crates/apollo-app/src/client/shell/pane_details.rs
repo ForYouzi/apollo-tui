@@ -44,13 +44,6 @@ pub(in crate::client::shell) fn agent_fallback<'a>(
     })?
 }
 
-pub(in crate::client::shell) fn agent_detail<'a>(
-    endpoint: &'a ClientShellEndpoint,
-    agent: &'a crate::protocol::ClientShellAgent,
-) -> &'a str {
-    agent_fallback(endpoint, agent).unwrap_or_else(|| native_name(endpoint, &agent.pane_id))
-}
-
 /// Detached agents carry no terminal titles, so only `title` can stand in.
 pub(in crate::client::shell) fn detached_fallback(
     agent: &crate::api::schema::DetachedAgentInfo,
@@ -59,13 +52,6 @@ pub(in crate::client::shell) fn detached_fallback(
         .native_session_name
         .is_none()
         .then(|| reported(detached_agent_label(agent), &[agent.title.as_deref()]))?
-}
-
-pub(in crate::client::shell) fn detached_detail(
-    agent: &crate::api::schema::DetachedAgentInfo,
-) -> &str {
-    detached_fallback(agent)
-        .unwrap_or_else(|| session_name(agent.native_session_name.as_deref()))
 }
 
 pub(in crate::client::shell) fn session_name(name: Option<&str>) -> &str {

@@ -829,7 +829,10 @@ fn muted_agent_sidebar_rows_do_not_stack_terminal_faint() {
         tokens: Vec::new(),
         focused: true,
     }];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
+    use crate::config::AgentSidebarToken::{Agent, StateIcon, Tab, Workspace};
+    let mut config = legacy_shell_config();
+    config.ui.sidebar.agents.rows = vec![vec![StateIcon, Workspace, Tab], vec![Agent]];
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     let frame = compose_list(&mut state, 106, 30);
