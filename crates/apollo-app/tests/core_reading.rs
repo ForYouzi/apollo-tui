@@ -543,6 +543,46 @@ fn a_window_knows_its_hidden_panes_and_shows_them_at_once() {
     });
 }
 
+/// The memory that only this process has, in KiB.
+#[cfg(target_os = "macos")]
+fn own_memory(pid: u32) -> u64 {
+    // SAFETY: the system fills the structure that the flavor is for.
+    let info = unsafe {
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+        let to = info.as_mut_ptr().cast();
+        assert_eq!(
+            libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V2, to),
+            0
+        );
+        info.assume_init()
+    };
+    info.ri_phys_footprint / 1024
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_hidden_pane_costs_a_window_no_copy_of_its_screen() {
+    const HIDDEN: u64 = 30;
+    let Some((world, ..)) = pane("cheap") else {
+        return;
+    };
+    let memory_of_a_window = || {
+        let window = Window::sized(&world, &[], (160, 45));
+        window.wait_for("$");
+        // It follows each pane for a second, so that its program draws for the size of the window.
+        std::thread::sleep(Duration::from_secs(5));
+        own_memory(window.child.process_id().unwrap())
+    };
+    let before = memory_of_a_window();
+    for _ in 0..HIDDEN {
+        world.api("tab.create", json!({"focus": false}));
+    }
+    let each = memory_of_a_window().saturating_sub(before) / HIDDEN;
+    println!("a hidden pane costs the window {each} KiB");
+    // The rows of a screen of 160 by 45 cells take 650 KiB.
+    assert!(each < 400, "{each} KiB");
+}
+
 /// `apollo-core` that refuses to show terminals while the file `refuse` is there. The rest goes
 /// to the real one.
 const REFUSING: &str = r#"#!/usr/bin/env python3

@@ -435,7 +435,7 @@ fn fake(folder: &Path, name: &str, version: &str, hello: &Value) {
 fn a_missing_or_old_core_is_said_with_the_command_that_helps() {
     let mut world = World::with_core("fake", PathBuf::from("/nowhere"));
     world.core = world.root.join("bin");
-    let install = "apollo: apollo-core is not installed; install it with: curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh\n";
+    let install = "apollo: apollo-core is not installed; install it with: curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh\n";
     assert_eq!(world.fails(&["workspace", "list"]), (1, install.into()));
     assert_eq!(world.fails(&["server"]), (1, install.into()));
 
@@ -680,7 +680,6 @@ fn a_repository_that_does_not_answer_holds_up_nobody_else() {
 }
 
 #[test]
-#[ignore = "worktree commands wait without end for a repository that doesn't answer"]
 fn worktree_commands_say_soon_that_their_repository_does_not_answer() {
     let Some(all) = Stuck::new("mute") else {
         return;
@@ -689,24 +688,24 @@ fn worktree_commands_say_soon_that_their_repository_does_not_answer() {
     assert!(all.world.run(&["server", "stop"]).status.success());
     let window = Window::open(&all.world, &[]);
     window.wait_for("$");
-    let waiting: Vec<_> = [
+    let ways = [
         &["list"][..],
         &["create", "--branch", "more"],
         &["open", "--branch", "side"],
         &["remove", "--force"],
-    ]
-    .into_iter()
-    .filter(|args| {
-        let args = [
-            &["worktree", args[0], "--workspace", &all.stuck],
-            &args[1..],
-        ]
-        .concat();
-        let answer = std::panic::catch_unwind(|| all.answers(&args, Duration::from_secs(60)));
-        !answer.is_ok_and(|answer| answer["error"]["code"].is_string())
-    })
-    .collect();
-    assert!(waiting.is_empty(), "these wait: {waiting:?}");
+    ];
+    // A question that a person waits for may take half a minute.
+    let answers = |way: &[&str]| {
+        let args = [&["worktree", way[0], "--workspace", &all.stuck], &way[1..]].concat();
+        all.answers(&args, Duration::from_secs(60))
+    };
+    let said: Vec<Value> = std::thread::scope(|scope| {
+        let all: Vec<_> = ways.map(|way| scope.spawn(move || answers(way))).into();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    for (way, said) in ways.iter().zip(&said) {
+        assert!(said["error"]["code"].is_string(), "{way:?}: {said}");
+    }
 }
 
 #[test]

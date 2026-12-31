@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::agent_watch::AgentWatch;
-use super::dismissed::DISMISSED;
 use super::followed_agents::Agents;
 use super::followed_seen::Seen;
 use super::news_in_order::NewsInOrder;
@@ -35,7 +34,9 @@ use crate::shared::lease;
 use crate::shared::metadata;
 use crate::shared::names;
 use crate::shared::records;
-use crate::shared::repair::{label_changes, missing_labels, Labels, LiveTerminal};
+use crate::shared::repair::{
+    label_changes, missing_labels, sent_back_labels, Labels, LiveTerminal,
+};
 use crate::shared::sync::{ChangeError, Clock, Emit, Host, SetError, Shared, Store, SystemClock};
 use crate::terminal::TerminalId;
 
@@ -53,7 +54,7 @@ pub(crate) struct OnCore {
     core: Arc<Core>,
     pub(super) shared: Shared,
     /// Names this process.
-    me: String,
+    pub(super) me: String,
     /// The state changed since it was last compared with the layout.
     changed: bool,
     /// What waits is not written before this.
@@ -340,7 +341,6 @@ fn about_documents() -> Value {
         plugin_registry::DOCUMENT.to_owned(),
         given_names::DOCUMENT.to_owned(),
         super::api::AGENT_VIEW.to_owned(),
-        DISMISSED.to_owned(),
         format!("{}*", agents::PREFIX),
         format!("{}*", metadata::PREFIX),
         lease::document(super::agent_watch::LEASE),
@@ -378,7 +378,6 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
         get(given_names::DOCUMENT),
         get(super::api::AGENT_VIEW),
         get(DOCUMENT),
-        get(DISMISSED),
         list(WINDOW),
         list(super::held_terminal::LEASE),
         get(TITLE),
@@ -398,6 +397,7 @@ impl App {
     ) -> std::io::Result<()> {
         self.check_documents(core)?;
         let me = crate::engine::name(&format!("{:x}", SystemClock.random()));
+        core.knows_itself(&me);
         let store: Arc<dyn Store> = Arc::new(Documents::new(core.clone()));
         let shared = Shared::new(store.clone(), Arc::new(SystemClock));
         crate::engine::share(shared.clone());
@@ -475,7 +475,6 @@ impl App {
         self.follow_layout().map_err(other)?;
         self.all_heard();
         self.repair_layout().map_err(other)?;
-        self.follow_dismissed();
         self.follow_folders();
         self.follow_conversations(core)?;
         self.watch_settings()?;
@@ -588,11 +587,17 @@ impl App {
         let (shared, core) = (on.shared.clone(), on.core.clone());
         let mut all = self.list_for_layout()?;
         let live = all.as_ref().map(live_terminals);
+        let now_ms = SystemClock.now_ms();
+        let labeled_by = shared.layout().0;
+        let mut given = Vec::new();
         if let Some(live) = &live {
-            self.give_labels(missing_labels(&shared.layout().0, live));
+            let layout = labeled_by.clone();
+            let missing = missing_labels(&layout, live);
+            given = missing.iter().map(|(terminal, _)| terminal.clone()).collect();
+            self.give_labels(missing);
+            self.give_labels(sent_back_labels(&layout, live, now_ms));
             self.close_ended_panes(live);
         }
-        let now_ms = SystemClock.now_ms();
         let fits = |live: &Vec<_>| crate::shared::repair::fits(&shared.layout().0, live, now_ms);
         let result = if live.as_ref().is_some_and(fits) {
             Ok(())
@@ -606,6 +611,15 @@ impl App {
             });
             self.settle(result)
         };
+        if !given.is_empty() {
+            // One that lost its place or got another one in between must not keep these. Core knows
+            // it, and a kept layout can be older. Only here: `live` is as old as the first layout.
+            core.doubt(crate::shared::layout::DOCUMENT);
+            self.follow_layout()?;
+            let mut since = label_changes(&labeled_by, &shared.layout().0);
+            since.retain(|(terminal, _)| given.contains(terminal));
+            self.give_labels(since);
+        }
         // Like every pane they stay when whoever started them ends.
         let layout = shared.layout().0;
         let all = all.unwrap_or_default();
@@ -641,13 +655,7 @@ impl App {
             return;
         };
         for (terminal, labels) in changes {
-            // An empty value takes a label away.
-            let labels: serde_json::Map<_, _> = labels
-                .into_iter()
-                .map(|(name, value)| (name.to_owned(), json!(value.unwrap_or_default())))
-                .collect();
-            on.core
-                .post("terminal.label", json!({"terminal": terminal, "labels": labels}));
+            on.core.post("terminal.label", label_params(&terminal, labels));
         }
     }
 
@@ -1065,7 +1073,6 @@ impl App {
                 Ok(())
             }
             CoreNews::Missed => {
-                self.follow_dismissed();
                 self.forget_heard();
                 self.follow_layout()
                     .map(|()| self.catch_up())
@@ -1078,6 +1085,7 @@ impl App {
                 Ok(())
             }
             CoreNews::Came => return,
+            CoreNews::HooksNotSet => return self.hooks_not_set(),
             // The window around this state answers it.
             CoreNews::Ask(_)
             | CoreNews::Told(..)
@@ -1462,6 +1470,15 @@ fn live_terminal(record: &Value) -> Option<LiveTerminal> {
     })
 }
 
+/// An empty value takes a label away.
+fn label_params(terminal: &str, labels: Labels) -> Value {
+    let labels: serde_json::Map<_, _> = labels
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), json!(value.unwrap_or_default())))
+        .collect();
+    json!({"terminal": terminal, "labels": labels})
+}
+
 impl Host for App {
     fn state(&mut self) -> &mut AppState {
         &mut self.state
@@ -1509,6 +1526,16 @@ impl Host for App {
 
     fn take_back_emits(&mut self, surely: bool) {
         self.take_back_events(surely);
+    }
+
+    fn label(&mut self, changes: Vec<(String, Labels)>) {
+        let Some(on) = &self.on_core else {
+            return;
+        };
+        for (terminal, labels) in changes {
+            // Without an answer a repair puts them right.
+            let _ = on.core.call("terminal.label", label_params(&terminal, labels));
+        }
     }
 
     fn written(&mut self, before: &Layout, after: &Layout) {

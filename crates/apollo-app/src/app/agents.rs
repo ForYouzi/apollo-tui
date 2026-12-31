@@ -329,9 +329,6 @@ impl App {
             Some(name) => terminal.set_agent_name(name.clone()),
             None => terminal.clear_agent_name(),
         }
-        if let Some(name) = name.as_deref() {
-            self.retire_restored_aliases(name);
-        }
         self.state.mark_session_dirty();
         self.schedule_session_save();
         let info = match pane {
@@ -473,7 +470,6 @@ impl App {
         if let Some(session) = persisted_agent_session {
             terminal.set_managed_agent_launch_session(session);
         }
-        self.retire_restored_aliases(&name);
         self.state.mark_session_dirty();
         self.schedule_session_save();
 
@@ -518,7 +514,7 @@ impl App {
             return available_shell_name(runtime);
         };
         let shell = self.on_core.as_ref()?.agents.record(id.as_str())?.pid?;
-        super::agent_watch::processes(&core, id.as_str())?.idle_shell(shell)
+        super::agent_watch::idle_shell(&core, id.as_str(), shell)
     }
 
     /// Whether this agent has the terminal now.
@@ -724,7 +720,6 @@ impl App {
         let has_it = |term: &crate::terminal::TerminalState| {
             term.id.as_str() != except_terminal_id
                 && self.shown_name(&term.id).as_deref() == Some(name)
-                && !term.has_recovered_name()
         };
         for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
             for tab in &ws.tabs {
@@ -817,48 +812,6 @@ impl App {
             cwd: Some(cwd),
             foreground_cwd: None,
             revision: term.revision,
-        }
-    }
-
-    /// Commit an explicit claim only after the rename or launch succeeds.
-    fn retire_restored_aliases(&mut self, name: &str) {
-        let mut changed = Vec::new();
-        for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
-            for tab in &ws.tabs {
-                for (&pane, state) in &tab.panes {
-                    let Some(term) = self.state.terminals.get_mut(&state.attached_terminal_id)
-                    else {
-                        continue;
-                    };
-                    if term.dormant_alias_name() == Some(name) {
-                        term.discard_dormant_alias();
-                    } else if term.has_recovered_name() && term.agent_name.as_deref() == Some(name)
-                    {
-                        term.clear_agent_name();
-                        changed.push((ws_idx, pane));
-                    }
-                }
-            }
-        }
-        for detached in &self.state.detached_terminals {
-            let Some(term) = self.state.terminals.get_mut(&detached.terminal_id) else {
-                continue;
-            };
-            if term.dormant_alias_name() == Some(name) {
-                term.discard_dormant_alias();
-            } else if term.has_recovered_name() && term.agent_name.as_deref() == Some(name) {
-                term.clear_agent_name();
-            }
-        }
-        for child in &self.state.children {
-            if let Some(term) = self.state.terminals.get_mut(&child.terminal_id) {
-                if term.has_recovered_name() && term.agent_name.as_deref() == Some(name) {
-                    term.clear_agent_name();
-                }
-            }
-        }
-        for (ws_idx, pane) in changed {
-            self.emit_pane_updated(ws_idx, pane);
         }
     }
 }

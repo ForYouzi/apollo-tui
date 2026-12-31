@@ -176,7 +176,6 @@ impl App {
         name == given_names::DOCUMENT
             || name == crate::persist::plugin_registry::DOCUMENT
             || name == super::api::AGENT_VIEW
-            || name == super::dismissed::DISMISSED && self.state.product_announcement.is_some()
             || name.starts_with(metadata::PREFIX)
             || name.starts_with(agents::PREFIX)
             || self.reads_lease(name)
@@ -200,8 +199,6 @@ impl App {
             self.follow_all_agents();
         } else if name.starts_with(metadata::PREFIX) {
             self.hear_metadata_document(name);
-        } else if name == super::dismissed::DISMISSED {
-            self.follow_dismissed();
         } else if name == crate::persist::plugin_registry::DOCUMENT {
             self.hear_plugins();
         } else if name == super::api::AGENT_VIEW {

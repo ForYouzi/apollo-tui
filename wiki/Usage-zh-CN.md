@@ -4,7 +4,7 @@
 
 ## 启动
 
-在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`（Windows 上为 `%LOCALAPPDATA%\Programs\apollo-core`）；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。Apollo 应用显示同样的工作区和标签页；apollo-core 的[布局](https://github.com/ForYouzi/apollo-core/wiki/Layout-zh-CN)页面说明它们如何保存。
+在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/apollo-dev-tools/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`（Windows 上为 `%LOCALAPPDATA%\Programs\apollo-core`）；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。Apollo 应用显示同样的工作区和标签页；apollo-core 的[布局](https://github.com/apollo-dev-tools/apollo-core/wiki/Layout-zh-CN)页面说明它们如何保存。
 
 ## 关于 Apollo
 
@@ -12,7 +12,7 @@
 
 运行 `apollo about` 查看本地会话，或运行 `apollo about --json` 供脚本使用。两者都不会启动 core。即使 core 未运行或响应缓慢，也能查看本地诊断信息。缺失值显示为 `Unavailable` 或 JSON `null`，而不是零。当标准输出不是终端时，终端尺寸不可用。
 
-报告显示客户端版本、构建标识、配置的更新通道、core 的版本（显示为 `Server`）、协议兼容性和配置状态。core 有自己的版本号。`version mismatch` 表示已安装的 core 与正在运行的 core 不是同一版本。系统信息包括客户端的操作系统、架构、可识别的 shell 和终端、终端尺寸与颜色支持。运行时统计包括工作区、标签页、窗格、已连接智能体（`Active agents`）和后台智能体（`Background`）的数量。报告不含用户名、主机名、会话名称、路径、原始环境变量值、配置文本或终端内容。
+报告显示客户端版本、构建标识、更新通道、core 的版本（显示为 `Server`）、协议兼容性和配置状态。core 有自己的版本号。`version mismatch` 表示已安装的 core 与正在运行的 core 不是同一版本。系统信息包括客户端的操作系统、架构、可识别的 shell 和终端、终端尺寸与颜色支持。运行时统计包括工作区、标签页、窗格、已连接智能体（`Active agents`）和后台智能体（`Background`）的数量。报告不含用户名、主机名、会话名称、路径、原始环境变量值、配置文本或终端内容。
 
 ## 列出智能体与窗格
 
@@ -65,7 +65,7 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 - **事件钩子**对每个事件运行一次，没有打开窗口时也会运行：`apollo workspace create` 会运行 `workspace.created` 钩子。
 - **启动钩子**在会话开始时运行一次。core 启动且没有终端带有之前就在运行的程序时，会话才算开始：电脑启动之后，或 `server stop` 之后。如果 core 重启或崩溃而程序继续运行，启动钩子不会再次运行。其他机器上的规则相同。
 
-钩子由一个脚本运行，它位于 core 的一个名为 `apollo-hooks` 的终端中。没有窗口会显示这个终端。只要有插件使用钩子，它就一直在；它意外结束时，core 会再次启动它。Apollo 应用的 mod 也使用同一个脚本。apollo-core 的[钩子](https://github.com/ForYouzi/apollo-core/wiki/Hooks-zh-CN)页面列出了事件和钩子的变量，并说明窗口或脚本中途结束时会怎样：等待中的钩子稍后运行，已经开始的钩子不会再次运行。只有 core 本身结束时，等待中的钩子才可能丢失。
+钩子由一个脚本运行，它位于 core 的一个名为 `apollo-hooks` 的终端中。没有窗口会显示这个终端。只要有插件使用钩子，它就一直在；它意外结束时，core 会再次启动它。Apollo 应用的 mod 也使用同一个脚本。apollo-core 的[钩子](https://github.com/apollo-dev-tools/apollo-core/wiki/Hooks-zh-CN)页面列出了事件和钩子的变量，并说明窗口或脚本中途结束时会怎样：等待中的钩子稍后运行，已经开始的钩子不会再次运行。只有 core 本身结束时，等待中的钩子才可能丢失。
 
 `apollo plugin log list` 显示最近的运行及其输出和退出码。每个会话有自己的运行记录，保存在 Apollo 状态文件夹旁边的 `apollo.hooks` 文件夹中。每个插件最近的 200 次运行会保留 30 天，输出和错误各保留 64 KiB。更早的运行会不时被删除。每个会话最多同时运行 32 个插件命令。命令结束时，运行也随之结束。命令留在后台的程序会继续运行，但它之后输出的内容不会进入日志。
 
@@ -172,7 +172,7 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 
 可以在 shell 中输入智能体的名称，也可以从列表中选择。打开列表的方式有三种：标签页菜单中的 `Start an agent...`、命令面板中的同名命令，或 `prefix+shift+c`。列表先显示这台机器的 shell 能找到的智能体，再以灰色显示其余的，灰色的不能选择。输入文字可搜索，用 `Up` / `Down` 选择。`Enter` 在新标签页中启动，`Ctrl+w` 在新工作区中启动，并使用当前工作区的目录。`Esc` 关闭列表。
 
-![可启动的智能体列表：先是三个已安装的，再以灰色显示其余的](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/start-agent.png)
+![可启动的智能体列表：先是三个已安装的，再以灰色显示其余的](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/start-agent.png)
 
 每次打开列表时，Apollo 都会询问设置中的 shell，因此它知道你的 shell 所知道的程序。在另一台机器上，它询问那里的 shell。在 Windows 上，无论使用哪种 shell，它都在新窗格启动时的 `PATH` 中查找，不包括 PowerShell 配置文件添加的内容。新 shell 一等待命令，Apollo 就启动智能体。如果那里有别的程序运行了 15 秒，它不会输入任何内容，并会告诉你。
 
@@ -207,7 +207,7 @@ apollo agent stop <target>
 
 在界面中，右键点击包含智能体的标签页并选择 `Close tab (keep agents)`，或在命令面板中运行 `Close tab (keep agents)`。[命令面板](Keybindings-zh-CN#命令面板)里还有 `Send agent to background`、`Bring back agent` 和 `Stop background agent`。后台智能体会显示在侧栏底部的 `BACKGROUND` 区域；点击或按 `Enter` 可将其重新附着到标签页，右键可选择 `Reattach`、`Rename agent`、`Interrupt` 或 `Stop`。
 
-![终端列表下方的 BACKGROUND 区域中，有一个名为 benchmark 的后台智能体](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/background-agents.png)
+![终端列表下方的 BACKGROUND 区域中，有一个名为 benchmark 的后台智能体](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/background-agents.png)
 
 保存会话时会一并保留后台智能体，即使所有标签页都已关闭也是如此。分离期间，钩子和状态报告会继续送达后台智能体，直到重新附着或停止为止。
 
@@ -215,7 +215,7 @@ apollo agent stop <target>
 
 智能体可以用 `apc run` 启动另一个智能体。后者没有窗格。侧栏把它直接显示在启动它的智能体下方，向右缩进一级，图标前有 `↳`。`workspaces` 视图、命令面板和其他智能体列表也是如此。无论哪种排序，它都在那里，并随上方的智能体一起移动。它需要你时，两者在优先级排序中一起上移。它从不显示 `done`。它向你提问时，Apollo 会像对其他智能体一样通知你一次：`<name> needs you`，并附上启动它的工作区和标签页。
 
-![智能体 tests 和 docs 位于启动它们的 builder 下方；notes 已保留为标签页](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-children.png)
+![智能体 tests 和 docs 位于启动它们的 builder 下方；notes 已保留为标签页](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-children.png)
 
 点击它、在它上面按 `Enter`，或用切换智能体的按键转到它，即可在标签页上方的框中查看它。框中有一个文本栏：
 
@@ -224,9 +224,9 @@ apollo agent stop <target>
 - 按键属于文本栏时，`Esc` 关闭框。智能体继续运行，文本栏中的文本下次仍在。`prefix+x` 随时可关闭框。智能体结束时，框会说明这一点，并连同你的文本保留到你关闭它为止。
 - 复制模式和大小调整模式只用于窗格。请先关闭框，或将智能体保留为标签页。
 
-![标签页上方的框中是智能体 tests 的屏幕，下方是空的消息文本栏](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-message.png)
+![标签页上方的框中是智能体 tests 的屏幕，下方是空的消息文本栏](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-message.png)
 
-![智能体提出问题，框中的程序获得按键以便回答](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-keys.png)
+![智能体提出问题，框中的程序获得按键以便回答](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-keys.png)
 
 右键点击该条目或框的标题可进行更多操作：
 
@@ -241,19 +241,19 @@ apollo agent stop <target>
 
 ### 没有窗口时的智能体
 
-没有窗口打开时，智能体继续运行，相关命令也能使用。apollo-core 的[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)页面列出了 Apollo 认识的智能体。`apollo agent list`、`get`、`read`、`prompt`、`wait`、`start`、`rename`、`detach`、`reattach` 和 `stop` 不需要窗口，钩子的报告也不需要。没有窗口时，`apollo agent focus` 会改变下一个窗口打开的位置，该智能体也算作已看过。
+没有窗口打开时，智能体继续运行，相关命令也能使用。apollo-core 的[智能体](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents-zh-CN)页面列出了 Apollo 认识的智能体。`apollo agent list`、`get`、`read`、`prompt`、`wait`、`start`、`rename`、`detach`、`reattach` 和 `stop` 不需要窗口，钩子的报告也不需要。没有窗口时，`apollo agent focus` 会改变下一个窗口打开的位置，该智能体也算作已看过。
 
 第一个窗口或命令会启动辅助进程：在 core 中名为 `tui-helper` 的终端里运行 `apollo helper`。它找出正在运行的智能体，并读取不报告状态的智能体的屏幕。同一时间只有一个进程这样做。它结束后，会有一个窗口在 15 秒内接手，或由下一条命令重新启动它。辅助进程不会出现在任何窗格列表中，`apc ls` 会显示它。
 
 智能体完成了工作，但还没有人在任何窗口中看过时，状态是 `done`。只要有一个拥有焦点的窗口显示了它的标签页，状态就变为 `idle`。没有窗口打开时，下一个窗口打开后会显示的标签页视为已看过。所有窗口、命令和桌面应用的结论都一致。报告错误的智能体状态是 `blocked`，因为它需要你处理，但仍可以向它发送提示。
 
-打开多个窗口时，由拥有焦点的窗口响铃、播放声音、发送通知和写入剪贴板。没有窗口拥有焦点时，由最近使用的窗口负责。没有窗口时，这些都不会发生，`apollo notification show` 会返回 `no_foreground_client`；通知关闭时（默认）返回 `disabled`。
+打开多个窗口时，由拥有焦点的窗口响铃、播放声音、发送通知和写入剪贴板。没有窗口拥有焦点时，由最近使用的窗口负责。没有窗口时，这些都不会发生，`apollo notification show` 会返回 `no_foreground_client`；通知关闭时（默认）返回 `disabled`。 在 Windows 上，如果 Apollo 或 apollo-core 的文件夹中有 `conpty\x64\OpenConsole.exe`，点击系统通知会转到对应的窗格；apollo-core 的安装脚本会带上这个文件。没有它时，通知仍会出现，但点击没有作用，日志中会有说明。
 
 与 core 或某台机器的连接断开并恢复后，窗口会等待 2 秒，再告诉你智能体在此期间的变化。只提醒一次，而且只在智能体仍处于该状态、你也没有正在查看它时才提醒。
 
 新窗格中的程序在两秒内因错误结束时，该窗格会立即消失。此时会有一条通知显示退出码和最后几行输出。如果前台显示的是另一台机器，通知会写明是哪一台机器。
 
-`apollo agent start` 会把命令输入到 shell 正在等待的窗格中。如果 shell 标记了提示符（OSC 133），而那里已经输入了内容，它会拒绝启动。如果它失败、用时过长，或停在需要你回答的问题上，名称会重新可用。
+`apollo agent start` 会把命令输入到 shell 正在等待命令的窗格中。仍在启动的 shell 有 10 秒时间；如果 `--timeout` 更短，则以它为准。当 `sh`、`bash`、`zsh`、`ksh`、`tcsh`、`fish` 或 `nu` 正在运行脚本时，它会拒绝启动。在 macOS 和 Linux 上，当 `bash`、`zsh` 或 `tcsh` 自己正在向你提问时，它也会拒绝。在其他 shell 中，Apollo 无法区分这样的提问和提示符。如果 shell 标记了提示符（OSC 133），而那里已经输入了内容，它会拒绝启动。如果它失败、用时过长，或停在需要你回答的问题上，名称会重新可用。
 
 `apollo agent read <agent> --lines 200` 也会读取全屏智能体（例如 Claude Code）在屏幕上方的内容。为此 core 会滚动该智能体，然后恢复它的视图；两个读取者轮流进行。智能体必须空闲，否则命令以 `agent_not_idle` 失败。当有人用 `apollo agent attach` 连接到它时，不会滚动它：脚本只得到屏幕上的行，也没有错误。如果 core 无法滚动到您要求的位置，您会得到已找到的内容，API 会返回 `truncated: true`。
 
@@ -318,7 +318,7 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 出问题时，请查看状态目录 `~/.local/state/apollo/`（Windows 上为 `%LOCALAPPDATA%\apollo`）中的 `apollo.log`。`apollo --help` 会打印它的路径。所有窗口、命令和会话都写入这一个文件：
 
 ```text
-2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
+2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.1, session default
 2026-12-29T17:31:40.007Z error tui[4242]: cannot show a notification: No such file or directory (os error 2)
 2026-12-29T17:32:08.310Z info  tui[4242]: machine "office" is out of reach
 2026-12-29T18:02:51.660Z info  cmd[5151]: stops session default
@@ -340,4 +340,4 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 
 日志从不包含你输入的内容、程序的输出、程序的参数、提示词、消息、剪贴板或令牌，也不引用你的设置、ssh 或服务器的原文，只说明是哪类错误。日志会包含终端和机器的名称，以及路径。
 
-文件超过 1 MB 时会移到 `apollo.log.1`，替换更早的那个。[Apollo-core 有自己的日志](https://github.com/ForYouzi/apollo-core/wiki/Usage#logs)，记录程序何时启动和结束。
+文件超过 1 MB 时会移到 `apollo.log.1`，替换更早的那个。[Apollo-core 有自己的日志](https://github.com/apollo-dev-tools/apollo-core/wiki/Usage#logs)，记录程序何时启动和结束。

@@ -4,16 +4,16 @@
 
 ## 需要安装什么
 
-Apollo TUI 只有一个程序：`apollo`。你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，它是一个独立的程序，只需安装一次。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。在 macOS 和 Linux 上，这样安装 core：
+Apollo TUI 只有一个程序：`apollo`。你的程序运行在 [apollo-core](https://github.com/apollo-dev-tools/apollo-core) 中，它是一个独立的程序，只需安装一次。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。在 macOS 和 Linux 上，这样安装 core：
 
 ```sh
-curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh
 ```
 
 在 Windows 上运行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.ps1 | iex"
 ```
 
 Apollo 把设置和插件放在 `~/.config/apollo`，把日志等状态放在 `~/.local/state/apollo`。在 Windows 上，它们是 `%APPDATA%\apollo` 和 `%LOCALAPPDATA%\apollo`。工作区及其布局保存在 apollo-core 中。[远程连接](Remote-zh-CN)只需要对方机器上有 `apollo-core`，并且只有在你确认它显示的命令后，才会[在那里安装它](Remote-zh-CN#添加机器)。
@@ -23,14 +23,14 @@ Apollo 把设置和插件放在 `~/.config/apollo`，把日志等状态放在 `~
 在 Apple 芯片的 Mac 或 Linux 上运行：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh
 ```
 
 需要 Python 3.7 或更高版本和 curl。Mac 需要 macOS 11 或更高版本。Linux 还需要 glibc 2.28 或更高版本，例如 Ubuntu 20.04、Debian 10 和 RHEL 8；0.5.7 之前的版本需要 glibc 2.39。安装脚本会在下载前检查 glibc。脚本会选择最新的已发布版本，解压前校验本机系统和架构对应的校验和，把 `apollo` 安装到 `~/.local/opt/apollo-<version>-<build>`，并把它链接到 `~/.local/bin`。只有已指向 Apollo 安装目录的链接才会被替换；其他文件保持不动并会提示。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要加入 shell 配置文件的那一行。
 
 0.5.8 是支持 Intel Mac 的最后一个版本。在 Intel Mac 上，安装脚本会说明这一点，并且不做任何改动。用 `--version 0.5.8` 仍可在那里安装 0.5.8。该版本不需要 apollo-core。
 
-在 `-s --` 之后传入选项，例如 `curl -fsSL … | sh -s -- --version 1.0.0`：
+在 `-s --` 之后传入选项，例如 `curl -fsSL … | sh -s -- --version 1.0.1`：
 
 - `--version <x.y.z>` 选择已发布的版本。
 - `--no-link` 不创建 `~/.local/bin` 链接；改用脚本打印的命令启动。
@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.
 在 Windows x64（Windows 10 2018 年 10 月版或更新版本）上，用 PowerShell 或命令提示符运行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1 | iex"
 ```
 
 它选择最新的已发布版本，先校验再解压，把 `apollo.exe` 安装到 `%LOCALAPPDATA%\Apollo\releases\apollo-<version>-<build>`。它会打印启动 Apollo 的命令，以及把它加入当前终端 `PATH` 的那一行。如果缺少 apollo-core，它还会显示安装它的命令。要长期生效，请在 Windows 设置中把该目录加入用户的 `Path`。程序没有代码签名，因此 Windows 可能会显示警告。
@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 要传入选项，请在 PowerShell 中运行：
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 1.0.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1))) -Version 1.0.1
 ```
 
 - `-Version <x.y.z>` 选择已发布的版本，从 0.5.0 开始。
@@ -66,7 +66,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/For
 
 ## 智能体钩子
 
-Apollo 自己就能看出有哪些智能体在运行。钩子提供更多信息：对话，这样智能体在重启后能继续该对话；对某些智能体还包括状态。apollo-core 的[智能体](https://github.com/ForYouzi/apollo-core/wiki/Agents-zh-CN)页面列出了这些智能体。
+Apollo 自己就能看出有哪些智能体在运行。钩子提供更多信息：对话，这样智能体在重启后能继续该对话；对某些智能体还包括状态。apollo-core 的[智能体](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents-zh-CN)页面列出了这些智能体。
 
 - `apollo integration install <agent>` 添加钩子，例如 `apollo integration install claude`。
 - `apollo integration uninstall <agent>` 移除钩子。
@@ -76,7 +76,7 @@ Apollo 自己就能看出有哪些智能体在运行。钩子提供更多信息�
 
 ## 下载
 
-从同一个 [GitHub 发行版本](https://github.com/ForYouzi/apollo-tui/releases)下载 `SHA256SUMS` 和一个对应平台的 zip：
+从同一个 [GitHub 发行版本](https://github.com/apollo-dev-tools/apollo-tui/releases)下载 `SHA256SUMS` 和一个对应平台的 zip：
 
 - `apollo-<version>-macos-aarch64.zip`：Apple 芯片的 Mac
 - `apollo-<version>-macos-x86_64.zip`：Intel 芯片的 Mac，到 0.5.8 为止
@@ -99,19 +99,19 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 只有命令成功、且所选 zip 显示 `OK` 时才继续。请使用新目录，不要用旧的安装目录。以 Apple 芯片为例：
 
 ```sh
-mkdir apollo-1.0.0 && unzip apollo-1.0.0-macos-aarch64.zip -d apollo-1.0.0
-./apollo-1.0.0/apollo --version
+mkdir apollo-1.0.1 && unzip apollo-1.0.1-macos-aarch64.zip -d apollo-1.0.1
+./apollo-1.0.1/apollo --version
 ```
 
 在 Windows 上，先把哈希值与 `SHA256SUMS` 中对应 zip 的那一行比较，再解压：
 
 ```powershell
-(Get-FileHash .\apollo-1.0.0-windows-x86_64.zip).Hash
-Expand-Archive .\apollo-1.0.0-windows-x86_64.zip -DestinationPath apollo-1.0.0
-.\apollo-1.0.0\apollo.exe --version
+(Get-FileHash .\apollo-1.0.1-windows-x86_64.zip).Hash
+Expand-Archive .\apollo-1.0.1-windows-x86_64.zip -DestinationPath apollo-1.0.1
+.\apollo-1.0.1\apollo.exe --version
 ```
 
-zip 包含 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE`、`NOTICE` 和 `THIRD-PARTY-NOTICES`（程序内含的所有第三方代码的许可证）。应看到 `apollo 1.0.0 (<commit>)`。把校验过的目录加入 `PATH`。Apollo 不会自我更新。`apollo update` 只打印一行安装命令，不会执行。在 Intel Mac 上，0.5.8 也会打印这行命令，安装脚本随后会说明没有更新的版本。旧命令 `apollo channel set stable` 和 `apollo channel set preview` 也只打印这行命令，不修改配置，也不停止任何程序。保留旧目录以便回滚。
+zip 包含 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE`、`NOTICE` 和 `THIRD-PARTY-NOTICES`（程序内含的所有第三方代码的许可证）。应看到 `apollo 1.0.1 (<commit>)`。把校验过的目录加入 `PATH`。Apollo 不会自我更新。`apollo update` 只打印一行安装命令，不会执行。在 Intel Mac 上，0.5.8 也会打印这行命令，安装脚本随后会说明没有更新的版本。保留旧目录以便回滚。
 
 ## 启动独立会话
 
@@ -154,13 +154,13 @@ apollo-core 在每次改动时保存布局，并保留前一个状态的副本�
 若要退回，请安装最后一个带 `apollo-server` 的版本；它保存的会话保持原样：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh -s -- --version 0.5.8
+curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh -s -- --version 0.5.8
 ```
 
 在 Windows 上，请在 PowerShell 中运行下面的命令，再用它显示的命令启动：
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1))) -Version 0.5.8
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1))) -Version 0.5.8
 ```
 
 ## 切换或回滚

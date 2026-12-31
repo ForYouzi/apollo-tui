@@ -247,6 +247,32 @@ impl App {
         }
     }
 
+    /// The variables that tell the program of a pane, or of a detached agent, where it is.
+    fn launch_env_of(&self, pane_id: crate::layout::PaneId) -> Option<crate::pane::PaneLaunchEnv> {
+        if let Some((ws_idx, _)) = self.find_pane(pane_id) {
+            return self.pane_launch_env(ws_idx, pane_id, Vec::new());
+        }
+        let detached = self
+            .state
+            .detached_terminals
+            .iter()
+            .find(|detached| detached.pane_id == pane_id)?;
+        let env = detached
+            .origin_public_pane_id
+            .as_deref()
+            .map(|public_pane_id| {
+                crate::pane::PaneLaunchEnv::from_extra(Vec::new()).with_identity(
+                    detached
+                        .origin_workspace_id
+                        .clone()
+                        .unwrap_or_else(|| "detached".to_string()),
+                    "detached".to_string(),
+                    public_pane_id.to_string(),
+                )
+            });
+        Some(env.unwrap_or_default())
+    }
+
     fn start_of(&mut self, terminal: &TerminalId, now: bool) -> Option<Start> {
         let pane_id = crate::shared::apply::pane_of_terminal(&self.state, terminal)?;
         let cwd = self
@@ -646,7 +672,7 @@ fn resume_params(terminal: &str, held: &Held, shell: Option<&[String]>) -> Optio
     let key = &held.key;
     Some(match shell.filter(|_| !place().facts().is_windows()) {
         Some(shell) => {
-            let argv = super::agent_resume::before_a_shell(argv, shell);
+            let argv = super::shell_command::before_a_shell(argv, shell);
             json!({"terminal": terminal, "argv": argv, "how": "direct", "key": key})
         }
         None => json!({"terminal": terminal, "argv": argv, "how": "shell", "key": key}),

@@ -12,10 +12,12 @@ pub(crate) mod desktop;
 pub(crate) mod mailbox_credentials;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// Native adapters construct only the event classifications their OS can report.
-#[allow(dead_code)]
 pub(crate) enum HostPowerEvent {
     Suspend,
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "only Windows tells it apart")
+    )]
     AutomaticResume,
     InteractiveResume,
     UnclassifiedResume,
@@ -103,7 +105,7 @@ pub(crate) fn detached_custom_command_process(command: &str) -> std::process::Co
     process
 }
 
-pub(crate) fn apply_pane_runtime_marker(command: &mut portable_pty::CommandBuilder) {
+pub(crate) fn apply_pane_runtime_marker(command: &mut crate::core::LaunchCommand) {
     apply_pane_runtime_marker_platform(command);
 }
 
@@ -159,7 +161,7 @@ pub(crate) fn terminal_title_for_presentation(title: &str) -> &str {
 }
 
 #[cfg(not(windows))]
-fn apply_pane_runtime_marker_platform(_command: &mut portable_pty::CommandBuilder) {}
+fn apply_pane_runtime_marker_platform(_command: &mut crate::core::LaunchCommand) {}
 
 pub(crate) fn configure_background_command(command: &mut std::process::Command) {
     configure_background_command_platform(command);

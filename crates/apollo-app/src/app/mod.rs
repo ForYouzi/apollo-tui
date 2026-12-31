@@ -4,7 +4,6 @@
 //! - `actions.rs` — state mutations (testable without PTYs/async)
 
 pub(crate) mod actions;
-mod agent_resume;
 #[cfg(test)]
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
@@ -26,7 +25,6 @@ mod command_places;
 pub(crate) mod children;
 mod conversations;
 mod custom_commands;
-mod dismissed;
 mod background_agents;
 mod followed_agents;
 mod followed_metadata;
@@ -42,6 +40,7 @@ mod layout_events;
 mod news_in_order;
 pub(crate) mod mailbox;
 pub(crate) mod on_core;
+mod hooks_beside;
 mod plugins_on_core;
 pub(crate) mod asked_agents;
 mod popup;
@@ -50,6 +49,7 @@ mod runtime;
 mod session;
 mod settings_watch;
 mod shared_events;
+mod shell_command;
 pub mod state;
 mod tab_bar_status;
 mod terminal_targets;
@@ -67,7 +67,6 @@ use std::time::{Duration, Instant};
 pub(crate) const MIN_RENDER_INTERVAL: Duration = Duration::from_millis(16);
 const GIT_REPO_DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
-const PENDING_AGENT_RESUME_THEME_WAIT: Duration = Duration::from_millis(750);
 
 use ratatui::layout::Rect;
 use tokio::sync::{mpsc, Notify};
@@ -144,7 +143,6 @@ pub struct App {
     pub(crate) agent_server_id: String,
     /// What is wrong with the saved layout, until core has a good one again.
     pub(crate) layout_diagnostic: Option<String>,
-    pub(crate) config_diagnostic_deadline: Option<Instant>,
     pub(crate) toast_deadline: Option<Instant>,
     pub(crate) last_api_notification_at: Option<Instant>,
     pub(crate) last_git_remote_status_refresh: Instant,
@@ -168,20 +166,17 @@ pub struct App {
     pub(crate) pending_worktree_remove_runtime_exits: HashMap<crate::layout::PaneId, usize>,
     pub(crate) pending_worktree_remove_runtime_restores: HashMap<crate::layout::PaneId, u64>,
     pub(crate) next_api_worktree_operation_id: u64,
-    pub(crate) next_auto_update_check: Option<Instant>,
     pub(crate) next_agent_manifest_update_check: Option<Instant>,
-    pub(crate) update_version_check_enabled: bool,
     pub(crate) update_manifest_check_enabled: bool,
     pub(crate) loaded_host_cursor: crate::config::HostCursorModeConfig,
     pub(crate) agent_metadata_deadline: Option<Instant>,
-    pub(crate) pending_agent_resume_deadline: Option<Instant>,
     pub(crate) pending_host_appearance_deadline: Option<Instant>,
     pane_host_appearance: Option<crate::terminal_theme::HostAppearance>,
     pub(crate) detached_process_children: Vec<std::process::Child>,
     tab_bar_status_generation: u64,
     tab_bar_datetimes: Vec<tab_bar_status::TabBarDatetimeRuntime>,
     tab_bar_commands: Vec<tab_bar_status::TabBarCommandRuntime>,
-    tab_bar_core: Option<std::sync::Arc<crate::core::Core>>,
+    tab_bar_runs: std::sync::Arc<tab_bar_status::Runs>,
     next_tab_bar_datetime_refresh: Option<Instant>,
     /// Parsed `ui.window_title` plus the hostname resolved when it was applied.
     window_title_template: Option<(crate::config::WindowTitleTemplate, String)>,
@@ -213,11 +208,6 @@ pub(crate) const APP_EVENT_DRAIN_LIMIT: usize = 64;
 
 fn background_update_check_enabled(background_updates: bool, check_enabled: bool) -> bool {
     background_updates && check_enabled
-}
-
-/// Apollo never checks for or installs new versions itself.
-fn binary_update_check_enabled(_background_updates: bool, _check_enabled: bool) -> bool {
-    false
 }
 
 fn load_plugin_registry(
@@ -413,18 +403,16 @@ impl App {
     pub fn new(
         config: &Config,
         policy: AppPolicy,
-        config_diagnostic: Option<String>,
         api_rx: tokio::sync::mpsc::UnboundedReceiver<crate::api::ApiRequestMessage>,
         event_hub: crate::api::EventHub,
     ) -> Self {
-        Self::try_new(config, policy, config_diagnostic, api_rx, event_hub)
+        Self::try_new(config, policy, api_rx, event_hub)
             .expect("test app startup")
     }
 
     pub fn try_new(
         config: &Config,
         policy: AppPolicy,
-        config_diagnostic: Option<String>,
         api_rx: tokio::sync::mpsc::UnboundedReceiver<crate::api::ApiRequestMessage>,
         event_hub: crate::api::EventHub,
     ) -> std::io::Result<Self> {
@@ -440,15 +428,6 @@ impl App {
 
         let worktree_directory =
             crate::worktree::expand_tilde_absolute_path(&config.worktrees.directory);
-
-        let latest_release_notes = crate::release_notes::load_latest();
-        let update_available = latest_release_notes
-            .as_ref()
-            .filter(|notes| notes.preview)
-            .map(|notes| notes.version.clone());
-        let latest_release_notes_available = latest_release_notes.is_some();
-        let update_install_command = crate::update::update_install_command().to_string();
-        let startup_product_announcement = crate::product_announcements::load_for_current_version();
 
         // A command seldom reads a screen. It loads them when it does, as this takes most of the
         // time that a command needs.
@@ -478,26 +457,10 @@ impl App {
             mode: state::Mode::Navigate,
             request_client_config_reload: false,
             worktree_directory,
-            latest_release_notes,
-            product_announcement: startup_product_announcement.map(|announcement| {
-                state::ProductAnnouncementState {
-                    version: announcement.version,
-                    id: announcement.id,
-                    title: announcement.title,
-                    body: announcement.body,
-                    scroll: 0,
-                    preview: announcement.preview,
-                }
-            }),
             view: state::ViewState {
                 terminal_area: Rect::default(),
                 pane_infos: Vec::new(),
             },
-            update_available,
-            update_install_command,
-            latest_release_notes_available,
-            update_dismissed: false,
-            config_diagnostic,
             toast: None,
             pending_agent_notifications: std::collections::HashMap::new(),
             outer_terminal_focus: crate::engine::has_window().then_some(false),
@@ -557,22 +520,12 @@ impl App {
         };
 
         // The build policy keeps background checks off in debug builds.
-        let version_check_enabled =
-            binary_update_check_enabled(policy.background_updates, config.update.version_check);
         // Detection manifests ship with each release; a catalog is checked
         // only when one is named explicitly.
         let manifest_check_enabled = background_update_check_enabled(
             policy.background_updates,
             config.update.manifest_check,
         ) && crate::detect::manifest_update::catalog_configured();
-        if version_check_enabled {
-            let update_tx = event_tx.clone();
-            if let Err(err) = crate::thread_spawn::spawn_named("apollo-update-check", move || {
-                crate::update::auto_update(update_tx)
-            }) {
-                tracing::error!("cannot look for updates: {}", crate::logging::known(&err));
-            }
-        }
         if manifest_check_enabled {
             let manifest_update_tx = event_tx.clone();
             if let Err(err) = crate::thread_spawn::spawn_named("apollo-manifest-check", move || {
@@ -593,7 +546,6 @@ impl App {
             plugin_runs: crate::plugin_runs::Runs::default(),
             plugin_installation_leases,
             plugin_installation_cleanup_allowed: true,
-            config_diagnostic_deadline: None,
             toast_deadline: None,
             last_api_notification_at: None,
             state,
@@ -623,22 +575,18 @@ impl App {
             pending_worktree_remove_runtime_exits: HashMap::new(),
             pending_worktree_remove_runtime_restores: HashMap::new(),
             next_api_worktree_operation_id: 1,
-            next_auto_update_check: version_check_enabled
-                .then_some(Instant::now() + AUTO_UPDATE_CHECK_INTERVAL),
             next_agent_manifest_update_check: manifest_check_enabled
                 .then_some(Instant::now() + AUTO_UPDATE_CHECK_INTERVAL),
-            update_version_check_enabled: config.update.version_check,
             update_manifest_check_enabled: config.update.manifest_check,
             loaded_host_cursor: config.ui.host_cursor,
             agent_metadata_deadline: None,
-            pending_agent_resume_deadline: None,
             pending_host_appearance_deadline: None,
             pane_host_appearance: None,
             detached_process_children: Vec::new(),
             tab_bar_status_generation: 0,
             tab_bar_datetimes: Vec::new(),
             tab_bar_commands: Vec::new(),
-            tab_bar_core: None,
+            tab_bar_runs: Default::default(),
             next_tab_bar_datetime_refresh: None,
             window_title_template: None,
             last_render_at: None,
@@ -693,30 +641,6 @@ impl App {
         }
     }
 
-    fn mark_release_notes_seen(&mut self, preview: bool) {
-        if !preview {
-            if let Err(err) = self.note_release_notes_seen() {
-                self.state.config_diagnostic =
-                    Some(format!("failed to update release notes status: {err}"));
-                self.config_diagnostic_deadline = Some(Instant::now() + Duration::from_secs(5));
-            }
-        }
-    }
-
-    pub(crate) fn dismiss_product_announcement(&mut self) {
-        if let Some(announcement) = self.state.product_announcement.take() {
-            if !announcement.preview {
-                if let Err(err) =
-                    self.note_announcement_seen(&announcement.version, &announcement.id)
-                {
-                    self.state.config_diagnostic =
-                        Some(format!("failed to update announcement status: {err}"));
-                    self.config_diagnostic_deadline = Some(Instant::now() + Duration::from_secs(5));
-                }
-            }
-        }
-    }
-
     pub(crate) fn reload_config(&mut self) -> crate::config::ConfigReloadReport {
         self.apply_config_from_disk(true)
     }
@@ -746,9 +670,6 @@ impl App {
             }
             Err(diagnostics) => {
                 self.state.toast = None;
-                self.state.config_diagnostic =
-                    crate::config::config_diagnostic_summary(&diagnostics);
-                self.config_diagnostic_deadline = None;
                 crate::config::ConfigReloadReport {
                     status: crate::config::ConfigReloadStatus::Failed,
                     diagnostics,
@@ -873,22 +794,8 @@ impl App {
 
         if !invalid_section("update") {
             let now = Instant::now();
-            let previous_version_check_enabled = self.update_version_check_enabled;
             let previous_manifest_check_enabled = self.update_manifest_check_enabled;
-            self.update_version_check_enabled = config.update.version_check;
             self.update_manifest_check_enabled = config.update.manifest_check;
-
-            if !self.update_version_check_enabled {
-                self.next_auto_update_check = None;
-            } else if !previous_version_check_enabled
-                && binary_update_check_enabled(
-                    self.policy.background_updates,
-                    self.update_version_check_enabled,
-                )
-                && self.state.update_available.is_none()
-            {
-                self.next_auto_update_check = Some(now);
-            }
 
             if !self.update_manifest_check_enabled {
                 self.next_agent_manifest_update_check = None;
@@ -927,8 +834,6 @@ impl App {
             crate::config::ConfigReloadStatus::Partial
         };
 
-        self.state.config_diagnostic = crate::config::config_diagnostic_summary(&diagnostics);
-        self.config_diagnostic_deadline = None;
         if diagnostics.is_empty() {
             if notify_success {
                 self.state.toast = Some(crate::app::state::ToastNotification {
@@ -968,9 +873,8 @@ mod tests {
     // Exercise the real enabled policy without starting updater workers. The
     // existing thread-local failure injection prevents any downloads or writes.
     fn update_scheduler_app(enabled: bool) -> (App, Config) {
-        crate::thread_spawn::test_hook::fail_next_spawns(2);
+        crate::thread_spawn::test_hook::fail_next_spawns(1);
         let mut config = Config::default();
-        config.update.version_check = enabled;
         config.update.manifest_check = enabled;
         let (_, rx) = mpsc::unbounded_channel();
         let app = App::new(
@@ -979,7 +883,6 @@ mod tests {
                 background_updates: true,
                 ..AppPolicy::TEST
             },
-            None,
             rx,
             Default::default(),
         );
@@ -988,10 +891,6 @@ mod tests {
     }
 
     fn assert_update_schedules(app: &App, stage: &str) {
-        assert!(
-            app.next_auto_update_check.is_none(),
-            "{stage}: binary deadline"
-        );
         assert_eq!(
             app.next_agent_manifest_update_check.is_some(),
             crate::detect::manifest_update::catalog_configured(),
@@ -1008,11 +907,7 @@ mod tests {
     #[test]
     fn release_update_scheduler_on_reload() {
         let (mut app, mut config) = update_scheduler_app(false);
-        assert!(
-            app.next_auto_update_check.is_none() && app.next_agent_manifest_update_check.is_none()
-        );
-        app.state.update_available = None;
-        config.update.version_check = true;
+        assert!(app.next_agent_manifest_update_check.is_none());
         config.update.manifest_check = true;
         app.apply_live_config(&config, &[], &[], false);
         assert_update_schedules(&app, "reload");
@@ -1021,11 +916,8 @@ mod tests {
     #[test]
     fn release_update_scheduler_on_timer() {
         let (mut app, _) = update_scheduler_app(true);
-        app.state.update_available = None;
-        app.next_auto_update_check = None;
         app.next_agent_manifest_update_check = None;
-        crate::thread_spawn::test_hook::fail_next_spawns(2);
-        app.run_auto_update_check();
+        crate::thread_spawn::test_hook::fail_next_spawns(1);
         app.run_agent_manifest_update_check();
         crate::thread_spawn::test_hook::fail_next_spawns(0);
         assert_update_schedules(&app, "timer");
@@ -1040,8 +932,6 @@ mod tests {
         const { assert!(!AppPolicy::TEST.background_updates) };
         assert!(!background_update_check_enabled(true, false));
         assert!(!background_update_check_enabled(false, true));
-        assert!(!binary_update_check_enabled(true, false));
-        assert!(!binary_update_check_enabled(false, true));
     }
 
     fn test_app() -> App {
@@ -1049,7 +939,6 @@ mod tests {
         let mut app = App::new(
             &Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         );
@@ -1071,14 +960,6 @@ mod tests {
                 .as_nanos()
         );
         std::env::temp_dir().join(unique).join("config.toml")
-    }
-
-    fn restore_xdg_state_home(original: Option<std::ffi::OsString>) {
-        if let Some(value) = original {
-            std::env::set_var("XDG_STATE_HOME", value);
-        } else {
-            std::env::remove_var("XDG_STATE_HOME");
-        }
     }
 
     #[test]
@@ -1330,19 +1211,23 @@ mod tests {
         let mut app = test_app();
         for i in 0..=APP_EVENT_DRAIN_LIMIT {
             app.event_tx
-                .try_send(AppEvent::UpdateReady {
-                    version: format!("2.0.{i}"),
-                    install_command: "apollo install".into(),
-                })
+                .try_send(AppEvent::AgentDetectionManifestsUpdated {
+                updated: Vec::new(),
+                activated: Vec::new(),
+                status: crate::detect::manifest_update::ManifestUpdateStatus {
+                    last_result: Some(format!("{i}")),
+                    ..Default::default()
+                },
+            })
                 .unwrap();
         }
 
         assert!(app.drain_internal_events());
 
-        let expected_version = format!("2.0.{}", APP_EVENT_DRAIN_LIMIT - 1);
+        let last = (APP_EVENT_DRAIN_LIMIT - 1).to_string();
         assert_eq!(
-            app.state.update_available.as_deref(),
-            Some(expected_version.as_str())
+            app.state.agent_manifest_update_status.last_result.as_deref(),
+            Some(last.as_str())
         );
         assert!(app.event_rx.try_recv().is_ok());
     }
@@ -1352,10 +1237,14 @@ mod tests {
         let mut app = test_app();
         for i in 0..=APP_EVENT_DRAIN_LIMIT {
             app.event_tx
-                .try_send(AppEvent::UpdateReady {
-                    version: format!("3.0.{i}"),
-                    install_command: "apollo install".into(),
-                })
+                .try_send(AppEvent::AgentDetectionManifestsUpdated {
+                updated: Vec::new(),
+                activated: Vec::new(),
+                status: crate::detect::manifest_update::ManifestUpdateStatus {
+                    last_result: Some(format!("{i}")),
+                    ..Default::default()
+                },
+            })
                 .unwrap();
         }
 
@@ -1368,10 +1257,10 @@ mod tests {
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
 
         assert_eq!(response["result"]["type"], "workspace_list");
-        let expected_version = format!("3.0.{APP_EVENT_DRAIN_LIMIT}");
+        let last = APP_EVENT_DRAIN_LIMIT.to_string();
         assert_eq!(
-            app.state.update_available.as_deref(),
-            Some(expected_version.as_str())
+            app.state.agent_manifest_update_status.last_result.as_deref(),
+            Some(last.as_str())
         );
         assert!(app.event_rx.try_recv().is_err());
     }
@@ -1385,7 +1274,6 @@ mod tests {
         let app = App::new(
             &config,
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         );
@@ -1413,7 +1301,6 @@ mod tests {
         let app = App::new(
             &config,
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         );
@@ -1431,7 +1318,6 @@ mod tests {
         let mut app = App::new(
             &config,
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         );
@@ -1459,7 +1345,6 @@ mod tests {
         let mut app = App::new(
             &config,
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         );
@@ -1500,7 +1385,6 @@ mod tests {
         let mut app = App::new(
             &config,
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         );
@@ -1535,166 +1419,18 @@ mod tests {
     }
 
     #[test]
-    fn startup_restores_preview_update_available_from_saved_notes() {
-        let _guard = config_env_lock().lock().unwrap();
-        let path = temp_config_path("startup-preview-update-available");
-        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-
-        // Use a bogus far-future version so preview=true regardless of current binary version.
-        crate::release_notes::save_pending("99.99.99", "### Changed\n- One").unwrap();
-
-        let app = test_app();
-
-        assert_eq!(app.state.update_available.as_deref(), Some("99.99.99"));
-        assert!(app.state.latest_release_notes_available);
-        assert_eq!(
-            app.state
-                .latest_release_notes
-                .as_ref()
-                .map(|notes| notes.version.as_str()),
-            Some("99.99.99")
-        );
-
-        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn update_ready_refreshes_cached_release_notes() {
-        let _guard = config_env_lock().lock().unwrap();
-        let path = temp_config_path("update-ready-refreshes-release-notes");
-        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-        let mut app = test_app();
-        assert!(app.state.latest_release_notes.is_none());
-
-        crate::release_notes::save_pending("99.99.99", "### Changed\n- One").unwrap();
-        app.handle_internal_event(AppEvent::UpdateReady {
-            version: "99.99.99".into(),
-            install_command: "apollo update".into(),
-        });
-
-        assert_eq!(
-            app.state.latest_release_notes.as_ref().map(|notes| (
-                notes.version.as_str(),
-                notes.body.as_str(),
-                notes.preview
-            )),
-            Some(("99.99.99", "### Changed\n- One", true))
-        );
-
-        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn startup_does_not_restore_update_available_from_older_saved_notes() {
-        let _guard = config_env_lock().lock().unwrap();
-        let path = temp_config_path("startup-stale-update-notes");
-        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-
-        crate::release_notes::save_pending("0.1.0", "### Changed\n- One").unwrap();
-
-        let app = test_app();
-
-        assert_eq!(app.state.update_available, None);
-        assert!(app.state.latest_release_notes_available);
-
-        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn startup_keeps_pending_release_notes_available_without_auto_opening() {
-        let _guard = config_env_lock().lock().unwrap();
-        let path = temp_config_path("startup-pending-release-notes-no-auto-open");
-        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-
-        crate::release_notes::save_pending(env!("CARGO_PKG_VERSION"), "### Changed\n- One")
-            .unwrap();
-        let config = Config {
-            onboarding: Some(false),
-            ..Default::default()
-        };
-        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
-
-        let app = App::new(
-            &config,
-            crate::app::AppPolicy::TEST,
-            None,
-            api_rx,
-            crate::api::EventHub::default(),
-        );
-
-        assert_eq!(app.state.mode, Mode::Navigate);
-        assert!(app.state.latest_release_notes_available);
-
-        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn startup_loads_unseen_product_announcement_for_clients() {
-        let _guard = config_env_lock().lock().unwrap();
-        let path = temp_config_path("startup-product-announcement-auto-open");
-        let state_home = path.parent().unwrap().join("state");
-        let original_xdg_state_home = std::env::var_os("XDG_STATE_HOME");
-        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-        std::env::set_var("XDG_STATE_HOME", &state_home);
-
-        crate::release_notes::save_pending(env!("CARGO_PKG_VERSION"), "### Changed\n- One")
-            .unwrap();
-        crate::product_announcements::save_manifest_announcement(
-            env!("CARGO_PKG_VERSION"),
-            Some(&crate::product_announcements::ManifestAnnouncement {
-                id: "startup-announcement".into(),
-                title: Some("Startup announcement".into()),
-                body: "### Announcement\n- One".into(),
-            }),
-        )
-        .unwrap();
-
-        let config = Config {
-            onboarding: Some(false),
-            ..Default::default()
-        };
-        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
-
-        let app = App::new(
-            &config,
-            crate::app::AppPolicy::TEST,
-            None,
-            api_rx,
-            crate::api::EventHub::default(),
-        );
-
-        assert_eq!(app.state.mode, Mode::Navigate);
-        assert_eq!(
-            app.state
-                .product_announcement
-                .as_ref()
-                .map(|announcement| announcement.id.as_str()),
-            Some("startup-announcement")
-        );
-
-        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
-        restore_xdg_state_home(original_xdg_state_home);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
     fn reload_config_updates_live_state() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-success");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "[terminal]\ndefault_shell = \"nu\"\nshell_mode = \"non_login\"\nnew_cwd = \"home\"\n[keys]\nnew_workspace = \"prefix+m\"\nprefix = \"ctrl+a\"\n[update]\nversion_check = false\nmanifest_check = false\n[server]\nheadless_cols = 160\nheadless_rows = 50\n[ui]\nagent_panel_sort = \"priority\"\n[ui.toast]\ndelivery = \"apollo\"\n",
+            "[terminal]\ndefault_shell = \"nu\"\nshell_mode = \"non_login\"\nnew_cwd = \"home\"\n[keys]\nnew_workspace = \"prefix+m\"\nprefix = \"ctrl+a\"\n[update]\nmanifest_check = false\n[server]\nheadless_cols = 160\nheadless_rows = 50\n[ui]\nagent_panel_sort = \"priority\"\n[ui.toast]\ndelivery = \"apollo\"\n",
         )
         .unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
 
         let mut app = test_app();
-        app.next_auto_update_check = Some(Instant::now());
         app.next_agent_manifest_update_check = Some(Instant::now());
         let report = app.reload_config();
 
@@ -1726,11 +1462,9 @@ mod tests {
             app.state.new_terminal_cwd,
             crate::config::NewTerminalCwdConfig::Home
         );
-        assert!(!app.update_version_check_enabled);
         assert!(!app.update_manifest_check_enabled);
-        assert!(app.next_auto_update_check.is_none());
         assert!(app.next_agent_manifest_update_check.is_none());
-        assert!(app.state.config_diagnostic.is_none());
+        assert!(report.diagnostics.is_empty());
         let toast = app.state.toast.as_ref().unwrap();
         assert_eq!(toast.kind, crate::app::state::ToastKind::UpdateInstalled);
         assert_eq!(toast.title, "reloaded config");
@@ -1917,7 +1651,7 @@ mod tests {
             "[ui] is treated as invalid on bad bounds; pane_borders must not apply"
         );
         assert_eq!(
-            app.state.config_diagnostic.as_deref(),
+            crate::config::config_diagnostic_summary(&report.diagnostics).as_deref(),
             Some("config.toml; apollo config check")
         );
 
@@ -1979,7 +1713,7 @@ mod tests {
         );
         assert_eq!(app.state.pane_borders, target_pane_borders);
         assert_eq!(
-            app.state.config_diagnostic.as_deref(),
+            crate::config::config_diagnostic_summary(&report.diagnostics).as_deref(),
             Some("config.toml has unknown keys; apollo config check")
         );
 
@@ -2013,7 +1747,7 @@ mod tests {
             .previous_workspace
             .matches_prefix(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT)));
         assert!(app.state.keybinds.swap_pane_right.bindings.is_empty());
-        assert!(app.state.config_diagnostic.is_none());
+        assert!(report.diagnostics.is_empty());
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -2104,13 +1838,7 @@ mod tests {
         assert_eq!(app.state.prefix_keys, original_prefix);
         assert_eq!(app.state.keybinds.new_workspace, original_keybinds);
         assert_eq!(app.state.toast_config.delivery, original_toast_delivery);
-        assert!(app
-            .state
-            .config_diagnostic
-            .as_deref()
-            .is_some_and(|message| {
-                message == "config.toml invalid; keeping current config; apollo config check"
-            }));
+        assert_eq!(crate::config::config_diagnostic_summary(&report.diagnostics).as_deref(), Some("config.toml invalid; keeping current config; apollo config check"));
         assert!(app.state.toast.is_none());
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
@@ -2194,23 +1922,6 @@ mod tests {
                 },
             ),
         };
-        let announcement_dismiss = crate::api::schema::Request {
-            id: "req_11".into(),
-            method: crate::api::schema::Method::ProductAnnouncementDismiss(
-                crate::api::schema::ProductAnnouncementDismissParams {
-                    version: "0.8.2".into(),
-                    id: "client-shell".into(),
-                },
-            ),
-        };
-        let release_notes_dismiss = crate::api::schema::Request {
-            id: "req_12".into(),
-            method: crate::api::schema::Method::ReleaseNotesDismiss(
-                crate::api::schema::ReleaseNotesDismissParams {
-                    version: "0.8.2".into(),
-                },
-            ),
-        };
 
         assert!(!crate::api::request_changes_ui(&read_only));
         assert!(!crate::api::request_changes_ui(&worktree_list));
@@ -2222,8 +1933,6 @@ mod tests {
         assert!(crate::api::request_changes_ui(&pane_resize));
         assert!(crate::api::request_changes_ui(&agent_view));
         assert!(crate::api::request_changes_ui(&command_invoke));
-        assert!(crate::api::request_changes_ui(&announcement_dismiss));
-        assert!(crate::api::request_changes_ui(&release_notes_dismiss));
     }
 
     #[test]
@@ -3057,11 +2766,11 @@ mod tests {
         let mut app = test_app();
         app.configure_tab_bar_status(&[], " ");
         let now = Instant::now();
-        app.next_auto_update_check = Some(now + Duration::from_secs(6));
+        app.next_agent_manifest_update_check = Some(now + Duration::from_secs(6));
 
         assert_eq!(
             app.next_headless_loop_deadline_with_git_refresh(now, false, true),
-            app.next_auto_update_check
+            app.next_agent_manifest_update_check
         );
     }
 
@@ -3070,9 +2779,7 @@ mod tests {
         let mut app = test_app();
         app.configure_tab_bar_status(&[], " ");
         let now = Instant::now();
-        app.config_diagnostic_deadline = None;
         app.toast_deadline = None;
-        app.next_auto_update_check = None;
         app.state.workspaces.clear();
 
         assert_eq!(
@@ -3112,12 +2819,12 @@ mod tests {
             AgentState::Working
         );
 
-        for i in 0..APP_EVENT_CHANNEL_CAPACITY {
+        for _ in 0..APP_EVENT_CHANNEL_CAPACITY {
             app.event_tx
-                .try_send(AppEvent::UpdateReady {
-                    version: format!("9.9.{i}"),
-                    install_command: "apollo update".into(),
-                })
+                .try_send(AppEvent::GitStatusRefreshed {
+                results: Vec::new(),
+                cache_updates: Vec::new(),
+            })
                 .unwrap();
         }
 

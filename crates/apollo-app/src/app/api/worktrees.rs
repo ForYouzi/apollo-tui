@@ -661,7 +661,6 @@ mod tests {
         let mut app = App::new(
             &Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             event_hub,
         );
@@ -1090,9 +1089,9 @@ mod tests {
         app.state.worktree_directory = worktree_root.clone();
         while app
             .event_tx
-            .try_send(AppEvent::UpdateReady {
-                version: "9.9.9".into(),
-                install_command: "apollo update".into(),
+            .try_send(AppEvent::GitStatusRefreshed {
+                results: Vec::new(),
+                cache_updates: Vec::new(),
             })
             .is_ok()
         {}

@@ -7,7 +7,8 @@ use crate::api::schema::{
 };
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const PANE_SHELL_READINESS_RETRY_TIMEOUT: Duration = Duration::from_secs(2);
+/// The files that a shell reads first can take long.
+const PANE_SHELL_READINESS_RETRY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) mod bindings;
 #[cfg(test)]
@@ -284,7 +285,7 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000));
     let retryable_timeout = timeout > crate::app::AGENT_START_SETTLE_DELAY
         && timeout <= crate::app::MAX_AGENT_START_TIMEOUT;
-    let retry_deadline = Instant::now() + PANE_SHELL_READINESS_RETRY_TIMEOUT;
+    let retry_deadline = Instant::now() + timeout.min(PANE_SHELL_READINESS_RETRY_TIMEOUT);
     let pinned_terminal_id = pane_terminal_id(&pane_id)?;
     let mut previous_busy_response = None;
     let mut response = loop {

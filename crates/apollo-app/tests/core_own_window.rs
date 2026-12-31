@@ -1,5 +1,5 @@
-//! What a window has for itself: popups, overlays, images, its title, its tab bar and what a
-//! person dismissed. The real program in a terminal, on a real core.
+//! What a window has for itself: popups, overlays, images, its title and its tab bar. The real
+//! program in a terminal, on a real core.
 #![cfg(unix)]
 
 use std::io::{Read, Write};
@@ -837,6 +837,59 @@ fn new_settings_end_a_running_command_of_the_tab_bar() {
     assert!(runs() <= last + 2, "it runs on: {last}, then {}", runs());
 }
 
+/// The programs that carry the connections of a window.
+fn lines(window: &Window) -> Vec<i32> {
+    let pid = window.child.process_id().unwrap().to_string();
+    let mut list = std::process::Command::new("pgrep");
+    let list = list.args(["-P", &pid, "-f", "apollo-core connect"]);
+    let text = String::from_utf8(list.output().unwrap().stdout).unwrap();
+    text.split_whitespace()
+        .map(|pid| pid.parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn commands_of_a_tab_bar_and_what_is_typed_share_one_connection() {
+    let Some(world) = new_world("oneline") else {
+        return;
+    };
+    let command = |command: &str| {
+        format!("{{ type = \"command\", command = \"{command}\", interval_seconds = 1, timeout_seconds = 60 }}")
+    };
+    world.configure(&format!(
+        "{CONFIG}[ui]\ntab_bar_right = [{}, {}]\n",
+        command("echo x >>~/short; echo short"),
+        command("echo x >>~/long; echo long; sleep 50"),
+    ));
+    let runs = |name: &str| {
+        let runs = std::fs::read_to_string(world.root.join("h").join(name));
+        runs.map_or(0, |text| text.lines().count())
+    };
+    let window = Window::open(&world, false);
+    window.waits_for("short");
+    wait_until("the long one runs", || runs("long") == 1);
+    let first = lines(&window);
+    assert_eq!(first.len(), 1, "{first:?}");
+    // The long one goes on meanwhile.
+    window.types("echo ty''ped\r");
+    window.waits_for("typed");
+    assert_eq!(runs("long"), 1);
+
+    // SAFETY: the line of this window.
+    unsafe { libc::kill(first[0], libc::SIGKILL) };
+    let before = runs("short");
+    wait_until("both run again on the next line", || {
+        runs("long") == 2 && runs("short") > before + 1
+    });
+    let second = lines(&window);
+    assert!(
+        second.len() == 1 && second != first,
+        "{first:?}, then {second:?}"
+    );
+    window.types("echo ag''ain\r");
+    window.waits_for("again");
+}
+
 /// `count` commands of the right end of the tab bar.
 fn tab_bar(count: usize, command: &str, interval: u32) -> String {
     let command = format!(
@@ -969,80 +1022,4 @@ mv $HOME/new $HOME/said
         window.command("d");
         window.ends();
     }
-}
-
-#[test]
-fn what_one_window_dismissed_no_other_shows() {
-    let Some(world) = new_world("seen") else {
-        return;
-    };
-    let version = String::from_utf8(world.run(&["--version"]).stdout).unwrap();
-    let version = version
-        .split_whitespace()
-        .nth(1)
-        .unwrap()
-        .trim_start_matches('v')
-        .to_owned();
-    let announcement = json!({"latest": {
-        "version": version, "id": "keys", "title": "New keys", "body": "Look at the new keys",
-    }});
-    for folder in ["apollo", "apollo-dev"] {
-        let folder = world.root.join("s").join(folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(
-            folder.join("product-announcements.json"),
-            announcement.to_string(),
-        )
-        .unwrap();
-        let notes = json!({"version": version, "body": "- One"}).to_string();
-        for folder in ["apollo", "apollo-dev"] {
-            std::fs::write(
-                world.root.join("c").join(folder).join("release-notes.json"),
-                &notes,
-            )
-            .unwrap();
-        }
-    }
-    let dismiss =
-        |method: &str, params: Value| world.run(&["api", "call", method, &params.to_string()]);
-    for (method, params, code) in [
-        (
-            "release_notes.dismiss",
-            json!({"version": "0.0.1"}),
-            "stale_release_notes",
-        ),
-        (
-            "product_announcement.dismiss",
-            json!({"version": version, "id": "old"}),
-            "stale_announcement",
-        ),
-    ] {
-        let said = dismiss(method, params);
-        assert_eq!(said.status.code(), Some(1));
-        let said: Value = serde_json::from_slice(&said.stderr).unwrap();
-        assert_eq!(said["error"]["code"], code);
-    }
-    let seen = || world.call("doc.get", json!({"name": "tui.seen"}))["value"].take();
-    assert_eq!(seen(), Value::Null);
-
-    let window = Window::open(&world, false);
-    window.waits_for("Look at the new keys");
-    window.types("\r");
-    window.loses("Look at the new keys");
-    let announcements = json!([format!("{version}/keys")]);
-    wait_until("it is noted", || seen()["announcements"] == announcements);
-    drop(window);
-    let window = Window::open(&world, false);
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(!window.text().contains("new keys"), "{}", window.text());
-
-    assert!(
-        dismiss("release_notes.dismiss", json!({"version": version}))
-            .status
-            .success()
-    );
-    assert_eq!(
-        seen(),
-        json!({"announcements": announcements, "release_notes": [version]})
-    );
 }

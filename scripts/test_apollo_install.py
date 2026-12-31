@@ -95,7 +95,7 @@ class UnixInstaller(unittest.TestCase):
                 cwd=self.home, env={**os.environ, 'HOME': str(self.home), 'PATH': os.pathsep.join(path)}, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
-        command = 'curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh'
+        command = 'curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh'
         self.assertTrue(said('--version', VERSION).endswith(f'Install it with:\n  {command}\n'))
         core = self.home / '.local/bin/apollo-core'
         core.write_bytes(self.program('apollo-core', '1.0.0'))
@@ -186,7 +186,7 @@ esac
                                METADATA=json.dumps(dict(tag_name=tag, draft=False, prerelease=False)), REQUEST=str(request))
                     result = subprocess.run(['sh', ROOT / 'install.sh', *args], env=env, capture_output=True)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(request.read_text(), f'https://github.com/ForYouzi/apollo-tui/releases/download/{tag}/SHA256SUMS')
+                    self.assertEqual(request.read_text(), f'https://github.com/apollo-dev-tools/apollo-tui/releases/download/{tag}/SHA256SUMS')
                     request.unlink()
         for version in ('0.1.1', '0.1.2', '0.1.3'):
             result = subprocess.run(['sh', ROOT / 'install.sh', '--version', version], env=env, capture_output=True, text=True)
@@ -488,11 +488,11 @@ foreach ($role in 'apollo', 'apollo-server') {
         piped = r'''
 $ErrorActionPreference = 'Stop'
 function Invoke-RestMethod { param([switch]$UseBasicParsing, $TimeoutSec, $Uri)
-    if ($Uri -ne 'https://api.github.com/repos/ForYouzi/apollo-tui/releases/latest') { throw "unexpected $Uri" }
+    if ($Uri -ne 'https://api.github.com/repos/apollo-dev-tools/apollo-tui/releases/latest') { throw "unexpected $Uri" }
     [pscustomobject]@{ draft = $false; prerelease = $false; tag_name = $env:TAG }
 }
 function Invoke-WebRequest { param([switch]$UseBasicParsing, $TimeoutSec, $Uri, $OutFile)
-    $base = "https://github.com/ForYouzi/apollo-tui/releases/download/$env:TAG/"
+    $base = "https://github.com/apollo-dev-tools/apollo-tui/releases/download/$env:TAG/"
     if (-not $Uri.StartsWith($base)) { throw "unexpected $Uri" }
     Copy-Item -LiteralPath (Join-Path $env:FROM $Uri.Substring($base.Length)) -Destination $OutFile
 }

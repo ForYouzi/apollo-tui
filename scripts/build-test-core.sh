@@ -5,7 +5,7 @@ set -eu
 commit=$1 source=$2 programs=$3
 
 git init -q "$source"
-git -C "$source" fetch -q --depth 1 https://github.com/ForYouzi/apollo-core "$commit"
+git -C "$source" fetch -q --depth 1 https://github.com/apollo-dev-tools/apollo-core "$commit"
 git -C "$source" checkout -q --detach FETCH_HEAD
 git -C "$source" submodule update -q --init --depth 1
 # The caches of this repository's Zig must not take in files of another one.

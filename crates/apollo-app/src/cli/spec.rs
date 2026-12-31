@@ -37,7 +37,6 @@ pub(super) fn command() -> Command {
         )
         .subcommand(status_command())
         .subcommand(config_command())
-        .subcommand(channel_command())
         .subcommand(machine::command())
         .subcommand(server_command())
         .subcommand(api_command())
@@ -152,20 +151,6 @@ fn config_command() -> Command {
         .about("Manage local configuration")
         .subcommand(Command::new("check").about("Validate config.toml and print diagnostics"))
         .subcommand(Command::new("reset-keys").about("Reset custom keybindings"))
-}
-
-fn channel_command() -> Command {
-    Command::new("channel")
-        .about("Inspect legacy channel settings and print installer guidance")
-        .subcommand(Command::new("show").about("Print the legacy channel value from config"))
-        .subcommand(
-            Command::new("set").about("Print the installer command; this does not switch channels").arg(
-                Arg::new("channel")
-                    .value_name("CHANNEL")
-                    .required(true)
-                    .value_parser(["stable", "preview"]),
-            ),
-        )
 }
 
 fn server_command() -> Command {
@@ -767,12 +752,10 @@ mod tests {
     }
 
     #[test]
-    fn installer_help_never_promises_a_self_update_or_channel_switch() {
-        assert!(!crate::DEFAULT_CONFIG.contains("channel used by background version checks"));
+    fn installer_help_never_promises_a_self_update() {
+        assert!(!crate::DEFAULT_CONFIG.contains("channel"));
         let update = long_help(&["update"]);
         assert!(update.contains("Print the installer command"), "{update}");
-        let set = long_help(&["channel", "set"]);
-        assert!(set.contains("does not switch channels"), "{set}");
         assert!(long_help(&["server"]).contains("Start apollo-core"));
     }
 

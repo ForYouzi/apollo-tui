@@ -10,9 +10,10 @@
 //! Keystrokes whose host bytes cannot distinguish keys the pane would see
 //! differently are counted as host-lossy, not as Apollo failures.
 
-// The Unix-host checks are compiled out on Windows, leaving helpers that only
-// they use.
-#![cfg_attr(windows, allow(dead_code))]
+#![cfg_attr(
+    windows,
+    expect(dead_code, reason = "only the checks of a Unix host use these helpers")
+)]
 
 use std::collections::{BTreeMap, HashMap};
 

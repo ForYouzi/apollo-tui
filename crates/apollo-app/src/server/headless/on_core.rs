@@ -43,6 +43,7 @@ impl HeadlessServer {
                 false
             }
             CoreNews::Came
+            | CoreNews::HooksNotSet
             | CoreNews::Reply(_)
             | CoreNews::Event(_)
             | CoreNews::Gone(_)
@@ -85,7 +86,7 @@ impl HeadlessServer {
                 self.app.handle_core_news(news);
                 self.reconcile_client_shell_locations();
                 self.finish_shell_location_reconciliation(focus_before, &focused_tabs_before);
-                self.reapply_controlled_shell_tab_geometry(false);
+                self.reapply_controlled_shell_tab_geometry();
                 true
             }
         }

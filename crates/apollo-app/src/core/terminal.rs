@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::LaunchCommand;
 use base64::Engine as _;
-use portable_pty::CommandBuilder;
 use serde_json::{json, Value};
 
 use super::typed::Typing;
@@ -80,7 +80,7 @@ fn theme_facts(theme: &TerminalTheme) -> Value {
 
 /// What a pane runs, and the variables it must not take over from core.
 pub(crate) struct Launch<'a> {
-    pub(crate) command: &'a CommandBuilder,
+    pub(crate) command: &'a LaunchCommand,
     /// In place of its words, for the shell of the machine.
     pub(crate) line: Option<&'a str>,
     pub(crate) unset: &'a [&'a str],
@@ -207,7 +207,7 @@ pub(crate) fn run(
     let env: BTreeMap<_, _> = own
         .iter()
         .map(|(name, value)| (*name, value.as_str()))
-        .chain(launch.command.iter_extra_env_as_str())
+        .chain(launch.command.own_env())
         // No program of Apollo is on another machine, so nothing there may look for one. Plugins
         // get what is about them.
         .filter(|(name, _)| !elsewhere || plugin || !name.starts_with("APOLLO_"))

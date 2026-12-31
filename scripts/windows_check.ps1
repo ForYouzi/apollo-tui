@@ -40,6 +40,7 @@ Invoke-CargoWithZigCacheRecovery @(
     "-D",
     "warnings"
 )
+Invoke-Checked python @("scripts/dead_code.py")
 
 if ($Mode -eq "lint") {
     return

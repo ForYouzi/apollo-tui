@@ -615,7 +615,7 @@ hcli agent rename "$review_pane" reviewer >/dev/null || die "could not name revi
 hcli tab rename "$T2" changes >/dev/null || die "could not name changes tab"
 
 hcli pane wait-output "$P2" --match 'demo@apollo' --timeout 10000 >/dev/null
-hcli pane run "$P2" "echo 'Docs: https://github.com/ForYouzi/apollo-tui'" >/dev/null
+hcli pane run "$P2" "echo 'Docs: https://github.com/apollo-dev-tools/apollo-tui'" >/dev/null
 sleep 0.3
 hcli pane run "$P2" ls >/dev/null
 sleep 0.3
@@ -860,7 +860,7 @@ wait_absent ui 'BACKGROUND' 8 || scene_failed ui "the background section stayed"
 window remote "$APOLLO" --remote demo-host
 wait_for remote ' #1 ' 40 || scene_failed remote "apollo --remote drew no tab row"
 wait_for remote 'demo@demo-host' 20 || scene_failed remote "remote pane shows no prompt"
-tm send-keys -t "$SESSION:remote" "cd web-api && ls && echo 'Remote panes link URLs: https://github.com/ForYouzi/apollo-tui'" Enter
+tm send-keys -t "$SESSION:remote" "cd web-api && ls && echo 'Remote panes link URLs: https://github.com/apollo-dev-tools/apollo-tui'" Enter
 sleep 2.5
 shoot remote remote
 

@@ -496,6 +496,10 @@ impl TerminalRuntime {
         self.0.take_record(record)
     }
 
+    pub(crate) fn hide(&self) {
+        self.0.hide();
+    }
+
     pub(crate) fn leave(&self) {
         self.0.leave();
     }

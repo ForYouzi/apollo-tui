@@ -93,9 +93,9 @@ fn empty_path(root: &Path) -> PathBuf {
 
 #[cfg(not(windows))]
 const INSTALL: &str =
-    "curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh";
+    "curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh";
 #[cfg(windows)]
-const INSTALL: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex\"";
+const INSTALL: &str = "powershell -ExecutionPolicy Bypass -c \"irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1 | iex\"";
 
 /// Here through the remote bridge, which needs no terminal.
 #[test]
@@ -318,11 +318,11 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// `update` and `channel set` only point at GitHub Releases: exit 0, no
+/// `update` only points at GitHub Releases: exit 0, no
 /// config change, no new files and no curl call.
 #[test]
-fn apollo_update_and_channel_set_only_print_a_notice() {
-    for args in [&["update"][..], &["channel", "set", "preview"][..]] {
+fn apollo_update_only_prints_a_notice_and_channel_is_unknown() {
+    for (args, code) in [(&["update"][..], 0), (&["channel", "set", "preview"], 2)] {
         let root = temp_root("update-notice");
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -344,11 +344,7 @@ fn apollo_update_and_channel_set_only_print_a_notice() {
         for dir in ["apollo", "apollo-dev"] {
             let config = root.join("config").join(dir);
             std::fs::create_dir_all(&config).unwrap();
-            std::fs::write(
-                config.join("config.toml"),
-                "onboarding = false\n[update]\nchannel = \"stable\"\n",
-            )
-            .unwrap();
+            std::fs::write(config.join("config.toml"), "onboarding = false\n").unwrap();
         }
         let config = root.join("config/apollo-dev/config.toml");
         let before_sha = sha256_of(&config);
@@ -358,12 +354,13 @@ fn apollo_update_and_channel_set_only_print_a_notice() {
             command.env("PATH", &bin);
         });
 
-        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            format!("{INSTALL}\n"),
-            "{args:?}"
-        );
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        let said = if code == 0 {
+            format!("{INSTALL}\n")
+        } else {
+            String::new()
+        };
+        assert_eq!(String::from_utf8_lossy(&output.stdout), said, "{args:?}");
         assert_eq!(sha256_of(&config), before_sha, "{args:?} changed config");
         assert_eq!(tree(&root), before_tree, "{args:?} wrote files");
         assert!(!curl_log.exists(), "{args:?} called curl");

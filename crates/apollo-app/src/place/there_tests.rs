@@ -324,7 +324,7 @@ fn core_runs_a_line_as_it_is_written() {
     let Place::There { core, .. } = place() else {
         panic!("it works here");
     };
-    let mut command = portable_pty::CommandBuilder::new_default_prog();
+    let mut command = crate::core::LaunchCommand::login_shell();
     command.cwd(machine.root.join("h"));
     let launch = crate::core::Launch {
         command: &command,

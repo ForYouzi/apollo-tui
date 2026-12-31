@@ -4,7 +4,7 @@
 
 ## Start
 
-Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/ForYouzi/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\apollo-core`), and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions). The Apollo app shows the same workspaces and tabs; the page [Layout](https://github.com/ForYouzi/apollo-core/wiki/Layout) of apollo-core says how they are kept.
+Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/apollo-dev-tools/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\apollo-core`), and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions). The Apollo app shows the same workspaces and tabs; the page [Layout](https://github.com/apollo-dev-tools/apollo-core/wiki/Layout) of apollo-core says how they are kept.
 
 ## About Apollo
 
@@ -12,7 +12,7 @@ Press `prefix+p` and choose `About Apollo` for a snapshot of the active connecti
 
 Run `apollo about` for the local session or `apollo about --json` for scripts. Neither starts core. A missing or slow core does not prevent local diagnostics. Missing values appear as `Unavailable` or JSON `null`, not zero. Terminal size is unavailable when stdout is not a terminal.
 
-The report shows the client version, build, configured channel, the version of core as `Server`, protocol compatibility and config health. Core has versions of its own. `version mismatch` means that the installed core is another one than the core that runs. System details describe the client OS, architecture, recognized shell and terminal, size and color support. Runtime counts cover workspaces, tabs, panes, attached agents (`Active agents`) and detached agents (`Background`). The report omits names of users, hosts and sessions, paths, raw environment values, configuration text and terminal contents.
+The report shows the client version, build, channel, the version of core as `Server`, protocol compatibility and config health. Core has versions of its own. `version mismatch` means that the installed core is another one than the core that runs. System details describe the client OS, architecture, recognized shell and terminal, size and color support. Runtime counts cover workspaces, tabs, panes, attached agents (`Active agents`) and detached agents (`Background`). The report omits names of users, hosts and sessions, paths, raw environment values, configuration text and terminal contents.
 
 ## List agents and panes
 
@@ -65,7 +65,7 @@ A plugin is a folder with an `apollo-plugin.toml`. `apollo plugin install OWNER/
 - **Event hooks** run once for each event, also when no window is open: `apollo workspace create` runs the `workspace.created` hooks.
 - **Start hooks** run once when a session begins. A session begins when core starts and no terminal has a program that ran before: after the computer started, or after `server stop`. When core restarts or crashes and the programs live on, start hooks do not run again. The rule is the same on another machine.
 
-A script runs the hooks, in a terminal of core named `apollo-hooks`. No window shows that terminal. It is there while some plugin has a hook, and core starts it again when it dies. The Apollo app uses the same script for its mods. The page [Hooks](https://github.com/ForYouzi/apollo-core/wiki/Hooks) of apollo-core has the events, the variables of a hook, and what happens when a window or the script dies in between: a hook that waits runs later, and one that began does not run again. Hooks that wait can be lost only when core itself ends.
+A script runs the hooks, in a terminal of core named `apollo-hooks`. No window shows that terminal. It is there while some plugin has a hook, and core starts it again when it dies. The Apollo app uses the same script for its mods. The page [Hooks](https://github.com/apollo-dev-tools/apollo-core/wiki/Hooks) of apollo-core has the events, the variables of a hook, and what happens when a window or the script dies in between: a hook that waits runs later, and one that began does not run again. Hooks that wait can be lost only when core itself ends.
 
 `apollo plugin log list` shows the last runs with their output and exit code. Each session has its own runs, in the folder `apollo.hooks` beside the state folder of Apollo. The last 200 runs of each plugin stay for 30 days, with 64 KiB each of output and errors. Older runs go from time to time. At most 32 commands of plugins run at the same time in a session. A run ends when its command ends. A program that the command leaves in the background goes on, but what it prints later is not in the log.
 
@@ -172,7 +172,7 @@ The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+
 
 Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list.
 
-![The list of agents to start: three installed ones, then the others in gray](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/start-agent.png)
+![The list of agents to start: three installed ones, then the others in gray](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/start-agent.png)
 
 Apollo asks the shell of your settings each time the list opens, so it knows the programs that your shell knows. On another machine it asks the shell there. On Windows it looks in the `PATH` that new panes start with, whatever the shell, and not in what a PowerShell profile adds. Apollo starts the agent as soon as the new shell waits for a command. When something else runs there for 15 seconds, it types nothing and says so.
 
@@ -207,7 +207,7 @@ apollo agent stop <target>
 
 In the TUI, right-click a tab with a running agent and choose `Close tab (keep agents)`, or run `Close tab (keep agents)` from the command palette. `Send agent to background`, `Bring back agent` and `Stop background agent` are [in the palette](Keybindings#command-palette) too. Detached agents appear in a `BACKGROUND` section at the bottom of the sidebar; click an entry or press `Enter` to reattach it, or right-click it to choose `Reattach`, `Rename agent`, `Interrupt` or `Stop`.
 
-![A detached agent named benchmark in the BACKGROUND section below the terminals](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/background-agents.png)
+![A detached agent named benchmark in the BACKGROUND section below the terminals](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/background-agents.png)
 
 Saved sessions preserve detached agents alongside open workspaces, including when every tab has been closed. Live hooks and status updates continue reaching detached agents until they are reattached or stopped.
 
@@ -215,7 +215,7 @@ Saved sessions preserve detached agents alongside open workspaces, including whe
 
 An agent can start another one with `apc run`. That one has no pane. The sidebar shows it directly below the agent that started it, one step to the right and with `↳` before its icon. The same goes for the `workspaces` view, the palette and the other lists of agents. It stays there in every order, and moves along with the agent above it. When it needs you, both go up in the priority order. It never says `done`. When it asks you something, Apollo tells you once, like any other agent: `<name> needs you`, with the workspace and tab where it was started.
 
-![The agents tests and docs below builder, which started them; notes is kept as a tab](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-children.png)
+![The agents tests and docs below builder, which started them; notes is kept as a tab](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-children.png)
 
 Click it, press `Enter` on it or go to it with the keys for agents to look at it in a box over your tab. The box has a field for text:
 
@@ -224,9 +224,9 @@ Click it, press `Enter` on it or go to it with the keys for agents to look at it
 - `Esc` closes the box while the field has your keys. The agent goes on, and the text in the field is still there the next time. `prefix+x` closes the box at any time. When the agent ends, the box says so and stays with your text until you close it.
 - Copy mode and resize mode are for panes. Close the box first, or keep the agent as a tab.
 
-![The box over the tab with the screen of the agent tests and an empty field for a message](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-message.png)
+![The box over the tab with the screen of the agent tests and an empty field for a message](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-message.png)
 
-![The agent asks something, and the program in the box has the keys to answer](https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/assets/screenshots/agent-keys.png)
+![The agent asks something, and the program in the box has the keys to answer](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-keys.png)
 
 Right-click the entry or the title of the box for more:
 
@@ -241,19 +241,19 @@ When you close the agent that started them, the agents below it end as well, unl
 
 ### Agents without a window
 
-Agents run on, and commands about them work, when no window is open. The page [Agents](https://github.com/ForYouzi/apollo-core/wiki/Agents) of apollo-core lists the agents that Apollo knows. `apollo agent list`, `get`, `read`, `prompt`, `wait`, `start`, `rename`, `detach`, `reattach` and `stop` need no window, and neither do the reports of hooks. Without a window, `apollo agent focus` changes where the next window opens, and the agent counts as seen.
+Agents run on, and commands about them work, when no window is open. The page [Agents](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents) of apollo-core lists the agents that Apollo knows. `apollo agent list`, `get`, `read`, `prompt`, `wait`, `start`, `rename`, `detach`, `reattach` and `stop` need no window, and neither do the reports of hooks. Without a window, `apollo agent focus` changes where the next window opens, and the agent counts as seen.
 
 The first window or command starts a helper: `apollo helper` in a terminal of core named `tui-helper`. It finds out which agents run, and reads the screen of those that do not report their state. Only one process does that at a time. When it ends, a window takes over within 15 seconds, or the next command starts the helper again. The helper is in no list of panes, and `apc ls` shows it.
 
 An agent is `done` when it finished work that nobody saw yet, in any window. It is `idle` as soon as one window with the focus shows its tab. While no window is open, the tab that the next one opens with counts as seen. All windows, commands and the desktop app agree on that. An agent that reports an error is `blocked`, as it needs you, but it still takes a prompt.
 
-When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`, or `disabled` while notifications are off, which is the default.
+When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`, or `disabled` while notifications are off, which is the default. On Windows a click on a system notification goes to its pane when `OpenConsole.exe` is there, as `conpty\x64\OpenConsole.exe` in the folder of Apollo or of apollo-core; the installer of apollo-core brings it. Without it the notification comes, a click does nothing, and the log says so.
 
 When the connection to core or a machine was lost and is back, a window waits 2 seconds before it tells you what agents did meanwhile. You hear it once, and only if the agent is still in that state and you are not looking at it.
 
 When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines. It names the machine when another one is in front.
 
-`apollo agent start` types its command into a pane whose shell waits. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
+`apollo agent start` types its command into a pane whose shell waits for a command. A shell that still starts has 10 seconds, or `--timeout` when that is shorter. It is refused while `sh`, `bash`, `zsh`, `ksh`, `tcsh`, `fish` or `nu` runs a script. On macOS and Linux it is also refused while `bash`, `zsh` or `tcsh` itself asks you something. In other shells Apollo can't tell such a question from the prompt. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
 
 `apollo agent read <agent> --lines 200` also reads what an agent on the full screen, such as Claude Code, has above its screen. Core scrolls the agent for that and puts its view back; two readers take turns. The agent must be idle, else the command fails with `agent_not_idle`. While somebody is attached to it with `apollo agent attach`, it is not scrolled: a script gets only the lines on the screen, and no error. When core can't scroll as far as you asked, you get what it found, and the API says `truncated: true`.
 
@@ -318,7 +318,7 @@ A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo c
 When something goes wrong, look into `apollo.log` in the state folder, `~/.local/state/apollo/`, or `%LOCALAPPDATA%\apollo` on Windows. `apollo --help` prints its path. All windows, commands and sessions write to this one file:
 
 ```text
-2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
+2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.1, session default
 2026-12-29T17:31:40.007Z error tui[4242]: cannot show a notification: No such file or directory (os error 2)
 2026-12-29T17:32:08.310Z info  tui[4242]: machine "office" is out of reach
 2026-12-29T18:02:51.660Z info  cmd[5151]: stops session default
@@ -340,4 +340,4 @@ What fails again and again is one line when it begins. Each further try is `debu
 
 The log never holds what you type, what programs print, their arguments, prompts, messages, the clipboard, or tokens. It also doesn't quote your settings, ssh, or a server. It says what kind of error it was. It does hold the names of terminals and machines, and paths.
 
-Over 1 MB, the file moves to `apollo.log.1`, in place of an older one. [Apollo-core has logs of its own](https://github.com/ForYouzi/apollo-core/wiki/Usage#logs), which say when a program started and ended.
+Over 1 MB, the file moves to `apollo.log.1`, in place of an older one. [Apollo-core has logs of its own](https://github.com/apollo-dev-tools/apollo-core/wiki/Usage#logs), which say when a program started and ended.

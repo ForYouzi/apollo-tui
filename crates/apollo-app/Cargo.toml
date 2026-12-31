@@ -23,6 +23,9 @@ apollo = []
 name = "apollo"
 path = "src/bin/apollo.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 apollo-agents.workspace = true
 apollo-hooks.workspace = true
@@ -37,7 +40,6 @@ crossterm.workspace = true
 ctrlc.workspace = true
 interprocess.workspace = true
 libc.workspace = true
-portable-pty.workspace = true
 png.workspace = true
 ratatui.workspace = true
 regex.workspace = true
@@ -53,6 +55,10 @@ tracing.workspace = true
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
 schemars.workspace = true
+
+[dev-dependencies]
+# The tests show the program in a terminal of theirs.
+portable-pty.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # logind says when the computer sleeps.

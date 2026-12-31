@@ -684,14 +684,18 @@ fn unknown_config_key_diagnostics(
     paths.dedup();
     paths
         .into_iter()
-        .map(|path| {
-            format!(
-                "unknown config key {}; ignoring key",
-                format_config_key_path(&path)
-            )
-        })
+        .map(|path| format_config_key_path(&path))
+        .filter(|key| !WITHOUT_EFFECT.contains(&key.as_str()))
+        .map(|key| format!("unknown config key {key}; ignoring key"))
         .collect()
 }
+
+/// Settings that are gone and never did anything. Nobody has to change a config for them.
+const WITHOUT_EFFECT: [&str; 3] = [
+    "ui.prompt_new_workspace_name",
+    "update.channel",
+    "update.version_check",
+];
 
 /// What replaced a setting that v0.5.8 had.
 fn name_what_replaced_a_setting(diagnostics: &mut [String]) {
@@ -1198,6 +1202,17 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_that_never_did_anything_is_gone_without_a_word() {
+        let content = "[ui]\nprompt_new_workspace_name = true\nprompt_new_tab_name = true\n";
+        let live = super::load_live_config_from_str(content).unwrap();
+        let first = super::load_from_str(content);
+        assert!(first.config.ui.prompt_new_tab_name);
+        for diagnostics in [first.diagnostics, live.diagnostics] {
+            assert_eq!(diagnostics, Vec::<String>::new());
+        }
+    }
+
+    #[test]
     fn the_old_setting_for_programs_without_elevation_names_the_command() {
         let content = "[server]\nallow_unelevated_clients = true\n";
         let live = super::load_live_config_from_str(content).unwrap();
@@ -1214,6 +1229,23 @@ mod tests {
                 "{told}"
             );
         }
+    }
+
+    #[test]
+    fn an_old_config_with_the_settings_of_the_updater_has_no_mistake() {
+        let content =
+            "[update]\nchannel = \"preview\"\nversion_check = false\nmanifest_check = false\n";
+        let live = super::load_live_config_from_str(content).unwrap();
+        for loaded in [super::load_from_str(content), live] {
+            assert_eq!(loaded.diagnostics, [] as [String; 0]);
+            assert_eq!(loaded.invalid_sections, [] as [String; 0]);
+            assert!(!loaded.config.update.manifest_check);
+        }
+        let other = super::load_from_str("[update]\nchannels = 1\n");
+        assert_eq!(
+            other.diagnostics,
+            ["unknown config key update.channels; ignoring key"]
+        );
     }
 
     #[test]

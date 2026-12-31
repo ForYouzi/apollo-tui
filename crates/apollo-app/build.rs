@@ -6,8 +6,6 @@ mod build_commit;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=APOLLO_BUILD_CHANNEL");
-    println!("cargo:rerun-if-env-changed=APOLLO_BUILD_ID");
     emit_apollo_build_commit();
 }
 

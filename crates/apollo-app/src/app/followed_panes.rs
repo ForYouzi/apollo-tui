@@ -99,6 +99,11 @@ impl App {
         let alone = self.is_only_window();
         let mut followed = std::mem::take(&mut self.followed);
         let used = std::mem::take(&mut followed.used);
+        for id in followed.shown.difference(&shown) {
+            if let Some(runtime) = self.terminal_runtimes.get(id) {
+                runtime.hide();
+            }
+        }
         followed.note_shown(&shown);
         for id in &shown {
             if self.terminal_runtimes.get(id).is_none() && followed.may_attach(id) {

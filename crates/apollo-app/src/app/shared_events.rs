@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::plugins_on_core::{Fate, Noted};
 use super::App;
 use crate::api::schema::{EventEnvelope, EventKind};
 use crate::events::{AppEvent, CoreNews};
@@ -14,9 +15,10 @@ use crate::shared::events::{difference, LayoutEvent};
 use crate::shared::layout::{Layout, DOCUMENT};
 use crate::shared::sync::{ChangeError, Clock, Emit, SystemClock};
 
-/// The topic: `{from, events}` with `{event}` for each event.
+/// The topic: `{from, sent, events}` with `{event}` for each event. `sent` goes up with every message
+/// of a process.
 /// What goes with a write of the layout has its version in `layout`, also when there is no event.
-/// What is too long for one topic comes in parts, `{from, id, part, parts, text}`: core gives no
+/// What is too long for one topic comes in parts, `{from, sent, id, part, parts, text}`: core gives no
 /// word that they arrive in order.
 pub(super) const TOPIC: &str = "tui.event";
 /// Core sends the events of a write right behind it. So long after a layout without any, its writer
@@ -41,9 +43,11 @@ pub(super) struct SharedEvents {
     /// Events of the change that is going on. They count once it is written.
     staged: Vec<EventEnvelope>,
     /// What hooks of plugins will hear of them.
-    staged_hooks: Vec<String>,
+    staged_hooks: Noted,
     /// The version that the layout gets with that change.
     staged_for: u64,
+    /// How many messages this process made. The last one can be on its way, or never go.
+    sent: u64,
     /// The last layout whose events were all heard here, and what was heard since.
     known: Layout,
     heard: Vec<(EventKind, String)>,
@@ -79,7 +83,7 @@ fn in_parts(message: Value, id: impl FnOnce() -> u64) -> Vec<Value> {
     if text.len() <= LONGEST {
         return vec![message];
     }
-    let from = &message["from"];
+    let (from, sent) = (&message["from"], &message["sent"]);
     let id = format!("{}-{:x}", from.as_str().unwrap_or_default(), id());
     let mut texts = Vec::new();
     let mut rest = text.as_str();
@@ -97,7 +101,7 @@ fn in_parts(message: Value, id: impl FnOnce() -> u64) -> Vec<Value> {
         .into_iter()
         .enumerate()
         .map(|(part, text)| {
-            json!({"from": from, "id": id, "part": part, "parts": parts, "text": text})
+            json!({"from": from, "sent": sent, "id": id, "part": part, "parts": parts, "text": text})
         })
         .collect()
 }
@@ -187,7 +191,7 @@ impl App {
         if surely {
             events.staged.clear();
             let hooks = std::mem::take(&mut events.staged_hooks);
-            self.settle_hooks(&hooks, false);
+            self.settle_hooks(hooks, Fate::Not);
         }
     }
 
@@ -199,10 +203,10 @@ impl App {
         };
         let staged = std::mem::take(&mut events.staged);
         let hooks = std::mem::take(&mut events.staged_hooks);
-        let version = events.staged_for;
+        let (version, sent) = (events.staged_for, events.sent);
         match result {
             Ok(_) => {
-                self.settle_hooks(&hooks, true);
+                self.settle_hooks(hooks, Fate::Happened(sent));
                 for event in staged {
                     self.note_heard(&event);
                     self.event_hub.push(event);
@@ -211,9 +215,11 @@ impl App {
             Err(error) => {
                 // Its answer can be lost. Then the layout says whether it happened.
                 let unclear = matches!(error, ChangeError::Store(_));
-                if !(unclear && self.can_be_written(version)) {
-                    self.settle_hooks(&hooks, false);
-                }
+                let fate = match unclear && self.can_be_written(version) {
+                    true => Fate::Unclear(version),
+                    false => Fate::Not,
+                };
+                self.settle_hooks(hooks, fate);
             }
         }
     }
@@ -233,22 +239,30 @@ impl App {
         if events.is_empty() {
             return;
         }
-        self.note_for_hooks(&events, None);
+        let noted = self.note_for_hooks(&events, None);
         if let Some(core) = self.core() {
             for message in self.messages(&events) {
                 let message = json!({"topic": message.topic, "data": message.data});
                 super::on_core::emit(&core, message);
             }
         }
+        // What was noted runs already.
+        if let (Noted::Late(_), Some(sent)) = (&noted, self.shared_events().map(|events| events.sent)) {
+            self.settle_hooks(noted, Fate::Happened(sent));
+        }
         events.into_iter().for_each(|event| self.event_hub.push(event));
     }
 
-    fn messages(&self, events: &[EventEnvelope]) -> Vec<Emit> {
+    fn messages(&mut self, events: &[EventEnvelope]) -> Vec<Emit> {
         if events.is_empty() {
             return Vec::new();
         }
+        let sent = self.shared_events().map(|events| {
+            events.sent += 1;
+            events.sent
+        });
         let events: Vec<_> = events.iter().map(|event| json!({"event": event})).collect();
-        let message = json!({"from": self.my_name(), "events": events});
+        let message = json!({"from": self.my_name(), "sent": sent, "events": events});
         in_parts(message, || SystemClock.random())
             .into_iter()
             .map(|data| Emit {

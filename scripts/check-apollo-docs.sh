@@ -18,7 +18,7 @@ set -u
 
 LOGO_SHA256=4a269394bc21a1da3e626f94727ec953f9a1a6c5f99a2c5e33f39529bf5335de
 READMES="README.md README.zh-CN.md"
-WIKI=https://github.com/ForYouzi/apollo-tui/wiki
+WIKI=https://github.com/apollo-dev-tools/apollo-tui/wiki
 
 ROOT=${1:-$(cd "$(dirname "$0")/.." && pwd -P)}
 cd "$ROOT" || { echo "docs gate: no such root: $ROOT" >&2; exit 2; }
@@ -71,7 +71,7 @@ for readme in $READMES; do
         [ -f "$image" ] || problem "$readme: missing image $image"
     done
     # Preview builds are pre-releases, which /releases/latest never shows. apollo-core has none.
-    if grep -F 'releases/latest' "$readme" | grep -qvF 'github.com/ForYouzi/apollo-core/releases/latest/'; then
+    if grep -F 'releases/latest' "$readme" | grep -qvF 'github.com/apollo-dev-tools/apollo-core/releases/latest/'; then
         problem "$readme: links releases/latest (pre-releases are not listed there)"
     fi
     if grep -Eiq -e 'user-attachments/assets' -e '<video' \

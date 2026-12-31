@@ -302,12 +302,7 @@ impl ClientShellState {
                     let text = text.into_string();
                     if matches!(
                         self.overlay,
-                        Some(
-                            ClientShellOverlay::Onboarding
-                                | ClientShellOverlay::ProductAnnouncement(_)
-                                | ClientShellOverlay::ReleaseNotes(_)
-                                | ClientShellOverlay::Inspection(_)
-                        )
+                        Some(ClientShellOverlay::Onboarding | ClientShellOverlay::Inspection(_))
                     ) {
                         self.reconcile_input_source();
                         continue;
@@ -345,12 +340,7 @@ impl ClientShellState {
                     self.leave_control_mode(&mut outcome);
                     if matches!(
                         self.overlay,
-                        Some(
-                            ClientShellOverlay::Onboarding
-                                | ClientShellOverlay::ProductAnnouncement(_)
-                                | ClientShellOverlay::ReleaseNotes(_)
-                                | ClientShellOverlay::Inspection(_)
-                        )
+                        Some(ClientShellOverlay::Onboarding | ClientShellOverlay::Inspection(_))
                     ) {
                         self.reconcile_input_source();
                         continue;
@@ -749,8 +739,6 @@ impl ClientShellState {
             self.overlay,
             Some(
                 ClientShellOverlay::Onboarding
-                    | ClientShellOverlay::ProductAnnouncement(_)
-                    | ClientShellOverlay::ReleaseNotes(_)
                     | ClientShellOverlay::Inspection(_)
                     | ClientShellOverlay::Machine(_)
                     | ClientShellOverlay::StartAgent(_)
@@ -1361,8 +1349,6 @@ impl ClientShellState {
             self.overlay,
             Some(
                 ClientShellOverlay::Onboarding
-                    | ClientShellOverlay::ProductAnnouncement(_)
-                    | ClientShellOverlay::ReleaseNotes(_)
                     | ClientShellOverlay::Inspection(_)
                     | ClientShellOverlay::Machine(_)
                     | ClientShellOverlay::StartAgent(_)

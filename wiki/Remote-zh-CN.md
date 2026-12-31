@@ -89,7 +89,7 @@
 另一台机器只需要 `apollo-core`，它让那里的程序保持运行。下面的命令在 Linux 和 macOS 上安装它：
 
 ```sh
-curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh
 ```
 
 那里不需要 Apollo。即使已经安装，你电脑上的窗口也不会启动它。

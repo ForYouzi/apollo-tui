@@ -126,6 +126,57 @@ fn the_list_of_machines_is_that_of_core() {
     assert_eq!(of_core(), Value::Null);
 }
 
+/// The commands of its tab bar run there too, on the line that it has anyway.
+#[test]
+fn a_window_and_the_helper_have_one_line_each_to_a_machine() {
+    let Some(world) = World::new("lines") else {
+        return;
+    };
+    let command = "(while :; do echo . >>~/runs; sleep 0.1; done) & echo status; wait";
+    let settings = |command: &str| {
+        format!(
+            "[ui]\ntab_bar_right = [{{ type = \"command\", interval_seconds = 1, \
+             timeout_seconds = 3600, command = \"{command}\" }}]\n"
+        )
+    };
+    world.configure("here", &settings(command));
+    world.add_machine();
+    world.says(&["--machine", "office", "workspace", "create"]);
+    let runs = || std::fs::read(world.path("there/h/runs")).map_or(0, |text| text.len());
+    let mut window = world.remote_window(&[]);
+    wait("the command runs there", || (runs() > 5).then_some(()));
+    // By the process that works there, and its parent.
+    let lines = || {
+        let list = Command::new("ps")
+            .args(["-axo", "pid=,ppid=,command="])
+            .output()
+            .unwrap();
+        let list = String::from_utf8_lossy(&list.stdout).into_owned();
+        let core = world.path("here/bin/apollo-core").display().to_string();
+        let mut parents: Vec<String> = list
+            .lines()
+            .filter(|line| line.contains(&format!("{core} connect --on ")))
+            .map(|line| line.split_whitespace().nth(1).unwrap().to_owned())
+            .collect();
+        parents.sort();
+        parents
+    };
+    let both = wait("two lines", || {
+        Some(lines()).filter(|lines| lines.len() >= 2)
+    });
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_ne!(both[0], both[1], "one process has two");
+    window.types_until("echo ty''ped", "typed", PATIENCE);
+
+    // New settings end it there.
+    world.configure("here", &settings("echo the new one"));
+    world.says(&["--machine", "office", "server", "reload-config"]);
+    window.sees("the new one");
+    let last = runs();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(runs() <= last + 4, "it runs on: {last}, then {}", runs());
+}
+
 #[test]
 fn core_is_updated_here_and_on_the_other_machine() {
     let Some(world) = World::new("fresh") else {
@@ -1487,8 +1538,14 @@ fn agent(world: &World) -> String {
 }
 
 impl World {
-    /// Asks the core there as a plain client.
+    /// Asks the core there as a plain client, again while one that just ended or starts says nothing.
     fn core_there(&self, method: &str, params: Value) -> Value {
+        wait("core there answers", || {
+            self.ask_core_there(method, &params)
+        })
+    }
+
+    fn ask_core_there(&self, method: &str, params: &Value) -> Option<Value> {
         let mut client = self.command("there", "apollo-core");
         client
             .arg("connect")
@@ -1496,14 +1553,18 @@ impl World {
             .stdout(Stdio::piped());
         let mut client = client.spawn().unwrap();
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
+        // It can have ended before it reads the call.
+        let _ = writeln!(client.stdin.as_mut().unwrap(), "{call}");
         let mut answer = String::new();
         BufReader::new(client.stdout.take().unwrap())
             .read_line(&mut answer)
             .unwrap();
         drop(client.stdin.take());
         client.wait().unwrap();
-        serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
+        if answer.is_empty() {
+            return None;
+        }
+        Some(serde_json::from_str::<Value>(&answer).unwrap()["result"].take())
     }
 
     /// Core there and its holders end at once, as when the power goes.

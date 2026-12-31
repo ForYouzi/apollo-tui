@@ -7,12 +7,12 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::kept::{About, Kept};
+use super::kept::{About, Kept, Seen};
 use super::typed::{Lost, Program, Typing};
 
 /// The protocol generation of core that Apollo speaks.
@@ -234,6 +234,13 @@ pub(crate) struct Asked {
     answer: Receiver<Reply>,
 }
 
+impl Asked {
+    /// What [`Core::cancel`] takes.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+}
+
 /// Calls that were sent before anybody needs their answers.
 #[derive(Default)]
 struct Ahead {
@@ -362,8 +369,10 @@ pub(crate) struct Core {
     next_id: AtomicU64,
     hello: Value,
     ahead: Mutex<Ahead>,
-    /// Only on another machine: here a call takes no time.
-    kept: Option<Mutex<Kept>>,
+    /// All that is followed on another machine. Here a call takes no time.
+    kept: Mutex<Kept>,
+    /// News came that `kept` knows now, or none will.
+    told: Condvar,
 }
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -452,17 +461,17 @@ fn check(hello: &Value) -> Result<(), CoreError> {
 
 impl Core {
     pub(crate) fn connect(command: Command) -> Result<Arc<Self>, CoreError> {
-        Self::connect_with(command, None)
+        Self::connect_with(command, Kept::only(apollo_hooks::DOCUMENT))
     }
 
     /// Keeps documents: each call takes a trip to another machine.
     pub(crate) fn connect_far(command: Command) -> Result<Arc<Self>, CoreError> {
-        Self::connect_with(command, Some(Mutex::default()))
+        Self::connect_with(command, Kept::default())
     }
 
     fn connect_with(
         mut command: Command,
-        kept: Option<Mutex<Kept>>,
+        kept: Kept,
     ) -> Result<Arc<Self>, CoreError> {
         let (child, line, reader, hello) = dial(&mut command)?;
         let core = Arc::new(Self {
@@ -473,7 +482,8 @@ impl Core {
             next_id: AtomicU64::new(1),
             hello,
             ahead: Mutex::default(),
-            kept,
+            kept: Mutex::new(kept),
+            told: Condvar::new(),
         });
         core.read_from(reader)?;
         Ok(core)
@@ -509,12 +519,6 @@ impl Core {
     /// Core is about to end, and this process must not start it again.
     pub(crate) fn leave(&self) {
         lock(&self.shared).leaving = true;
-    }
-
-    /// Closes this connection for good. Core ends the commands that still run on it.
-    pub(crate) fn close(&self) {
-        self.leave();
-        self.hang_up();
     }
 
     /// Ends the line, as one that nothing comes over any more. It is dialed again.
@@ -607,10 +611,35 @@ impl Core {
 
     /// The answer, when it is here already.
     fn known(&self, method: &str, params: &Value) -> Option<Reply> {
-        self.take_ahead(method, params).or_else(|| {
-            let kept = self.kept.as_ref()?;
-            lock(kept).answer(method, params).map(Ok)
-        })
+        self.take_ahead(method, params)
+            .or_else(|| lock(&self.kept).answer(method, params).map(Ok))
+    }
+
+    /// A document that this process follows, as far as core told, without a call. `None`: only core
+    /// knows it.
+    pub(crate) fn followed(&self, name: &str) -> Option<(Value, Seen)> {
+        lock(&self.kept).followed(name)
+    }
+
+    /// The name of this process in the messages to all others, whose numbers are in `sent`.
+    pub(crate) fn knows_itself(&self, me: &str) {
+        lock(&self.kept).knows_itself(me);
+    }
+
+    /// Waits until a message of this process came back, and with it all that core told before. False
+    /// when that is not known.
+    pub(crate) fn heard_back(&self, message: u64, seen: Seen, patience: Duration) -> bool {
+        let end = Instant::now() + patience;
+        let mut kept = lock(&self.kept);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match kept.has_heard(message, seen) {
+                Some(false) if !left.is_zero() => {}
+                heard => return heard == Some(true),
+            }
+            let waited = self.told.wait_timeout(kept, left);
+            kept = waited.unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
     }
 
     /// Calls a method and waits for its answer.
@@ -658,7 +687,29 @@ impl Core {
     }
 
     pub(crate) fn hear(&self, asked: &Asked) -> Reply {
-        self.wait(asked.method, asked.id, &asked.answer, CALL_TIMEOUT)
+        self.hear_for(asked, CALL_TIMEOUT)
+    }
+
+    /// The same for a call that takes its time.
+    pub(crate) fn hear_for(&self, asked: &Asked, timeout: Duration) -> Reply {
+        self.wait(asked.method, asked.id, &asked.answer, timeout)
+    }
+
+    /// Makes core end what a call started, such as the program of `machine.exec`. Whoever waits for
+    /// the answer hears that at once, as core gives none then.
+    pub(crate) fn cancel(&self, call: u64) {
+        let Some(waiting) = lock(&self.shared).waiting.remove(&call) else {
+            return;
+        };
+        let _ = waiting.reply.send(Err(CoreError::new("cancelled", "the call was cancelled")));
+        let cancel = json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": call}});
+        // Without a line core ended it already.
+        let _ = self.write(Way::Calls(None), DATA, cancel.to_string().as_bytes());
+    }
+
+    /// The next read of this document asks core, also when it is kept.
+    pub(crate) fn doubt(&self, name: &str) {
+        lock(&self.kept).doubt(name);
     }
 
     /// The answer if it is there already.
@@ -671,7 +722,12 @@ impl Core {
 
     fn wait(&self, method: &str, id: u64, answer: &Receiver<Reply>, timeout: Duration) -> Reply {
         answer.recv_timeout(timeout).unwrap_or_else(|_| {
-            lock(&self.shared).waiting.remove(&id);
+            let waiting = lock(&self.shared).waiting.remove(&id);
+            let about = waiting.and_then(|waiting| waiting.about);
+            if let Some(About::Set(name, _)) = about {
+                // Core can have done it.
+                lock(&self.kept).doubt(&name);
+            }
             Err(CoreError::unanswered(method))
         })
     }
@@ -828,7 +884,7 @@ impl Core {
             if shared.lost {
                 return Err(lost());
             }
-            let about = self.kept.as_ref().and_then(|kept| lock(kept).about(method, &params));
+            let about = lock(&self.kept).about(method, &params);
             shared.waiting.insert(
                 id,
                 Waiting {
@@ -904,10 +960,11 @@ impl Core {
             (CLOSE, _) => Item::Close(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
             _ => return,
         };
-        if let (Some(kept), Item::Data(news)) = (&self.kept, &item) {
+        if let Item::Data(news) = &item {
             let stream = shared.streams.get(&channel);
             if stream.is_some_and(|stream| stream.method == "events.subscribe") {
-                lock(kept).news(channel, news);
+                lock(&self.kept).news(channel, news);
+                self.told.notify_all();
             }
         }
         if kind == CLOSE {
@@ -935,8 +992,8 @@ impl Core {
         } else {
             Err(CoreError::from_reply(&message["error"]))
         };
-        if let (Some(kept), Some(about)) = (&self.kept, waiting.about) {
-            lock(kept).came(about, &reply);
+        if let Some(about) = waiting.about {
+            lock(&self.kept).came(about, &reply);
         }
         // Before the next frame is read: that can be on the new channel already.
         let mut unneeded = None;
@@ -973,10 +1030,8 @@ impl Core {
         self.drop_ahead();
         let mut shared = lock(&self.shared);
         shared.lost = true;
-        if let Some(kept) = &self.kept {
-            // Nobody tells what changes from here on.
-            *lock(kept) = Kept::default();
-        }
+        lock(&self.kept).forget();
+        self.told.notify_all();
         if !shared.leaving && self.is_main() {
             crate::logging::rare(format_args!("lost apollo-core, tries to connect again"));
         }
@@ -1401,6 +1456,11 @@ mod tests {
     /// The same. All that it gets is in this file.
     #[cfg(unix)]
     fn core_that_writes(file: &str) -> Arc<Core> {
+        Core::connect(command_that_writes(file)).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn command_that_writes(file: &str) -> Command {
         let hello = json!({"jsonrpc": "2.0", "id": 0, "result": hello(GENERATION, METHODS)});
         let mut command = Command::new("/bin/sh");
         command
@@ -1410,7 +1470,25 @@ mod tests {
             ])
             .env("HELLO", hello.to_string())
             .env("FILE", file);
-        Core::connect(command).unwrap()
+        command
+    }
+
+    /// Core can have done it, so what is kept from before is not the truth any more.
+    #[cfg(unix)]
+    #[test]
+    fn a_document_is_asked_again_after_a_write_without_an_answer() {
+        let core = Core::connect_far(command_that_writes("/dev/null")).unwrap();
+        let kept = &core.kept;
+        let answer = json!({"value": "old", "version": 3});
+        let docs = json!({"docs": [{"name": "tui.a", "version": 3}]});
+        lock(kept).came(About::Follow(vec!["tui.a".into()]), &Ok(docs));
+        lock(kept).came(About::Get("tui.a".into()), &Ok(answer.clone()));
+        let known = || core.known("doc.get", &json!({"name": "tui.a"}));
+        assert_eq!(known().unwrap().unwrap(), answer);
+        let soon = Duration::from_millis(20);
+        let write = json!({"name": "tui.a", "value": "new", "version": 3});
+        assert!(core.call_for("doc.set", write, soon).is_err());
+        assert!(known().is_none());
     }
 
     #[cfg(unix)]
@@ -1428,6 +1506,30 @@ mod tests {
         let stream = core.stream_of(&open);
         lock(&core.shared).streams.insert(channel, open);
         stream
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_call_ends_here_and_core_hears_it() {
+        let name = format!("apollo-cancel-{}", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        let core = core_that_writes(file.to_str().unwrap());
+        let ask = || core.ask("machine.exec", json!({"argv": ["sleep"]})).unwrap();
+        let (ended, other) = (ask(), ask());
+        core.cancel(ended.id());
+        // That one is over.
+        core.cancel(ended.id());
+        assert_eq!(core.hear(&ended).unwrap_err().kind, "cancelled");
+        assert!(core.heard(&other).is_none());
+        let told = || String::from_utf8_lossy(&std::fs::read(&file).unwrap_or_default()).into_owned();
+        let cancel = |id: u64| format!("\"$/cancelRequest\",\"params\":{{\"id\":{id}}}");
+        let end = Instant::now() + Duration::from_secs(10);
+        while !told().contains(&cancel(ended.id())) {
+            assert!(Instant::now() < end, "{}", told());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(told().matches("cancelRequest").count(), 1);
+        std::fs::remove_file(file).unwrap();
     }
 
     /// The line to another machine is cut and back while a picture comes.
@@ -1526,7 +1628,7 @@ mod tests {
         });
         // Another viewer may lead by now, so this one doesn't claim the terminal.
         let told = json!({"bg": "#ffffff", "size": {"cols": 100, "rows": 30}});
-        let end = std::time::Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(10);
         loop {
             let got = std::fs::read(&file).unwrap_or_default();
             let mut frames = Vec::new();
@@ -1543,7 +1645,7 @@ mod tests {
                 assert_eq!(serde_json::from_slice::<Value>(payload).unwrap(), told);
                 break;
             }
-            assert!(std::time::Instant::now() < end, "nothing was told");
+            assert!(Instant::now() < end, "nothing was told");
             std::thread::sleep(Duration::from_millis(10));
         }
         std::fs::remove_file(file).unwrap();

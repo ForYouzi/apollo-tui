@@ -6,9 +6,9 @@
 
 **面向编码智能体的 tmux 风格终端工作区：可点击的链接、智能体标签页、一份配置。**
 
-[![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-tui/releases) [![CI](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/apollo-dev-tools/apollo-tui?include_prereleases&label=release&color=f5b82e)](https://github.com/apollo-dev-tools/apollo-tui/releases) [![CI](https://github.com/apollo-dev-tools/apollo-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/apollo-dev-tools/apollo-tui/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
 
-**[下载](https://github.com/ForYouzi/apollo-tui/releases)** · **[文档](https://github.com/ForYouzi/apollo-tui/wiki/Home-zh-CN)**
+**[下载](https://github.com/apollo-dev-tools/apollo-tui/releases)** · **[文档](https://github.com/apollo-dev-tools/apollo-tui/wiki/Home-zh-CN)**
 
 <sub>Apple 芯片的 macOS · Linux x86_64 与 arm64 · Windows x86_64</sub>
 
@@ -29,15 +29,15 @@
 在 **Apple 芯片的 Mac**（macOS 11 或更新版本）或 **Linux**（x86_64 或 arm64）上，一行命令即可安装：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh
 ```
 
 它会下载最新的 Apollo 发行版，校验 `SHA256SUMS`，把 `apollo` 安装到 `~/.local/opt`，并链接到 `~/.local/bin`。传入 `-s -- --no-link` 可跳过链接。如果 `~/.local/bin` 不在 `PATH` 中，安装脚本会打印需要添加的那一行。0.5.8 是支持 Intel Mac 的最后一个版本；在 Intel Mac 上，安装脚本会说明这一点，并且不做任何改动。
 
-你的程序运行在 [apollo-core](https://github.com/ForYouzi/apollo-core) 中，所有窗口关闭后它们仍会继续运行。只需安装一次：
+你的程序运行在 [apollo-core](https://github.com/apollo-dev-tools/apollo-core) 中，所有窗口关闭后它们仍会继续运行。只需安装一次：
 
 ```sh
-curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh
 ```
 
 然后运行：
@@ -49,16 +49,16 @@ apollo
 在 **Windows x64**（Windows 10 2018 年 10 月版或更新版本）上，请改用这条命令：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1 | iex"
 ```
 
 它以同样的方式校验下载内容，把 `apollo.exe` 安装到 `%LOCALAPPDATA%\Apollo\releases`，并打印运行命令和加入 `PATH` 的命令。在 Windows 上用这条命令安装 apollo-core：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.ps1 | iex"
 ```
 
-没有 apollo-core 在运行时，Apollo 会启动它。要使用有自己工作区的单独会话，请运行 `apollo --session NAME`。手动安装、在 Windows 上编译和智能体钩子请见[安装指南](https://github.com/ForYouzi/apollo-tui/wiki/Install-zh-CN)。
+没有 apollo-core 在运行时，Apollo 会启动它。要使用有自己工作区的单独会话，请运行 `apollo --session NAME`。手动安装、在 Windows 上编译和智能体钩子请见[安装指南](https://github.com/apollo-dev-tools/apollo-tui/wiki/Install-zh-CN)。
 
 手动安装时，请把同一发行版的 zip 和 `SHA256SUMS` 放在新的目录中。在该目录运行 `shasum -a 256 -c SHA256SUMS --ignore-missing`，确认所选 zip 显示 `OK` 后再解压。
 
@@ -127,7 +127,7 @@ bg = "#83a598"
 bold = true
 ```
 
-图标自带默认值。在 `[apollo.ui.tab_icons]` 或 `[apollo.ui.sidebar_icons]` 中只填写要覆盖的键；未填写的键保留默认值。详见[配置](https://github.com/ForYouzi/apollo-tui/wiki/Configuration-zh-CN)。
+图标自带默认值。在 `[apollo.ui.tab_icons]` 或 `[apollo.ui.sidebar_icons]` 中只填写要覆盖的键；未填写的键保留默认值。详见[配置](https://github.com/apollo-dev-tools/apollo-tui/wiki/Configuration-zh-CN)。
 
 截图以 [crates/apollo-app/tests/fixtures/dot_configs_apollo.toml](crates/apollo-app/tests/fixtures/dot_configs_apollo.toml) 为基础配置。截图脚本明确设置 `sidebar_width = 40`；Apollo 的内置默认宽度为 40 列。截图使用当前外观设置的安全图标副本和 Rec Mono St.Helens 字体。脚本不读取实时配置。脚本还用固定的 `apollo` 标签替代主机名。
 

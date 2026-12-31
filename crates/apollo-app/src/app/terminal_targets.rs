@@ -221,7 +221,6 @@ mod tests {
         App::new(
             &crate::config::Config::default(),
             AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         )

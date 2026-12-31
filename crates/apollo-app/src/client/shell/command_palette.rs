@@ -503,7 +503,8 @@ impl ClientShellState {
             ResetWidth => self.keyboard_display_control(KeyCode::Home, out),
             IndexNext | IndexPrevious => self.preview_index_agent(a == IndexPrevious),
             AgentOrder => self.keyboard_display_control(KeyCode::F(6), out),
-            WhatsNew => self.open_release_notes(),
+            // Always off, with its reason: the notes are on the web page of the release.
+            WhatsNew => {}
             CopyLink => self.open_copy_link(out),
             FoldBranch | ExpandBranch => {
                 if let Some(id) = self.selected_tree_presented() {

@@ -291,7 +291,7 @@ fn validate_min_apollo_version(value: Option<&str>) -> Result<String, (&'static 
         "invalid_plugin_min_apollo_version",
         "plugin min_apollo_version is required",
     )?;
-    let required = crate::update::Version::parse(&value).ok_or_else(|| {
+    let required = crate::version::Version::parse(&value).ok_or_else(|| {
         (
             "invalid_plugin_min_apollo_version",
             format!(
@@ -300,7 +300,7 @@ fn validate_min_apollo_version(value: Option<&str>) -> Result<String, (&'static 
             ),
         )
     })?;
-    let current = crate::update::Version::current();
+    let current = crate::version::Version::current();
     if required > current {
         return Err((
             "plugin_requires_newer_apollo",

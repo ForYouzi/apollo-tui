@@ -7,14 +7,12 @@ use std::sync::{
 };
 
 use bytes::Bytes;
-use portable_pty::CommandBuilder;
-#[cfg(all(test, unix))]
-use portable_pty::{native_pty_system, PtySize};
 use ratatui::{layout::Rect, Frame};
 #[cfg(test)]
 use tokio::sync::watch;
 use tokio::sync::{mpsc, Notify};
 
+use crate::core::LaunchCommand;
 use crate::detect::{Agent, AgentState};
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
@@ -89,7 +87,7 @@ where
     })
 }
 
-fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
+fn apply_pane_terminal_env(cmd: &mut LaunchCommand) {
     // Each pane is rendered by apollo's own terminal layer, not the outer terminal
     // that launched the app. Advertising the inherited TERM leaks the host terminal
     // identity into shells and across SSH, which breaks redraw and cursor movement
@@ -105,7 +103,7 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     // Match the exact casing: Windows env keys are case-insensitive here, but
     // MSYS/Cygwin fish only reads the lowercase name.
     if !cmd
-        .iter_full_env_as_str()
+        .full_env()
         .any(|(key, _)| key == FISH_HANDLE_REFLOW_ENV_VAR)
     {
         cmd.env(FISH_HANDLE_REFLOW_ENV_VAR, "0");
@@ -144,7 +142,7 @@ const PARENT_AGENT_VARIABLES: [&str; 6] = [
 /// pi decides image support from environment variables only; its own
 /// `PI_IMAGE_PROTOCOL` override turns on Kitty graphics. A value the user set
 /// wins. `get_env` matches keys the way the platform does (case-insensitive on Windows, like pi's lookup there).
-fn apply_pane_image_env(cmd: &mut CommandBuilder, kitty_graphics_enabled: bool) {
+fn apply_pane_image_env(cmd: &mut LaunchCommand, kitty_graphics_enabled: bool) {
     if kitty_graphics_enabled && cmd.get_env(PI_IMAGE_PROTOCOL_ENV_VAR).is_none() {
         cmd.env(PI_IMAGE_PROTOCOL_ENV_VAR, "kitty");
     }
@@ -212,7 +210,7 @@ impl PaneLaunchEnv {
     }
 }
 
-fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
+fn apply_pane_launch_env(cmd: &mut LaunchCommand, launch_env: &PaneLaunchEnv) {
     // A new pane is not a child agent of the process that started the server.
     // Explicit launch env below can opt back into an intentional child session.
     for key in PARENT_AGENT_VARIABLES {
@@ -542,7 +540,7 @@ pub struct PaneRuntime {
     detect_handle: tokio::task::AbortHandle,
     /// What a test without core would have started.
     #[cfg(test)]
-    launched: Mutex<Option<CommandBuilder>>,
+    launched: Mutex<Option<LaunchCommand>>,
 }
 
 enum PaneRuntimeIo {
@@ -638,7 +636,7 @@ fn shell_command(
     cwd: &std::path::Path,
     shell_config: PaneShellConfig<'_>,
     launch_env: &PaneLaunchEnv,
-) -> std::io::Result<CommandBuilder> {
+) -> std::io::Result<LaunchCommand> {
     let mut cmd = pane_shell_command_builder(shell_config)?;
     cmd.cwd(place().launch_folder(cwd));
     apply_pane_terminal_env(&mut cmd);
@@ -677,20 +675,20 @@ pub(crate) fn run_shell_on_core(
 
 /// What a new pane shows.
 enum PaneProgram {
-    Start(CommandBuilder),
+    Start(LaunchCommand),
     /// The shell of the machine runs this line, with what the command has beside its words.
-    Line(CommandBuilder, String),
+    Line(LaunchCommand, String),
     /// A terminal that core has already: its record.
     Found(serde_json::Value),
 }
 
 /// A command that a person wrote for a key. Only core brings a line to `cmd` as it is written.
-fn command_of_a_person(command: &str, windows: bool) -> (CommandBuilder, Option<String>) {
+fn command_of_a_person(command: &str, windows: bool) -> (LaunchCommand, Option<String>) {
     if !windows {
         let argv = ["/bin/sh", "-c", command].map(Into::into);
-        return (CommandBuilder::from_argv(argv.into()), None);
+        return (LaunchCommand::from_argv(argv.into()), None);
     }
-    let mut cmd = CommandBuilder::new_default_prog();
+    let mut cmd = LaunchCommand::login_shell();
     let (name, value) = crate::platform::ONLY_IN_PATH;
     cmd.env(name, value);
     (cmd, Some(command.to_owned()))
@@ -699,7 +697,7 @@ fn command_of_a_person(command: &str, windows: bool) -> (CommandBuilder, Option<
 /// Starts what `cmd` describes in a terminal of core and gives its record.
 fn run_on_core(
     core: &Arc<crate::core::Core>,
-    cmd: &CommandBuilder,
+    cmd: &LaunchCommand,
     line: Option<&str>,
     scrollback_bytes: usize,
     agent_detection: AgentDetection,
@@ -975,9 +973,8 @@ fn default_windows_pane_shell(path: Option<std::ffi::OsString>) -> String {
 /// signature with a non-empty, executable-image COFF header for a compatible
 /// machine and a PE32/PE32+ optional header that fits in the file.
 ///
-/// `portable-pty` resolves the configured shell with `Path::exists` and hands
-/// it straight to `CreateProcessW`, which does not fall back to later `PATH`
-/// entries, so a malformed, DLL, or foreign-architecture `pwsh.exe` must be
+/// What starts the shell takes the first file of that name and does not fall back
+/// to later `PATH` entries, so a malformed, DLL, or foreign-architecture `pwsh.exe` must be
 /// skipped here instead of selected. Actually launching the candidate is the
 /// only way to prove it loads, and this deliberately does not do that.
 #[cfg(any(windows, test))]
@@ -1185,7 +1182,7 @@ fn resolve_shell_for_login_mode(shell: &str) -> io::Result<String> {
 ///
 /// The snippet must not contain double quotes: powershell.exe parses its
 /// command line with its own rules that disagree with the ArgvQuote escaping
-/// portable-pty applies, and embedded `\"` sequences get corrupted in
+/// core applies, and embedded `\"` sequences get corrupted in
 /// transit. Single-quoted strings and `[char]` codes keep the round-trip
 /// byte-exact, and the OSC 9;9 payload is emitted unquoted (the original
 /// ConEmu form, which the cwd tracker accepts).
@@ -1222,7 +1219,7 @@ fn login_shell_args(shell: &str, target: ShellLaunchTarget) -> &'static [&'stati
 fn pane_shell_command_builder_for_target(
     shell_config: PaneShellConfig<'_>,
     target: ShellLaunchTarget,
-) -> io::Result<CommandBuilder> {
+) -> io::Result<LaunchCommand> {
     let shell = pane_shell(shell_config.default_shell);
     let login = shell_mode_uses_login_shell(shell_config.mode, target);
     let on_windows = target == ShellLaunchTarget::Windows;
@@ -1230,9 +1227,9 @@ fn pane_shell_command_builder_for_target(
         let shell = resolve_shell_for_login_mode(&shell)?;
         // Core starts the login shell of this person itself. It doesn't know the one of the config.
         let mut cmd = if shell_config.default_shell.trim().is_empty() {
-            CommandBuilder::new_default_prog()
+            LaunchCommand::login_shell()
         } else {
-            let mut cmd = CommandBuilder::new(&shell);
+            let mut cmd = LaunchCommand::new(&shell);
             cmd.args(login_shell_args(&shell, target));
             cmd
         };
@@ -1240,7 +1237,7 @@ fn pane_shell_command_builder_for_target(
         return Ok(cmd);
     }
 
-    let mut cmd = CommandBuilder::new(&shell);
+    let mut cmd = LaunchCommand::new(&shell);
     if login {
         cmd.args(login_shell_args(&shell, target));
     }
@@ -1258,7 +1255,7 @@ fn pane_shell_command_builder_for_target(
 pub(crate) fn shell_argv(shell_config: PaneShellConfig<'_>) -> io::Result<Option<Vec<String>>> {
     let command = pane_shell_command_builder(shell_config)?;
     let argv = command.get_argv();
-    Ok((!command.is_default_prog()).then(|| {
+    Ok((!command.is_login_shell()).then(|| {
         argv.iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect()
@@ -1272,7 +1269,7 @@ pub(crate) fn login_shell_argv(default_shell: &str) -> Vec<String> {
     vec![shell, "-l".to_owned()]
 }
 
-fn pane_shell_command_builder(shell_config: PaneShellConfig<'_>) -> io::Result<CommandBuilder> {
+fn pane_shell_command_builder(shell_config: PaneShellConfig<'_>) -> io::Result<LaunchCommand> {
     pane_shell_command_builder_for_target(shell_config, ShellLaunchTarget::current())
 }
 
@@ -1494,10 +1491,8 @@ impl PaneRuntime {
                 "argv must not be empty",
             ));
         };
-        let mut cmd = CommandBuilder::new(program);
-        for arg in args {
-            cmd.arg(arg);
-        }
+        let mut cmd = LaunchCommand::new(program);
+        cmd.args(args);
         cmd.cwd(place().launch_folder(&cwd));
         apply_pane_terminal_env(&mut cmd);
         apply_pane_launch_env(&mut cmd, launch_env);
@@ -1575,11 +1570,18 @@ impl PaneRuntime {
             appearance: host_terminal_appearance,
         };
         let started = !matches!(program, PaneProgram::Found(_));
-        let start = |cmd: &CommandBuilder, line| {
-            run_on_core(core, cmd, line, scrollback_limit_bytes, agent_detection, &view)
-                .inspect_err(|err| {
-                    tracing::error!("{spawn_error_message}: {}", crate::logging::known(err));
-                })
+        let start = |cmd: &LaunchCommand, line| {
+            run_on_core(
+                core,
+                cmd,
+                line,
+                scrollback_limit_bytes,
+                agent_detection,
+                &view,
+            )
+            .inspect_err(|err| {
+                tracing::error!("{spawn_error_message}: {}", crate::logging::known(err));
+            })
         };
         let record = match program {
             PaneProgram::Found(record) => record,
@@ -2295,6 +2297,11 @@ impl PaneRuntime {
         title.map(|_| self.pane_id)
     }
 
+    /// The pane left the screen. It can still be followed, and then its screen stays.
+    pub(crate) fn hide(&self) {
+        self.terminal.ghostty.forget_drawn_rows();
+    }
+
     /// Stops following the terminal and forgets its screen.
     pub(crate) fn leave(&self) {
         let Some(terminal) = self.shared_terminal() else {
@@ -2443,7 +2450,7 @@ impl PaneRuntime {
         let mut run = std::process::Command::new(program);
         run.args(args)
             .env_clear()
-            .envs(cmd.iter_full_env_as_str())
+            .envs(cmd.full_env())
             .stdin(std::process::Stdio::null());
         if let Some(cwd) = cmd.get_cwd() {
             run.current_dir(cwd);
@@ -2838,7 +2845,7 @@ mod tests {
             "CLAUDE_CODE_SESSION_ID",
             "CLAUDE_CODE_MESSAGING_TOKEN",
         ];
-        let mut cmd = CommandBuilder::new("shell");
+        let mut cmd = LaunchCommand::new("shell");
         for key in keys {
             cmd.env(key, "outer-session");
         }
@@ -2873,7 +2880,7 @@ mod tests {
             "ZELLIJ_SESSION_NAME",
             "ZELLIJ_PANE_ID",
         ];
-        let mut cmd = CommandBuilder::new("shell");
+        let mut cmd = LaunchCommand::new("shell");
         for key in keys {
             cmd.env(key, "outer-session");
         }
@@ -2894,7 +2901,7 @@ mod tests {
 
     #[test]
     fn pane_image_env_tells_pi_to_use_kitty_graphics_only_when_enabled() {
-        let mut enabled = CommandBuilder::new("shell");
+        let mut enabled = LaunchCommand::new("shell");
         enabled.env_remove(PI_IMAGE_PROTOCOL_ENV_VAR);
         apply_pane_image_env(&mut enabled, true);
         assert_eq!(
@@ -2902,7 +2909,7 @@ mod tests {
             Some(OsStr::new("kitty"))
         );
 
-        let mut disabled = CommandBuilder::new("shell");
+        let mut disabled = LaunchCommand::new("shell");
         disabled.env_remove(PI_IMAGE_PROTOCOL_ENV_VAR);
         apply_pane_image_env(&mut disabled, false);
         assert!(disabled.get_env(PI_IMAGE_PROTOCOL_ENV_VAR).is_none());
@@ -2912,7 +2919,7 @@ mod tests {
     fn pane_image_env_keeps_a_users_pi_image_protocol() {
         for value in ["none", "0", "iterm2"] {
             for enabled in [true, false] {
-                let mut cmd = CommandBuilder::new("shell");
+                let mut cmd = LaunchCommand::new("shell");
                 cmd.env(PI_IMAGE_PROTOCOL_ENV_VAR, value);
                 apply_pane_image_env(&mut cmd, enabled);
                 apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::default());
@@ -2924,7 +2931,7 @@ mod tests {
             }
         }
 
-        let mut explicit = CommandBuilder::new("shell");
+        let mut explicit = LaunchCommand::new("shell");
         explicit.env_remove(PI_IMAGE_PROTOCOL_ENV_VAR);
         apply_pane_image_env(&mut explicit, true);
         apply_pane_launch_env(
@@ -2941,7 +2948,7 @@ mod tests {
     #[test]
     fn pane_image_env_keeps_a_differently_cased_pi_image_protocol_on_windows() {
         // Windows env keys are case-insensitive, and so is pi's lookup there.
-        let mut cmd = CommandBuilder::new("shell");
+        let mut cmd = LaunchCommand::new("shell");
         cmd.env_remove(PI_IMAGE_PROTOCOL_ENV_VAR);
         cmd.env("pi_image_protocol", "none");
         apply_pane_image_env(&mut cmd, true);
@@ -2953,7 +2960,7 @@ mod tests {
 
     #[test]
     fn pane_terminal_env_tells_fish_that_apollo_reflows() {
-        let mut cmd = CommandBuilder::new("shell");
+        let mut cmd = LaunchCommand::new("shell");
         cmd.env_remove(FISH_HANDLE_REFLOW_ENV_VAR);
         apply_pane_terminal_env(&mut cmd);
         assert_eq!(
@@ -2964,7 +2971,7 @@ mod tests {
 
     #[test]
     fn pane_terminal_env_keeps_existing_fish_handle_reflow_entry() {
-        let mut cmd = CommandBuilder::new("shell");
+        let mut cmd = LaunchCommand::new("shell");
         cmd.env(FISH_HANDLE_REFLOW_ENV_VAR, "1");
         apply_pane_terminal_env(&mut cmd);
         apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::default());
@@ -2976,18 +2983,18 @@ mod tests {
 
     #[test]
     fn pane_terminal_env_sets_lowercase_fish_handle_reflow_beside_other_casing() {
-        let mut cmd = CommandBuilder::new("shell");
+        let mut cmd = LaunchCommand::new("shell");
         cmd.env_remove(FISH_HANDLE_REFLOW_ENV_VAR);
         cmd.env("FISH_HANDLE_REFLOW", "1");
         apply_pane_terminal_env(&mut cmd);
         assert!(cmd
-            .iter_full_env_as_str()
+            .full_env()
             .any(|entry| entry == (FISH_HANDLE_REFLOW_ENV_VAR, "0")));
     }
 
     #[test]
     fn pane_launch_env_explicit_fish_handle_reflow_wins() {
-        let mut explicit = CommandBuilder::new("shell");
+        let mut explicit = LaunchCommand::new("shell");
         explicit.env_remove(FISH_HANDLE_REFLOW_ENV_VAR);
         apply_pane_terminal_env(&mut explicit);
         apply_pane_launch_env(
@@ -3008,7 +3015,7 @@ mod tests {
             ("CLAUDE_CODE_MESSAGING_TOKEN".into(), "fake-token".into()),
             ("ITERM_SESSION_ID".into(), "intentional-host".into()),
         ];
-        let mut cmd = CommandBuilder::new("shell");
+        let mut cmd = LaunchCommand::new("shell");
         apply_pane_terminal_env(&mut cmd);
         apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::from_extra(extra.clone()));
 
@@ -3100,14 +3107,6 @@ mod tests {
 
     #[cfg(unix)]
     fn capture_shell_output(command: &str, extra_env: &[(&str, &str)]) -> String {
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .unwrap();
         let output_path = std::env::temp_dir().join(format!(
             "apollo-pane-term-test-{}-{}.txt",
             std::process::id(),
@@ -3116,9 +3115,8 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let mut cmd = CommandBuilder::new("/bin/sh");
-        cmd.arg("-c");
-        cmd.arg(format!("{command} > '{}'", output_path.display()));
+        let mut cmd = LaunchCommand::new("/bin/sh");
+        cmd.args(["-c", &format!("{command} > '{}'", output_path.display())]);
         cmd.cwd(std::env::current_dir().unwrap());
         cmd.env("TERM", "xterm-ghostty");
         cmd.env("COLORTERM", "falsecolor");
@@ -3127,8 +3125,16 @@ mod tests {
             cmd.env(key, value);
         }
 
-        let mut child = pair.slave.spawn_command(cmd).unwrap();
-        let status = child.wait().unwrap();
+        let [program, args @ ..] = cmd.get_argv() else {
+            unreachable!("it has a program");
+        };
+        let status = std::process::Command::new(program)
+            .args(args)
+            .current_dir(cmd.get_cwd().unwrap())
+            .env_clear()
+            .envs(cmd.full_env())
+            .status()
+            .unwrap();
         assert!(status.success(), "shell command failed: {status:?}");
 
         let output = std::fs::read_to_string(&output_path).unwrap();
@@ -3410,7 +3416,7 @@ mod tests {
             let of_config = build("/bin/sh");
             assert_eq!(of_config.get_argv(), &["/bin/sh", "-l"]);
             assert_eq!(of_config.get_env("SHELL"), Some("/bin/sh".as_ref()));
-            assert!(build(" ").is_default_prog());
+            assert!(build(" ").is_login_shell());
         }
     }
 
@@ -3423,7 +3429,7 @@ mod tests {
         .unwrap();
 
         assert!(
-            !cmd.is_default_prog(),
+            !cmd.is_login_shell(),
             "Windows login mode must not fall back to the default program (cmd.exe)"
         );
         assert_eq!(
@@ -3444,7 +3450,7 @@ mod tests {
             )
             .unwrap();
 
-            assert!(!cmd.is_default_prog(), "shell {shell:?}");
+            assert!(!cmd.is_login_shell(), "shell {shell:?}");
             assert_eq!(
                 cmd.get_argv(),
                 &[std::ffi::OsString::from(shell)],
@@ -3544,7 +3550,7 @@ mod tests {
             ShellLaunchTarget::OtherUnix,
         )
         .unwrap();
-        assert!(!cmd.is_default_prog());
+        assert!(!cmd.is_login_shell());
         assert_eq!(cmd.get_argv(), &[std::ffi::OsString::from("/bin/sh")]);
     }
 
@@ -3726,7 +3732,7 @@ mod tests {
             crate::config::ShellModeConfig::NonLogin,
         ))
         .unwrap();
-        assert!(!cmd.is_default_prog());
+        assert!(!cmd.is_login_shell());
         assert_eq!(cmd.get_argv(), &[std::ffi::OsString::from("/bin/sh")]);
     }
 
@@ -3863,9 +3869,9 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let pane_id = PaneId::from_raw(42);
 
-        tx.try_send(AppEvent::UpdateReady {
-            version: "9.9.9".into(),
-            install_command: "apollo update".into(),
+        tx.try_send(AppEvent::GitStatusRefreshed {
+            results: Vec::new(),
+            cache_updates: Vec::new(),
         })
         .unwrap();
 
@@ -3894,7 +3900,7 @@ mod tests {
             .await
             .expect("queue should yield first event")
             .expect("sender still alive");
-        assert!(matches!(first, AppEvent::UpdateReady { .. }));
+        assert!(matches!(first, AppEvent::GitStatusRefreshed { .. }));
 
         tokio::time::timeout(std::time::Duration::from_millis(50), async {
             (&mut publish).await;

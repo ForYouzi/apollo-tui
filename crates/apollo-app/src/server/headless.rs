@@ -427,7 +427,7 @@ impl HeadlessServer {
 
             // 6. Handle scheduled tasks.
             let now = Instant::now();
-            if self.handle_scheduled_tasks_headless(now, needs_render) {
+            if self.handle_scheduled_tasks_headless(now) {
                 needs_render = true;
                 needs_full_render = true;
                 needs_graphics_render = false;
@@ -611,14 +611,7 @@ impl HeadlessServer {
         stamp
     }
 
-    fn resize_shared_runtime_to_effective_size_before_input(&mut self) {
-        self.resize_shared_runtime_to_effective_size_with_pending_agent_resumes(false);
-    }
-
-    fn resize_shared_runtime_to_effective_size_with_pending_agent_resumes(
-        &mut self,
-        start_pending_agent_resumes: bool,
-    ) {
+    fn resize_shared_runtime_to_effective_size(&mut self) {
         let Some(client_id) = self.foreground_client_id else {
             return;
         };
@@ -626,7 +619,7 @@ impl HeadlessServer {
             return;
         };
         if matches!(client.mode, ClientConnectionMode::ClientShell) {
-            self.resize_shell_tab_if_controller(client_id, start_pending_agent_resumes);
+            self.resize_shell_tab_if_controller(client_id);
             return;
         }
         let cell_size = client.cell_size;
@@ -652,20 +645,6 @@ impl HeadlessServer {
         // even if the next rendered buffer compares equal to its cached frame.
         for client in self.clients.values_mut() {
             client.request_recompute();
-        }
-        if !start_pending_agent_resumes {
-            self.app.pending_agent_resume_deadline = None;
-            return;
-        }
-        let now = Instant::now();
-        self.app.sync_pending_agent_resume_deadline(now);
-        if self
-            .app
-            .start_pending_agent_resumes(self.app.pending_agent_resume_due(now))
-        {
-            for client in self.clients.values_mut() {
-                client.request_recompute();
-            }
         }
     }
 
@@ -693,7 +672,6 @@ impl HeadlessServer {
             self.sync_runtime_view_geometry();
             let server_keybindings = self.server_keybindings.clone();
             apply_keybindings(&mut self.app, &server_keybindings);
-            self.sync_visible_server_config_diagnostic(false);
             return;
         };
         let Some(client) = self.clients.get(&client_id) else {
@@ -704,7 +682,6 @@ impl HeadlessServer {
             self.sync_runtime_view_geometry();
             let server_keybindings = self.server_keybindings.clone();
             apply_keybindings(&mut self.app, &server_keybindings);
-            self.sync_visible_server_config_diagnostic(false);
             return;
         };
 
@@ -726,7 +703,6 @@ impl HeadlessServer {
         self.app.state.host_cell_size = host_cell_size;
         let server_keybindings = self.server_keybindings.clone();
         apply_keybindings(&mut self.app, &server_keybindings);
-        self.sync_visible_server_config_diagnostic(false);
         if outer_terminal_focus == Some(true) {
             self.app.state.mark_active_tab_seen();
         }
@@ -751,19 +727,6 @@ impl HeadlessServer {
         match (&self.app.layout_diagnostic, settings) {
             (Some(layout), Some(settings)) => Some(format!("{layout}\n{settings}")),
             (layout, settings) => layout.clone().or_else(|| settings.clone()),
-        }
-    }
-
-    fn sync_visible_server_config_diagnostic(&mut self, uses_local_keybindings: bool) {
-        let visible = if uses_local_keybindings {
-            &self.server_config_diagnostic_without_keybindings
-        } else {
-            &self.server_config_diagnostic
-        };
-        if self.app.state.config_diagnostic == self.server_config_diagnostic
-            || self.app.state.config_diagnostic == self.server_config_diagnostic_without_keybindings
-        {
-            self.app.state.config_diagnostic = visible.clone();
         }
     }
 
@@ -936,7 +899,7 @@ impl HeadlessServer {
         if let Some((controller_id, target)) = restore_shell_controller {
             self.restore_shell_tab_geometry(controller_id, target);
         } else {
-            self.resize_tabs_for_only_shell_client(true);
+            self.resize_tabs_for_only_shell_client();
         }
     }
 
@@ -1643,8 +1606,6 @@ impl HeadlessServer {
             .state
             .direct_attach_resize_locks
             .insert(real_terminal_id.clone());
-        self.app
-            .start_pending_agent_resume_for_terminal(&real_terminal_id, rows, cols, true);
         if let Some(runtime) = self.app.terminal_runtimes.get(&real_terminal_id) {
             runtime.resize(rows, cols, cell_size.width_px, cell_size.height_px);
             if let Err(error) = runtime.use_alone() {
@@ -1812,7 +1773,7 @@ impl HeadlessServer {
                     self.app.mark_git_status_refresh_due(Instant::now());
                 }
                 self.sync_foreground_client_state();
-                self.claim_unowned_shell_tab_geometry(client_id, true);
+                self.claim_unowned_shell_tab_geometry(client_id);
                 true
             }
             ServerEvent::GraphicsTransmissionResult {
@@ -1996,7 +1957,7 @@ impl HeadlessServer {
                 }
                 client.request_repaint();
                 self.promote_client_to_foreground(client_id);
-                self.resize_shell_tab_if_controller(client_id, true);
+                self.resize_shell_tab_if_controller(client_id);
                 true
             }
             ServerEvent::ClientShellHostTheme { client_id, update } => {
@@ -2018,7 +1979,7 @@ impl HeadlessServer {
                     client.host_terminal_appearance_explicit,
                 );
                 if changed {
-                    self.resize_shared_runtime_to_effective_size_before_input();
+                    self.resize_shared_runtime_to_effective_size();
                 }
                 changed
             }
@@ -2042,7 +2003,7 @@ impl HeadlessServer {
                 }
                 if focused {
                     self.promote_client_to_foreground(client_id);
-                    self.claim_shell_tab_geometry(client_id, false);
+                    self.claim_shell_tab_geometry(client_id);
                     if !another_focused_viewer {
                         if let Some(target) = self.shell_focus_target(client_id) {
                             self.send_shell_focus_target(
@@ -2169,8 +2130,7 @@ impl HeadlessServer {
                 }
                 let foreground_changed =
                     interaction && self.promote_client_to_foreground(client_id);
-                let geometry_changed =
-                    interaction && self.claim_shell_tab_geometry(client_id, false);
+                let geometry_changed = interaction && self.claim_shell_tab_geometry(client_id);
                 let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
                     &self.app.terminal_runtimes,
                     workspace_index,
@@ -2261,8 +2221,7 @@ impl HeadlessServer {
                 }
                 let foreground_changed =
                     interaction && self.promote_client_to_foreground(client_id);
-                let geometry_changed =
-                    interaction && self.claim_shell_tab_geometry(client_id, false);
+                let geometry_changed = interaction && self.claim_shell_tab_geometry(client_id);
                 let Some(runtime) = self.app.terminal_runtimes.get(&popup_terminal_id) else {
                     return foreground_changed | geometry_changed;
                 };
@@ -2352,7 +2311,7 @@ impl HeadlessServer {
                     .as_deref()
                     .is_some_and(|tab_id| self.focus_shell_client_on_tab(client_id, tab_id));
                 let geometry_changed =
-                    navigation_changed && self.claim_shell_tab_geometry(client_id, false);
+                    navigation_changed && self.claim_shell_tab_geometry(client_id);
                 if navigation_changed {
                     self.reconcile_client_shell_locations();
                     let focus_after = self.shell_focus_target(client_id);
@@ -2871,21 +2830,11 @@ impl HeadlessServer {
     /// Handle scheduled tasks for the headless server.
     ///
     /// Similar to the former App scheduler but without terminal resize polling.
-    fn handle_scheduled_tasks_headless(&mut self, now: Instant, geometry_dirty: bool) -> bool {
+    fn handle_scheduled_tasks_headless(&mut self, now: Instant) -> bool {
         let mut changed = false;
 
         // No resize polling needed — server has no terminal.
         // Client resize messages drive size changes instead.
-
-        if self
-            .app
-            .config_diagnostic_deadline
-            .is_some_and(|deadline| now >= deadline)
-        {
-            self.app.config_diagnostic_deadline = None;
-            self.app.state.config_diagnostic = None;
-            changed = true;
-        }
 
         if self
             .app
@@ -2924,14 +2873,6 @@ impl HeadlessServer {
 
         if self
             .app
-            .next_auto_update_check
-            .is_some_and(|deadline| now >= deadline)
-        {
-            self.app.run_auto_update_check();
-        }
-
-        if self
-            .app
             .next_agent_manifest_update_check
             .is_some_and(|deadline| now >= deadline)
         {
@@ -2950,14 +2891,6 @@ impl HeadlessServer {
         changed |= self.app.release_host_appearance_if_ready(now);
         changed |= self.app.handle_tab_bar_status_tasks(now);
 
-        if geometry_dirty {
-            self.app.pending_agent_resume_deadline = None;
-        } else {
-            self.app.sync_pending_agent_resume_deadline(now);
-            changed |= self
-                .app
-                .start_pending_agent_resumes(self.app.pending_agent_resume_due(now));
-        }
         changed
     }
 }

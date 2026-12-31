@@ -1,0 +1,26 @@
+name: Mac tests
+
+# GitHub often has no Mac free and gives up after 15 minutes. That is why they are a run of their
+# own: nothing waits for it, and it makes no other run red. `just mac-proof` is the proof for a pull
+# request (AGENTS.md).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+# A new push makes the runs before it useless.
+concurrency:
+  group: mac-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac-tests:
+    name: mac-tests
+    uses: ./.github/workflows/checks.yml
+    with:
+      os: macos-latest
+      kind: unix

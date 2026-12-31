@@ -969,7 +969,7 @@ fn a_change_that_changes_nothing_writes_nothing() {
 }
 
 #[test]
-fn a_write_whose_answer_was_lost_keeps_its_program() {
+fn a_write_whose_answer_was_lost_is_done_and_done_once() {
     let (fake, mut a, _) = two();
     let workspace = a.new_workspace("one");
     let core = fake.clone();
@@ -985,7 +985,7 @@ fn a_write_whose_answer_was_lost_keeps_its_program() {
         process.fill(0, pane, "x").unwrap();
     });
     *fake.hook.lock().unwrap() = None;
-    assert!(matches!(result, Err(ChangeError::Store(_))));
+    assert!(result.is_ok(), "its mark is in the layout");
     let layout = fake.layout();
     assert_eq!(layout.workspaces[0].tabs[0].panes.len(), 2);
     let named: HashSet<String> = layout.terminals().into_iter().map(str::to_owned).collect();
@@ -1194,7 +1194,13 @@ fn events_are_taken_back_surely_unless_an_answer_was_lost() {
     assert_eq!(rename("two"), (true, vec![true, true]));
     fake.on_call(|_, _| {});
     fake.lose_answer.store(true, Ordering::Relaxed);
-    assert_eq!(rename("three"), (false, vec![true, false]));
+    assert_eq!(rename("three"), (true, vec![true]), "its mark is there");
+    // The version was not known after that, so the next change reads first.
+    assert_eq!(rename("after"), (true, vec![true, true]));
+    // Without another answer nobody knows.
+    fake.fail_at(&[(0, Fault::LosesAnswer), (0, Fault::Fails)], |_| {});
+    assert_eq!(rename("four"), (false, vec![true, false]));
+    assert_eq!(fake.clear_faults(), 0);
     let name = fake.layout().workspaces[0].name.clone();
-    assert_eq!(name.as_deref(), Some("three"), "but it was written");
+    assert_eq!(name.as_deref(), Some("four"), "but it was written");
 }

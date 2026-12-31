@@ -639,7 +639,7 @@ fn notice(saved: &OldSession, version: &str, socket: &Path) -> String {
     match old_program(version) {
         Some(program) => text.push_str(&format!("  {}{session}\n", program.display())),
         None => text.push_str(&format!(
-            "  apollo{session}, from https://github.com/ForYouzi/apollo-tui/releases/tag/v{version}\n"
+            "  apollo{session}, from https://github.com/apollo-dev-tools/apollo-tui/releases/tag/v{version}\n"
         )),
     }
     text.push_str("To make the same workspaces here:\n");

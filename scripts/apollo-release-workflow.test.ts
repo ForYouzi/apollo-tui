@@ -96,7 +96,7 @@ const versionStep = (env: Record<string, string>, brand = "0.1.0") =>
     writeTree(dir, brand);
     const out = join(dir, "out");
     writeFileSync(out, "");
-    const result = run(step("checks", "version").run, dir, { GITHUB_REPOSITORY: "ForYouzi/apollo-tui", GITHUB_OUTPUT: out, DRY_RUN_INPUT: "", REF_CREATED: "true", REF_DELETED: "false", ...env });
+    const result = run(step("checks", "version").run, dir, { GITHUB_REPOSITORY: "apollo-dev-tools/apollo-tui", GITHUB_OUTPUT: out, DRY_RUN_INPUT: "", REF_CREATED: "true", REF_DELETED: "false", ...env });
     return { ok: result.status === 0, output: readFileSync(out, "utf8"), stderr: result.stderr };
   });
 
@@ -147,8 +147,8 @@ describe("apollo release workflow", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$2" in
-  repos/ForYouzi/apollo-tui/collaborators/admin-*/permission) echo admin ;;
-  repos/ForYouzi/apollo-tui/collaborators/writer/permission) echo write ;;
+  repos/apollo-dev-tools/apollo-tui/collaborators/admin-*/permission) echo admin ;;
+  repos/apollo-dev-tools/apollo-tui/collaborators/writer/permission) echo write ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
@@ -159,7 +159,7 @@ esac
         ["writer", "admin-one", false],
         ["admin-one", "api-error", false],
       ] as const) {
-        const result = run(gate, dir, { GITHUB_REPOSITORY: "ForYouzi/apollo-tui", GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: trigger }, dir);
+        const result = run(gate, dir, { GITHUB_REPOSITORY: "apollo-dev-tools/apollo-tui", GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: trigger }, dir);
         expect(result.status === 0, `${actor}/${trigger}: ${result.stderr}`).toBe(ok);
       }
     });
@@ -251,8 +251,8 @@ esac
     ]);
   });
 
-  test("every action is SHA-pinned, non-artifact pins match ci.yml, and Zig is 0.16.0", () => {
-    const pins = new Set([...readFileSync(workflowPath("ci"), "utf8").matchAll(/uses: (\S+@[0-9a-f]{40})/g)].map((m) => m[1]));
+  test("every action is SHA-pinned, non-artifact pins match CI, and Zig is 0.16.0", () => {
+    const pins = new Set([...["ci", "checks"].map((name) => readFileSync(workflowPath(name), "utf8")).join("\n").matchAll(/uses: (\S+@[0-9a-f]{40})/g)].map((m) => m[1]));
     for (const [name, job] of Object.entries<any>(jobs)) for (const s of job.steps.filter((s: any) => s.uses)) {
       expect(s.uses, `${name}: ${s.uses}`).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
       if (!/^actions\/(upload|download)-artifact@/.test(s.uses)) expect(pins.has(s.uses), `${name}: ${s.uses}`).toBe(true);
@@ -265,7 +265,9 @@ esac
     }
     expect(workflow.env.RUST_TOOLCHAIN_VERSION).toBe(load("ci").env.RUST_TOOLCHAIN_VERSION);
     expect(workflow.env.APOLLO_CORE_COMMIT).toMatch(/^[0-9a-f]{40}$/);
-    expect(workflow.env.APOLLO_CORE_COMMIT).toBe(load("ci").env.APOLLO_CORE_COMMIT);
+    const { APOLLO_CORE_COMMIT, ...env } = load("checks").env;
+    expect(workflow.env.APOLLO_CORE_COMMIT).toBe(APOLLO_CORE_COMMIT);
+    expect(load("ci").env).toEqual(env);
     const tools = jobs.gate.steps.find((s: any) => s.uses?.startsWith("taiki-e/install-action@"));
     expect(tools.with.tool).toBe("just,cargo-nextest");
   });
@@ -279,20 +281,17 @@ esac
   });
 
   test("CI budgets include Windows smoke and cache uploads without weakening checks", () => {
-    const check = load("ci").jobs.check;
-    expect(check["timeout-minutes"]).toBe(45);
-    expect(check.strategy.matrix.os).toEqual(["ubuntu-latest", "windows-latest"]);
-    for (const [name, job] of Object.entries<any>(load("ci").jobs)) {
-      // GitHub often has no free Mac: `just mac-proof` is the proof there.
-      expect(job["continue-on-error"], name).toBe(name === "mac-tests" ? true : undefined);
-      for (const s of job.steps) expect(s["continue-on-error"], `${name}: ${s.name}`).toBeUndefined();
+    expect(load("checks").jobs.check["timeout-minutes"]).toBe(45);
+    expect(load("ci").jobs.check.strategy.matrix.os).toEqual(["ubuntu-latest", "windows-latest"]);
+    for (const [name, job] of ["ci", "checks", "mac-tests"].flatMap((file) => Object.entries<any>(load(file).jobs))) {
+      expect(job["continue-on-error"], name).toBeUndefined();
+      for (const s of job.steps ?? []) expect(s["continue-on-error"], `${name}: ${s.name}`).toBeUndefined();
     }
   });
 
   test("Windows CI provisions and verifies unzip before building or testing", () => {
-    const ci = load("ci").jobs;
-    for (const [name, condition] of [["check", "matrix.kind == 'windows'"], ["windows-installer", undefined]] as const) {
-      const steps = ci[name].steps;
+    for (const [file, name, condition] of [["checks", "check", "inputs.kind == 'windows'"], ["ci", "windows-installer", undefined]] as const) {
+      const steps = load(file).jobs[name].steps;
       const installAt = steps.findIndex((s: any) => s.name === "Install Windows archive tools");
       const probeAt = steps.findIndex((s: any) => s.name === "Verify Windows archive tools");
       const useAt = steps.findIndex((s: any) => /\b(just|cargo) /.test(s.run ?? ""));
@@ -313,40 +312,42 @@ esac
     }
   });
 
-  test("every job runs on the newest image, and CI and the release ask for one macOS runner each", () => {
+  test("every job runs on the newest image, and only the Mac tests and the release ask for a Mac, one each", () => {
     for (const file of readdirSync(new URL("../.github/workflows/", import.meta.url)).filter((f) => f.endsWith(".yml"))) {
       const name = file.slice(0, -4);
+      if (name === "checks") { expect(load(name).jobs.check["runs-on"]).toBe("${{ inputs.os }}"); continue; }
       const runners = Object.values<any>(load(name).jobs).flatMap((job) =>
-        String(job["runs-on"]).includes("matrix.os") ? (job.strategy.matrix.os ?? job.strategy.matrix.include.map((row: any) => row.os)) : [job["runs-on"]]);
+        String(job.with?.os ?? job["runs-on"]).includes("matrix.os") ? (job.strategy.matrix.os ?? job.strategy.matrix.include.map((row: any) => row.os)) : [job.with?.os ?? job["runs-on"]]);
       // GitHub has no "latest" for Linux on arm64.
       const newest = ["ubuntu-latest", "macos-latest", "windows-latest", "ubuntu-26.04-arm"];
       expect(runners.filter((os: string) => !newest.includes(os)), name).toEqual([]);
-      expect(runners.filter((os: string) => os === "macos-latest").length, name).toBe(name === "publish-wiki" ? 0 : 1);
+      expect(runners.filter((os: string) => os === "macos-latest").length, name).toBe(["mac-tests", "apollo-release"].includes(name) ? 1 : 0);
     }
   });
 
-  test("the Mac job runs the steps of check, and nothing waits for it", () => {
+  test("the Mac tests run the steps of check, in a run that nothing waits for", () => {
+    const { on, jobs: { "mac-tests": mac, ...others } } = load("mac-tests"), ci = load("ci");
+    expect(others).toEqual({});
+    expect(on).toEqual(ci.on);
+    expect(mac).toEqual({ name: "mac-tests", uses: "./.github/workflows/checks.yml", with: { os: "macos-latest", kind: "unix" } });
+    expect(ci.jobs.check.uses).toBe(mac.uses);
+    expect(ci.jobs.check.with).toEqual({ os: "${{ matrix.os }}", kind: "${{ matrix.kind }}" });
     for (const file of readdirSync(new URL("../.github/workflows/", import.meta.url)).filter((f) => f.endsWith(".yml"))) {
-      const name = file.slice(0, -4);
-      for (const [id, job] of Object.entries<any>(load(name).jobs)) expect([job.needs ?? []].flat(), `${name}: ${id}`).not.toContain("mac-tests");
+      expect(load(file.slice(0, -4)).on.workflow_run, file).toBeUndefined();
     }
-    const { check, "mac-tests": mac } = load("ci").jobs;
-    expect(mac.steps).toEqual(check.steps);
-    expect(mac.strategy.matrix).toEqual({ os: ["macos-latest"], kind: ["unix"] });
-    expect([mac["runs-on"], mac["timeout-minutes"], mac.if, mac.needs]).toEqual([check["runs-on"], 45, undefined, undefined]);
-    expect(mac.env).toEqual(check.env);
   });
 
   test("hosted CI lints all three OSes and fully tests each once, with every platform check", () => {
     const ci = load("ci").jobs;
-    expect(Object.keys(ci).sort()).toEqual(["check", "contracts", "conventional-commits", "mac-tests", "macos-lint", "windows-installer"]);
+    expect(Object.keys(ci).sort()).toEqual(["check", "contracts", "conventional-commits", "macos-lint", "windows-installer"]);
     const { os, include, exclude } = ci.check.strategy.matrix;
     expect(os).toEqual(["ubuntu-latest", "windows-latest"]);
     expect(include).toEqual([{ kind: "unix" }, { os: "windows-latest", kind: "windows" }]);
     expect(exclude).toBeUndefined();
     expect(ci.check.strategy["fail-fast"]).toBe(false);
-    for (const name of ["check", "windows-installer"]) expect(ci[name].env.APOLLO_BUILD_COMMIT_OVERRIDE, name).toBe("${{ github.sha }}");
-    const steps = ci.check.steps;
+    const check = load("checks").jobs.check;
+    for (const job of [check, ci["windows-installer"]]) expect(job.env.APOLLO_BUILD_COMMIT_OVERRIDE, job.name).toBe("${{ github.sha }}");
+    const steps = check.steps;
     const named = (name: string) => {
       const found = steps.find((s: any) => s.name === name);
       expect(found, name).toBeDefined();
@@ -354,12 +355,15 @@ esac
     };
     // No filter: the feature adds apollo_cli.
     expect([named("Run Linux lint").if, named("Run Linux lint").run]).toEqual(["runner.os == 'Linux'", "just lint"]);
-    expect([named("Run Unix tests").if, named("Run Unix tests").run]).toEqual(["matrix.kind == 'unix'", "just ci-tests"]);
-    expect([named("Run Windows checks").if, named("Run Windows checks").run]).toEqual(["matrix.kind == 'windows'", "just check"]);
+    expect([named("Run Unix tests").if, named("Run Unix tests").run]).toEqual(["inputs.kind == 'unix'", "just ci-tests"]);
+    expect([named("Run Windows checks").if, named("Run Windows checks").run]).toEqual(["inputs.kind == 'windows'", "just check"]);
     expect(named("Check scalar libghostty with runtime safety").if).toBe("runner.os == 'Linux'");
     const lint = ci["macos-lint"];
     expect([lint["runs-on"], lint.if]).toEqual(["ubuntu-latest", undefined]);
-    expect(lint.steps.at(-1).run).toBe("cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin -- -D warnings");
+    expect(lint.steps.at(-1).run).toBe(
+      "cargo clippy --all-targets --locked --features apollo --target aarch64-apple-darwin -- -D warnings\n" +
+      "python3 scripts/dead_code.py --target aarch64-apple-darwin\n",
+    );
     expect(lint.steps.find((s: any) => s.name === "Install Rust").with.targets).toBe("aarch64-apple-darwin");
 
     // One job must not hide a later result behind an earlier failure.
@@ -368,13 +372,13 @@ esac
     for (const part of ["cargo build --locked --features apollo --bins", 'target/debug/apollo$ext', "| cmp -"]) expect(version.run).toContain(part);
     const after = (condition: string, id = "program") => `\${{ !cancelled() && ${condition} && steps.${id}.outcome == 'success' }}`;
     const installer = named("Test local Apollo installer");
-    expect([installer.if, installer.run]).toEqual([after("matrix.kind == 'unix'"), "python3 -m unittest scripts.test_apollo_install"]);
+    expect([installer.if, installer.run]).toEqual([after("inputs.kind == 'unix'"), "python3 -m unittest scripts.test_apollo_install"]);
     expect(named("Install pinned tmux").if).toBe(after("runner.os == 'macOS'"));
     const live = named("Standalone apollo acceptance");
     expect(live.if).toBe(after("runner.os == 'macOS'", "tmux"));
     expect(live.run).toBe('scripts/apollo-accept.sh "$PWD/target/debug/apollo" --core "$APOLLO_TEST_CORE"');
     const smoke = named("Smoke ConPTY pane");
-    expect(smoke.if).toBe(after("matrix.kind == 'windows'"));
+    expect(smoke.if).toBe(after("inputs.kind == 'windows'"));
     expect(smoke.run).toContain("windows_smoke_conpty_path.ps1");
     // The real installer needs a built program and, on Windows, its own runner.
     for (const s of [installer, ci["windows-installer"].steps.at(-1)]) expect(s.env.APOLLO_TEST_BIN_DIR).toBe("${{ github.workspace }}/target/debug");
@@ -417,7 +421,7 @@ esac
   });
 
   test("caches keep one incremental setting and one copy of an unchanged Zig build", () => {
-    const steps = load("ci").jobs.check.steps;
+    const steps = load("checks").jobs.check.steps;
     const at = (name: string) => steps.findIndex((s: any) => s.name === name);
     expect(steps[at("Keep incremental compilation on")].run).toBe('echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"');
     // rust-cache exports its own value, so this must come later and before Cargo runs.
@@ -432,8 +436,8 @@ esac
   });
 
   test("a new image of a runner starts with an empty Cargo cache", () => {
-    for (const [name, job] of Object.entries<any>(load("ci").jobs))
-      for (const s of job.steps.filter((s: any) => s.uses?.startsWith("Swatinem/rust-cache@"))) expect(s.with["env-vars"], name).toBe("ImageOS");
+    for (const [name, job] of ["ci", "checks"].flatMap((file) => Object.entries<any>(load(file).jobs)))
+      for (const s of (job.steps ?? []).filter((s: any) => s.uses?.startsWith("Swatinem/rust-cache@"))) expect(s.with["env-vars"], name).toBe("ImageOS");
   });
 
   test("run scripts never interpolate expressions", () => {
@@ -690,7 +694,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n`, { mode: 0o755 });
         const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release.run}`], {
           cwd: fx.dist,
-          env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: version, GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from("metadata fixture").toString("base64") },
+          env: { ...fx.env, PATH: `${dir}:${process.env.PATH}`, TAG: tag, VERSION: version, GITHUB_SHA: fx.sha, GITHUB_REPOSITORY: "apollo-dev-tools/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from("metadata fixture").toString("base64") },
           encoding: "utf8",
         });
         expect(result.status, result.stderr).toBe(0);
@@ -700,7 +704,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         expect(args).toContain("--verify-tag");
         expect(args[args.indexOf("--title") + 1]).toBe(`apollo ${version}`);
         expect(args[args.indexOf("--notes-file") + 1]).toBe("-");
-        expect(args[args.indexOf("--repo") + 1]).toBe("ForYouzi/apollo-tui");
+        expect(args[args.indexOf("--repo") + 1]).toBe("apollo-dev-tools/apollo-tui");
         expect(args).not.toContain("--prerelease");
         expect(args.filter((a) => a.endsWith(".zip") || a === "SHA256SUMS")).toEqual([...zips(version), "SHA256SUMS"]);
     });
@@ -767,7 +771,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         const attempt = (sha: string, releaseTag = tag) => {
           rmSync(join(dir, "args"), { force: true });
           rmSync(join(dir, "stdin"), { force: true });
-          const env = { ...fx.env, TAG: releaseTag, VERSION: "0.1.0", GITHUB_SHA: sha, GITHUB_REPOSITORY: "ForYouzi/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from(body).toString("base64") };
+          const env = { ...fx.env, TAG: releaseTag, VERSION: "0.1.0", GITHUB_SHA: sha, GITHUB_REPOSITORY: "apollo-dev-tools/apollo-tui", RUNNER_TEMP: dir, RELEASE_BODY_B64: Buffer.from(body).toString("base64") };
           const result = spawnSync("bash", ["-c", `set -euo pipefail\n${release}`], {
             cwd: fx.dist,
             env: { ...env, PATH: `${dir}:${process.env.PATH}` },

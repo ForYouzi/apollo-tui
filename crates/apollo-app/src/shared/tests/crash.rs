@@ -304,6 +304,102 @@ fn a_second_thing_goes_wrong(first: Fault) {
     });
 }
 
+/// A child agent that is under its starter again runs on without a pane.
+#[test]
+fn what_is_sent_back_gets_no_pane_again_wherever_its_client_dies() {
+    let mut left_without_place = 0;
+    Cases::all(0, |cases| {
+        for fault in [Fault::DiesBefore, Fault::DiesAfter, Fault::LosesAnswer] {
+            for at in 0..CALLS {
+                cases.count += 1;
+                let (fake, mut a, _) = desk();
+                let layout = fake.layout();
+                let pane = layout.panes().find(|(_, _, id, _)| *id == "w1:p2");
+                let terminal = pane.unwrap().3.terminal.clone().unwrap();
+                fake.fail_at(&[(at, fault)], |_| {});
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    let id = TerminalId::from(terminal.as_str());
+                    a.app.state.released.insert(id);
+                    act(&mut a, "pane.close", json!({"pane_id": "w1:p2"}))
+                }));
+                if fake.clear_faults() == 1 {
+                    break;
+                }
+                let has_place = || fake.layout().terminals().contains(terminal.as_str());
+                let had_place = has_place();
+                left_without_place += usize::from(!had_place);
+                let mut later = Process::new(&fake);
+                for _ in 0..3 {
+                    fake.sleep_ms(70_000);
+                    later.refresh();
+                    later.repair();
+                }
+                let what = format!("{fault:?} at call {at}");
+                if has_place() != had_place || !fake.alive().contains(&terminal) {
+                    cases.failed.push(what);
+                }
+            }
+        }
+    });
+    assert!(left_without_place > 1);
+}
+
+/// Two clients send the same agent back, or one of them does something else meanwhile. The slower
+/// one must not give it the labels of a pane that it has no more.
+#[test]
+fn a_refused_write_gives_back_only_the_labels_that_are_still_right() {
+    for (method, params, keeps_labels) in [
+        ("pane.close", json!({"pane_id": "w1:p2"}), false),
+        ("workspace.rename", json!({"workspace_id": "w1", "label": "new"}), true),
+    ] {
+        let (fake, mut a, b) = desk();
+        let layout = fake.layout();
+        let pane = layout.panes().find(|(_, _, id, _)| *id == "w1:p2");
+        let terminal = pane.unwrap().3.terminal.clone().unwrap();
+        let id = TerminalId::from(terminal.as_str());
+        let label = |name: &str| {
+            let terminals = fake.terminals.lock().unwrap();
+            terminals[&terminal].labels.get(name).cloned()
+        };
+        assert_eq!(label("apollo.pane").as_deref(), Some("w1:p2"));
+
+        let (other, sent_back) = (Mutex::new(b), id.clone());
+        let mut once = true;
+        fake.on_call(move |call, name| {
+            if (call, name) == ("set", DOCUMENT) && std::mem::take(&mut once) {
+                let mut b = other.lock().unwrap();
+                b.app.state.released.insert(sent_back.clone());
+                act(&mut b, method, params.clone()).unwrap();
+            }
+        });
+        // The first round is refused; the next one finds nothing to do any more.
+        let mut rounds = 0;
+        a.change(|process| {
+            rounds += 1;
+            if rounds == 1 {
+                process.app.state.released.insert(id.clone());
+                let close = json!({"id": "r", "method": "pane.close", "params": {"pane_id": "w1:p2"}});
+                let close = serde_json::from_value(close).unwrap();
+                process.app.handle_api_request(close);
+            }
+        })
+        .unwrap();
+        fake.on_call(|_, _| {});
+        assert_eq!(rounds, 2, "{method}");
+        assert_eq!(label("apollo.pane").is_some(), keeps_labels, "{method}");
+        assert_eq!(label("apollo.sent-back"), None, "{method}");
+
+        let has_place = || fake.layout().terminals().contains(terminal.as_str());
+        assert_eq!(has_place(), keeps_labels);
+        let mut later = Process::new(&fake);
+        fake.sleep_ms(70_000);
+        later.refresh();
+        later.repair();
+        assert_eq!(has_place(), keeps_labels, "{method}");
+        assert!(fake.alive().contains(&terminal));
+    }
+}
+
 // One test for each: together they take minutes on a slow computer.
 #[test]
 fn no_program_is_ended_or_lost_after_an_answer_was_lost() {

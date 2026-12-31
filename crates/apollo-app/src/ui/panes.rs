@@ -150,7 +150,7 @@ fn new_terminal_size(app: &AppState, pane_inner: Rect) -> (u16, u16) {
     )
 }
 
-pub(crate) fn pane_inner_rect(area: Rect, borders: Borders) -> Rect {
+fn pane_inner_rect(area: Rect, borders: Borders) -> Rect {
     if borders.is_empty() {
         area
     } else {

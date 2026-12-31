@@ -7,14 +7,14 @@ import re
 import subprocess
 from datetime import datetime
 
-REPO = 'ForYouzi/apollo-tui'
+REPO = 'apollo-dev-tools/apollo-tui'
 TAG = re.compile(r'v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}')
 LEGACY_STABLE = {'apollo-v0.1.1', 'apollo-v0.1.3'}
 # Files that every release has. Releases up to v0.5.8 also have one for Intel Macs.
 PLATFORMS = ('macos-aarch64', 'linux-aarch64', 'linux-x86_64')
 LOCAL = rf'(?:#(\d+)|(?:{REPO}#|https://github\.com/{REPO}/issues/)(\d+))'
 REFS = re.compile(rf'(?im)^\s*(?:refs?|fix(?:es|ed)?|clos(?:e[sd]?)|resolv(?:e[sd]?))\s*:?\s+({LOCAL}(?:(?:\s*[,;]\s*|\s+and\s+|[ \t]+){LOCAL})*)(?![\w/])')
-CLOSING = '''query($number:Int!,$endCursor:String) { repository(owner:"ForYouzi",name:"apollo-tui") {
+CLOSING = '''query($number:Int!,$endCursor:String) { repository(owner:"apollo-dev-tools",name:"apollo-tui") {
   pullRequest(number:$number) { closingIssuesReferences(first:100,after:$endCursor) {
     nodes { number repository { nameWithOwner } } pageInfo { hasNextPage endCursor }
   } } } }'''

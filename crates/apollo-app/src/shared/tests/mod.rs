@@ -372,8 +372,12 @@ impl Host for Process {
     }
 
     fn written(&mut self, before: &Layout, after: &Layout) {
+        self.label(super::repair::label_changes(before, after));
+    }
+
+    fn label(&mut self, changes: Vec<(String, super::repair::Labels)>) {
         let mut terminals = self.fake.terminals.lock().unwrap();
-        for (terminal, labels) in super::repair::label_changes(before, after) {
+        for (terminal, labels) in changes {
             let Some(terminal) = terminals.get_mut(terminal.as_str()) else {
                 continue;
             };
@@ -434,7 +438,6 @@ impl Process {
         let app = App::new(
             &crate::config::Config::default(),
             AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         );

@@ -143,12 +143,6 @@ fn clicks() -> Vec<(&'static str, Way)> {
         settings_popup => DRAWN,
         settings_tabs => Line("settings"),
         settings_choices => Line("settings"),
-        product_announcement_scrollbar => SCROLLING,
-        product_announcement_scroll_metrics => SCROLLING,
-        product_announcement_max_scroll => SCROLLING,
-        release_notes_scrollbar => SCROLLING,
-        release_notes_scroll_metrics => SCROLLING,
-        release_notes_max_scroll => SCROLLING,
     });
     clicks.extend(ways!(enum BoxKey {
         Accept => Line("connect_to_remote"),
@@ -203,7 +197,6 @@ fn request(name: &str) -> Option<Way> {
         "pane.swap" => Line("swap_pane_left"),
         "pane.zoom" => Line("zoom"),
         "popup.close" => CLOSING,
-        "product_announcement.dismiss" | "release_notes.dismiss" => CLOSING,
         "server.reload_config" => Line("reload_config"),
         "tab.close" => Line("close_tab"),
         "tab.create" => Line("new_tab"),

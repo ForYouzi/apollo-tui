@@ -22,7 +22,6 @@ fn plus_commands_survive_snapshots_and_reload_for_both_keybinding_sources() {
             let app = crate::app::App::new(
                 &config,
                 crate::app::AppPolicy::TEST,
-                None,
                 api_rx,
                 crate::api::EventHub::default(),
             );

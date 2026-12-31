@@ -71,7 +71,6 @@ pub(super) fn run(args: &[String]) -> io::Result<i32> {
     let config = crate::config::Config::load();
     let runtime = local_runtime();
     let report = Report::new(
-        config.config.update.channel.as_str(),
         !config.diagnostics.is_empty(),
         io::stdout()
             .is_terminal()

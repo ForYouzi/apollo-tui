@@ -83,7 +83,7 @@ pub struct PaneSnapshot {
     #[serde(default)]
     pub agent_name: Option<String>,
     #[serde(default, deserialize_with = "read_unmanaged_alias")]
-    pub unmanaged_alias: Option<crate::terminal::state::UnmanagedAlias>,
+    pub unmanaged_alias: Option<UnmanagedAlias>,
     #[serde(default)]
     pub managed_agent_kind: Option<String>,
     #[serde(default)]
@@ -94,11 +94,46 @@ pub struct PaneSnapshot {
     pub launch_argv: Option<Vec<String>>,
 }
 
+/// Disk-only ownership. This is not a displayed name or a runtime session fact.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct UnmanagedAlias {
+    pub name: String,
+    pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_ref: Option<crate::agent_resume::AgentSessionRef>,
+}
+
+impl UnmanagedAlias {
+    pub(crate) fn validated(mut self) -> Option<Self> {
+        if crate::app::validate_agent_name(&self.name).is_err()
+            || self.owner.is_empty()
+            || self.owner.trim() != self.owner
+            || self.owner.chars().any(char::is_control)
+        {
+            return None;
+        }
+        if let Some(agent) = crate::detect::parse_agent_label(&self.owner) {
+            self.owner = crate::detect::agent_label(agent).into();
+        }
+        if let Some(reference) = self.session_ref.take() {
+            use crate::agent_resume::{AgentSessionRef, AgentSessionRefKind};
+            self.session_ref = Some(match reference.kind {
+                AgentSessionRefKind::Id => AgentSessionRef::id(reference.value)?,
+                AgentSessionRefKind::Path if matches!(self.owner.as_str(), "pi" | "omp") => {
+                    AgentSessionRef::path(reference.value)?
+                }
+                AgentSessionRefKind::Path => return None,
+            });
+        }
+        Some(self)
+    }
+}
+
 // A corrupt extension must not discard the pane, nor silently turn a bad
 // native reference into a weaker kind-only claim.
 fn read_unmanaged_alias<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<Option<crate::terminal::state::UnmanagedAlias>, D::Error> {
+) -> Result<Option<UnmanagedAlias>, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     if value
         .get("session_ref")
@@ -108,7 +143,7 @@ fn read_unmanaged_alias<'de, D: serde::Deserializer<'de>>(
     }
     Ok(serde_json::from_value(value)
         .ok()
-        .and_then(crate::terminal::state::UnmanagedAlias::validated))
+        .and_then(UnmanagedAlias::validated))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

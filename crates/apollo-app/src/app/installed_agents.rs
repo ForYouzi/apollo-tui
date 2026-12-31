@@ -192,8 +192,7 @@ fn idle_shell(core: &Core, terminal: &str) -> Result<(u32, String), String> {
     let shell: u32 = shell.ok_or("the shell of its pane ended")?;
     let until = Instant::now() + READY;
     loop {
-        let list = super::agent_watch::processes(core, terminal);
-        if let Some(name) = list.and_then(|list| list.idle_shell(shell)) {
+        if let Some(name) = super::agent_watch::idle_shell(core, terminal, shell) {
             return Ok((shell, name));
         }
         if Instant::now() >= until {

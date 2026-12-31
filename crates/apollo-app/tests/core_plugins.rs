@@ -1203,3 +1203,254 @@ command = ["sh", "-c", "echo said; (sleep 6; echo later; touch done) &"]
     wait_until("the rest goes on", || folder.join("done").exists());
     assert_eq!(logs(&world), [log]);
 }
+
+/// Stands between each client and core. It notes the calls of every client, and holds back what core
+/// says for as long as the file `late` has it, and what a client asks about the script of the hooks
+/// for as long as `busy` has it. Other calls go on meanwhile.
+const LINE: &str = r#"#!/usr/bin/env python3
+import json, os, queue, struct, subprocess, sys, threading, time
+real, folder = "REAL", "FOLDER"
+if sys.argv[1:] != ["connect"]:
+    os.execv(real, [real] + sys.argv[1:])
+core = subprocess.Popen([real, "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+person, lock = sys.stdin.buffer, threading.Lock()
+calls = f"{folder}/calls-{os.getppid()}"
+open(f"{folder}/line-{os.getppid()}", "w").write(str(os.getpid()))
+def seconds(name):
+    try:
+        return float(open(f"{folder}/{name}").read())
+    except (OSError, ValueError):
+        return 0
+def back():
+    line = queue.Queue()
+    def late():
+        while True:
+            at, data = line.get()
+            time.sleep(max(0, at - time.monotonic()))
+            if not data:
+                os._exit(0)
+            os.write(1, data)
+    threading.Thread(target=late).start()
+    while True:
+        data = os.read(core.stdout.fileno(), 65536)
+        line.put((time.monotonic() + seconds("late"), data))
+        if not data:
+            return
+threading.Thread(target=back).start()
+def tell(data):
+    with lock:
+        core.stdin.write(data)
+        core.stdin.flush()
+tell(person.readline())
+while True:
+    head = person.read(9)
+    if len(head) < 9:
+        # Who asks only once still gets the answer.
+        core.stdin.close()
+        break
+    channel, kind, size = struct.unpack("<IBI", head)
+    data = person.read(size)
+    if channel == 0:
+        call = json.loads(data)
+        about = call["params"].get("name") or call["params"].get("terminal") or ""
+        open(calls, "a").write(f"{call['method']} {about}\n")
+        if about == "apollo-hooks" and seconds("busy"):
+            threading.Timer(seconds("busy"), tell, [head + data]).start()
+            continue
+    tell(head + data)
+"#;
+
+/// The line above for all clients from now on, and its folder.
+fn put_line_between(world: &mut World) -> PathBuf {
+    let folder = world.root.join("line");
+    std::fs::create_dir(&folder).unwrap();
+    let real = world.core.join("apollo-core");
+    let line = LINE
+        .replace("REAL", real.to_str().unwrap())
+        .replace("FOLDER", folder.to_str().unwrap());
+    let program = folder.join("apollo-core");
+    std::fs::write(&program, line).unwrap();
+    let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&program, runs).unwrap();
+    world.core.clone_from(&folder);
+    folder
+}
+
+/// What the process of this window asked core so far.
+fn calls(line: &Path, window: &Window) -> Vec<String> {
+    let calls = line.join(format!("calls-{}", window.child.process_id().unwrap()));
+    let calls = std::fs::read_to_string(calls).unwrap_or_default();
+    calls.lines().map(str::to_owned).collect()
+}
+
+fn tabs(world: &World) -> usize {
+    world.api("tab.list", json!({}))["tabs"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+/// Waits until this window asks nothing more.
+fn is_quiet(line: &Path, window: &Window) -> usize {
+    let mut before = 0;
+    wait_until("the window has nothing to ask", || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let now = calls(line, window).len();
+        std::mem::replace(&mut before, now) == now
+    });
+    before
+}
+
+/// Makes a tab in a window.
+fn new_tab(world: &World, window: &Window) {
+    let before = tabs(world);
+    window.types("\x11c");
+    wait_until("the tab is there", || tabs(world) == before + 1);
+}
+
+const TAB_HOOK: &str =
+    "[[events]]\non = \"tab.created\"\ncommand = [\"sh\", \"-c\", \"echo $APOLLO_TAB_ID\"]\n";
+
+#[test]
+fn a_change_without_a_hook_asks_nothing_about_hooks_and_a_hook_linked_since_runs() {
+    let Some(mut world) = World::new("asks") else {
+        return;
+    };
+    world.create_workspace();
+    let real = world.core.clone();
+    let line = put_line_between(&mut world);
+    let window = Window::open_known(&world);
+    let before = is_quiet(&line, &window);
+    new_tab(&world, &window);
+    new_tab(&world, &window);
+    is_quiet(&line, &window);
+    let asked = calls(&line, &window).split_off(before);
+    assert!(
+        asked.iter().any(|call| call == "doc.set apollo.layout"),
+        "{asked:?}"
+    );
+    let about_hooks = asked.iter().filter(|call| call.contains("apollo.hooks"));
+    assert_eq!(about_hooks.count(), 0, "{asked:?}");
+
+    // One that is for something else changes nothing.
+    world.core.clone_from(&real);
+    let other = TAB_HOOK.replace("tab.created", "workspace.closed");
+    link(&world, "example.other", &other);
+    is_quiet(&line, &window);
+    new_tab(&world, &window);
+    is_quiet(&line, &window);
+    let before = calls(&line, &window).len();
+    new_tab(&world, &window);
+    is_quiet(&line, &window);
+    let asked = calls(&line, &window).split_off(before);
+    assert!(
+        !asked.iter().any(|call| call.contains("apollo.hooks")),
+        "{asked:?}"
+    );
+
+    // The window hears a second later that there is a hook now.
+    std::fs::write(line.join("late"), "1").unwrap();
+    link(&world, "example.late", TAB_HOOK);
+    new_tab(&world, &window);
+    std::fs::remove_file(line.join("late")).unwrap();
+    assert_eq!(events_of(&finished(&world, 1)), ["tab.created"]);
+    new_tab(&world, &window);
+    finished(&world, 2);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(events_of(&logs(&world)), ["tab.created"; 2]);
+}
+
+#[test]
+fn no_hook_gets_lost_when_core_starts_again_or_the_line_breaks() {
+    let Some(mut world) = World::new("anew") else {
+        return;
+    };
+    world.create_workspace();
+    let real = world.core.clone();
+    let line = put_line_between(&mut world);
+    let window = Window::open_known(&world);
+    is_quiet(&line, &window);
+    world.core.clone_from(&real);
+    let core = || {
+        let status = world.try_call("server.status", json!({})).ok()?;
+        status["pid"].as_i64()
+    };
+    let carrier = line.join(format!("line-{}", window.child.process_id().unwrap()));
+    let connection = || std::fs::read_to_string(&carrier).unwrap_or_default();
+    let has_another = |old: &str| {
+        wait_until(
+            "the window has another line",
+            || !matches!(connection(), now if now.is_empty() || now == old),
+        );
+    };
+    let end_core = || {
+        let (old, line) = (core().unwrap(), connection());
+        // SAFETY: the core of this test, whose programs run on.
+        assert_eq!(unsafe { libc::kill(old as i32, libc::SIGKILL) }, 0);
+        wait_until("core is back", || core().is_some_and(|new| new != old));
+        has_another(&line);
+    };
+
+    // Core knows nothing about hooks now, and somebody links one.
+    end_core();
+    link(&world, "example.anew", TAB_HOOK);
+    new_tab(&world, &window);
+    finished(&world, 1);
+    end_core();
+    new_tab(&world, &window);
+    finished(&world, 2);
+
+    // The hook goes and comes while the window has no line.
+    works(&world, &["plugin", "unlink", "example.anew"]);
+    is_quiet(&line, &window);
+    new_tab(&world, &window);
+    let old = connection();
+    // SAFETY: the line of this window.
+    unsafe { libc::kill(old.parse().unwrap(), libc::SIGSTOP) };
+    link(&world, "example.anew", TAB_HOOK);
+    // SAFETY: the same.
+    unsafe { libc::kill(old.parse().unwrap(), libc::SIGKILL) };
+    wait_until(
+        "another line",
+        || !matches!(connection(), now if now.is_empty() || now == old),
+    );
+    new_tab(&world, &window);
+    finished(&world, 3);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(events_of(&logs(&world)), ["tab.created"; 3]);
+}
+
+/// Core needs up to three seconds after its start to say what runs in the terminal of the script.
+#[test]
+fn a_window_takes_keys_while_the_script_gets_its_hooks_and_no_hook_gets_lost() {
+    let Some(mut world) = World::new("busy") else {
+        return;
+    };
+    // Without a core: the window starts it.
+    link(&world, "example.busy", TAB_HOOK);
+    let line = put_line_between(&mut world);
+    // It asks more than once.
+    std::fs::write(line.join("busy"), "1.2").unwrap();
+    let window = Window::open(&world, &[]);
+    window.wait_for("$");
+    window.types("echo ty''ped\r");
+    window.wait_for("typed");
+    let asked = calls(&line, &window);
+    assert!(
+        asked.contains(&"terminal.get apollo-hooks".to_owned()),
+        "{asked:?}"
+    );
+    assert!(script(&world).is_none(), "the script runs already");
+
+    // The person leaves before the script has its hooks.
+    window.types("\x11c");
+    // A command of Apollo would give the script its hooks.
+    wait_until("the tab is there", || {
+        world.programs(&world.session).len() == 2
+    });
+    assert!(script(&world).is_none(), "the script runs already");
+    window.hang_up().end();
+    finished(&world, 1);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(events_of(&logs(&world)), ["tab.created"]);
+}

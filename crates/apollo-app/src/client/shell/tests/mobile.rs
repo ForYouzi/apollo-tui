@@ -1,18 +1,16 @@
 use super::*;
 
 #[test]
-fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
+fn the_line_of_the_selection_takes_the_tab_row_at_the_bottom() {
     let mut config = ClientShellConfig::from_config(&Config::default());
     config.tab_bar_position = crate::config::TabBarPositionConfig::Bottom;
     config.hide_tab_bar_when_single_tab = false;
     let mut state = ClientShellState::new(config);
-    let mut endpoint_snapshot = snapshot();
-    endpoint_snapshot.update_available = Some("0.8.3".into());
-    state.set_snapshot(Box::new(endpoint_snapshot));
+    state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.mode = ClientShellMode::Navigate;
 
-    let bottom = state.compose(106, 30).expect("bottom-tab update shell");
+    let bottom = state.compose(106, 30).expect("tabs at the bottom");
     let row_text = |frame: &FrameData, row: u16| {
         let width = usize::from(frame.width);
         let start = usize::from(row) * width;
@@ -21,8 +19,8 @@ fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
             .map(|cell| cell.symbol.as_str())
             .collect::<String>()
     };
-    assert!(row_text(&bottom, 29).contains("update ready"));
-    assert!(!row_text(&bottom, 28).contains("update ready"));
+    assert!(row_text(&bottom, 29).contains(" NAVIGATE "));
+    assert!(!row_text(&bottom, 28).contains(" NAVIGATE "));
     assert!(state.hits.tabs.is_empty());
     assert!(state.hits.new_tab.is_empty());
     assert!(state.hits.tab_scroll_left.is_empty());
@@ -44,16 +42,18 @@ fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
         },
         deadline: std::time::Instant::now(),
     });
-    let top = state.compose(106, 30).expect("top-tab update shell");
-    assert!(row_text(&top, 29).contains("update ready"));
+    let top = state.compose(106, 30).expect("tabs at the top");
+    assert!(row_text(&top, 29).contains(" NAVIGATE "));
 
-    let mobile = state.compose(44, 30).expect("mobile update shell");
+    let mobile = state.compose(44, 30).expect("mobile shell");
     let mobile_text = mobile
         .cells
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect::<String>();
-    assert!(mobile_text.contains("update ready"));
+    // A narrow window has its switcher there, with the menu in it.
+    assert!(!mobile_text.contains(" NAVIGATE "));
+    assert!(mobile_text.contains("reload config"));
 }
 
 #[test]
@@ -493,33 +493,8 @@ fn mobile_switcher_create_and_menu_rows_reuse_client_actions() {
 }
 
 #[test]
-fn mobile_menu_keeps_inert_notes_open_and_cancel_without_workspace_in_navigate() {
+fn a_mobile_cancel_without_a_workspace_stays_in_navigate() {
     let source_config = Config::default();
-    let config = ClientShellConfig::from_config(&source_config);
-    let mut projected = snapshot();
-    projected.latest_release_notes_available = true;
-    projected.release_notes = None;
-    let mut state = ClientShellState::new(config);
-    state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
-    state.mode = ClientShellMode::Navigate;
-    state.compose(44, 20).expect("mobile switcher");
-    let inert_notes = state
-        .hits
-        .mobile_targets
-        .iter()
-        .find_map(|(rect, target)| matches!(target, ClientMobileTarget::Menu(3)).then_some(*rect))
-        .expect("what's new row");
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: inert_notes.x,
-        row: inert_notes.y,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    assert_eq!(state.mode, ClientShellMode::Navigate);
-    assert!(state.overlay.is_none());
-    assert!(!state.mobile_switcher_suspended);
-
     let mut empty = snapshot();
     empty.focused_workspace_id = None;
     empty.focused_tab_id = None;

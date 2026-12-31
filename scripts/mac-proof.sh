@@ -2,7 +2,7 @@
 # Proves the checked out commit on this Mac: `just mac-proof`. Hosted CI has no Mac for that.
 #
 # APOLLO_TEST_CORE is the folder with the apollo-core that the tests run on: the commit
-# APOLLO_CORE_COMMIT in .github/workflows/ci.yml.
+# APOLLO_CORE_COMMIT in .github/workflows/checks.yml.
 #
 # It runs every check, also after one that failed. At the end it prints the commit and the numbers
 # for the pull request. The output of all checks is in target/mac-proof.log. The exit code is 0 only

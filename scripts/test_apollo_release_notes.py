@@ -107,7 +107,7 @@ class NotesTest(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError): self.collect()
 
     def test_only_explicit_local_refs_are_accepted(self):
-        self.assertEqual(notes.references('Refs #1, #2 and #3.\nPrior issue #4.\nFixes https://github.com/ForYouzi/apollo-tui/issues/5\nRefs other/repo#6\nRefs ForYouzi/apollo-tui#7'),{1,2,3,5,7})
+        self.assertEqual(notes.references('Refs #1, #2 and #3.\nPrior issue #4.\nFixes https://github.com/apollo-dev-tools/apollo-tui/issues/5\nRefs other/repo#6\nRefs apollo-dev-tools/apollo-tui#7'),{1,2,3,5,7})
 
     def test_real_publication_output_is_single_line_data_and_sha_mismatch_fails(self):
         import base64

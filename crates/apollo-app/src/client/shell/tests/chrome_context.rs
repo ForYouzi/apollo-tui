@@ -392,19 +392,12 @@ fn context_menus_capture_stable_targets_and_route_actions() {
 }
 
 #[test]
-fn global_menu_keyboard_opens_without_a_launcher_and_reaches_release_notes() {
+fn global_menu_keyboard_opens_without_a_launcher_and_runs_an_item() {
     let mut cfg = legacy_shell_config();
     cfg.ui.sidebar_start_collapsed = true;
     cfg.ui.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&cfg));
-    let mut snap = snapshot();
-    snap.latest_release_notes_available = true;
-    snap.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
-        version: "0.9.5".into(),
-        body: "Notes from the server".into(),
-        preview: false,
-    });
-    state.set_snapshot(Box::new(snap));
+    state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("initial shell");
     assert!(state.hits.global_launcher.is_empty());
@@ -416,18 +409,13 @@ fn global_menu_keyboard_opens_without_a_launcher_and_reaches_release_notes() {
     ));
     assert!(opened.repaint && opened.requests.is_empty() && opened.actions.is_empty());
     let menu = state.compose(106, 30).expect("keyboard-opened menu");
-    assert!(frame_rows(&menu)
-        .iter()
-        .any(|row| row.contains("what's new")));
+    assert!(frame_rows(&menu).iter().any(|row| row.contains("keybinds")));
     state.handle_input_bytes(b"\x1b");
     assert!(state.overlay.is_none());
     assert_eq!(state.mode, ClientShellMode::Prefix);
     state.handle_input_bytes(b"\x02\x1b[21~");
-    state.handle_input_bytes(b"\x1b[B\x1b[B\x1b[B\r");
-    assert!(matches!(
-        state.overlay,
-        Some(ClientShellOverlay::ReleaseNotes(_))
-    ));
+    state.handle_input_bytes(b"\x1b[B\r");
+    assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(_))));
 }
 
 #[test]

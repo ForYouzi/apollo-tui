@@ -75,7 +75,7 @@ def refuse_intel_mac(version):
     last = '0.5.8'
     if version is None or tuple(map(int, version.split('.'))) > tuple(map(int, last.split('.'))):
         sys.exit(f"""Apollo {last} is the last version for Intel Macs; there is no newer build for them. Nothing was changed.
-To install {last}: curl -fsSL https://raw.githubusercontent.com/ForYouzi/apollo-tui/master/install.sh | sh -s -- --version {last}""")
+To install {last}: curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.sh | sh -s -- --version {last}""")
 
 
 def require_glibc(version):
@@ -110,7 +110,7 @@ def install():
             arch = 'aarch64'
         else:
             refuse_intel_mac(version)
-    repo = 'ForYouzi/apollo-tui'
+    repo = 'apollo-dev-tools/apollo-tui'
     root = args.install_root.expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.apollo-install-', dir=root) as scratch:
@@ -196,7 +196,7 @@ def install():
         # Where Apollo looks for it too.
         if not old and not shutil.which('apollo-core') and not (Path.home() / '.local/bin/apollo-core').is_file():
             print('Apollo needs apollo-core, which is not installed. Install it with:')
-            print('  curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh')
+            print('  curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh')
 
 
 try:
