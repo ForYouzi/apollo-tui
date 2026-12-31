@@ -3,12 +3,20 @@ use ratatui::layout::Rect;
 use crate::app;
 use crate::protocol::{self, FrameData};
 
-pub(crate) type CommandChangeKeys =
-    std::collections::BTreeMap<String, crate::terminal::command::CommandChangeKey>;
+/// What tells that a time on the screen starts again, though its text can be the same.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct CommandChangeKeys {
+    commands: std::collections::BTreeMap<String, crate::terminal::command::CommandChangeKey>,
+    /// Since when each agent has its status, by its terminal.
+    statuses: std::collections::BTreeMap<String, u64>,
+}
 
 /// One state-only key map per render pass, shared by every attached client.
 pub(crate) fn command_change_keys(app: &app::App) -> CommandChangeKeys {
-    let mut keys = CommandChangeKeys::new();
+    let mut keys = CommandChangeKeys {
+        statuses: app.status_times(),
+        ..Default::default()
+    };
     for (workspace_index, workspace) in app.state.workspaces.iter().enumerate() {
         for tab in &workspace.tabs {
             for (pane_id, pane) in &tab.panes {
@@ -19,7 +27,7 @@ pub(crate) fn command_change_keys(app: &app::App) -> CommandChangeKeys {
                     continue;
                 }
                 if let Some(public_id) = app.public_pane_id(workspace_index, *pane_id) {
-                    keys.insert(public_id, terminal.command.change_key());
+                    keys.commands.insert(public_id, terminal.command.change_key());
                 }
             }
         }
@@ -46,6 +54,8 @@ pub(super) fn same_metadata_except_running_elapsed(
                 detached_agents,
                 agent_details,
                 terminal_commands,
+                names,
+                status_ages_ms,
                 children,
                 going_on,
                 kept,
@@ -56,6 +66,9 @@ pub(super) fn same_metadata_except_running_elapsed(
                 && tab_focus == &candidate.tab_focus
                 && detached_agents == &candidate.detached_agents
                 && agent_details == &candidate.agent_details
+                && names == &candidate.names
+                // They only go on. That one starts again is in the change keys.
+                && status_ages_ms.keys().eq(candidate.status_ages_ms.keys())
                 && children == &candidate.children
                 && going_on == &candidate.going_on
                 && kept == &candidate.kept
@@ -104,6 +117,7 @@ pub(super) fn snapshot_with_completions(
     let snapshot = app.session_metadata_snapshot();
     let command_sample_at = std::time::Instant::now();
     let children = app.child_agents();
+    let detached_agents = app.collect_detached_agent_infos_for_snapshot();
     let session_facts = Some(protocol::endpoint::SessionFacts {
         hostname: protocol::endpoint::panes_hostname().map(str::to_owned),
         tab_focus: snapshot
@@ -111,7 +125,6 @@ pub(super) fn snapshot_with_completions(
             .into_iter()
             .map(|layout| (layout.tab_id, layout.focused_pane_id))
             .collect(),
-        detached_agents: app.collect_detached_agent_infos_for_snapshot(),
         agent_details: snapshot
             .agents
             .iter()
@@ -138,6 +151,24 @@ pub(super) fn snapshot_with_completions(
                 })
             })
             .collect(),
+        names: snapshot
+            .panes
+            .iter()
+            .map(|pane| (&pane.pane_id, &pane.terminal_id))
+            .chain(children.iter().map(|child| (&child.info.pane_id, &child.info.terminal_id)))
+            .filter_map(|(key, terminal)| {
+                let terminal = app.state.terminals.get(terminal.as_str())?;
+                Some((key.clone(), terminal.shown_names()?))
+            })
+            .collect(),
+        status_ages_ms: snapshot
+            .agents
+            .iter()
+            .chain(children.iter().map(|child| &child.info))
+            .map(|agent| (&agent.pane_id, &agent.terminal_id))
+            .chain(detached_agents.iter().map(|agent| (&agent.terminal_id, &agent.terminal_id)))
+            .filter_map(|(key, terminal)| Some((key.clone(), app.status_age_ms(terminal)?)))
+            .collect(),
         children: children
             .iter()
             .map(|child| (child.info.pane_id.clone(), child.starter.clone()))
@@ -158,6 +189,7 @@ pub(super) fn snapshot_with_completions(
                 Some((agent.pane_id.clone(), kept))
             })
             .collect(),
+        detached_agents,
         installed_agents: app.installed_agents.clone(),
         notice: app.own_notice.clone(),
     });
@@ -857,6 +889,34 @@ mod tests {
             20_000,
             "late attachment must not restart elapsed time"
         );
+
+        let facts = |snapshot: &mut crate::protocol::endpoint::EndpointSnapshot, name: &str, age| {
+            let facts = snapshot.session_facts.as_mut().unwrap();
+            let name = crate::api::schema::ShownNames {
+                agent: name.into(),
+                short: name.into(),
+                given: false,
+            };
+            facts.names.insert("w1:p9".into(), name);
+            facts.status_ages_ms.insert("w1:p9".into(), age);
+        };
+        let mut named = sample(&app, 5);
+        facts(&mut named, "Fix the login", 1_000);
+        assert!(connected.shell_metadata_changed(&named, &keys), "a name is news");
+        let sent = connected.shell_snapshot.replace(named.clone());
+        facts(&mut named, "Fix the login", 61_000);
+        assert!(!connected.shell_metadata_changed(&named, &keys), "a time that goes on is none");
+        let since = |at| CommandChangeKeys {
+            commands: keys.commands.clone(),
+            statuses: [("t9".to_owned(), at)].into(),
+        };
+        connected.shell_command_keys = std::sync::Arc::new(since(1));
+        assert!(!connected.shell_metadata_changed(&named, &since(1)));
+        assert!(connected.shell_metadata_changed(&named, &since(2)), "it starts again");
+        connected.shell_command_keys = keys.clone();
+        facts(&mut named, "Measure it", 61_000);
+        assert!(connected.shell_metadata_changed(&named, &keys));
+        connected.shell_snapshot = sent;
 
         app.state
             .terminals

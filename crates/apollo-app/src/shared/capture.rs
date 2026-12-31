@@ -195,12 +195,17 @@ fn capture_space(
                 .cloned()
                 .unwrap_or_else(|| layout.panes()[0].to_owned());
             let name = tab.custom_name.clone();
+            let made_up = old.filter(|old| old.automatic && name_is(&name, &None));
             Some(Tab {
                 id,
                 // A name by a person ends the one that a client gave.
-                automatic: old.is_some_and(|old| old.automatic && name_is(&old.name, &name)),
+                automatic: made_up.is_some(),
                 asked_for: old.and_then(|old| old.asked_for.clone()),
-                name: old.map_or_else(|| name.clone(), |old| same_name(&old.name, &name)),
+                name: match (made_up, old) {
+                    (Some(old), _) => old.name.clone(),
+                    (None, Some(old)) => same_name(&old.name, &name),
+                    (None, None) => name.clone(),
+                },
                 root,
                 layout,
                 panes,

@@ -18,6 +18,7 @@ pub(crate) enum ResolvedTokenKind {
     Tab(String),
     Pane(String),
     Agent(String),
+    StatusTime(String),
     TerminalTitle(String),
     Branch(String),
     GitStatus { ahead: usize, behind: usize },
@@ -33,6 +34,7 @@ impl ResolvedTokenKind {
             | Self::Tab(value)
             | Self::Pane(value)
             | Self::Agent(value)
+            | Self::StatusTime(value)
             | Self::TerminalTitle(value)
             | Self::Branch(value)
             | Self::Custom(value) => Some(value),
@@ -53,6 +55,9 @@ impl ResolvedToken {
 }
 
 pub(crate) struct AgentTokenContext<'a> {
+    /// The status in the words of the sidebar, and for how long it has been so.
+    pub(crate) status: &'a str,
+    pub(crate) status_time: Option<&'a str>,
     pub(crate) machine: Option<&'a str>,
     pub(crate) workspace: &'a str,
     pub(crate) tab: Option<&'a str>,
@@ -82,6 +87,11 @@ pub(crate) fn agent_rows(
                         AgentSidebarToken::StateText => {
                             Some(ResolvedTokenKind::StateText(state_text.to_string()))
                         }
+                        AgentSidebarToken::Status => (!context.status.is_empty())
+                            .then(|| ResolvedTokenKind::StateText(context.status.to_string())),
+                        AgentSidebarToken::StatusTime => context
+                            .status_time
+                            .map(|value| ResolvedTokenKind::StatusTime(value.to_string())),
                         AgentSidebarToken::Machine => context
                             .machine
                             .map(|value| ResolvedTokenKind::Machine(value.to_string())),
@@ -218,6 +228,8 @@ mod tests {
 
     fn context(entry: &Entry) -> AgentTokenContext<'_> {
         AgentTokenContext {
+            status: "Working",
+            status_time: Some("12m"),
             machine: None,
             workspace: &entry.workspace,
             tab: entry.tab.as_deref(),
@@ -505,6 +517,20 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                 ResolvedToken::unstyled(ResolvedTokenKind::TerminalTitle("raw title".into())),
                 ResolvedToken::unstyled(ResolvedTokenKind::Custom("custom title".into())),
             ]]
+        );
+    }
+
+    #[test]
+    fn the_default_rows_say_name_then_status_and_time() {
+        let rows = agent_rows(&AgentsSidebarConfig::default(), context(&entry()), "working");
+        assert_eq!(rows[0], [ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into()))]);
+        assert_eq!(
+            rows[1],
+            [
+                ResolvedToken::unstyled(ResolvedTokenKind::StateText("Working".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Workspace("repo".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::StatusTime("12m".into())),
+            ]
         );
     }
 

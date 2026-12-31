@@ -25,8 +25,6 @@ pub(super) fn unstyled_tab_look() -> TabLook {
         caps: None,
         separator: " ".into(),
         new_tab_button: true,
-        home: None,
-        local: true,
         titles: None,
     }
 }
@@ -71,62 +69,12 @@ fn pane(pane_id: &str, tab_id: &str, cwd: Option<&str>, focused: bool) -> Client
     }
 }
 
-/// dot-configs `test/fixtures/tabs.js` `tabSpace(n)` + `tabPanes()`: the
-/// workspace "dot-configs" is not renamed, tab 2 is renamed "fix login", tab
-/// 1 is active, and every pane is in `/w`. Tabs past 3 have no panes.
-fn tab_space(count: usize) -> ClientShellSnapshot {
-    let mut projected = snapshot();
-    projected.workspaces[0].label = "dot-configs".into();
-    projected.tabs = (1..=count)
-        .map(|number| ClientShellTab {
-            custom_label: number == 2,
-            focused: number == 1,
-            ..tab(number, if number == 2 { "fix login" } else { "" })
-        })
-        .map(|tab| ClientShellTab {
-            label: if tab.custom_label {
-                tab.label
-            } else {
-                tab.number.to_string()
-            },
-            ..tab
-        })
-        .collect();
-    projected.panes = vec![
-        pane("p1", "tab_1", Some("/w"), false),
-        pane("p2", "tab_1", Some("/w"), false),
-        pane("p3", "tab_2", Some("/w"), false),
-        pane("p4", "tab_3", Some("/w"), false),
-    ];
-    projected
-}
-
-fn titles(projected: &ClientShellSnapshot, home: Option<&str>) -> Vec<String> {
+fn titles(projected: &ClientShellSnapshot) -> Vec<String> {
     projected
         .tabs
         .iter()
-        .map(|tab| tab_title(tab, projected, home))
+        .map(|tab| tab_title(tab, projected).1)
         .collect()
-}
-
-#[test]
-fn u3_titles_end_with_the_number_and_follow_the_workspace() {
-    assert_eq!(
-        titles(&tab_space(3), Some("/home/ann")),
-        ["w #1", "fix login #2", "w #3"]
-    );
-}
-
-#[test]
-fn u3_a_tab_with_no_panes_shows_the_workspace_folder() {
-    assert_eq!(titles(&tab_space(4), Some("/home/ann"))[3], "repo #4");
-}
-
-#[test]
-fn u3_home_shows_tilde() {
-    let mut projected = tab_space(1);
-    projected.panes = vec![pane("h", "tab_1", Some("/home/ann/"), true)];
-    assert_eq!(titles(&projected, Some("/home/ann")), ["~ #1"]);
 }
 
 /// dot-configs `test/naming.test.js` twoTabs + notes: tab 2 is active, its
@@ -156,72 +104,28 @@ fn two_tabs() -> ClientShellSnapshot {
 }
 
 #[test]
-fn u3_name_follows_a_cd_and_a_renamed_workspace() {
+fn a_tab_has_the_name_that_its_server_tells_and_no_number_behind_it() {
     let mut projected = two_tabs();
-    assert_eq!(titles(&projected, None), ["api #1", "src #2", "notes #3"]);
+    projected.tabs[0].label = "api #2".into();
+    projected.tabs[1].label = "Fix the login".into();
+    assert_eq!(titles(&projected), ["api #2", "Fix the login", "notes"]);
     projected.panes[2].cwd = Some("/w/docs".into());
-    assert_eq!(titles(&projected, None), ["api #1", "docs #2", "notes #3"]);
-    projected.workspaces[0].label = "Work".into();
-    projected.workspaces[0].custom_label = true;
-    assert_eq!(titles(&projected, None), ["api #1", "docs #2", "notes #3"]);
+    assert_eq!(titles(&projected)[1], "Fix the login", "a folder names nothing here");
 }
 
 #[test]
-fn u3_workspace_name_fallbacks() {
-    let title = |projected: &ClientShellSnapshot| tab_title(&projected.tabs[0], projected, None);
+fn a_tab_without_a_name_has_its_agent_or_no_name_at_all() {
     let mut projected = two_tabs();
-    for pane in &mut projected.panes {
-        pane.focused = false;
-    }
-    assert_eq!(
-        title(&projected),
-        "api #1",
-        "use this tab, not another active tab"
-    );
-    projected.panes.retain(|pane| pane.tab_id == "tab_1");
-    assert_eq!(
-        title(&projected),
-        "api #1",
-        "else any pane of the workspace"
-    );
-    projected.panes[0].cwd = None;
-    assert_eq!(
-        title(&projected),
-        "repo #1",
-        "else the workspace starting folder"
-    );
-    projected.panes.clear();
-    projected.workspaces[0].new_workspace_cwd.clear();
-    assert_eq!(title(&projected), "Tab #1");
-}
-
-#[test]
-fn u3_folder_name_vectors() {
-    let home = Some("/home/ann");
-    assert_eq!(
-        folder_name("/home/ann/Public/apollo-config", home).as_deref(),
-        Some("apollo-config")
-    );
-    assert_eq!(folder_name("/home/ann/api/", home).as_deref(), Some("api"));
-    assert_eq!(folder_name("/home/ann", home).as_deref(), Some("~"));
-    assert_eq!(folder_name("/home/ann/", home).as_deref(), Some("~"));
-    let windows = Some("C:\\Users\\ann");
-    assert_eq!(
-        folder_name("C:\\Users\\ann\\api", windows).as_deref(),
-        Some("api")
-    );
-    assert_eq!(folder_name("C:\\Users\\ann", windows).as_deref(), Some("~"));
-    assert_eq!(
-        folder_name("C:\\Users\\Ann", Some("c:\\users\\ann")).as_deref(),
-        Some("~"),
-        "Windows paths match in any case"
-    );
-    assert_eq!(
-        folder_name("/", home).as_deref(),
-        Some("/"),
-        "QA: the root is /"
-    );
-    assert_eq!(folder_name("", home), None);
+    assert_eq!(titles(&projected), ["Tab", "Tab", "notes"]);
+    projected.agents = vec![ClientShellAgent {
+        pane_id: "p3".into(),
+        tab_id: "tab_2".into(),
+        agent: Some("claude".into()),
+        name: None,
+        display_agent: None,
+        ..super::plain_agent()
+    }];
+    assert_eq!(titles(&projected), ["Tab", "claude", "notes"]);
 }
 
 #[test]
@@ -238,7 +142,7 @@ fn template_tokens_number_name_zoom() {
     };
     projected.tabs.push(tab(2, "2"));
     projected.tabs.push(work.clone());
-    assert_eq!(look.label(&work, &projected), "3:work #3 ZOOM");
+    assert_eq!(look.label(&work, &projected), "3:work ZOOM");
 
     let look = TabLook {
         label: Some("{number}".into()),
@@ -256,7 +160,7 @@ fn template_tokens_number_name_zoom() {
     };
     assert_eq!(
         look.label(&work, &projected),
-        "work #3{number}",
+        "3 work{number}",
         "token values are not expanded again"
     );
 }
@@ -810,7 +714,7 @@ fn tab_row_hits_include_caps_and_skip_separators() {
                 );
                 assert_eq!(cell(&frame, rect.right() - 1, rect.y).symbol(), ">");
             }
-            assert_eq!(text(&frame, rects[1]), "< 2:repo #2 >");
+            assert_eq!(text(&frame, rects[1]), "< 2:tab 2 >");
         }
     }
 }
@@ -996,21 +900,21 @@ fn tab_row_default_look_keeps_manual_scroll_when_only_attention_changes() {
             false,
         ),
         (
-            "name: a cd changes the width",
+            "name: another name changes the width",
             || TabLook {
                 label: Some("{name}".into()),
                 ..unstyled_tab_look()
             },
-            |s| s.panes[0].cwd = Some("/srv/longer-folder".into()),
+            |s| s.tabs[0].label = "longer name".into(),
             true,
         ),
         (
-            "name: a cd keeps the width",
+            "name: another name keeps the width",
             || TabLook {
                 label: Some("{name}".into()),
                 ..unstyled_tab_look()
             },
-            |s| s.panes[0].cwd = Some("/srv/epor".into()),
+            |s| s.tabs[0].label = "bat 1".into(),
             false,
         ),
     ];
@@ -1086,13 +990,13 @@ pub(super) fn full_target(prefix: bool) -> (ClientShellState, FrameData) {
     projected.tabs = vec![
         ClientShellTab {
             focused: true,
-            ..tab(1, "1")
+            ..tab(1, "apollo-tui #1")
         },
         ClientShellTab {
             custom_label: true,
             ..tab(2, "fix login")
         },
-        tab(3, "3"),
+        tab(3, "apollo-tui #3"),
     ];
     let demo = Some("/tmp/demo/apollo-tui");
     projected.panes = vec![
@@ -1142,9 +1046,9 @@ pub(super) fn want_row(prefix: bool) -> Vec<Want> {
     } else {
         pill(&mut put, " apollo ", chrome, yellow, true);
     }
-    pill(&mut put, " \u{f0e7} apollo-tui #1 ", on_active, blue, true);
-    pill(&mut put, " \u{f120} fix login #2 ", muted, other, false);
-    pill(&mut put, " \u{f120} apollo-tui #3 ", muted, other, false);
+    pill(&mut put, " \u{f0e7} 1 apollo-tui #1 ", on_active, blue, true);
+    pill(&mut put, " \u{f120} 2 fix login ", muted, other, false);
+    pill(&mut put, " \u{f120} 3 apollo-tui #3 ", muted, other, false);
     let used = row.len();
     let right = 9;
     let mut put = |text: &str, fg: Color, bg: Color, bold: bool| {
@@ -1198,9 +1102,9 @@ fn full_target_bottom_row_prefix_off() {
     assert_eq!(
         tab_rects(&state),
         [
-            Rect::new(10, 19, 19, 1),
-            Rect::new(29, 19, 18, 1),
-            Rect::new(47, 19, 19, 1)
+            Rect::new(10, 19, 21, 1),
+            Rect::new(31, 19, 17, 1),
+            Rect::new(48, 19, 21, 1)
         ],
         "hits are the drawn tabs, caps included"
     );
@@ -1549,21 +1453,21 @@ pub(super) fn want_status_row(prefix: bool) -> Vec<Want> {
         &mut put,
         "\u{f0e7}",
         ("!", mark),
-        "apollo-tui #1",
+        "1 apollo-tui #1",
         (ink, active, true),
     );
     tab(
         &mut put,
         "\u{f120}",
         (" ", muted),
-        "fix login #2",
+        "2 fix login",
         (muted, other, false),
     );
     tab(
         &mut put,
         "\u{f120}",
         ("*", working),
-        "apollo-tui #3",
+        "3 apollo-tui #3",
         (working, other, true),
     );
     let used = row.len();
@@ -1605,56 +1509,61 @@ fn fit_text(
 }
 
 #[test]
-fn narrow_fit_truncates_the_name_and_keeps_the_number_and_zoom() {
+fn narrow_fit_truncates_the_name_and_keeps_the_zoom() {
     let look = TabLook {
         label: Some(STATUS_LABEL.into()),
         icons: [("default".to_string(), "X".to_string())].into(),
         ..unstyled_tab_look()
     };
-    let mut projected = snapshot();
-    projected.panes[0].cwd = Some("/tmp/demo/apollo-tui".into());
     let zoomed = ClientShellTab {
         zoomed: true,
         focused: true,
-        ..tab(1, "1")
+        ..tab(1, "apollo-tui #1")
     };
-    let full = " X  apollo-tui #1 ZOOM ";
+    let mut projected = snapshot();
+    projected.tabs = vec![zoomed.clone()];
+    let full = " X  1 apollo-tui #1 ZOOM ";
     assert_eq!(look.label(&zoomed, &projected), full);
     assert_eq!(
         fit_text(&look, &zoomed, &projected, 40).as_deref(),
         Some(full)
     );
     assert_eq!(
-        fit_text(&look, &zoomed, &projected, 23).as_deref(),
+        fit_text(&look, &zoomed, &projected, 25).as_deref(),
         Some(full)
     );
     assert_eq!(
-        fit_text(&look, &zoomed, &projected, 16).as_deref(),
-        Some(" X  ap… #1 ZOOM ")
+        fit_text(&look, &zoomed, &projected, 18).as_deref(),
+        Some(" X  1 apoll… ZOOM ")
     );
     assert_eq!(
-        fit_text(&look, &zoomed, &projected, 14).as_deref(),
-        Some(" X  … #1 ZOOM ")
+        fit_text(&look, &zoomed, &projected, 13).as_deref(),
+        Some(" X  1 … ZOOM ")
     );
     assert_eq!(
-        fit_text(&look, &zoomed, &projected, 13),
+        fit_text(&look, &zoomed, &projected, 12),
         None,
-        "no room for the number"
+        "no room for the name"
     );
     let wide = ClientShellTab {
         custom_label: true,
         ..tab(2, "字字字")
     };
+    projected.tabs.push(wide.clone());
     assert_eq!(
-        fit_text(&look, &wide, &projected, 12).as_deref(),
-        Some(" X  字… #2 "),
+        fit_text(&look, &wide, &projected, 11).as_deref(),
+        Some(" X  2 字… "),
         "wide glyphs cut on a cell boundary"
     );
 }
 
-/// `count` unnamed tabs in one workspace, each with a pane in `cwd`.
+/// `count` unnamed tabs in one workspace, each with a pane in `cwd` that core named.
 fn narrow_space(count: usize, focused: usize, cwd: &str) -> ClientShellSnapshot {
     let mut projected = numbered_snapshot(count, focused);
+    let folder = folder_name(cwd).unwrap();
+    for tab in &mut projected.tabs {
+        tab.label = format!("{folder} #{}", tab.number);
+    }
     projected.panes = (1..=count)
         .map(|number| {
             pane(
@@ -1670,7 +1579,7 @@ fn narrow_space(count: usize, focused: usize, cwd: &str) -> ClientShellSnapshot 
 }
 
 #[test]
-fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
+fn narrow_80_columns_cut_names_and_keep_the_focused_tab() {
     for (name, config) in [
         ("fixture", dot_configs_config()),
         ("status", status_config()),
@@ -1688,8 +1597,8 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
                 let number = tab_id.trim_start_matches("tab_");
                 let drawn = text(&frame, *rect);
                 assert!(
-                    drawn.contains(&format!(" #{number} ")),
-                    "{name} focus {focused}: {tab_id} keeps its number: {drawn:?}"
+                    drawn.contains(&format!("apollo #{number} ")) || drawn.contains('…'),
+                    "{name} focus {focused}: {tab_id} is whole or cut: {drawn:?}"
                 );
                 assert!(
                     drawn.starts_with('\u{e0ba}') && drawn.ends_with('\u{e0bc}'),
@@ -1706,7 +1615,7 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
     // A wide right side leaves a tab only part of its width.
     let mut config = dot_configs_config();
     let right = config.apollo.ui.tab_bar_right.as_mut();
-    right.expect("right pills").insert(0, text_pill("aside note"));
+    right.expect("right pills").insert(0, text_pill("aside"));
     let projected = narrow_space(8, 5, "/tmp/demo/apollo");
     let mut state = row_state(&config, projected);
     let frame = state.compose(80, 24).expect("narrow frame").frame;
@@ -1725,24 +1634,39 @@ fn narrow_80_columns_keep_every_number_and_the_focused_tab() {
 // ---- Lane C QA cycle 1 ----
 
 #[test]
-fn qa2_hash_number_is_the_position_prefix_n_selects() {
+fn the_number_that_prefix_n_needs_is_in_front_of_the_name() {
+    let named = |template: &str| TabLook {
+        label: Some(template.into()),
+        ..unstyled_tab_look()
+    };
+    let mut projected = numbered_snapshot(3, 2);
+    projected.tabs[1].label = "docs #2".into();
+    let docs = projected.tabs[1].clone();
+    assert_eq!(named("{name}").label(&docs, &projected), "2 docs #2");
+    assert_eq!(
+        named("{number}: {name}").label(&docs, &projected),
+        "2: docs #2",
+        "a person's own number is not said twice"
+    );
+    projected.tabs.remove(0);
+    assert_eq!(
+        named("{name}").label(&docs, &projected),
+        "1 docs #2",
+        "prefix+1 goes to the first tab that is there"
+    );
+}
+
+#[test]
+fn a_number_of_the_template_is_the_one_of_the_tab_and_prefix_n_counts_positions() {
     let mut projected = numbered_snapshot(3, 2);
     projected.tabs.remove(0);
     let mut state = row_state(&dot_configs_config(), projected);
-    let (frame, _) = compose_row(&mut state);
-    let first = text(&frame, hit(&state, "tab_2"));
-    assert!(
-        first.contains(" #1 "),
-        "the first remaining tab is #1: {first:?}"
-    );
-    let second = text(&frame, hit(&state, "tab_3"));
-    assert!(second.contains(" #2 "), "{second:?}");
     let Some(crate::api::schema::Method::TabFocus(target)) =
         state.endpoint_method_for_action(crate::input::KeybindAction::SwitchTab(0))
     else {
         panic!("prefix+1 focuses a tab");
     };
-    assert_eq!(target.tab_id, "tab_2", "#1 is the tab prefix+1 selects");
+    assert_eq!(target.tab_id, "tab_2", "the first remaining tab");
 }
 
 fn ssh_profile(session: &str) -> crate::client::endpoint::SavedSshEndpoint {
@@ -1773,23 +1697,6 @@ fn switch_to_ssh(state: &mut ClientShellState, session: &str, projected: ClientS
 fn bar_text(state: &mut ClientShellState) -> String {
     let (frame, bar) = compose_row(state);
     text(&frame, bar)
-}
-
-#[test]
-fn qa3_tilde_only_for_local_panes() {
-    let mut projected = numbered_snapshot(1, 1);
-    projected.panes[0].cwd = Some("/home/ann".into());
-    let mut state = row_state(&dot_configs_config(), projected.clone());
-    state.config.tab_look.home = Some("/home/ann".into());
-    let row = bar_text(&mut state);
-    assert!(row.contains(" ~ #1 "), "a local pane at home: {row:?}");
-    state.config.keybinding_source = ClientShellKeybindingSource::RemoteLocal;
-    let row = bar_text(&mut state);
-    assert!(row.contains(" ann #1 "), "a remote-client process: {row:?}");
-    state.config.keybinding_source = ClientShellKeybindingSource::Local;
-    switch_to_ssh(&mut state, "build", projected);
-    let row = bar_text(&mut state);
-    assert!(row.contains(" ann #1 "), "an SSH endpoint: {row:?}");
 }
 
 #[test]
@@ -1826,7 +1733,7 @@ fn qa4_non_ascii_colours_fall_back_to_stock_without_panic() {
     assert_eq!(look.active.bg, None, "a bad colour keeps stock");
     let mut state = row_state(&config, numbered_snapshot(2, 1));
     let row = bar_text(&mut state);
-    assert!(row.contains("#1"), "{row:?}");
+    assert!(row.contains(" tab 1 "), "{row:?}");
 }
 
 #[test]
@@ -1863,7 +1770,8 @@ fn qa7_long_session_is_truncated_not_dropped() {
     assert!(!state.hits.tabs.is_empty());
     for (rect, tab_id) in &state.hits.tabs {
         let number = tab_id.trim_start_matches("tab_");
-        assert!(text(&frame, *rect).contains(&format!(" #{number} ")));
+        let drawn = text(&frame, *rect);
+        assert!(drawn.contains(&format!("apollo #{number} ")) || drawn.contains('…'), "{drawn:?}");
     }
 }
 
@@ -1939,11 +1847,12 @@ fn qa2_2_truncation_counts_graphemes_like_the_drawer() {
         label: Some("{name}".into()),
         ..unstyled_tab_look()
     };
-    let projected = snapshot();
     let renamed = ClientShellTab {
         custom_label: true,
         ..tab(1, &keycaps)
     };
+    let mut projected = snapshot();
+    projected.tabs = vec![renamed.clone()];
     let fitted = look
         .fit_label(&renamed, &projected, 17)
         .expect("fits in 17");
@@ -1952,7 +1861,7 @@ fn qa2_2_truncation_counts_graphemes_like_the_drawer() {
     let drawn: String = (0..17)
         .map(|x| buffer[(x, 0)].symbol().to_owned())
         .collect();
-    assert!(drawn.trim_end().ends_with(" #1"), "{drawn:?}");
+    assert!(drawn.trim_end().ends_with('…'), "{drawn:?}");
 
     let mut projected = narrow_space(8, 3, "/tmp/demo/apollo");
     for tab in &mut projected.tabs {
@@ -1962,18 +1871,14 @@ fn qa2_2_truncation_counts_graphemes_like_the_drawer() {
     let mut state = row_state(&dot_configs_config(), projected);
     let frame = state.compose(80, 24).expect("frame").frame;
     // Each title is about 40 cells, so at 80 columns the focused tab is
-    // whole and a neighbour is shown only if its cut `… #n` still fits.
+    // whole and a neighbour is shown only if its cut name still fits.
     assert!(
         state.hits.tabs.iter().any(|(_, id)| id == "tab_3"),
         "the focused tab is shown"
     );
     for (rect, tab_id) in &state.hits.tabs {
-        let number = tab_id.trim_start_matches("tab_");
         let shown = cell_text(&frame, *rect);
-        assert!(
-            shown.contains(&format!(" #{number} ")),
-            "{tab_id}: {shown:?}"
-        );
+        assert!(tab_id == "tab_3" || shown.contains('…'), "{tab_id}: {shown:?}");
         assert!(shown.ends_with('\u{e0bc}'), "{tab_id}: {shown:?}");
     }
 }
@@ -2000,10 +1905,10 @@ fn qa2_3_overflow_marker_owns_its_cell() {
                         "{case}"
                     );
                 }
-                // A templated name cut (`ap… #3`) is not the overflow marker.
+                // A cut name (`apoll… `) is not the overflow marker.
                 let name_cut = |x: u16| {
                     cell(&frame, x + 1, bar.y).symbol() == " "
-                        && cell(&frame, x + 2, bar.y).symbol() == "#"
+                        && cell(&frame, x + 2, bar.y).symbol() == "\u{e0bc}"
                 };
                 let inside = |x: u16| {
                     rects.iter().any(|rect| x >= rect.x && x < rect.right()) && !name_cut(x)
@@ -2050,36 +1955,30 @@ fn qa2_7_right_session_pill_shrinks_like_the_left() {
 }
 
 #[test]
-fn qa2_9_root_and_posix_backslash_folders() {
-    assert_eq!(folder_name("/", Some("/")).as_deref(), Some("~"));
-    assert_eq!(folder_name("/", Some("/home/ann")).as_deref(), Some("/"));
-    assert_eq!(folder_name("//", None).as_deref(), Some("/"));
-    assert_eq!(
-        folder_name("/tmp/a\\b", Some("/home")).as_deref(),
-        Some("a\\b")
-    );
-    assert_eq!(folder_name("/tmp/a\\b/", None).as_deref(), Some("a\\b"));
-    assert_eq!(
-        folder_name("\\\\server\\share\\dir", None).as_deref(),
-        Some("dir")
-    );
-    assert_eq!(folder_name("C:\\x\\y", None).as_deref(), Some("y"));
-    assert_eq!(folder_name("C:/x/y/", None).as_deref(), Some("y"));
-    assert_eq!(
-        folder_name("c:\\Users\\Ann\\", Some("C:\\Users\\ann")).as_deref(),
-        Some("~")
-    );
+fn a_folder_is_the_last_part_of_a_path_of_its_system() {
+    for (cwd, folder) in [
+        ("/home/ann/api/", "api"),
+        ("/", "/"),
+        ("//", "/"),
+        ("/tmp/a\\b", "a\\b"),
+        ("/tmp/a\\b/", "a\\b"),
+        ("\\\\server\\share\\dir", "dir"),
+        ("C:\\x\\y", "y"),
+        ("C:/x/y/", "y"),
+    ] {
+        assert_eq!(folder_name(cwd).as_deref(), Some(folder), "{cwd}");
+    }
+    assert_eq!(folder_name(""), None);
 }
 
-/// Final verify: layout and drawing agree on every grapheme, so ` #n` is
+/// Final verify: layout and drawing agree on every grapheme, so what follows a name is
 /// never lost (an Arabic ligature pair, a TAB, a huge title).
 #[test]
 fn final_names_draw_the_cells_layout_measured() {
     let look = TabLook {
-        label: Some("{name}".into()),
+        label: Some("{name} #1".into()),
         ..unstyled_tab_look()
     };
-    let projected = snapshot();
     for (title, width) in [
         ("\u{644}\u{627}", 12),
         ("a\tb", 12),
@@ -2089,6 +1988,8 @@ fn final_names_draw_the_cells_layout_measured() {
             custom_label: true,
             ..tab(1, title)
         };
+        let mut projected = snapshot();
+        projected.tabs = vec![renamed.clone()];
         let fitted = look
             .fit_label(&renamed, &projected, width)
             .unwrap_or_else(|| look.pieces(&renamed, &projected));
@@ -2140,21 +2041,6 @@ fn final_no_marker_without_its_reserved_cell() {
 }
 
 #[test]
-fn automatic_title_uses_only_its_focused_split_agent_or_folder() {
-    let mut s = two_tabs();
-    s.focused_tab_id = Some("tab_2".into());
-    s.focused_pane_id = Some("p3".into());
-    let mut idle = agent("p2", "tab_2", "pi");
-    idle.name = Some("Wrong split".into());
-    let mut active = agent("p3", "tab_2", "pi");
-    active.name = Some("Agent Hello".into());
-    s.agents = vec![idle, active];
-    assert_eq!(titles(&s, None), ["api #1", "Agent Hello #2", "notes #3"]);
-    s.agents.pop();
-    assert_eq!(titles(&s, None)[1], "src #2");
-}
-
-#[test]
 fn endpoint_tab_focus_is_atomic_across_machines_revisions_and_reconnects() {
     use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts};
     let mut snapshot = two_tabs();
@@ -2188,13 +2074,13 @@ fn endpoint_tab_focus_is_atomic_across_machines_revisions_and_reconnects() {
         let p = s.snapshot.as_ref().unwrap();
         s.config.tab_look.label(&p.tabs[1], p)
     };
-    assert!(labels(&s).contains("Agent Hello #2"));
+    assert!(labels(&s).contains("Agent Hello"));
     assert_eq!(s.active_session(), "orbit");
     s.install_endpoint_snapshot(&rid, 2, msg("remote", 1, "build01", "p2"), false);
-    assert!(labels(&s).contains("Agent Hello #2"));
+    assert!(labels(&s).contains("Agent Hello"));
     assert_eq!(s.active_session(), "orbit");
     assert!(s.activate_endpoint_projection(&rid));
-    assert!(labels(&s).contains("web #2"));
+    assert!(labels(&s).contains("2 Tab"));
     assert!(
         labels(&s).contains("\u{f120}"),
         "known plain split must use the terminal icon: {}",
@@ -2203,10 +2089,10 @@ fn endpoint_tab_focus_is_atomic_across_machines_revisions_and_reconnects() {
     assert_eq!(s.active_session(), "build01");
     s.install_endpoint_snapshot(&rid, 2, msg("remote", 3, "build01", "p3"), true);
     s.install_endpoint_snapshot(&rid, 2, msg("remote", 2, "wrong", "p2"), true);
-    assert!(labels(&s).contains("Agent Hello #2"));
+    assert!(labels(&s).contains("Agent Hello"));
     assert_eq!(s.active_session(), "build01");
     s.install_endpoint_snapshot(&rid, 2, msg("remote", 4, "pending-host", "p2"), false);
-    assert!(labels(&s).contains("Agent Hello #2"));
+    assert!(labels(&s).contains("Agent Hello"));
     assert_eq!(
         s.active_session(),
         "build01",
@@ -2215,10 +2101,10 @@ fn endpoint_tab_focus_is_atomic_across_machines_revisions_and_reconnects() {
     let mut legacy = msg("new-boot", 1, "unused", "p3");
     legacy.session_facts = None;
     s.install_endpoint_snapshot(&rid, 3, legacy, true);
-    assert!(labels(&s).contains("web #2"));
+    assert!(labels(&s).contains("Agent Hello"));
     assert_eq!(s.active_session(), "Build", "its name in the sidebar");
     assert!(s.activate_endpoint_projection(&local));
-    assert!(labels(&s).contains("Agent Hello #2"));
+    assert!(labels(&s).contains("Agent Hello"));
     assert_eq!(s.active_session(), "orbit");
 }
 
@@ -2231,11 +2117,11 @@ fn v022_tab_name_lifecycle_keeps_custom_alias_default_priority_across_clients() 
     snapshot.agents = vec![agent];
     let mut clients = [row_state(&dot_configs_config(), snapshot.clone()), row_state(&dot_configs_config(), snapshot.clone())];
     for (revision, (custom, alias, alive, expected)) in (10..).zip([
-        (None, Some("Builder"), true, "Builder #2"),
-        (None, Some("Renamed"), true, "Renamed #2"),
-        (Some("Code review"), Some("Again"), true, "Code review #2"),
-        (Some("Code review"), None, false, "Code review #2"),
-        (None, None, false, "src #2"),
+        (None, Some("Builder"), true, "Builder"),
+        (None, Some("Renamed"), true, "Renamed"),
+        (Some("Code review"), Some("Again"), true, "Code review"),
+        (Some("Code review"), None, false, "Code review"),
+        (None, None, false, "2 Tab"),
     ]) {
         let mut core = snapshot.clone();
         core.revision = revision;
@@ -2279,17 +2165,17 @@ fn split_tab_names_do_not_trust_ambiguous_moved_or_unnamed_agents() {
         };
         look.label(&s.tabs[1], s)
     };
-    assert_eq!(label(&s, None), "web #2");
-    assert_eq!(label(&s, Some(&facts)), "named #2");
+    assert_eq!(label(&s, None), "2 named", "nobody says which split has the focus");
+    assert_eq!(label(&s, Some(&facts)), "2 named");
     s.agents.push(a);
-    assert_eq!(label(&s, Some(&facts)), "src #2");
+    assert_eq!(label(&s, Some(&facts)), "2 Tab");
     s.agents.pop();
     s.agents[0].workspace_id = "other".into();
-    assert_eq!(label(&s, Some(&facts)), "src #2");
+    assert_eq!(label(&s, Some(&facts)), "2 Tab");
     s.agents[0].workspace_id = "ws_1".into();
     s.agents[0].name = None;
-    assert_eq!(label(&s, Some(&facts)), "src #2");
+    assert_eq!(label(&s, Some(&facts)), "2 pi", "its program");
     s.tabs[1].custom_label = true;
     s.tabs[1].label = "Review".into();
-    assert_eq!(label(&s, Some(&facts)), "Review #2");
+    assert_eq!(label(&s, Some(&facts)), "2 Review");
 }

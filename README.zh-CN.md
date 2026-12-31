@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="assets/screenshots/hero.png">
-    <img src="assets/screenshots/hero.png" alt="演示智能体窗格内嵌显示一张图片；右侧侧栏先显示工作中的 builder 和受阻的 reviewer，再显示两个普通终端" width="100%"/>
+    <img src="assets/screenshots/hero.png" alt="演示智能体窗格内嵌显示一张图片；右侧侧栏先显示工作中的 builder 及其下方的智能体 tests、需要你处理的 Fix the login 和新智能体 storefront #2，再显示两个普通终端" width="100%"/>
   </a>
   <br/>
   <sub><b>两个工作区，一个视图。</b>在当前标签页工作时，也能看到另一边哪个智能体在等待批准。智能体绘制的图片直接显示在窗格中。</sub>
@@ -66,16 +66,16 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/a
 
 - **关掉窗口，工作继续。** apollo-core 运行你的窗格和智能体。所有窗口关闭后它们继续运行，计算机重启后也会回来。
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
-- **任务笔记。** 侧栏先列出智能体，再列出普通终端。工作区名称使用自己的颜色，其下的条目分两行显示：粗体名称和状态，然后是会话或命令详情。活动条目是实心色块。选择 `Focus workspace` 只筛选当前窗口，或按 `Ctrl+Q`，再按 `w` 打开完整工作区树。
+- **任务笔记。** 侧栏先列出智能体，再列出普通终端。智能体分两行显示：名称，然后是状态和持续时间。左侧细边使用所属工作区的颜色，浅色调标出焦点条目。选择 `Focus workspace` 只筛选当前窗口，或按 `Ctrl+Q`，再按 `w` 打开完整工作区树。
 - **由智能体启动的智能体。** 它们列在启动它们的智能体下方。你可以在标签页上方的框中查看它、给它发消息或回答它，也可以把它保留为标签页。
-- **智能体标签页。** 每个标签页显示自身焦点窗格中的智能体名称或目录名，并保留 `#n`。手动名称优先。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
+- **智能体标签页。** 每个标签页显示自己的位置和其中智能体的名称，例如 `2 Fix the login`。你起的名称优先。Apollo 应用和 `apc ls` 使用相同的名称。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，类似 vim 的控制模式，标签栏会变红，按 `Esc` 退出，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
 - **本地和远程。** 按 `prefix+p` 并选择 `Connect to remote`，即可添加另一台机器、更改用户名或转到那台机器。它的智能体会显示在本机智能体旁边。Apollo 在窗口中显示 SSH 的问题，并且只有在你确认后才会在那里安装 apollo-core。`apollo --remote <host>` 连接一台机器，但不保存它。
 
 ## 细节一览
 
-以下截图来自独立的 Apollo 演示会话。示例程序通过 OSC 7501 报告状态；`builder` 在工作，`reviewer` 等待批准。演示和 Apollo 的默认前缀键都是 `Ctrl+Q`。点击图片可放大。
+以下截图来自独立的 Apollo 演示会话。示例程序通过 OSC 7501 报告状态；`builder` 在工作，`Fix the login` 需要你处理。`builder` 是用户起的名称；`Fix the login` 是会话标题；`storefront #2` 是新智能体。演示和 Apollo 的默认前缀键都是 `Ctrl+Q`。点击图片可放大。
 
 **40 列侧栏的八种状态：** [单个空闲智能体](assets/screenshots/focus-single.png) · [总览](assets/screenshots/ledger-overview.png) · [键盘预览](assets/screenshots/focus-preview.png) · [焦点智能体受阻](assets/screenshots/focus-blocked.png) · [折叠工作区](assets/screenshots/ledger-folded.png) · [长名称](assets/screenshots/ledger-long-names.png) · [机器重连](assets/screenshots/ledger-reconnecting.png) · [后台智能体](assets/screenshots/background-agents.png)。
 
@@ -89,7 +89,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/a
     <td width="50%"><a href="assets/screenshots/start-agent.png"><img src="assets/screenshots/start-agent.png" alt="列表中先是三个已安装的智能体，再以灰色显示其余的" width="100%"/></a><br/><sub><b>启动智能体</b> — 按 <code>Ctrl+Q</code>，再按 <code>C</code>，选择一个已安装的智能体。它会在新标签页或新工作区中启动。</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="工作区树中的光标位于 builder；另一个工作区的 reviewer 标为 blocked" width="100%"/></a><br/><sub><b>工作区树</b> — 按 <code>Ctrl+Q</code>，再按 <code>w</code>，用方向键预览智能体。<code>&gt;</code> 标记预览，活动行使用背景高亮；按 <code>Enter</code> 才会切换焦点。</sub></td>
+    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="工作区树中的光标位于 builder；另一个工作区的 Fix the login 需要你处理" width="100%"/></a><br/><sub><b>工作区树</b> — 按 <code>Ctrl+Q</code>，再按 <code>w</code>，用方向键预览智能体。<code>&gt;</code> 标记预览，活动行保留较宽的边；按 <code>Enter</code> 才会切换焦点。</sub></td>
     <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="输入 rename 后，命令面板列出工作区、标签页、窗格和智能体的重命名操作" width="100%"/></a><br/><sub><b>命令面板</b> — 按 <code>Ctrl+Q</code>，再按 <code>p</code>，输入 <code>rename</code> 查找重命名操作。面板也会说明当前窗格为何不能执行某个命令。</sub></td>
   </tr>
   <tr>

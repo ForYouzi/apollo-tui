@@ -46,6 +46,20 @@ def process_gone(pid: int) -> bool:
     return state == "" or state.startswith("Z")
 
 
+def agent_row_found(edge: str, sign: str, name: str, status: str, *screen: str) -> subprocess.CompletedProcess:
+    """Runs the real wait_agent_row on a screen."""
+    helper = re.search(r"(?ms)^HERE_EDGE=.*?^wait_agent_row\(\) \{\n.*?^\}", ENV_HELPER.read_text(encoding="utf-8")).group()
+    script = """cap() { printf '%s\\n' "$SCREEN"; }
+date() { echo 0; }
+sleep() { exit 1; }
+""" + helper + """
+wait_agent_row ui "${!1}$2" "$3" "$4" 0
+"""
+    rows = "\n".join(" " * 120 + row for row in ("│", *screen, "│"))
+    return subprocess.run([BASH, "-c", script, "fixture", edge, sign, name, status], timeout=60,
+                          env={**os.environ, "SCREEN": rows, "LC_ALL": "C.UTF-8"})
+
+
 class AcceptScriptGrepTest(unittest.TestCase):
     def test_sentinel_compares_only_the_file_timestamp(self) -> None:
         result = subprocess.run(
@@ -70,7 +84,6 @@ if apollo_sentinel_check; then exit 5; fi
         samples = {
             "no presented workspace preview": "│> tree-alpha ",
             "could not preview other workspace": "│> tree-beta ",
-            "child was not visibly selected": "│ >  󰏿 ink-agent ! blocked",
         }
         for message, row in samples.items():
             line = next(line for line in text.splitlines() if message in line)
@@ -123,19 +136,33 @@ sleep() { exit 88; }
                     self.assertEqual(result.returncode, expected)
 
     @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
-    def test_status_waits_match_whole_closing_dividers(self) -> None:
-        text = ACCEPT.read_text(encoding="utf-8")
-        cases = [("tree-observer", "blocked", "│ demo ! blocked"),
-                 ("fold", "remote-reviewer", "│   󰏿 remote-reviewer ● working ")]
-        for window, token, row in cases:
-            line = next(line for line in text.splitlines() if f"wait_for {window}" in line
-                        and token in line and "[[:space:]" in line)
-            pattern = re.search(r'''wait_for \S+ ["']([^"']+)["']''', line).group(1).replace("$label", "demo")
-            for suffix, expected in [("", 0), (" ", 0), ("▕", 0), (" ▕", 0), ("▖", 1), ("●", 1), ("┃", 1)]:
-                with self.subTest(window=window, suffix=suffix):
-                    result = subprocess.run(["grep", "-Eq", "--", pattern], input=row + suffix + "\n",
-                                            encoding="utf-8", env={**os.environ, "LC_ALL": "C"})
+    def test_agent_waits_match_whole_closing_dividers(self) -> None:
+        for suffix, expected in [("", 0), (" ", 0), ("▕", 0), (" ▕", 0), ("▖", 1), ("●", 1), ("┃", 1)]:
+            for name, status in [(suffix, ""), ("", suffix)]:
+                with self.subTest(name=name, status=status):
+                    result = agent_row_found("HERE_EDGE", "", "demo", "Working",
+                                             "│▌  󰏿 demo" + name, "│▌    Working · 12m" + status)
                     self.assertEqual(result.returncode, expected)
+
+    @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
+    def test_agent_waits_match_the_name_and_the_status_below_it(self) -> None:
+        def found(edge: str, name: str, status: str, *screen: str, sign: str = "") -> bool:
+            return agent_row_found(edge, sign, name, status, *screen).returncode == 0
+
+        here = ("│▌  󰏿 builder", "│▌    Working · 12m")
+        self.assertTrue(found("HERE_EDGE", "builder", "Working", *here))
+        self.assertTrue(found("HERE_EDGE", "builder", "Working", here[0], "│▌    Working"))
+        self.assertTrue(found("HERE_EDGE", "builder", "Working", here[0], "│▌    Working · shop · 12m"))
+        self.assertFalse(found("OTHER_EDGE", "builder", "Working", *here), "it is focused")
+        self.assertFalse(found("SELECTED", "builder", "Working", *here), "it is not selected")
+        self.assertFalse(found("HERE_EDGE", "build", "Working", *here), "the whole name")
+        self.assertFalse(found("HERE_EDGE", "builder", "Idle", *here))
+        self.assertFalse(found("HERE_EDGE", "builder", "Working", here[0], "│", here[1]))
+        for edge in ("SELECTED", "ANY_EDGE"):
+            self.assertTrue(found(edge, "Fix it", "Needs you", "│▎> 󰏿 Fix it", "│▎    Needs you · <1m"))
+        child = ("│▎  ↳ 󰏿 tests", "│▎      Working · <1m")
+        self.assertTrue(found("OTHER_EDGE", "tests", "Working", *child, sign=" ↳"))
+        self.assertFalse(found("OTHER_EDGE", "tests", "Working", *child), "it is below its starter")
 
     @unittest.skipIf(os.name == "nt", "acceptance uses Unix shell fixtures")
     def test_close_and_machine_waits_preserve_real_workspace_case(self) -> None:

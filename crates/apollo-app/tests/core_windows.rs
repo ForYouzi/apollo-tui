@@ -803,14 +803,14 @@ fn the_title_of_a_window_follows_what_it_shows() {
     wait("|W=space-a|T=tab-a|P=pane-a|O=building");
 
     let second = world.result(&["tab", "create", "--workspace", &workspace, "--focus"]);
-    wait("|W=space-a|T=2|P=|O=");
+    wait("|W=space-a|T=title #2|P=|O=");
     let before = titles(&window).len();
     says(&pane, "hidden update");
     wait_until("the hidden pane has its title", || {
         world.result(&["pane", "get", &pane])["pane"]["terminal_title"] == "hidden update"
     });
     says(second["root_pane"]["pane_id"].as_str().unwrap(), "in front");
-    wait("|W=space-a|T=2|P=|O=in front");
+    wait("|W=space-a|T=title #2|P=|O=in front");
     assert!(titles(&window)[before..]
         .iter()
         .all(|title| !title.ends_with("|O=hidden update")));

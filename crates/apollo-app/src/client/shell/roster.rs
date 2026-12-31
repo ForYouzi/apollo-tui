@@ -11,8 +11,12 @@ pub(in crate::client::shell) struct RosterPane {
     pub id: TreeId,
     pub workspace: TreeId,
     pub label: String,
-    pub workspace_label: String,
-    pub ink: usize,
+    /// The workspace in front of the name, where no heading says it.
+    pub prefix: String,
+    /// The workspace of a name that a person gave, for the second line.
+    pub place: String,
+    /// The color of its workspace. One in the background has none.
+    pub ink: Option<usize>,
     pub focused: bool,
 }
 
@@ -21,7 +25,6 @@ pub(in crate::client::shell) enum RosterEntry {
         RosterPane,
         Option<crate::detect::Agent>,
         AgentStatus,
-        String,
         Option<Age>,
     ),
     Terminal(RosterPane, TerminalDetail),
@@ -33,7 +36,7 @@ pub(in crate::client::shell) enum RosterEntry {
         label: String,
         cli: Option<crate::detect::Agent>,
         status: AgentStatus,
-        detail: String,
+        age: Option<Age>,
         workspace: String,
     },
     Empty(&'static str),
@@ -59,6 +62,23 @@ impl RosterEntry {
         }
     }
 }
+impl RosterPane {
+    /// Says the workspace of an agent that has no heading above it.
+    fn say_workspace(
+        &mut self,
+        names: Option<&crate::api::schema::ShownNames>,
+        workspace: &str,
+        below_an_agent: bool,
+    ) {
+        let before = names.filter(|names| !names.given && names.agent != names.short);
+        if before.is_some_and(|names| names.agent.ends_with(&names.short)) {
+            self.prefix = workspace.to_owned();
+        } else if !below_an_agent {
+            // The one that started it says it, where that is in the list.
+            self.place = workspace.to_owned();
+        }
+    }
+}
 #[derive(Default)]
 pub(in crate::client::shell) struct Roster {
     pub rows: Vec<RosterEntry>,
@@ -72,6 +92,8 @@ pub(in crate::client::shell) struct Roster {
     pub terminals: usize,
     pub detached_agents: usize,
     pub scoped_summary: Option<(usize, AgentStatus)>,
+    /// By priority the agents are one list, without the headings of workspaces.
+    flat: bool,
 }
 // Assign identity colors before filtering or folding either presentation.
 // Endpoint indices qualify workspace IDs that can repeat on different servers.
@@ -144,9 +166,10 @@ impl Roster {
                     workspace_id: ws.workspace_id.clone(),
                 },
             ),
-            ink,
+            ink: Some(ink),
             label,
-            workspace_label: ws.label.clone(),
+            prefix: String::new(),
+            place: String::new(),
         };
         let mut online = false;
         for (i, e) in endpoints.iter().enumerate() {
@@ -188,11 +211,18 @@ impl Roster {
                 }
                 let id = TreeId::pane(e, &p.pane_id, &p.workspace_id, &p.tab_id, true);
                 terminals.push(RosterEntry::Terminal(
-                    pane(e, id, ws, terminal_name(p), ink),
+                    pane(e, id, ws, terminal_name(e, p), ink),
                     TerminalDetail::from_endpoint(e, &p.pane_id),
                 ));
             }
         }
+        let explicit_sort = matches!(aggregate_navigation::active_agent_view(endpoints.iter().find(|e| &e.endpoint_id==active)),Some(Ok(Some(view))) if !view.sort.is_empty());
+        let flat = tree.sort == Some(AgentPanelSortConfig::Priority)
+            && !agents
+                .iter()
+                .any(|r| r.endpoint.snapshot.agent_view_label.is_some())
+            && !explicit_sort;
+        out.flat = flat;
         for row in agents {
             let i = row.endpoint.endpoint_index;
             let a = row.agent;
@@ -206,19 +236,25 @@ impl Roster {
             let Some(&(ws, ink)) = workspaces.get(&(i, a.workspace_id.as_str())) else {
                 continue;
             };
-            let detail = agent_detail(e, a);
-            let mut entry = pane(e, TreeId::agent(e, a), ws, agent_label(a).into(), ink);
+            let mut entry = pane(e, TreeId::agent(e, a), ws, short_name(e.facts.as_deref(), a).into(), ink);
             (entry.below, entry.urgency) = (row.depth, row.rank.0);
+            if flat {
+                let starter = families::starter_of(row.endpoint.facts, a);
+                let agents = e.snapshot.iter().flat_map(|snapshot| &snapshot.agents);
+                let below = starter.is_some_and(|starter| {
+                    agents.into_iter().any(|agent| agent.pane_id == starter.id)
+                });
+                let names = names_of(e.facts.as_deref(), &a.pane_id);
+                entry.say_workspace(names, &ws.label, below);
+            }
             out.rows.push(RosterEntry::Agent(
                 entry,
                 cli_kind(a),
                 a.agent_status,
-                detail.into(),
                 tree.age(&e.endpoint_id, &a.pane_id),
             ));
             out.agents += 1;
         }
-        let explicit_sort = matches!(aggregate_navigation::active_agent_view(endpoints.iter().find(|e| &e.endpoint_id==active)),Some(Ok(Some(view))) if !view.sort.is_empty());
         if !explicit_sort && tree.sort == Some(AgentPanelSortConfig::Spaces) {
             let order: HashMap<_, _> = endpoints
                 .iter()
@@ -259,12 +295,7 @@ impl Roster {
             ));
         }
         // Priority applies within each endpoint unless that endpoint provided its own order.
-        if tree.sort == Some(AgentPanelSortConfig::Priority)
-            && !agents
-                .iter()
-                .any(|r| r.endpoint.snapshot.agent_view_label.is_some())
-            && !explicit_sort
-        {
+        if flat {
             out.rows.sort_by_key(|row| {
                 std::cmp::Reverse(row.pane().map_or(0, |pane| pane.urgency))
             });
@@ -305,7 +336,7 @@ impl Roster {
                         label: detached_agent_label(agent).into(),
                         cli: detached_cli_kind(agent),
                         status: parse_detached_status(&agent.agent_status),
-                        detail: detached_detail(agent).into(),
+                        age: tree.age(&e.endpoint_id, &agent.terminal_id),
                         workspace: detached_workspace(e, agent).into(),
                     });
                     let Some(s) = e.snapshot.as_deref() else { continue };
@@ -325,15 +356,15 @@ impl Roster {
                                     workspace_id: String::new(),
                                 },
                             ),
-                            label: agent_label(a).into(),
-                            workspace_label: String::new(),
-                            ink: 0,
+                            label: full_name(Some(facts), a).into(),
+                            prefix: String::new(),
+                            place: String::new(),
+                            ink: None,
                         };
                         detached.push(RosterEntry::Agent(
                             entry,
                             cli_kind(a),
                             a.agent_status,
-                            agent_detail(e, a).into(),
                             tree.age(&e.endpoint_id, &a.pane_id),
                         ));
                     }
@@ -350,7 +381,7 @@ impl Roster {
             .iter()
             .map(|r| match r {
                 RosterEntry::Agent(..) | RosterEntry::Terminal(..) => 2,
-                RosterEntry::DetachedAgent { .. } => 3,
+                RosterEntry::DetachedAgent { .. } => 2,
                 _ => 1,
             })
             .collect();
@@ -442,7 +473,7 @@ impl Roster {
                 if row.pane().is_some_and(hidden) {
                     continue;
                 }
-                lead_with_workspace(&mut controls, &mut previous, row.pane(), &workspace_rows);
+                lead_with_workspace(&mut controls, &mut previous, self.headed(&row), &workspace_rows);
                 controls.push(row);
             }
         }
@@ -461,11 +492,16 @@ impl Roster {
             .iter()
             .map(|r| match r {
                 RosterEntry::Agent(..) | RosterEntry::Terminal(..) => 2,
-                RosterEntry::DetachedAgent { .. } => 3,
+                RosterEntry::DetachedAgent { .. } => 2,
                 RosterEntry::Management(i) => heights[*i],
                 _ => 1,
             })
             .collect();
+    }
+    /// The entry, when its workspace has a heading.
+    fn headed<'a>(&self, row: &'a RosterEntry) -> Option<&'a RosterPane> {
+        let agent = matches!(row, RosterEntry::Agent(..));
+        row.pane().filter(|_| !(self.flat && agent))
     }
     /// Start both sections again for each machine, in the order of their entries.
     fn title_machines(
@@ -552,7 +588,7 @@ impl Roster {
                     current = Some(machine);
                     previous = None;
                 }
-                lead_with_workspace(&mut out, &mut previous, row.pane(), workspace_rows);
+                lead_with_workspace(&mut out, &mut previous, self.headed(&row), workspace_rows);
                 out.push(row);
             }
             for (machine, headers) in alone {

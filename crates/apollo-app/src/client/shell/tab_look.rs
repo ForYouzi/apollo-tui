@@ -160,7 +160,7 @@ impl TabLookStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PieceKind {
     Text,
-    /// The title before ` #n`; the only part a narrow tab shrinks.
+    /// The name behind the position; the only part a narrow tab shrinks.
     Name,
     /// The one-cell `{status}` mark.
     Status,
@@ -230,12 +230,6 @@ pub(crate) struct TabLook {
     pub(crate) caps: Option<[String; 2]>,
     pub(crate) separator: String,
     pub(crate) new_tab_button: bool,
-    /// The local home, so a local pane in it is named `~`.
-    // folder shows by name instead of `~`.
-    pub(crate) home: Option<String>,
-    /// Whether the panes run on this machine (the shell sets it from the
-    /// active endpoint). Only then can a pane be at [`Self::home`].
-    pub(crate) local: bool,
     pub(super) titles: Option<std::sync::Arc<TabTitles>>,
 }
 
@@ -271,8 +265,6 @@ impl TabLook {
             }),
             separator: part(&ui.tab_separator, "apollo.ui.tab_separator"),
             new_tab_button: ui.tab_bar_new_tab_button,
-            home: local_home(),
-            local: true,
             titles: None,
         }
     }
@@ -317,12 +309,16 @@ impl TabLook {
             ""
         };
         let number = tab.number.to_string();
-        let home = self.home.as_deref().filter(|_| self.local);
         let cached = titles.and_then(|titles| titles.names.get(&tab.tab_id));
-        let (title, suffix) = match cached {
-            Some(t) => t.parts(home),
-            None if titles.is_none() => tab_title_parts(tab, snapshot, home),
-            None => ("Tab".into(), format!(" #{}", tab.number)),
+        let (position, title) = match cached {
+            Some(title) => (title.position, title.value.clone()),
+            None if titles.is_none() => tab_title(tab, snapshot),
+            None => (tab.number, "Tab".into()),
+        };
+        // `prefix+1` to `prefix+9` count positions. A template with a number of its own has that.
+        let position = match template.contains("{number}") {
+            true => String::new(),
+            false => format!("{position} "),
         };
         let tokens: [(&str, &[(&str, PieceKind)]); 5] = [
             ("{number}", &[(&number, PieceKind::Text)]),
@@ -332,7 +328,7 @@ impl TabLook {
             ),
             (
                 "{name}",
-                &[(&title, PieceKind::Name), (&suffix, PieceKind::Text)],
+                &[(&position, PieceKind::Text), (&title, PieceKind::Name)],
             ),
             ("{zoom}", &[(zoom, PieceKind::Text)]),
             ("{status}", &[(status_mark(tab), PieceKind::Status)]),
@@ -345,7 +341,7 @@ impl TabLook {
     }
 
     /// The label shrunk to `max` cells: the name part loses cells and gains
-    /// `…`; ` #n`, `{zoom}` and the rest always stay. `None` when even an
+    /// `…`; the position, `{zoom}` and the rest always stay. `None` when even an
     /// empty name does not fit, or with no template (the stock label clips).
     pub(crate) fn fit_label(
         &self,
@@ -360,7 +356,7 @@ impl TabLook {
             return Some(label);
         }
         // The other pieces' width, summed on their own: `width` saturates at
-        // u16::MAX for a huge name, which would reserve nothing for ` #n`.
+        // u16::MAX for a huge name, which would reserve nothing for them.
         let other = label
             .pieces
             .iter()
@@ -550,15 +546,6 @@ fn stock_tab_style(tab: &ClientShellTab, palette: &Palette) -> Style {
     }
 }
 
-fn local_home() -> Option<String> {
-    let home = std::env::var_os("HOME").or_else(|| {
-        cfg!(windows)
-            .then(|| std::env::var_os("USERPROFILE"))
-            .flatten()
-    })?;
-    Some(home.to_string_lossy().into_owned()).filter(|home| !home.is_empty())
-}
-
 /// The `{status}` cell: `!` blocked, `*` working, else a blank, whatever the
 /// focus, so a status change never moves the title.
 fn status_mark(tab: &ClientShellTab) -> &'static str {
@@ -567,17 +554,6 @@ fn status_mark(tab: &ClientShellTab) -> &'static str {
         AgentStatus::Working => "*",
         AgentStatus::Idle | AgentStatus::Done | AgentStatus::Unknown => " ",
     }
-}
-
-#[cfg(test)]
-/// The automatic title on a legacy snapshot without per-tab focus metadata.
-pub(crate) fn tab_title(
-    tab: &ClientShellTab,
-    snapshot: &ClientShellSnapshot,
-    home: Option<&str>,
-) -> String {
-    let (title, suffix) = tab_title_parts(tab, snapshot, home);
-    title + &suffix
 }
 
 /// Cache the presentation inputs when a snapshot changes, not once per tab per paint.
@@ -592,19 +568,8 @@ pub(super) struct TabTitles {
 struct TabTitle {
     icon_kind: Option<String>,
     value: String,
-    folder: bool,
+    /// In its workspace.
     position: usize,
-}
-
-impl TabTitle {
-    fn parts(&self, home: Option<&str>) -> (String, String) {
-        let title = if self.folder {
-            folder_name(&self.value, home).unwrap_or_else(|| "Tab".into())
-        } else {
-            self.value.clone()
-        };
-        (title, format!(" #{}", self.position))
-    }
 }
 
 impl TabTitles {
@@ -632,11 +597,6 @@ impl TabTitles {
                 .and_modify(|v| *v = None)
                 .or_insert(Some(a));
         }
-        let starts: HashMap<_, _> = s
-            .workspaces
-            .iter()
-            .map(|w| (w.workspace_id.as_str(), w.new_workspace_cwd.as_str()))
-            .collect();
         let mut positions = HashMap::new();
         let mut names = BTreeMap::new();
         for t in &s.tabs {
@@ -660,9 +620,6 @@ impl TabTitles {
             let agent_of =
                 |p: &ClientShellPane| agents.get(&(ws, id, p.pane_id.as_str())).copied().flatten();
             let active_agent = focused.and_then(agent_of);
-            let alias = active_agent
-                .and_then(|a| a.name.as_deref())
-                .filter(|n| !n.trim().is_empty());
             // Legacy servers don't identify the focused split of an inactive tab.
             // Only the icon keeps the historical first-agent fallback in that case.
             let icon_agent = if reported.is_none() && focused.is_none() {
@@ -670,28 +627,18 @@ impl TabTitles {
             } else {
                 active_agent
             };
-            let (value, folder) = if t.custom_label {
-                (t.label.as_str(), false)
-            } else if let Some(name) = alias {
-                (name, false)
+            // Only a number: nobody gave it a name and core told none.
+            let value = if t.custom_label || t.label != pos.to_string() {
+                t.label.clone()
             } else {
-                let cwd = focused
-                    .and_then(|p| p.cwd.as_deref())
-                    .filter(|v| !v.is_empty())
-                    .or_else(|| {
-                        pp.iter()
-                            .filter_map(|p| p.cwd.as_deref())
-                            .find(|v| !v.is_empty())
-                    })
-                    .or_else(|| starts.get(ws).copied().filter(|v| !v.is_empty()));
-                cwd.map_or(("Tab", false), |cwd| (cwd, true))
+                let agent = icon_agent.map(|agent| super::tree::agent_label(agent).to_owned());
+                agent.unwrap_or_else(|| "Tab".into())
             };
             names.insert(
                 t.tab_id.clone(),
                 TabTitle {
                     icon_kind: icon_agent.and_then(|a| a.agent.clone()),
-                    value: value.into(),
-                    folder,
+                    value,
                     position: *pos,
                 },
             );
@@ -703,25 +650,11 @@ impl TabTitles {
     }
 }
 
-fn tab_title_parts(
-    tab: &ClientShellTab,
-    s: &ClientShellSnapshot,
-    home: Option<&str>,
-) -> (String, String) {
-    TabTitles::project(s, None)
-        .names
-        .get(&tab.tab_id)
-        .map(|t| t.parts(home))
-        .unwrap_or_else(|| {
-            (
-                if tab.custom_label {
-                    tab.label.clone()
-                } else {
-                    "Tab".into()
-                },
-                format!(" #{}", tab.number),
-            )
-        })
+/// The position and name of a tab in a snapshot that nobody projected.
+pub(crate) fn tab_title(tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> (usize, String) {
+    let mut titles = TabTitles::project(snapshot, None);
+    let title = titles.names.remove(&tab.tab_id);
+    title.map_or_else(|| (tab.number, "Tab".into()), |title| (title.position, title.value))
 }
 
 /// Whether `path` is Windows-shaped: a drive letter (`C:`) or a UNC
@@ -732,10 +665,9 @@ fn windows_path(path: &str) -> bool {
         || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
 }
 
-/// The last folder of a path, `~` at home (any case on a Windows path), `/`
-/// for the POSIX root; `None` for an empty path. POSIX paths split on `/`
-/// only, so `a\b` is one folder name there.
-pub(crate) fn folder_name(cwd: &str, home: Option<&str>) -> Option<String> {
+/// The last folder of a path, `/` for the POSIX root; `None` for an empty path. POSIX paths split on
+/// `/` only, so `a\b` is one folder name there.
+pub(crate) fn folder_name(cwd: &str) -> Option<String> {
     if cwd.is_empty() {
         return None;
     }
@@ -752,16 +684,6 @@ pub(crate) fn folder_name(cwd: &str, home: Option<&str>) -> Option<String> {
     let path = trim(cwd);
     if path.is_empty() {
         return None;
-    }
-    if let Some(home) = home.map(trim).filter(|home| !home.is_empty()) {
-        let at_home = if windows {
-            path.eq_ignore_ascii_case(&home)
-        } else {
-            path == home
-        };
-        if at_home {
-            return Some("~".to_owned());
-        }
     }
     if path == "/" {
         return Some(path);

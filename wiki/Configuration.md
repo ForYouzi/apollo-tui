@@ -56,7 +56,7 @@ Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own
 | `tab_bar_left` | pills drawn left of the tabs; see Pills | one styled `session` pill |
 | `tab_bar_right` | pills drawn right of the tabs; replaces `[ui].tab_bar_right` | one styled `datetime` pill |
 
-See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links. The default caps and icons need a font with those glyphs. Set `tab_caps = ["", ""]` to remove the caps from the tabs and the sidebar. The active sidebar entry has slanted ends only with the default caps. A supplied `tab_icons` table changes only the keys it lists; omitted keys keep the built-in icons. Set an icon to an empty string to hide it.
+See [Usage](Usage#tabs) for the label tokens and [Usage](Usage#links) for links. The default caps and icons need a font with those glyphs. Set `tab_caps = ["", ""]` to remove the caps from the tabs and the sidebar. A supplied `tab_icons` table changes only the keys it lists; omitted keys keep the built-in icons. Set an icon to an empty string to hide it.
 
 ## Tab styles
 

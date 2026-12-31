@@ -415,13 +415,19 @@ impl Workspace {
         self.tabs.get_mut(self.active_tab)
     }
 
-    pub fn tab_display_name(&self, tab_idx: usize) -> Option<String> {
+    /// The name a person gave a tab, else what core calls it, else its number.
+    pub(crate) fn shown_tab_name(
+        &self,
+        tab_idx: usize,
+        terminals: &HashMap<TerminalId, TerminalState>,
+    ) -> Option<String> {
         let tab = self.tabs.get(tab_idx)?;
-        Some(
-            tab.custom_name
-                .clone()
-                .unwrap_or_else(|| (tab_idx + 1).to_string()),
-        )
+        let of_core = || {
+            let mut inside = self.terminals_in_tab(tab_idx, terminals);
+            inside.find_map(|terminal| terminal.shown_tab().map(str::to_owned))
+        };
+        let name = tab.custom_name.clone().or_else(of_core);
+        Some(name.unwrap_or_else(|| (tab_idx + 1).to_string()))
     }
 
     pub fn switch_tab(&mut self, idx: usize) {
@@ -1044,36 +1050,29 @@ impl Workspace {
         self.automatic_display_name_for_cwd(&self.identity_cwd)
     }
 
-    pub(crate) fn display_name_from_terminals(
-        &self,
-        terminals: &HashMap<TerminalId, TerminalState>,
-    ) -> String {
+    /// The name a person gave it, else what core calls it. One without a terminal, or with an older
+    /// core, has the name of its folder.
+    pub(crate) fn shown_name(&self, terminals: &HashMap<TerminalId, TerminalState>) -> String {
         if let Some(name) = &self.custom_name {
             return name.clone();
         }
-
-        let cwd = self
-            .tabs
-            .first()
-            .and_then(|tab| tab.terminal_id(tab.root_pane))
-            .and_then(|terminal_id| terminals.get(terminal_id))
-            .map(|terminal| &terminal.cwd)
-            .unwrap_or(&self.identity_cwd);
-        self.automatic_display_name_for_cwd(cwd)
+        let mut inside = (0..self.tabs.len()).flat_map(|tab| self.terminals_in_tab(tab, terminals));
+        inside
+            .find_map(|terminal| terminal.names.as_ref()?.workspace.clone())
+            .unwrap_or_else(|| self.automatic_display_name_for_cwd(&self.identity_cwd))
     }
 
-    pub fn display_name_from(
-        &self,
-        terminals: &HashMap<TerminalId, TerminalState>,
-        terminal_runtimes: &TerminalRuntimeRegistry,
-    ) -> String {
-        if let Some(name) = &self.custom_name {
-            return name.clone();
-        }
-
-        self.resolved_identity_cwd_from(terminals, terminal_runtimes)
-            .map(|cwd| self.automatic_display_name_for_cwd(&cwd))
-            .unwrap_or_else(|| "workspace".into())
+    /// In the order of its panes.
+    fn terminals_in_tab<'a>(
+        &'a self,
+        tab_idx: usize,
+        terminals: &'a HashMap<TerminalId, TerminalState>,
+    ) -> impl Iterator<Item = &'a TerminalState> {
+        let tab = self.tabs.get(tab_idx);
+        let panes = tab.into_iter().flat_map(|tab| {
+            tab.layout.pane_ids().into_iter().filter_map(|pane| tab.terminal_id(pane))
+        });
+        panes.filter_map(|id| terminals.get(id))
     }
 
     fn automatic_display_name_for_cwd(&self, cwd: &std::path::Path) -> String {
@@ -1611,21 +1610,28 @@ mod tests {
     }
 
     #[test]
-    fn terminal_aware_display_name_uses_latest_admitted_identity_cache() {
+    fn core_names_a_workspace_and_its_tabs_until_a_person_does() {
         let mut ws = Workspace::test_new("ignored");
-        let root_pane = ws.tabs[0].root_pane;
-        let terminal_id = ws.tabs[0].terminal_id(root_pane).unwrap().clone();
+        ws.test_add_tab(None);
         ws.custom_name = None;
         ws.identity_cwd = PathBuf::from("/old/workspace");
         ws.cached_identity_cwd = PathBuf::from("/new/repo/deep");
-        ws.cached_auto_label = "repo".into();
-        let terminals = HashMap::from([(
-            terminal_id.clone(),
-            TerminalState::new(terminal_id, PathBuf::from("/new/repo/deep")),
-        )]);
-
-        assert_eq!(ws.display_name_from_terminals(&terminals), "repo");
-        assert_eq!(ws.display_name(), "workspace");
+        let id = ws.tabs[1].terminal_id(ws.tabs[1].root_pane).unwrap().clone();
+        let mut terminals = HashMap::from([(id.clone(), TerminalState::new(id.clone(), "/x".into()))]);
+        assert_eq!(ws.shown_name(&terminals), "workspace", "an older core");
+        assert_eq!(ws.shown_tab_name(1, &terminals).as_deref(), Some("2"));
+        terminals.get_mut(&id).unwrap().names = Some(crate::shared::records::Names {
+            tab: Some("Fix the login".into()),
+            workspace: Some("storefront".into()),
+            ..Default::default()
+        });
+        assert_eq!(ws.shown_name(&terminals), "storefront");
+        assert_eq!(ws.shown_tab_name(1, &terminals).as_deref(), Some("Fix the login"));
+        assert_eq!(ws.shown_tab_name(0, &terminals).as_deref(), Some("1"));
+        ws.custom_name = Some("Shop".into());
+        ws.tabs[1].custom_name = Some("Login".into());
+        assert_eq!(ws.shown_name(&terminals), "Shop");
+        assert_eq!(ws.shown_tab_name(1, &terminals).as_deref(), Some("Login"));
     }
 
     #[test]
@@ -1641,7 +1647,6 @@ mod tests {
         );
         let terminal_runtimes = TerminalRuntimeRegistry::new();
 
-        assert_eq!(ws.display_name_from(&terminals, &terminal_runtimes), "pion");
         assert_eq!(
             ws.resolved_identity_cwd_from(&terminals, &terminal_runtimes),
             Some(PathBuf::from("/apollo-test/pion"))
@@ -1660,7 +1665,7 @@ mod tests {
         assert!(ws.move_tab(0, ws.tabs.len()));
 
         let labels: Vec<_> = (0..ws.tabs.len())
-            .map(|tab_idx| ws.tab_display_name(tab_idx).unwrap())
+            .map(|tab_idx| ws.shown_tab_name(tab_idx, &HashMap::new()).unwrap())
             .collect();
         assert_eq!(labels, vec!["foo", "2", "3"]);
         assert_eq!(ws.tabs[0].custom_name.as_deref(), Some("foo"));

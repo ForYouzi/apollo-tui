@@ -18,7 +18,7 @@ English · [简体中文](README.zh-CN.md)
 
 <p align="center">
   <a href="assets/screenshots/hero.png">
-    <img src="assets/screenshots/hero.png" alt="Demo agent pane showing an image inline; the right-hand sidebar lists builder working and reviewer blocked above two ordinary terminals" width="100%"/>
+    <img src="assets/screenshots/hero.png" alt="Demo agent pane showing an image inline; the right-hand sidebar lists builder working with its agent tests below it, Fix the login that needs you, and the new agent storefront #2, above two ordinary terminals" width="100%"/>
   </a>
   <br/>
   <sub><b>Two workspaces, one view.</b> Keep working in the current tab while the sidebar shows which agent needs your attention elsewhere. Images that agents draw show inline.</sub>
@@ -66,16 +66,16 @@ For a manual install, place the zip and `SHA256SUMS` from the same release in a 
 
 - **Close the window, keep the work.** apollo-core runs your panes and agents. They go on when every window closes, and come back after a restart of the computer.
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
-- **Task notebook.** The sidebar lists agents first, then ordinary terminals. Two-line entries show a bold name and status, then session or command details, under a workspace name in its own color. The active one is a solid block. Use `Focus workspace` to filter just this window, or press `Ctrl+Q`, then `w` to open the full tree.
+- **Task notebook.** The sidebar lists agents first, then ordinary terminals. An agent has two lines: its name, then its status and for how long. A thin edge has the color of its workspace, and a light tint marks the focused one. Use `Focus workspace` to filter just this window, or press `Ctrl+Q`, then `w` to open the full tree.
 - **Agents that start agents.** An agent that another one started is listed below it. Look at it, write to it or answer it in a box over your tab, or keep it as a tab.
-- **Agent tabs.** Each tab shows its own focused agent’s name or folder and `#n`. A manual label wins. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
+- **Agent tabs.** Each tab shows its position and the name of its agent, such as `2 Fix the login`. A name you give wins. The Apollo app and `apc ls` use the same names. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a vim-style control mode that turns the tab bar red until `Esc`, and ` ZOOM` on a zoomed tab.
 - **One config file.** Everything lives in `~/.config/apollo/config.toml`; client looks go in its `[apollo.ui]` table.
 - **Local and remote.** Press `prefix+p` and choose `Connect to remote` to add another machine, change its username, or go there. Its agents appear next to your local ones. Apollo shows SSH's questions in the window, and installs apollo-core there only after you confirm. `apollo --remote <host>` attaches to one machine without saving it.
 
 ## A closer look
 
-These captures come from an isolated Apollo demo session. Demo programs report their status over OSC 7501: `builder` is working and `reviewer` is waiting for approval. The demo and Apollo's default prefix are both `Ctrl+Q`. Click an image for the full-size view.
+These captures come from an isolated Apollo demo session. Demo programs report their status over OSC 7501: `builder` is working and `Fix the login` needs you. A person named `builder`; `Fix the login` is the title of a session, and `storefront #2` is a new agent. The demo and Apollo's default prefix are both `Ctrl+Q`. Click an image for the full-size view.
 
 **Eight views at 40 columns:** [Single idle agent](assets/screenshots/focus-single.png) · [Overview](assets/screenshots/ledger-overview.png) · [Keyboard preview](assets/screenshots/focus-preview.png) · [Focused and blocked](assets/screenshots/focus-blocked.png) · [Folded workspace](assets/screenshots/ledger-folded.png) · [Long names](assets/screenshots/ledger-long-names.png) · [Reconnecting machine](assets/screenshots/ledger-reconnecting.png) · [Agent in the background](assets/screenshots/background-agents.png).
 
@@ -89,7 +89,7 @@ These captures come from an isolated Apollo demo session. Demo programs report t
     <td width="50%"><a href="assets/screenshots/start-agent.png"><img src="assets/screenshots/start-agent.png" alt="A list with three installed agents, then the others in gray" width="100%"/></a><br/><sub><b>Start an agent</b> — Press <code>Ctrl+Q</code>, then <code>C</code>, to choose one of the installed agents. It starts in a new tab or a new workspace.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="Workspace tree with builder selected and reviewer marked blocked in another workspace" width="100%"/></a><br/><sub><b>Workspace tree</b> — Press <code>Ctrl+Q</code>, then <code>w</code>, and use the arrows to preview an agent. <code>&gt;</code> marks the preview while the active row uses its highlight; <code>Enter</code> moves focus.</sub></td>
+    <td width="50%"><a href="assets/screenshots/workspace-tree.png"><img src="assets/screenshots/workspace-tree.png" alt="Workspace tree with builder selected; in another workspace, Fix the login needs you" width="100%"/></a><br/><sub><b>Workspace tree</b> — Press <code>Ctrl+Q</code>, then <code>w</code>, and use the arrows to preview an agent. <code>&gt;</code> marks the preview while the active row keeps its wide edge; <code>Enter</code> moves focus.</sub></td>
     <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="Command palette filtered to rename actions for workspaces, tabs, panes and agents" width="100%"/></a><br/><sub><b>Command palette</b> — Press <code>Ctrl+Q</code>, then <code>p</code>, and type <code>rename</code> to find related actions. Unavailable actions explain why they cannot run in this pane.</sub></td>
   </tr>
   <tr>

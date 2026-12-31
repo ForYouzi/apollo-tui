@@ -114,10 +114,6 @@ pub fn notification_toast_for_pane_state_update(
     )
 }
 
-fn toast_agent_label(agent_label: &str) -> &str {
-    agent_label
-}
-
 fn toast_event_text(kind: ToastKind) -> &'static str {
     match kind {
         ToastKind::NeedsAttention => "needs attention",
@@ -139,21 +135,34 @@ fn sound_for_toast_kind(
     }
 }
 
+/// Where an agent is, below a title with the name `said`. A tab that has the same name is left out.
 pub fn notification_context(
     ws: &crate::workspace::Workspace,
-    workspace_label: &str,
+    terminals: &std::collections::HashMap<crate::terminal::TerminalId, crate::terminal::TerminalState>,
     ws_idx: usize,
     pane_id: PaneId,
+    said: Option<&str>,
 ) -> String {
-    let mut context = format!("{} · {}", workspace_label, ws_idx + 1);
+    let mut context = format!("{} · {}", ws.shown_name(terminals), ws_idx + 1);
     if ws.tabs.len() > 1 {
         if let Some(tab_idx) = ws.find_tab_index_for_pane(pane_id) {
-            if let Some(label) = ws.tab_display_name(tab_idx) {
+            let label = ws.shown_tab_name(tab_idx, terminals);
+            if let Some(label) = label.filter(|label| said != Some(label.as_str())) {
                 context.push_str(&format!(" · {label}"));
             }
         }
     }
     context
+}
+
+/// The name of an agent in a title that has its workspace below it.
+pub(crate) fn agent_in_notice(
+    ws: &crate::workspace::Workspace,
+    terminals: &std::collections::HashMap<crate::terminal::TerminalId, crate::terminal::TerminalState>,
+    pane_id: PaneId,
+) -> Option<String> {
+    let terminal = terminals.get(&ws.pane_state(pane_id)?.attached_terminal_id)?;
+    Some(terminal.shown_names()?.short)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1983,15 +1992,15 @@ impl AppState {
         let sound = sound_for_toast_kind(kind, suppress_active_tab_notifications)
             .filter(|_| self.sound.allows(known_agent));
         let build_toast = || {
-            let workspace_label =
-                self.workspaces[ws_idx].display_name_from_terminals(&self.terminals);
-            let context =
-                notification_context(&self.workspaces[ws_idx], &workspace_label, ws_idx, pane_id);
+            let ws = &self.workspaces[ws_idx];
+            let agent = agent_in_notice(ws, &self.terminals, pane_id);
+            let said = agent.as_deref();
+            let context = notification_context(ws, &self.terminals, ws_idx, pane_id, said);
             ToastNotification {
                 kind,
                 title: format!(
                     "{} {}",
-                    toast_agent_label(&agent_label),
+                    agent.as_deref().unwrap_or(&agent_label),
                     toast_event_text(kind)
                 ),
                 context,
@@ -2210,14 +2219,31 @@ mod tests {
     }
 
     #[test]
-    fn notification_context_formats_resolved_workspace_label() {
-        let state = app_with_workspaces(&["stale"]);
+    fn a_notice_has_the_agent_once_and_its_place_below() {
+        let mut state = app_with_workspaces(&["ignored"]);
+        state.workspaces[0].custom_name = None;
+        state.workspaces[0].test_add_tab(None);
         let root = state.workspaces[0].tabs[0].root_pane;
-
-        assert_eq!(
-            notification_context(&state.workspaces[0], "__apollo_projects__", 0, root),
-            "__apollo_projects__ · 1"
-        );
+        let terminal = state.workspaces[0].tabs[0].terminal_id(root).unwrap().clone();
+        let names = crate::shared::records::Names {
+            agent: "storefront · Fix the login".into(),
+            short: "Fix the login".into(),
+            tab: Some("Fix the login".into()),
+            workspace: Some("storefront".into()),
+            ..Default::default()
+        };
+        state.terminals.get_mut(&terminal).unwrap().names = Some(names);
+        let told = |state: &AppState| {
+            let ws = &state.workspaces[0];
+            let agent = agent_in_notice(ws, &state.terminals, root);
+            let context = notification_context(ws, &state.terminals, 0, root, agent.as_deref());
+            (agent, context)
+        };
+        assert_eq!(told(&state), (Some("Fix the login".into()), "storefront · 1".into()));
+        state.workspaces[0].tabs[0].custom_name = Some("Checkout".into());
+        assert_eq!(told(&state).1, "storefront · 1 · Checkout");
+        state.terminals.get_mut(&terminal).unwrap().agent_name = Some("reviewer".into());
+        assert_eq!(told(&state).0.as_deref(), Some("reviewer"), "a rename shows at once");
     }
 
     fn selected_word(row: &str, col: u16) -> Option<String> {

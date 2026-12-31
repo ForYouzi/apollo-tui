@@ -1039,8 +1039,8 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
     }
     for (row, label) in visible.iter().zip([
         "client-shell",
-        "editor · agent · 1",
-        "editor · shell · 2",
+        "agent",
+        "shell",
         "notes",
         "logs",
         "second",
@@ -1061,7 +1061,7 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
     });
     let visible = visible_rows(&mut state, 11);
     assert_eq!(visible.len(), 2);
-    assert!(visible.iter().any(|row| row.contains("editor · shell · 2")));
+    assert!(visible.iter().any(|row| row.contains("shell")));
     assert!(visible[0].starts_with(" ├─ "));
     assert!(visible[1].starts_with(" ├─ "));
 
@@ -1074,7 +1074,7 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
     let visible = visible_rows(&mut state, 30);
     assert_eq!(visible.len(), 2);
     assert!(visible[1].starts_with(" └─ "));
-    assert!(visible.iter().any(|row| row.contains("editor · shell · 2")));
+    assert!(visible.iter().any(|row| row.contains("shell")));
     assert!(visible.iter().all(|row| !row.contains("second")));
 }
 
@@ -1238,7 +1238,7 @@ fn navigator_searches_ancestor_context_and_keeps_split_agents_individually_actio
 }
 
 #[test]
-fn navigator_distinguishes_unnamed_terminals_on_numbered_tabs() {
+fn navigator_distinguishes_unnamed_terminals_by_the_names_of_core() {
     let mut projected = snapshot();
     for (number, label) in [(2, "2"), (3, "logs")] {
         let mut tab = projected.tabs[0].clone();
@@ -1256,6 +1256,17 @@ fn navigator_distinguishes_unnamed_terminals_on_numbered_tabs() {
     }
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&legacy_shell_config()));
     state.set_snapshot(Box::new(projected));
+    let names = |short: &str| crate::api::schema::ShownNames {
+        agent: format!("Suite · {short}"),
+        short: short.into(),
+        given: false,
+    };
+    state.endpoints[0].facts = Some(std::sync::Arc::new(crate::protocol::endpoint::SessionFacts {
+        names: [("pane_1", "repo #1"), ("pane_2", "Fix the login")]
+            .map(|(pane, name)| (pane.to_owned(), names(name)))
+            .into(),
+        ..Default::default()
+    }));
     state.open_navigator_overlay();
     let Some(ClientShellOverlay::Navigator(navigator)) = &state.overlay else {
         panic!("navigator");
@@ -1267,7 +1278,7 @@ fn navigator_distinguishes_unnamed_terminals_on_numbered_tabs() {
         .filter(|row| matches!(row.target, ClientNavigatorTarget::Pane { .. }))
         .map(|row| row.label.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(labels, ["terminal · 1", "terminal · 2", "logs"]);
+    assert_eq!(labels, ["repo #1", "Fix the login", "repo"], "the last from an older server");
 }
 
 #[test]

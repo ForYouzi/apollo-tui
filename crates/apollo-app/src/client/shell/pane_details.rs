@@ -34,7 +34,7 @@ pub(in crate::client::shell) fn agent_fallback<'a>(
         .and_then(|details| details.native_name.as_deref());
     native.is_none().then(|| {
         reported(
-            agent_label(agent),
+            short_name(endpoint.facts.as_deref(), agent),
             &[
                 agent.title.as_deref(),
                 agent.terminal_title_stripped.as_deref(),
@@ -42,13 +42,6 @@ pub(in crate::client::shell) fn agent_fallback<'a>(
             ],
         )
     })?
-}
-
-pub(in crate::client::shell) fn agent_detail<'a>(
-    endpoint: &'a ClientShellEndpoint,
-    agent: &'a crate::protocol::ClientShellAgent,
-) -> &'a str {
-    agent_fallback(endpoint, agent).unwrap_or_else(|| native_name(endpoint, &agent.pane_id))
 }
 
 /// Detached agents carry no terminal titles, so only `title` can stand in.
@@ -59,13 +52,6 @@ pub(in crate::client::shell) fn detached_fallback(
         .native_session_name
         .is_none()
         .then(|| reported(detached_agent_label(agent), &[agent.title.as_deref()]))?
-}
-
-pub(in crate::client::shell) fn detached_detail(
-    agent: &crate::api::schema::DetachedAgentInfo,
-) -> &str {
-    detached_fallback(agent)
-        .unwrap_or_else(|| session_name(agent.native_session_name.as_deref()))
 }
 
 pub(in crate::client::shell) fn session_name(name: Option<&str>) -> &str {
@@ -93,7 +79,14 @@ pub(in crate::client::shell) fn detached_workspace<'a>(
         })
 }
 
-pub(in crate::client::shell) fn terminal_name(pane: &crate::protocol::ClientShellPane) -> String {
+/// The name of a terminal without an agent, below its workspace.
+pub(in crate::client::shell) fn terminal_name(
+    endpoint: &ClientShellEndpoint,
+    pane: &crate::protocol::ClientShellPane,
+) -> String {
+    if let Some(names) = names_of(endpoint.facts.as_deref(), &pane.pane_id) {
+        return names.short.clone();
+    }
     pane.label
         .as_deref()
         .filter(|value| !value.trim().is_empty())
@@ -101,12 +94,12 @@ pub(in crate::client::shell) fn terminal_name(pane: &crate::protocol::ClientShel
         .or_else(|| {
             pane.foreground_cwd
                 .as_deref()
-                .and_then(|cwd| tab_look::folder_name(cwd, None))
+                .and_then(tab_look::folder_name)
         })
         .or_else(|| {
             pane.cwd
                 .as_deref()
-                .and_then(|cwd| tab_look::folder_name(cwd, None))
+                .and_then(tab_look::folder_name)
         })
         .unwrap_or_else(|| pane.pane_id.clone())
 }

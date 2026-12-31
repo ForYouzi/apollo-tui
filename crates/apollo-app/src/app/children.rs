@@ -218,7 +218,7 @@ impl App {
                     terminal.effective_agent_label().map(str::to_owned),
                 ),
                 (
-                    terminal.agent_name.clone(),
+                    (terminal.agent_name.clone(), terminal.names.clone()),
                     terminal.terminal_title_stripped(),
                 ),
                 (shown.title, shown.display_agent, shown.state_labels),
@@ -318,8 +318,17 @@ impl App {
         })
     }
 
+    /// Its name where the workspace is on the screen already.
+    pub(super) fn short_name_of(&self, id: &TerminalId) -> Option<String> {
+        let names = self.state.terminals.get(id)?.shown_names();
+        names.map(|names| names.short).or_else(|| self.name_of(id))
+    }
+
     pub(super) fn name_of(&self, id: &TerminalId) -> Option<String> {
         let terminal = self.state.terminals.get(id)?;
+        if let Some(names) = terminal.shown_names() {
+            return Some(names.agent);
+        }
         let given = terminal
             .agent_name
             .clone()

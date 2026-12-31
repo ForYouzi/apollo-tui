@@ -164,6 +164,10 @@ pub struct TerminalState {
     metadata_report_agents: HashMap<String, Agent>,
     metadata_token_sequence_sources: std::collections::HashSet<String>,
     pub state: AgentState,
+    /// What core calls it, its tab and its workspace.
+    pub(crate) names: Option<crate::shared::records::Names>,
+    /// A given name that this terminal no longer has, while core still tells it.
+    pub(super) taken_back: Option<String>,
     pub last_agent_state_change_seq: Option<u64>,
     pub last_agent_completion_seq: Option<u64>,
     pub revision: u64,
@@ -202,6 +206,8 @@ impl TerminalState {
             agent_incarnation: 0,
             native_session_name: None,
             native_session_name_seq: None,
+            names: None,
+            taken_back: None,
             command: crate::terminal::command::CommandState::default(),
             managed_agent: None,
             codex_prompt_ready: false,
@@ -2345,10 +2351,11 @@ impl TerminalState {
     pub fn set_manual_label(&mut self, label: String) {
         let label = label.trim().to_string();
         self.manual_label = (!label.is_empty()).then_some(label);
+        self.taken_back = None;
     }
 
     pub fn clear_manual_label(&mut self) {
-        self.manual_label = None;
+        self.taken_back = self.manual_label.take();
     }
 
     pub(crate) fn verified_agent_identity(
@@ -2445,6 +2452,7 @@ impl TerminalState {
 
     pub fn set_agent_name(&mut self, name: String) {
         self.agent_name = (!name.is_empty()).then_some(name);
+        self.taken_back = None;
         self.agent_name_owner = self.effective_agent_label().map(|owner| AgentNameOwner {
             agent_label: owner.into(),
             session_ref: self
@@ -2628,7 +2636,7 @@ impl TerminalState {
         {
             self.persisted_agent_session = None;
         }
-        self.agent_name = None;
+        self.taken_back = self.agent_name.take();
         self.agent_name_owner = None;
         self.managed_agent = None;
     }
@@ -2695,7 +2703,46 @@ impl TerminalState {
         }
     }
 
+    /// What people read as the name of this terminal. A name that was given here is shown at once,
+    /// also before core tells it.
+    pub(crate) fn shown_names(&self) -> Option<crate::api::schema::ShownNames> {
+        let given = self.agent_name.as_ref().or(self.manual_label.as_ref());
+        if let Some(name) = given.filter(|name| !name.trim().is_empty()) {
+            return Some(crate::api::schema::ShownNames {
+                agent: name.clone(),
+                short: name.clone(),
+                given: true,
+            });
+        }
+        let names = self.names.as_ref().filter(|names| !names.agent.is_empty())?;
+        if self.has_lost(&names.agent) {
+            return None;
+        }
+        let short = if names.short.is_empty() { &names.agent } else { &names.short };
+        Some(crate::api::schema::ShownNames {
+            agent: names.agent.clone(),
+            short: short.clone(),
+            given: names.given,
+        })
+    }
+
+    /// Whether core still tells a given name that a person took back.
+    fn has_lost(&self, name: &str) -> bool {
+        self.taken_back.as_deref() == Some(name)
+    }
+
+    /// What core calls its tab.
+    pub(crate) fn shown_tab(&self) -> Option<&str> {
+        let tab = self.names.as_ref()?.tab.as_deref()?;
+        (!self.has_lost(tab)).then_some(tab)
+    }
+
     pub fn border_label(&self, show_agent_labels: bool) -> Option<String> {
+        if let Some(names) = self.names.as_ref().filter(|_| show_agent_labels) {
+            if let Some(shown) = self.shown_names().filter(|_| !names.agent.is_empty()) {
+                return Some(shown.agent);
+            }
+        }
         self.effective_title().or_else(|| {
             self.manual_label.clone().or_else(|| {
                 show_agent_labels

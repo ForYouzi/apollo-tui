@@ -1,18 +1,46 @@
-//! Apollo agent entries, with one measured text column. Grouped entries use two
-//! lines; only ungrouped entries add a third workspace line.
+//! The entries of agents and terminals, two lines each and as in the Apollo app: an agent has its
+//! name, then its status, where it is and for how long.
 use super::*;
+use crate::api::schema::AgentStatus;
 
-/// The entry has one text column, measured *after* painting the CLI glyph.
-/// Terminal command facts supply their own status and elapsed duration.
 pub(super) struct Note<'a> {
     pub(super) cli: Option<crate::detect::Agent>,
     pub(super) name: &'a str,
-    pub(super) task: &'a str,
-    pub(super) workspace: &'a str,
-    pub(super) status: Option<crate::api::schema::AgentStatus>,
+    /// The workspace in front of the name, where no heading says it.
+    pub(super) prefix: &'a str,
+    /// The workspace of a name that a person gave, for the second line.
+    pub(super) place: &'a str,
+    pub(super) status: Option<AgentStatus>,
     pub(super) age: Option<tree_age::Age>,
+    /// A terminal without an agent supplies its own status and time.
     pub(super) terminal: Option<&'a tree::TerminalDetail>,
 }
+
+/// The words of the Apollo app.
+pub(in crate::client::shell) fn status_word(status: AgentStatus) -> &'static str {
+    match status {
+        AgentStatus::Blocked => "Needs you",
+        AgentStatus::Done => "Done",
+        AgentStatus::Working => "Working",
+        AgentStatus::Idle => "Idle",
+        AgentStatus::Unknown => "",
+    }
+}
+
+/// How many agents a folded heading hides, and the state that matters most.
+pub(in crate::client::shell) fn folded_summary(count: usize, status: AgentStatus) -> String {
+    match status_word(status) {
+        "" => count.to_string(),
+        word => format!("{count}·{word}"),
+    }
+}
+
+const BETWEEN: &str = " · ";
+/// The cells that a workspace keeps in front of a name that is too long.
+const PREFIX_LEAST: u16 = 4;
+/// The cells of the name itself before the workspace gets any.
+const NAME_LEAST: u16 = 8;
+
 /// Draws the sign of an agent that another one started, and gives the column of its text.
 pub(super) fn draw_below(
     buffer: &mut Buffer,
@@ -24,10 +52,7 @@ pub(super) fn draw_below(
         return x;
     }
     let at = x + 2 * (u16::from(below) - 1);
-    let ink = match colors.solid {
-        Some(ink) => colors.row.fg(ink),
-        None => colors.row.add_modifier(Modifier::DIM),
-    };
+    let ink = colors.row.add_modifier(Modifier::DIM);
     put_cells(buffer, at, y, right, families::SIGN, ink);
     (at + 2).min(right)
 }
@@ -45,120 +70,148 @@ impl Note<'_> {
         if rect.is_empty() {
             return;
         }
-        let right = rect.right();
-        let mut x = rect.x;
-        let style = colors.row;
-        let detail = colors.solid.map_or(
-            style.add_modifier(Modifier::DIM | Modifier::ITALIC),
-            |ink| style.fg(ink).add_modifier(Modifier::ITALIC),
-        );
-        // The slanted end of the active block moves one cell left on each row.
-        let lean = u16::from(colors.solid.is_some() && leans(config.tab_look.caps.as_ref()));
-        let name_style = colors
-            .name
-            .map_or(style, |ink| style.fg(ink))
-            .add_modifier(Modifier::BOLD);
-        let mut end = right;
-        if let Some(status) = self.terminal.map(|detail| detail.status()).or(self.status) {
-            let word =
-                if self.terminal.is_some() && status == crate::api::schema::AgentStatus::Working {
-                    "running"
-                } else {
-                    status_text(status)
-                };
-            let tone = style
-                .fg(colors.state_ink(status))
-                .add_modifier(Modifier::BOLD);
-            let glyph =
-                if self.terminal.is_some() && status == crate::api::schema::AgentStatus::Working {
-                    "▶"
-                } else if status == crate::api::schema::AgentStatus::Blocked {
-                    "!"
-                } else {
-                    status_icon(status, config.status_indicators)
-                };
-            if right.saturating_sub(x) >= word.len() as u16 + 7 {
-                let at = right - word.len() as u16 - 2;
-                put_cells(buffer, at, rect.y, right, glyph, tone);
-                put_cells(buffer, at + 2, rect.y, right, word, tone);
-                end = at.saturating_sub(1);
-            } else if right > x {
-                put_cells(buffer, right - 1, rect.y, right, glyph, tone);
-                end = right.saturating_sub(2);
-            }
-            let (icon, ink) = if self.terminal.is_some() {
-                (config.sidebar_icons.terminal.clone(), config.palette.blue)
-            } else {
-                let (icon, ink) = cli_icon(self.cli, &config.tab_look);
-                (icon, ink.unwrap_or(config.palette.text))
-            };
-            if !icon.is_empty()
-                && tab_look::cell_width(&icon).saturating_add(2) <= end.saturating_sub(x)
-            {
-                // Lightened or darkened only where the row's background needs it.
-                let ink = match colors.solid {
-                    Some(_) => colors.identity,
-                    None => signal_color(ink, style.bg.unwrap_or(config.palette.sidebar_bg)),
-                };
-                x = put_cells(buffer, x, rect.y, end, &icon, style.fg(ink)) + 1;
-            }
+        let next = match self.terminal {
+            Some(terminal) => self.draw_terminal(buffer, rect, colors, (terminal, now), config),
+            None => self.draw_agent(buffer, rect, colors, now, config),
+        };
+        if let Some(next) = next {
+            *deadline = Some(deadline.map_or(next, |at| at.min(next)));
         }
-        ledger_label(
-            buffer,
-            x,
-            rect.y,
-            end,
-            self.name,
-            display_width(self.name),
-            name_style,
-        );
+    }
+
+    /// Draws the mark in front of a name, and gives the column of the name.
+    fn draw_mark(
+        &self,
+        buffer: &mut Buffer,
+        (x, y, end): (u16, u16, u16),
+        colors: TreeHighlight,
+        config: &ClientShellConfig,
+    ) -> u16 {
+        let (icon, ink) = if self.terminal.is_some() {
+            (config.sidebar_icons.terminal.clone(), config.palette.blue)
+        } else {
+            let (icon, ink) = cli_icon(self.cli, &config.tab_look);
+            (icon, ink.unwrap_or(config.palette.text))
+        };
+        if icon.is_empty() || tab_look::cell_width(&icon).saturating_add(2) > end.saturating_sub(x) {
+            return x;
+        }
+        // Lightened or darkened only where the row's background needs it.
+        let ink = signal_color(ink, colors.row.bg.unwrap_or(config.palette.sidebar_bg));
+        put_cells(buffer, x, y, end, &icon, colors.row.fg(ink)) + 1
+    }
+
+    /// Gives the time when the entry looks different.
+    fn draw_agent(
+        &self,
+        buffer: &mut Buffer,
+        rect: Rect,
+        colors: TreeHighlight,
+        now: Instant,
+        config: &ClientShellConfig,
+    ) -> Option<Instant> {
+        let (y, right) = (rect.y, rect.right());
+        let quiet = colors.row.add_modifier(Modifier::DIM);
+        let start = self.draw_mark(buffer, (rect.x, y, right), colors, config);
+        let mut x = start;
+        // The workspace gives way first: the name says more.
+        let room = right.saturating_sub(x);
+        let width = display_width(self.prefix);
+        let name = display_width(self.name);
+        let least = width.min(PREFIX_LEAST) + display_width(BETWEEN) + name.min(NAME_LEAST);
+        if width > 0 && room >= least {
+            let taken = name.saturating_add(display_width(BETWEEN));
+            let cells = width.min(room.saturating_sub(taken).max(PREFIX_LEAST));
+            let end = x.saturating_add(cells).min(right);
+            let end = ledger_label(buffer, x, y, end, self.prefix, width, quiet);
+            x = put_cells(buffer, end, y, right, BETWEEN, quiet);
+        }
+        let status = self.status.unwrap_or(AgentStatus::Unknown);
+        let mut name = colors.row.add_modifier(Modifier::BOLD);
+        if status == AgentStatus::Idle {
+            name = name.fg(colors.rest);
+        }
+        ledger_label(buffer, x, y, right, self.name, display_width(self.name), name);
         if rect.height < 2 {
-            return;
+            return None;
         }
-        let right = right.saturating_sub(lean).max(x);
+        let (mut x, y) = (start, rect.y + 1);
+        let word = status_word(status);
+        // Nothing to look at: as quiet as in the app.
+        let ink = match status {
+            AgentStatus::Idle => colors.state_ink(AgentStatus::Unknown),
+            status => colors.state_ink(status),
+        };
+        let ink = colors.row.fg(ink);
+        ledger_label(buffer, x, y, right, word, display_width(word), ink);
+        x = x.saturating_add(display_width(word)).min(right);
+        // The time stays whole, and the workspace gets what is left.
+        let time = self.age.map(|age| (age.label(now), age.next(now)));
+        let between = |first: bool| if first { "" } else { BETWEEN };
+        let time_cells = time.as_ref().map_or(0, |(label, _)| {
+            display_width(label).saturating_add(display_width(BETWEEN))
+        });
+        let mut first = word.is_empty();
+        let width = display_width(self.place);
+        let gap = display_width(between(first));
+        let room = right.saturating_sub(x).saturating_sub(time_cells);
+        if width > 0 && room >= gap + width.min(PREFIX_LEAST) {
+            x = put_cells(buffer, x, y, right, between(first), quiet);
+            let end = x + width.min(room - gap);
+            (x, first) = (ledger_label(buffer, x, y, end, self.place, width, quiet), false);
+        }
+        let (label, next) = time?;
+        let gap = between(first);
+        if right.saturating_sub(x) < display_width(gap) + display_width(&label) {
+            return None;
+        }
+        x = put_cells(buffer, x, y, right, gap, quiet);
+        put_cells(buffer, x, y, right, &label, quiet);
+        Some(next)
+    }
+
+    fn draw_terminal(
+        &self,
+        buffer: &mut Buffer,
+        rect: Rect,
+        colors: TreeHighlight,
+        (terminal, now): (&tree::TerminalDetail, Instant),
+        config: &ClientShellConfig,
+    ) -> Option<Instant> {
+        let right = rect.right();
+        let quiet = colors.row.add_modifier(Modifier::DIM);
+        let status = terminal.status();
+        let runs = status == AgentStatus::Working;
+        let word = if runs { "running" } else { status_text(status) };
+        let glyph = if runs { "▶" } else { status_icon(status, config.status_indicators) };
+        let tone = colors.row.fg(colors.state_ink(status)).add_modifier(Modifier::BOLD);
         let mut end = right;
-        let label = self
-            .terminal
-            .and_then(|detail| detail.age(now))
-            .or_else(|| self.age.map(|age| (age.label(now), Some(age.next(now)))));
-        if let Some((label, next)) = label {
-            let at = right.saturating_sub(display_width(&label));
-            if at > x {
-                put_cells(
-                    buffer,
-                    at,
-                    rect.y + 1,
-                    right,
-                    &label,
-                    detail,
-                );
-                end = at - 1;
-                if let Some(next) = next {
-                    *deadline = Some(deadline.map_or(next, |d| d.min(next)));
-                }
+        if rect.width >= word.len() as u16 + 7 {
+            let at = right - word.len() as u16 - 2;
+            put_cells(buffer, at, rect.y, right, glyph, tone);
+            put_cells(buffer, at + 2, rect.y, right, word, tone);
+            end = at.saturating_sub(1);
+        } else {
+            put_cells(buffer, right - 1, rect.y, right, glyph, tone);
+            end = end.saturating_sub(2).max(rect.x);
+        }
+        let x = self.draw_mark(buffer, (rect.x, rect.y, end), colors, config);
+        let name = colors.row.add_modifier(Modifier::BOLD);
+        ledger_label(buffer, x, rect.y, end, self.name, display_width(self.name), name);
+        if rect.height < 2 {
+            return None;
+        }
+        let y = rect.y + 1;
+        let (mut end, mut next) = (right, None);
+        if let Some((label, at)) = terminal.age(now) {
+            let start = right.saturating_sub(display_width(&label));
+            if start > x {
+                put_cells(buffer, start, y, right, &label, quiet);
+                (end, next) = (start - 1, at);
             }
         }
-        ledger_label(
-            buffer,
-            x,
-            rect.y + 1,
-            end,
-            self.task,
-            display_width(self.task),
-            detail,
-        );
-        if rect.height < 3 {
-            return;
-        }
-        ledger_label(
-            buffer,
-            x,
-            rect.y + 2,
-            right.saturating_sub(lean).max(x),
-            self.workspace,
-            display_width(self.workspace),
-            name_style,
-        );
+        ledger_label(buffer, x, y, end, &terminal.text, display_width(&terminal.text), quiet);
+        next
     }
 }
 
@@ -208,7 +261,7 @@ impl TreeView<'_> {
                 label,
                 cli,
                 status,
-                detail,
+                age,
                 workspace,
             } => {
                 let colors = if t.hover.as_ref() == Some(id) {
@@ -220,10 +273,10 @@ impl TreeView<'_> {
                 Note {
                     cli: *cli,
                     name: label,
-                    task: detail,
-                    workspace,
+                    prefix: "",
+                    place: workspace,
                     status: Some(*status),
-                    age: None,
+                    age: *age,
                     terminal: None,
                 }
                 .draw(
@@ -262,7 +315,7 @@ impl TreeView<'_> {
         };
         let preview = t.index_preview.as_ref() == Some(&pane.id);
         let active_row = pane.focused && self.input_to_pane;
-        let mut colors = if preview {
+        let colors = if preview {
             t.highlights.selected
         } else if active_row {
             t.highlights.active
@@ -271,8 +324,7 @@ impl TreeView<'_> {
         } else {
             t.highlights.card
         };
-        colors.name = pane.focused.then(|| colors.workspace_inks[pane.ink]);
-        // Preview `>` at column 1, text from column 4.
+        // The edge at column 0, preview `>` at column 1, text from column 3.
         put_cells(
             buffer,
             rect.x + 1,
@@ -281,14 +333,14 @@ impl TreeView<'_> {
             if preview { ">" } else { " " },
             colors.row.fg(colors.identity),
         );
-        let x = (rect.x + 4).min(right);
+        let x = (rect.x + 3).min(right);
         let x = draw_below(buffer, (x, rect.y, right), pane.below, colors);
         match row {
-            RosterEntry::Agent(_, cli, status, task, age) => Note {
+            RosterEntry::Agent(_, cli, status, age) => Note {
                 cli: *cli,
                 name: &pane.label,
-                task,
-                workspace: &pane.workspace_label,
+                prefix: &pane.prefix,
+                place: &pane.place,
                 status: Some(*status),
                 age: *age,
                 terminal: None,
@@ -304,8 +356,8 @@ impl TreeView<'_> {
             RosterEntry::Terminal(_, detail) => Note {
                 cli: None,
                 name: &pane.label,
-                task: &detail.text,
-                workspace: &pane.workspace_label,
+                prefix: "",
+                place: "",
                 status: None,
                 age: None,
                 terminal: Some(detail),
@@ -324,10 +376,9 @@ impl TreeView<'_> {
         if let Some(bg) = colors.row.bg {
             buffer.set_style(rect, Style::default().bg(bg));
         }
-        if colors.solid.is_some() {
-            let palette = &config.palette;
-            let behind = t.highlights.card.row.bg.unwrap_or(palette.sidebar_bg);
-            shape_ends(buffer, rect, palette.accent, behind, row_caps(config, rect.width));
+        if let Some(ink) = pane.ink {
+            let ink = colors.workspace_inks[ink];
+            draw_edge(buffer, rect, ink, pane.focused, colors.row);
         }
         hits.tree_rows.push((rect, pane.id.clone()));
     }
@@ -358,6 +409,48 @@ pub(in crate::client::shell) fn cli_icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two rows of an agent whose name a workspace is in front of, or below.
+    fn rows(width: u16, prefix: &str, place: &str) -> [String; 2] {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, 2));
+        let note = Note {
+            cli: None,
+            name: "Fix the login",
+            prefix,
+            place,
+            status: Some(AgentStatus::Working),
+            age: None,
+            terminal: None,
+        };
+        let config = ClientShellConfig::from_config(&crate::config::Config::default());
+        let mut looks = TreeHighlights::default();
+        looks.refresh(&config.palette);
+        note.draw(&mut buffer, Rect::new(0, 0, width, 2), looks.card, &config, Instant::now(), &mut None);
+        [0, 1].map(|y| {
+            let text: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            text.trim_end().to_owned()
+        })
+    }
+
+    #[test]
+    fn a_narrow_row_keeps_the_name_before_the_workspace() {
+        let first = |width| rows(width, "storefront", "")[0].chars().skip(2).collect::<String>();
+        assert_eq!(first(40), "storefront · Fix the login");
+        assert_eq!(first(24), "store… · Fix the login");
+        assert_eq!(first(18), "sto… · Fix the …");
+        assert_eq!(first(14), "Fix the log…", "no room for both");
+        assert_eq!(first(8), "Fix t…");
+    }
+
+    #[test]
+    fn a_cut_workspace_of_wide_glyphs_leaves_no_gap() {
+        let text = |row: &str| row.replace(' ', "");
+        let [name, _] = rows(26, "商店空间商店", "");
+        assert!(text(&name).ends_with("…·Fixthelogin"), "{name}");
+        assert!(name.contains("… · Fix") && !name.contains("…  "), "{name}");
+        let [_, status] = rows(18, "", "商店空间商店");
+        assert!(status.ends_with('…') && !status.contains("…  "), "{status}");
+    }
     #[test]
     fn every_detected_cli_has_a_distinct_default_mark() {
         let look = tab_look::TabLook::default();

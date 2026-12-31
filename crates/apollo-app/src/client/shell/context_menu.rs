@@ -613,7 +613,9 @@ impl ClientShellState {
                             .iter()
                             .find(|workspace| workspace.workspace_id == workspace_id)
                     })
-                    .map(|workspace| workspace.label.clone());
+                    .map(|workspace| {
+                        overlay_input::given_label(workspace.custom_label, &workspace.label).to_owned()
+                    });
                 if let Some(label) = label {
                     self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
                         origin: None,
@@ -717,12 +719,8 @@ impl ClientShellState {
                     self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
                         origin: None,
                         title: "rename tab",
-                        input: TextEditor::new(&tab.label, false),
-                        target: ClientRenameTarget::Tab {
-                            tab_id,
-                            auto_name: !tab.custom_label,
-                            original_name: tab.label.clone(),
-                        },
+                        input: TextEditor::new(overlay_input::given_label(tab.custom_label, &tab.label), false),
+                        target: ClientRenameTarget::Tab { tab_id },
                     }));
                 }
             }

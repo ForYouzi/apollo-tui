@@ -117,7 +117,7 @@ impl Table {
             for row in rows {
                 let mut cells: [String; 4] = Default::default();
                 for (i, (_, key)) in self.columns.iter().enumerate() {
-                    let field = &row[key];
+                    let field = if *key == "name" { shown_name(row) } else { &row[key] };
                     cells[i] = match *key {
                         "tab_count" | "pane_count" => {
                             field.as_u64().ok_or_else(invalid)?.to_string()
@@ -150,10 +150,10 @@ impl Table {
                         .filter(|s| !s.is_empty())
                         .ok_or_else(invalid)?,
                 );
-                let name = match row.get("name") {
-                    None | Some(Value::Null) => "-".into(),
-                    Some(v) if v.as_str() == Some("") => "-".into(),
-                    Some(v) => sanitize_cell(v.as_str().ok_or_else(invalid)?),
+                let name = match shown_name(row) {
+                    Value::Null => "-".into(),
+                    v if v.as_str() == Some("") => "-".into(),
+                    v => sanitize_cell(v.as_str().ok_or_else(invalid)?),
                 };
                 let agent = match row.get("agent") {
                     None | Some(Value::Null) => "-".into(),
@@ -175,7 +175,7 @@ impl Table {
         }
         for child in children {
             let agent = &child["agent"];
-            let names = [&agent["name"], &agent["display_agent"], &agent["agent"]];
+            let names = [shown_name(agent), &agent["display_agent"], &agent["agent"]];
             let name = names.into_iter().find_map(Value::as_str).unwrap_or("-");
             let mut cells = [&agent["terminal_id"], &child["starter"]["name"], &agent["agent_status"]]
                 .into_iter()
@@ -200,6 +200,12 @@ impl Table {
         }
         Ok(())
     }
+}
+
+/// What people read as the name of an agent. A server that does not tell it has only a given one.
+fn shown_name(agent: &Value) -> &Value {
+    let shown = &agent["names"]["agent"];
+    if shown.is_null() { &agent["name"] } else { shown }
 }
 
 pub(super) fn sanitize_cell(raw: &str) -> String {
@@ -347,6 +353,25 @@ mod tests {
             rows[0].split_once("STATUS").unwrap().0.width(),
             rows[2].split_once("working").unwrap().0.width()
         );
+    }
+
+    #[test]
+    fn every_agent_has_the_name_that_people_read() {
+        let table = Table::for_method(&Method::AgentList(EmptyParams::default())).unwrap();
+        let names = |agent: &str| json!({"agent":agent, "short":"x", "given":false});
+        let mut out = Vec::new();
+        table.write(&json!({"type":"agent_list", "agents":[
+            {"pane_id":"w1:p1","names":names("Suite · Fix the login"),"agent":"claude","agent_status":"idle"},
+            {"pane_id":"w1:p2","name":"reviewer","agent":"codex","agent_status":"idle"}
+        ], "detached_agents":[
+            {"terminal_id":"t3","names":names("Measure it"),"agent":"codex","agent_status":"idle"}
+        ], "children":[
+            {"agent":{"terminal_id":"t4","names":names("tests"),"agent_status":"idle"},"starter":{"name":"Suite · Fix the login"}}
+        ]}), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        for name in ["w1:p1    Suite · Fix the login", "w1:p2    reviewer", "Measure it", "tests"] {
+            assert!(text.contains(name), "{name}: {text}");
+        }
     }
 
     #[test]

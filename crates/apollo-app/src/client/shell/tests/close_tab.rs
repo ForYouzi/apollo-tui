@@ -330,7 +330,7 @@ fn tab_context_menu_offers_keep_agents_and_sidebar_reattaches_detached_agents() 
         focused: true,
     });
     let detached = crate::api::schema::DetachedAgentInfo {
-        terminal_id: "term_bg".into(),
+        names: None, terminal_id: "term_bg".into(),
         name: Some("bg-agent".into()),
         agent: Some("codex".into()),
         display_agent: None,

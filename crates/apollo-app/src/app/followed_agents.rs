@@ -221,11 +221,18 @@ impl App {
             self.follow_program(&TerminalId::of_core(terminal), kind);
             return;
         }
+        let since = self.status_since(terminal);
         let Some(agents) = self.agents() else { return };
         let worked = agents.is_working(terminal);
         if !agents.records.apply(terminal, kind, data) {
             return;
         }
+        if self.status_since(terminal) != since {
+            // `idle` and `done` look the same here, but the time starts again.
+            self.render_dirty.request_generic();
+            self.render_notify.notify_one();
+        }
+        let Some(agents) = self.agents() else { return };
         // Core counts the turn after it told that the work ended.
         let mut counts_on = kind == "status" && worked && !agents.is_working(terminal);
         if counts_on && agents.record(terminal).is_some_and(|record| record.status.is_none()) {
@@ -276,6 +283,21 @@ impl App {
         if let Some(agents) = self.agents() {
             agents.records.put(record);
         }
+    }
+
+    /// Since when an agent has its status, as core counts it.
+    fn status_since(&self, terminal: &str) -> Option<u64> {
+        let record = self.on_core.as_ref()?.agents.record(terminal)?;
+        record.status.as_ref().map(|_| record.status_ms).filter(|since| *since > 0)
+    }
+
+    pub(crate) fn status_age_ms(&self, terminal: &str) -> Option<u64> {
+        Some(SystemClock.now_ms().saturating_sub(self.status_since(terminal)?))
+    }
+
+    pub(crate) fn status_times(&self) -> std::collections::BTreeMap<String, u64> {
+        let terminals = self.state.terminals.keys();
+        terminals.filter_map(|id| Some((id.to_string(), self.status_since(id.as_str())?))).collect()
     }
 
     /// Whether the agent said that something failed.
@@ -427,6 +449,11 @@ impl App {
             ))
         };
         let quiet_before = quiet(&self.state);
+        let names = |state: &AppState| {
+            let terminal = state.terminals.get(id)?;
+            Some((terminal.names.clone(), terminal.agent_name.clone()))
+        };
+        let names_before = names(&self.state);
         let mut steps = vec![background_agents::look(&self.state, id)];
         {
             let (Some(on), Some(terminal)) = (&self.on_core, self.state.terminals.get(id)) else {
@@ -479,6 +506,11 @@ impl App {
         let told = quiet(&self.state) != quiet_before;
         if let Some((ws_idx, _)) = told.then(|| self.find_pane(pane_id)).flatten() {
             self.telling_only_here(|app| app.emit_pane_updated(ws_idx, pane_id));
+            self.render_dirty.request_generic();
+            self.render_notify.notify_one();
+        }
+        if names(&self.state) != names_before {
+            // They are on the screen, and in no event.
             self.render_dirty.request_generic();
             self.render_notify.notify_one();
         }

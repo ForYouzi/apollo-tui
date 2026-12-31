@@ -48,19 +48,13 @@ pub(super) fn target_of(method: &Method) -> Option<&str> {
     }
 }
 
-fn name_of_detached(agent: &crate::api::schema::DetachedAgentInfo) -> &str {
-    let name = agent.name.as_deref().or(agent.display_agent.as_deref());
-    name.or(agent.agent.as_deref())
-        .unwrap_or(&agent.terminal_id)
-}
-
 impl ClientShellState {
     pub(in crate::client::shell) fn name_of_detached(&self, terminal: &str) -> Option<&str> {
         let facts = self.endpoints.iter().filter_map(|endpoint| endpoint.facts.as_deref());
         let mut agents = facts.flat_map(|facts| &facts.detached_agents);
         agents
             .find(|agent| agent.terminal_id == terminal)
-            .map(name_of_detached)
+            .map(tree::detached_agent_label)
     }
 
     /// A row that sends `method`, or says why there is none.
@@ -161,7 +155,7 @@ impl ClientShellState {
                 rows.push(self.line(id, GROUP, label, Err("no agent in background")));
             }
             for agent in detached {
-                let name = name_of_detached(agent);
+                let name = tree::detached_agent_label(agent);
                 let target = agent.terminal_id.clone();
                 let method = if id == "stop_background_agent" {
                     Method::AgentStop(AgentTarget { target })
@@ -178,11 +172,10 @@ impl ClientShellState {
         // The line for the focused agent does not reach those without a pane.
         let started = s.agents.iter().filter(|agent| !agent.has_pane());
         let started = started.map(|agent| {
-            let name = agent.name.as_deref().or(agent.display_agent.as_deref());
-            (&agent.pane_id, name.unwrap_or(&agent.pane_id))
+            (&agent.pane_id, tree::full_name(facts, agent))
         });
         let detached = detached.iter();
-        let detached = detached.map(|agent| (&agent.terminal_id, name_of_detached(agent)));
+        let detached = detached.map(|agent| (&agent.terminal_id, tree::detached_agent_label(agent)));
         for (id, name) in started.chain(detached) {
             let mut row = self.catalog_row(
                 "rename_agent_without_pane",
@@ -235,6 +228,8 @@ impl ClientShellState {
     }
 
     fn pane_lines(&self, s: &ClientShellSnapshot) -> Vec<PaletteRow> {
+        let active = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
+        let facts = active.and_then(|endpoint| endpoint.facts.as_deref());
         const GROUP: &str = "Panes";
         const NONE: &str = "no focused pane";
         let pane = s.focused_pane_id.as_deref().and_then(|id| {
@@ -320,10 +315,10 @@ impl ClientShellState {
         });
         for other in others {
             let agent = s.agents.iter().find(|agent| agent.pane_id == other.pane_id);
-            let name = other
-                .label
-                .as_deref()
-                .or_else(|| agent.and_then(|agent| agent.name.as_deref()))
+            let names = tree::names_of(facts, &other.pane_id).map(|names| names.short.as_str());
+            let name = names
+                .or(other.label.as_deref())
+                .or_else(|| agent.map(tree::agent_label))
                 .unwrap_or(&other.pane_id);
             let method = of_pane(&|pane_id| {
                 Method::PaneSwap(PaneSwapParams {

@@ -4,7 +4,6 @@ use crate::config;
 use crate::detect::AgentState;
 use crate::layout::PaneId;
 use crate::protocol;
-use crate::terminal::TerminalRuntimeRegistry;
 
 pub(crate) fn should_forward_toast_to_clients(delivery: config::ToastDelivery) -> bool {
     toast_notify_kind(delivery).is_some()
@@ -20,7 +19,6 @@ pub(crate) fn toast_notify_kind(delivery: config::ToastDelivery) -> Option<proto
 
 pub(crate) fn toast_message_from_state_change(
     state: &AppState,
-    terminal_runtimes: &TerminalRuntimeRegistry,
     pane_id: PaneId,
     suppress_active_tab_notifications: bool,
     prev_state: AgentState,
@@ -42,12 +40,18 @@ pub(crate) fn toast_message_from_state_change(
                     prev_state,
                     new_state,
                 )?;
-                let workspace_label = ws.display_name_from(&state.terminals, terminal_runtimes);
+                let agent = app::actions::agent_in_notice(ws, &state.terminals, pane_id);
                 Some(format!(
                     "{} {}: {}",
-                    agent_label,
+                    agent.as_deref().unwrap_or(agent_label),
                     toast_event_text(kind),
-                    app::actions::notification_context(ws, &workspace_label, ws_idx, pane_id)
+                    app::actions::notification_context(
+                        ws,
+                        &state.terminals,
+                        ws_idx,
+                        pane_id,
+                        agent.as_deref(),
+                    )
                 ))
             })
         })
@@ -63,92 +67,31 @@ fn toast_event_text(kind: app::state::ToastKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use super::*;
-    #[cfg(unix)]
     use crate::detect::Agent;
-    #[cfg(unix)]
-    use crate::terminal::TerminalState;
 
-    #[cfg(unix)]
-    fn init_repo(path: &std::path::Path) {
-        let status = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(path)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git init failed for {}", path.display());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn toast_message_uses_live_root_runtime_cwd_label() {
+    #[test]
+    fn a_message_has_the_names_of_core_and_the_program_without_them() {
         let mut state = AppState::test_new();
-        state
-            .workspaces
-            .push(crate::workspace::Workspace::test_new("stale"));
+        state.workspaces.push(crate::workspace::Workspace::test_new("stale"));
         state.ensure_test_terminals();
         let root = state.workspaces[0].tabs[0].root_pane;
-        let terminal_id = state.workspaces[0].terminal_id(root).cloned().unwrap();
-        let temp_root = std::env::temp_dir().join(format!(
-            "apollo-forwarded-toast-context-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let stale_cwd = temp_root.join("__apollo_original__");
-        let live_cwd = temp_root.join("__apollo_projects__");
-        std::fs::create_dir_all(&stale_cwd).unwrap();
-        std::fs::create_dir_all(&live_cwd).unwrap();
-        init_repo(&stale_cwd);
-        init_repo(&live_cwd);
+        let id = state.workspaces[0].terminal_id(root).cloned().unwrap();
         state.workspaces[0].custom_name = None;
-        state.workspaces[0].identity_cwd = stale_cwd.clone();
-        let mut terminal = TerminalState::new(terminal_id.clone(), stale_cwd);
+        state.workspaces[0].identity_cwd = "/work/api".into();
+        let terminal = state.terminals.get_mut(&id).unwrap();
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
-        state.terminals.insert(terminal_id.clone(), terminal);
-        let (events, _) = tokio::sync::mpsc::channel(4);
-        let runtime = crate::terminal::TerminalRuntime::spawn(
-            root,
-            24,
-            80,
-            live_cwd.clone(),
-            0,
-            crate::terminal_theme::TerminalTheme::default(),
-            None,
-            crate::pane::PaneShellConfig::new("/bin/sh", crate::config::ShellModeConfig::NonLogin),
-            &crate::pane::PaneLaunchEnv::default(),
-            events,
-            std::sync::Arc::new(tokio::sync::Notify::new()),
-            std::sync::Arc::new(crate::render_signal::RenderSignal::new()),
-        )
-        .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while runtime.cwd() != Some(live_cwd.clone()) && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        let mut terminal_runtimes = TerminalRuntimeRegistry::new();
-        terminal_runtimes.insert(terminal_id, runtime);
-
-        let message = toast_message_from_state_change(
-            &state,
-            &terminal_runtimes,
-            root,
-            false,
-            AgentState::Working,
-            AgentState::Idle,
-        );
-
-        assert_eq!(
-            message.as_deref(),
-            Some("codex finished: __apollo_projects__ · 1")
-        );
-
-        for (_, runtime) in terminal_runtimes.drain() {
-            runtime.shutdown();
-        }
-        let _ = std::fs::remove_dir_all(temp_root);
+        let message = |state: &AppState| {
+            let (before, now) = (AgentState::Working, AgentState::Idle);
+            toast_message_from_state_change(state, root, false, before, now).unwrap()
+        };
+        assert_eq!(message(&state), "codex finished: api · 1");
+        state.terminals.get_mut(&id).unwrap().names = Some(crate::shared::records::Names {
+            agent: "storefront · Fix the login".into(),
+            short: "Fix the login".into(),
+            workspace: Some("storefront".into()),
+            ..Default::default()
+        });
+        assert_eq!(message(&state), "Fix the login finished: storefront · 1");
     }
 }

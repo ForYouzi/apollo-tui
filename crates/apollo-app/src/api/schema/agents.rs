@@ -239,6 +239,19 @@ pub struct AgentReportSessionNameParams {
     pub name: Option<String>,
 }
 
+/// What people read as the name of a terminal, the same in core, the Apollo app and here. Commands
+/// take only a name that a person gave.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ShownNames {
+    /// The full name, with the workspace where nobody gave one.
+    pub agent: String,
+    /// The same without the workspace, for where that is on the screen already.
+    pub short: String,
+    /// Whether a person gave it.
+    #[serde(default)]
+    pub given: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentDetails {
     #[serde(default)]
@@ -270,6 +283,8 @@ pub struct AgentInfo {
     pub terminal_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<ShownNames>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -341,6 +356,8 @@ pub struct DetachedAgentInfo {
     pub terminal_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<ShownNames>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

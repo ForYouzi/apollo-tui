@@ -34,6 +34,29 @@ pub(crate) struct Status {
     pub failed: bool,
 }
 
+/// What core calls a terminal, and its tab and workspace. It can have the title of a session in it,
+/// so it never goes into a log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Names {
+    /// The full name.
+    pub agent: String,
+    /// The same without the workspace.
+    pub short: String,
+    /// Whether a person gave it.
+    pub given: bool,
+    /// Only for a terminal in a pane, as the workspace.
+    pub tab: Option<String>,
+    pub workspace: Option<String>,
+    /// The name of the checkout where the program is now, `~` for home.
+    pub folder: String,
+    pub cwd: String,
+}
+
+fn names(value: &Value) -> Option<Names> {
+    serde_json::from_value(value.clone()).ok()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Record {
     pub pid: Option<u32>,
@@ -48,6 +71,8 @@ pub(crate) struct Record {
     pub turn: u64,
     /// The name that whoever started it gave.
     pub name: Option<String>,
+    /// `None` with a core that does not tell them.
+    pub names: Option<Names>,
     pub title: String,
     /// What the program sent as progress, after `9;`.
     pub progress: String,
@@ -100,6 +125,7 @@ impl Record {
             suspended: value["suspended"] == true,
             turn: value["turn"].as_u64().unwrap_or(0),
             name: text(&value["name"]),
+            names: names(&value["names"]),
             title: value["title"].as_str().unwrap_or_default().to_owned(),
             progress: value["progress"]["raw"]
                 .as_str()
@@ -136,6 +162,7 @@ impl Record {
             "suspended" => self.suspended = data["suspended"] == true,
             "turn" => self.turn = data["turn"].as_u64().unwrap_or(self.turn),
             "title" => self.title = data["title"].as_str().unwrap_or_default().to_owned(),
+            "names" => self.names = names(data),
             "progress" => {
                 self.progress = data["raw"].as_str().unwrap_or_default().to_owned();
             }
@@ -241,6 +268,27 @@ pub(crate) fn address(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_says_what_a_terminal_is_called_and_when_that_changes() {
+        let told = |agent: &str| {
+            serde_json::json!({"agent": agent, "short": "api #2", "given": false, "tab": "api #2",
+                "workspace": "Suite", "folder": "api", "cwd": "/work/api", "later": 1})
+        };
+        let mut records = Records::default();
+        records.put(&serde_json::json!({"address": "t1", "names": told("Suite · api #2")}));
+        records.put(&serde_json::json!({"address": "t2"}));
+        assert_eq!(records.get("t2").unwrap().names, None, "an older core");
+        let names = records.get("t1").unwrap().names.clone().unwrap();
+        assert_eq!((names.agent.as_str(), names.short.as_str()), ("Suite · api #2", "api #2"));
+        assert_eq!(names.workspace.as_deref(), Some("Suite"));
+        assert!(!records.apply("t1", "names", &told("Suite · api #2")), "nothing new");
+        let free = serde_json::json!({"agent": "Fix it", "short": "Fix it", "given": true,
+            "folder": "~", "cwd": "/home/me"});
+        assert!(records.apply("t1", "names", &free));
+        let names = records.get("t1").unwrap().names.clone().unwrap();
+        assert!(names.given && names.tab.is_none() && names.workspace.is_none());
+    }
 
     #[test]
     fn only_a_shell_without_a_script_waits_for_commands() {

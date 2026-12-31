@@ -63,7 +63,7 @@ impl ClientShellState {
         if id.detached {
             let Some(agent) = endpoint.facts.as_deref().and_then(|facts| facts.detached_agents.iter().find(|agent| &agent.terminal_id == pane_id)) else { return; };
             let lines = vec!["Sidebar details (snapshot)".into(), String::new(),
-                format!("Apollo name: {}", agent.name.as_deref().unwrap_or("Unnamed agent")),
+                format!("Apollo name: {}", tree::detached_agent_label(agent)),
                 format!("Native session: {}{}", tree::pane_details::session_name(agent.native_session_name.as_deref()),
                     reported_suffix(tree::pane_details::detached_fallback(agent))),
                 format!("Workspace: {}", tree::pane_details::detached_workspace(endpoint, agent)),
@@ -78,7 +78,7 @@ impl ClientShellState {
             let workspace = snapshot.workspaces.iter().find(|w| w.workspace_id == agent.workspace_id);
             let starter = families::starter_of(facts, agent).map(|starter| starter.name.as_str());
             let lines = vec!["Sidebar details (snapshot)".into(), String::new(),
-                format!("Apollo name: {}", agent.name.as_deref().unwrap_or("Unnamed agent")),
+                format!("Apollo name: {}", tree::full_name(facts, agent)),
                 format!("From: {}", starter.unwrap_or("Unknown")),
                 format!("Native session: {}{}", tree::pane_details::native_name(endpoint, pane_id),
                     reported_suffix(tree::pane_details::agent_fallback(endpoint, agent))),
@@ -93,11 +93,11 @@ impl ClientShellState {
         let agent = snapshot.agents.iter().find(|a| &a.pane_id == pane_id);
         let mut lines = vec!["Sidebar details (snapshot)".to_owned(), String::new()];
         if let Some(agent) = agent {
-            lines.push(format!("Apollo name: {}", agent.name.as_deref().unwrap_or("Unnamed agent")));
+            lines.push(format!("Apollo name: {}", tree::full_name(facts, agent)));
             lines.push(format!("Native session: {}{}", tree::pane_details::native_name(endpoint, pane_id),
                 reported_suffix(tree::pane_details::agent_fallback(endpoint, agent))));
         } else {
-            lines.push(format!("Terminal: {}", tree::pane_details::terminal_name(pane)));
+            lines.push(format!("Terminal: {}", tree::pane_details::terminal_name(endpoint, pane)));
             lines.push(tree::TerminalDetail::from_endpoint(endpoint, pane_id).text);
         }
         lines.push(format!("Workspace: {workspace}"));
@@ -135,7 +135,7 @@ mod tests {
             state: crate::api::schema::TerminalCommandStatus::Running, executable: None, elapsed_ms: 10,
         });
         facts.detached_agents.push(crate::api::schema::DetachedAgentInfo {
-            terminal_id: "detached-one".into(), name: Some("Background agent".into()), agent: Some("claude".into()),
+            names: None, terminal_id: "detached-one".into(), name: Some("Background agent".into()), agent: Some("claude".into()),
             display_agent: None, title: None, agent_status: "working".into(), cwd: "/repo".into(),
             origin_workspace_id: Some("ws_1".into()), origin_tab_label: None, origin_pane_id: None,
             agent_session: None, native_session_name: Some("Native background".into()), detached_at_unix_ms: 0,
@@ -170,7 +170,7 @@ mod tests {
         });
         let mut facts = crate::protocol::endpoint::SessionFacts::default();
         facts.detached_agents.push(crate::api::schema::DetachedAgentInfo {
-            terminal_id: "detached-one".into(), name: Some("Background agent".into()), agent: Some("claude".into()),
+            names: None, terminal_id: "detached-one".into(), name: Some("Background agent".into()), agent: Some("claude".into()),
             display_agent: None, title: Some("Reported bg".into()), agent_status: "working".into(), cwd: "/repo".into(),
             origin_workspace_id: Some("ws_1".into()), origin_tab_label: None, origin_pane_id: None,
             agent_session: None, native_session_name: None, detached_at_unix_ms: 0,
@@ -206,7 +206,7 @@ mod tests {
             let mut facts = crate::protocol::endpoint::SessionFacts::default();
             facts.agent_details.insert("pane_1".into(), crate::api::schema::AgentDetails { native_name: native.map(str::to_owned) });
             facts.detached_agents.push(crate::api::schema::DetachedAgentInfo {
-                terminal_id: "detached-one".into(), name: Some("Background agent".into()), agent: Some("claude".into()),
+                names: None, terminal_id: "detached-one".into(), name: Some("Background agent".into()), agent: Some("claude".into()),
                 display_agent: None, title: Some("Reported bg".into()), agent_status: "working".into(), cwd: "/repo".into(),
                 origin_workspace_id: Some("ws_1".into()), origin_tab_label: None, origin_pane_id: None,
                 agent_session: None, native_session_name: native.map(str::to_owned), detached_at_unix_ms: 0,

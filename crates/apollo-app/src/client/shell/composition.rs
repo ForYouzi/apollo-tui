@@ -286,7 +286,6 @@ impl ClientShellState {
         let navigator_frame = self.begin_navigator_frame();
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
-        self.config.tab_look.local = self.panes_are_local();
         let session = self.active_session().to_owned();
         if self.last_composed_size != Some((cols, rows))
             && (self.mode == ClientShellMode::Navigate || self.tree.index_preview.is_some())
@@ -949,7 +948,7 @@ impl ClientShellState {
         }
         let graphics = self.compose_graphics(layout, &occlusion);
         if self.overlay.is_none() {
-            self.tree.deadline = self.hits.tree_age_deadline;
+            self.tree.deadline = self.next_tree_tick();
         }
         Some(crate::client::frame_output::ComposedFrame {
             frame,

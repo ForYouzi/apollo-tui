@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-/// What a line calls each name, and the label that has it. Core reads the same for its log.
+/// What a line calls each name, and the label that has it: only names that a person gave. What core
+/// calls a terminal can be the title of a session.
 const NAMES: [(&str, &str); 3] = [
     ("agent", "apollo.name"),
-    ("pane", "apollo.pane-name"),
-    ("space", "apollo.space-name"),
+    ("pane", "apollo.given-pane"),
+    ("space", "apollo.given-space"),
 ];
 const LONGEST: usize = 60;
 
@@ -66,13 +67,13 @@ mod tests {
         assert_eq!(terminal(id), id);
         assert_eq!(name(&[("apollo.pane", "w1:p1"), ("apollo.name", " ")]), id);
         let all = [
-            ("apollo.space-name", "storefront"),
-            ("apollo.pane-name", "storefront #1"),
+            ("apollo.given-space", "storefront"),
+            ("apollo.given-pane", "server"),
             ("apollo.name", "修复 \"登录\" \\"),
         ];
         assert_eq!(
             name(&all),
-            r#"logging-test-t7 (agent "修复 \"登录\" \\", pane "storefront #1", space "storefront")"#
+            r#"logging-test-t7 (agent "修复 \"登录\" \\", pane "server", space "storefront")"#
         );
         assert_eq!(name(&all[..1]), r#"logging-test-t7 (space "storefront")"#);
     }

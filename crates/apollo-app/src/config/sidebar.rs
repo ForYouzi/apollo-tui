@@ -108,6 +108,10 @@ pub struct SidebarTokenStyle {
 pub enum AgentSidebarToken {
     StateIcon,
     StateText,
+    /// The status in the words of the sidebar, such as `Needs you`.
+    Status,
+    /// For how long it has been so.
+    StatusTime,
     Machine,
     Workspace,
     Tab,
@@ -272,6 +276,8 @@ fn agent_token_name(token: &AgentSidebarToken) -> String {
     match token {
         AgentSidebarToken::StateIcon => "state_icon".into(),
         AgentSidebarToken::StateText => "state_text".into(),
+        AgentSidebarToken::Status => "status".into(),
+        AgentSidebarToken::StatusTime => "status_time".into(),
         AgentSidebarToken::Machine => "machine".into(),
         AgentSidebarToken::Workspace => "workspace".into(),
         AgentSidebarToken::Tab => "tab".into(),
@@ -331,6 +337,8 @@ impl<'de> Deserialize<'de> for AgentSidebarToken {
             &[
                 ("state_icon", Self::StateIcon),
                 ("state_text", Self::StateText),
+                ("status", Self::Status),
+                ("status_time", Self::StatusTime),
                 ("machine", Self::Machine),
                 ("workspace", Self::Workspace),
                 ("tab", Self::Tab),
@@ -441,13 +449,13 @@ impl Default for AgentsSidebarConfig {
     fn default() -> Self {
         Self {
             rows: vec![
-                vec![
-                    AgentSidebarToken::StateIcon,
-                    AgentSidebarToken::Machine,
-                    AgentSidebarToken::Workspace,
-                    AgentSidebarToken::Tab,
-                ],
                 vec![AgentSidebarToken::Agent],
+                vec![
+                    AgentSidebarToken::Status,
+                    AgentSidebarToken::Workspace,
+                    AgentSidebarToken::Machine,
+                    AgentSidebarToken::StatusTime,
+                ],
             ],
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
@@ -487,18 +495,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_the_compact_agent_and_existing_space_layouts() {
+    fn defaults_match_the_agents_of_the_sidebar_and_the_existing_space_layout() {
         let config = SidebarConfig::default();
         assert_eq!(
             config.agents.rows,
             vec![
-                vec![
-                    AgentSidebarToken::StateIcon,
-                    AgentSidebarToken::Machine,
-                    AgentSidebarToken::Workspace,
-                    AgentSidebarToken::Tab,
-                ],
                 vec![AgentSidebarToken::Agent],
+                vec![
+                    AgentSidebarToken::Status,
+                    AgentSidebarToken::Workspace,
+                    AgentSidebarToken::Machine,
+                    AgentSidebarToken::StatusTime,
+                ],
             ]
         );
         assert!(config.agents.rows_by_agent.is_empty());
@@ -518,7 +526,7 @@ mod tests {
         let config: crate::config::Config = toml::from_str(
             r#"
 [ui.sidebar.agents]
-rows = [["state_icon", "workspace"], ["state_text", "agent", "$summary"], ["terminal_title", "terminal_title_stripped", "$terminal_title"]]
+rows = [["state_icon", "workspace"], ["state_text", "agent", "$summary"], ["status", "status_time"], ["terminal_title", "terminal_title_stripped", "$terminal_title"]]
 row_gap = 1
 
 [ui.sidebar.agents.rows_by_agent]
@@ -541,6 +549,10 @@ row_gap = 3
         );
         assert_eq!(
             config.ui.sidebar.agents.rows[2],
+            vec![AgentSidebarToken::Status, AgentSidebarToken::StatusTime]
+        );
+        assert_eq!(
+            config.ui.sidebar.agents.rows[3],
             vec![
                 AgentSidebarToken::TerminalTitle,
                 AgentSidebarToken::TerminalTitleStripped,

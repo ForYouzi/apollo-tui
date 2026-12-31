@@ -165,10 +165,11 @@ pub(super) fn render_agent_list<T>(
 }
 
 pub(super) fn agent_row(
-    snapshot: &ClientShellSnapshot,
+    (snapshot, facts): (&ClientShellSnapshot, Option<&crate::protocol::endpoint::SessionFacts>),
     pane_id: &str,
     config: &ClientShellConfig,
     machine: Option<&str>,
+    age: Option<&str>,
 ) -> Option<AgentRow> {
     let agent = snapshot
         .agents
@@ -191,12 +192,6 @@ pub(super) fn agent_row(
     let tab_label = tab
         .filter(|tab| tab_count > 1 || tab.custom_label)
         .map(|tab| tab.label.as_str());
-    let agent_label = agent
-        .display_agent
-        .as_deref()
-        .or(agent.name.as_deref())
-        .or(agent.agent.as_deref())
-        .or(agent.title.as_deref());
     let labels = agent
         .state_labels
         .iter()
@@ -214,6 +209,8 @@ pub(super) fn agent_row(
     let rows = crate::ui::sidebar_agent_rows(
         &config.agents,
         crate::ui::AgentTokenContext {
+            status: super::tree_render::notebook::status_word(agent.agent_status),
+            status_time: age,
             machine,
             workspace: &workspace.label,
             tab: tab_label,
@@ -221,7 +218,7 @@ pub(super) fn agent_row(
                 .title
                 .as_deref()
                 .or_else(|| pane.and_then(|pane| pane.label.as_deref())),
-            agent_label,
+            agent_label: Some(tree::short_name(facts, agent)),
             terminal_title: agent.terminal_title.as_deref(),
             terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
             canonical_agent,

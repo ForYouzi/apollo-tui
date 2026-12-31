@@ -97,10 +97,16 @@ impl HeadlessServer {
         let (semantic_kind, event_text, sound) = event_of(kind);
         let workspace_id = workspace.id.clone();
         let tab_id = crate::workspace::public_tab_id_for_number(&workspace_id, tab_number);
-        let workspace_label =
-            workspace.display_name_from(&self.app.state.terminals, &self.app.terminal_runtimes);
-        let context =
-            crate::app::actions::notification_context(workspace, &workspace_label, ws_idx, pane_id);
+        let terminals = &self.app.state.terminals;
+        let shown = crate::app::actions::agent_in_notice(workspace, terminals, pane_id);
+        let context = crate::app::actions::notification_context(
+            workspace,
+            terminals,
+            ws_idx,
+            pane_id,
+            shown.as_deref(),
+        );
+        let agent_label = shown.as_deref().unwrap_or(agent_label);
         let agent = known_agent
             .map(crate::detect::agent_label)
             .map(str::to_owned);
@@ -265,13 +271,15 @@ impl HeadlessServer {
             crate::app::state::ToastKind::Finished => "finished",
             crate::app::state::ToastKind::UpdateInstalled => "updated",
         };
-        let workspace_label =
-            ws.display_name_from(&self.app.state.terminals, &self.app.terminal_runtimes);
+        let terminals = &self.app.state.terminals;
+        let shown = crate::app::actions::agent_in_notice(ws, terminals, update.pane_id);
+        let agent_label = shown.as_deref().unwrap_or(agent_label);
         let context = crate::app::actions::notification_context(
             ws,
-            &workspace_label,
+            terminals,
             update.ws_idx,
             update.pane_id,
+            shown.as_deref(),
         );
         self.send_notify_to_foreground_client(
             toast_notify_kind(self.app.state.toast_config.delivery)
@@ -509,7 +517,6 @@ impl HeadlessServer {
                     } else {
                         toast_message_from_state_change(
                             &self.app.state,
-                            &self.app.terminal_runtimes,
                             pane_id_val,
                             suppress_active_tab_notifications,
                             prev_state,
@@ -603,7 +610,6 @@ impl HeadlessServer {
                     } else {
                         toast_message_from_state_change(
                             &self.app.state,
-                            &self.app.terminal_runtimes,
                             pane_id_val,
                             suppress_active_tab_notifications,
                             prev_state,

@@ -10,7 +10,7 @@ pub(super) use roster::{MachineTitle, Roster, RosterEntry};
 #[path = "pane_details.rs"]
 pub(super) mod pane_details;
 pub(super) use pane_details::TerminalDetail;
-use pane_details::{agent_detail, detached_detail, detached_workspace, terminal_name};
+use pane_details::{detached_workspace, terminal_name};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TreeId {
@@ -179,18 +179,17 @@ pub(super) enum RowKind {
     Agent {
         /// How far it is below an agent with a pane.
         below: u8,
-        detail: String,
         age: Option<Age>,
         cli: Option<crate::detect::Agent>,
-        workspace: String,
+        /// What the second line says besides the status.
+        place: &'static str,
     },
     Terminal {
         detail: TerminalDetail,
-        workspace: String,
     },
     DetachedAgent {
         terminal_id: String,
-        detail: String,
+        age: Option<Age>,
         workspace: String,
         cli: Option<crate::detect::Agent>,
     },
@@ -208,7 +207,6 @@ pub(super) struct TreeRow {
 pub(super) struct FocusPane {
     pub id: TreeId,
     pub name: String,
-    pub task: String,
     pub workspace_label: String,
     pub workspace_ink: Option<usize>,
     pub cli: Option<crate::detect::Agent>,
@@ -228,8 +226,7 @@ impl FocusPane {
         let ws = unique(workspaces.iter().filter(|w| w.workspace_id == agent.workspace_id))?;
         Some(Self {
             id: TreeId::agent(endpoint, agent),
-            name: agent_label(agent).to_owned(),
-            task: agent_detail(endpoint, agent).to_owned(),
+            name: short_name(endpoint.facts.as_deref(), agent).to_owned(),
             workspace_label: ws.label.clone(),
             workspace_ink: None,
             cli: cli_kind(agent),
@@ -266,15 +263,11 @@ impl FocusPane {
             return None;
         }
         let name = agent
-            .map(|agent| agent_label(agent).to_owned())
-            .unwrap_or_else(|| terminal_name(pane));
+            .map(|agent| short_name(endpoint.facts.as_deref(), agent).to_owned())
+            .unwrap_or_else(|| terminal_name(endpoint, pane));
         let terminal = agent
             .is_none()
             .then(|| TerminalDetail::from_endpoint(endpoint, pane_id));
-        let detail = terminal.as_ref().map_or_else(
-            || agent.map_or("", |agent| agent_detail(endpoint, agent)).to_owned(),
-            |detail| detail.text.clone(),
-        );
         Some(Self {
             id: TreeId::pane(
                 endpoint,
@@ -284,7 +277,6 @@ impl FocusPane {
                 agent.is_none(),
             ),
             name,
-            task: detail,
             workspace_label: ws.label.clone(),
             workspace_ink: None,
             cli: agent.and_then(cli_kind),
@@ -305,8 +297,33 @@ fn parse_detached_status(status: &str) -> AgentStatus {
     }
 }
 
-fn detached_agent_label(a: &crate::api::schema::DetachedAgentInfo) -> &str {
+/// What people read as the name of what runs in a pane.
+pub(super) fn names_of<'a>(
+    facts: Option<&'a crate::protocol::endpoint::SessionFacts>,
+    pane_id: &str,
+) -> Option<&'a crate::api::schema::ShownNames> {
+    facts?.names.get(pane_id)
+}
+
+/// The name of an agent below its workspace.
+pub(super) fn short_name<'a>(
+    facts: Option<&'a crate::protocol::endpoint::SessionFacts>,
+    a: &'a crate::protocol::ClientShellAgent,
+) -> &'a str {
+    names_of(facts, &a.pane_id).map_or_else(|| agent_label(a), |names| &names.short)
+}
+
+/// The name of an agent where nothing else says its workspace.
+pub(super) fn full_name<'a>(
+    facts: Option<&'a crate::protocol::endpoint::SessionFacts>,
+    a: &'a crate::protocol::ClientShellAgent,
+) -> &'a str {
+    names_of(facts, &a.pane_id).map_or_else(|| agent_label(a), |names| &names.agent)
+}
+
+pub(super) fn detached_agent_label(a: &crate::api::schema::DetachedAgentInfo) -> &str {
     [
+        a.names.as_ref().map(|names| names.agent.as_str()),
         a.name.as_deref(),
         a.display_agent.as_deref(),
         a.agent.as_deref(),
@@ -329,6 +346,7 @@ pub(super) fn cli_kind(a: &crate::protocol::ClientShellAgent) -> Option<crate::d
         .or_else(|| crate::detect::parse_agent_label(label))
 }
 
+/// Its name from a server that does not tell those of core.
 pub(super) fn agent_label(a: &crate::protocol::ClientShellAgent) -> &str {
     [
         a.name.as_deref(),
@@ -361,6 +379,8 @@ pub(super) struct Tree {
     pub(super) folded: HashSet<TreeId>,
     pub(super) times: HashMap<ClientEndpointId, Ages>,
     pub(super) deadline: Option<Instant>,
+    /// The last frame that was drawn only for newer times.
+    ticked_at: Option<Instant>,
     #[cfg(test)]
     pub(super) rebuilds: usize,
 }
@@ -399,9 +419,17 @@ impl ClientShellState {
             .or_default()
             .observe(gen, s, now);
     }
+    /// When to draw again for the times on the screen. Many agents would each have a minute of
+    /// their own.
+    pub(super) fn next_tree_tick(&self) -> Option<Instant> {
+        let next = self.hits.tree_age_deadline?;
+        let soonest = self.tree.ticked_at.map(|at| at + tree_age::REDRAW);
+        Some(soonest.map_or(next, |at| next.max(at)))
+    }
     pub(crate) fn tick_tree_age(&mut self, now: Instant) -> bool {
         if self.tree.deadline.is_some_and(|d| now >= d) {
             self.tree.deadline = None;
+            self.tree.ticked_at = Some(now);
             return true;
         }
         false
@@ -576,13 +604,7 @@ impl ClientShellState {
             for agent in orphans.remove(&i).unwrap_or_default() {
                 rows.push(TreeRow {
                     id: TreeId::agent(e, agent),
-                    label: agent
-                        .name
-                        .as_deref()
-                        .or(agent.display_agent.as_deref())
-                        .or(agent.agent.as_deref())
-                        .unwrap_or("agent")
-                        .into(),
+                    label: full_name(e.facts.as_deref(), agent).into(),
                     depth: 1,
                     focused: false,
                     status: agent.agent_status,
@@ -590,10 +612,9 @@ impl ClientShellState {
                     workspace_ink: None,
                     kind: RowKind::Agent {
                         below: 0,
-                        detail: "missing workspace".into(),
                         age: None,
                         cli: cli_kind(agent),
-                        workspace: String::new(),
+                        place: "missing workspace",
                     },
                 });
                 heights.push(2);
@@ -698,14 +719,7 @@ impl ClientShellState {
                         status = a.agent_status;
                     }
                 }
-                let label = if entry.indented && !w.custom_label {
-                    w.branch
-                        .as_deref()
-                        .map(|b| b.strip_prefix("worktree/").unwrap_or(b))
-                        .unwrap_or(&w.label)
-                } else {
-                    &w.label
-                };
+                let label = w.label.as_str();
                 let mut git = w
                     .branch
                     .as_deref()
@@ -756,17 +770,16 @@ impl ClientShellState {
                     rows.push(TreeRow {
                         focused: focus.as_ref().is_some_and(|focus| focus.id == agent_id),
                         id: agent_id,
-                        label: agent_label(a).into(),
+                        label: short_name(e.facts.as_deref(), a).into(),
                         depth: depth + 1,
                         status: a.agent_status,
                         folded: None,
                         workspace_ink,
                         kind: RowKind::Agent {
                             below: row.depth,
-                            detail: agent_detail(e, a).into(),
                             age: self.tree.age(id, &a.pane_id),
                             cli: cli_kind(a),
-                            workspace: w.label.clone(),
+                            place: "",
                         },
                     });
                     heights.push(2);
@@ -779,15 +792,12 @@ impl ClientShellState {
                     rows.push(TreeRow {
                         focused: focus.as_ref().is_some_and(|focus| focus.id == pane_id),
                         id: pane_id,
-                        label: terminal_name(pane),
+                        label: terminal_name(e, pane),
                         depth: depth + 1,
                         status: detail.status(),
                         folded: None,
                         workspace_ink,
-                        kind: RowKind::Terminal {
-                            detail,
-                            workspace: w.label.clone(),
-                        },
+                        kind: RowKind::Terminal { detail },
                     });
                     heights.push(2);
                     compact_heights.push(2);
@@ -813,30 +823,29 @@ impl ClientShellState {
                         workspace_ink: None,
                         kind: RowKind::DetachedAgent {
                             terminal_id: detached.terminal_id.clone(),
-                            detail: detached_detail(detached).into(),
+                            age: self.tree.age(id, &detached.terminal_id),
                             workspace: detached_workspace(e, detached).into(),
                             cli: detached_cli_kind(detached),
                         },
                     });
-                    heights.push(3);
-                    compact_heights.push(3);
+                    heights.push(2);
+                    compact_heights.push(2);
                     let started = families::started_by(s, Some(facts), &detached.terminal_id);
                     for (below, a, _) in started {
                         let agent_id = TreeId::agent(e, a);
                         rows.push(TreeRow {
                             focused: focus.as_ref().is_some_and(|focus| focus.id == agent_id),
                             id: agent_id,
-                            label: agent_label(a).into(),
+                            label: full_name(Some(facts), a).into(),
                             depth: 1,
                             status: a.agent_status,
                             folded: None,
                             workspace_ink: None,
                             kind: RowKind::Agent {
                                 below,
-                                detail: agent_detail(e, a).into(),
                                 age: self.tree.age(id, &a.pane_id),
                                 cli: cli_kind(a),
-                                workspace: String::new(),
+                                place: "",
                             },
                         });
                         heights.push(2);

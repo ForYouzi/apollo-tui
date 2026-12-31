@@ -122,7 +122,7 @@ impl App {
                 WindowTitlePart::Token(WindowTitleToken::Workspace) => {
                     if let Some(workspace) = workspace {
                         title.push_str(
-                            &workspace.display_name_from_terminals(&self.state.terminals),
+                            &workspace.shown_name(&self.state.terminals),
                         );
                     }
                 }
@@ -131,7 +131,7 @@ impl App {
                         self.state
                             .workspaces
                             .get(workspace_index)?
-                            .tab_display_name(tab_index)
+                            .shown_tab_name(tab_index, &self.state.terminals)
                     }) {
                         title.push_str(&name);
                     }

@@ -62,11 +62,12 @@ fn focus_index_pins_the_real_pane_once_and_keeps_color_on_the_focus_band() {
     let buf = frame.to_ratatui_buffer().unwrap();
     let pane = shell.hits.tree_rows.iter().find(|(_,id)|matches!(&id.target, ClientNavigatorTarget::Pane { pane_id,.. } if pane_id=="pane_1")).unwrap().0;
     let name = cell_symbol_position(&frame, pane, "test");
-    let idle = cell_symbol_position(&frame, pane, "idle");
-    assert_eq!(name.1, idle.1);
-    let palette = &shell.config.palette;
-    assert_eq!((buf[name].bg, buf[idle].bg), (palette.accent, palette.accent));
-    assert_eq!(buf[name].fg, buf[idle].fg, "one ink on the solid block");
+    let idle = cell_symbol_position(&frame, pane, "Idle");
+    assert_eq!((name.0, name.1 + 1), idle, "the status stands below the name");
+    let tint = shell.tree.highlights.active_background();
+    assert_eq!((buf[name].bg, buf[idle].bg), (tint, tint));
+    assert_ne!(buf[name].fg, buf[idle].fg, "the status keeps its color");
+    assert_eq!(buf[(pane.x, pane.y)].symbol(), "▌");
     assert!(buf[name].modifier.contains(Modifier::BOLD));
     let rows = frame_rows(&frame);
     assert!(rows[0].contains("Agents") && rows[0].contains(" Local ") && rows[0].trim_end().ends_with(" 3"));
@@ -90,7 +91,7 @@ fn focus_index_pins_the_real_pane_once_and_keeps_color_on_the_focus_band() {
     );
     assert!(frame_rows(&f)[0].contains("Focused pane"));
     let b = f.to_ratatui_buffer().unwrap();
-    let blocked = cell_symbol_position(&f, side, "blocked");
+    let blocked = cell_symbol_position(&f, side, "Needs you");
     assert_ne!(b[blocked].fg, shell.config.palette.text);
 }
 
@@ -113,7 +114,7 @@ fn focus_index_preview_browses_in_place_and_typing_stays_on_the_pinned_pane() {
         let text = frame_rows(&frame).join("\n");
         let buf = frame.to_ratatui_buffer().unwrap();
         assert!(
-            text.lines().any(|l| l.contains("│ >") && l.contains(label)),
+            text.lines().any(|l| l.contains("│▎>") && l.contains(label)),
             "{text}"
         );
         let focused_row = shell
@@ -125,7 +126,7 @@ fn focus_index_preview_browses_in_place_and_typing_stays_on_the_pinned_pane() {
             .0;
         assert!(
             text.contains("Agents")
-                && buf[(focused_row.x + 4, focused_row.y)].bg == shell.config.palette.accent,
+                && buf[(focused_row.x + 4, focused_row.y)].bg == shell.tree.highlights.active_background(),
             "{text}"
         );
         shell.handle_input_bytes(b"\x1b");
@@ -226,7 +227,7 @@ fn focus_index_short_resize_preserves_pin_footer_and_the_previewed_identity() {
         assert_eq!(s.hits.workspace_body.bottom(), h - 1);
         assert!(
             text.lines()
-                .any(|l| l.contains("│ >") && l.contains("review-beta")),
+                .any(|l| l.contains("│▎>") && l.contains("review-beta")),
             "{text}"
         );
     }
@@ -273,16 +274,17 @@ fn focus_index_light_and_dark_pins_and_previews_keep_readable_status_ink() {
             let identity = &buf[cell_symbol_position(&f, pin, "test")];
             assert!(identity.modifier.contains(Modifier::BOLD));
             assert!(rgb(identity.fg).contrast_ratio(rgb(identity.bg)) >= 4.5);
+            let word = tree_render::notebook::status_word(status);
             for rect in [pin, preview] {
-                let cell = &buf[cell_symbol_position(&f, rect, status_text(status))];
+                let cell = &buf[cell_symbol_position(&f, rect, word)];
                 assert!(
                     rgb(cell.fg).contrast_ratio(rgb(cell.bg)) >= 4.5,
                     "{status:?}: {cell:?}"
                 );
             }
-            let status = &buf[cell_symbol_position(&f, preview, status_text(status))];
+            let status = &buf[cell_symbol_position(&f, preview, word)];
             assert_ne!(status.fg, buf[cell_symbol_position(&f, preview, "alpha-agent")].fg);
-            assert_eq!(identity.bg, palette.accent, "the preview leaves the active block solid");
+            assert_eq!(identity.bg, s.tree.highlights.active_background(), "the preview leaves the active tint");
         }
     }
 }
@@ -316,11 +318,11 @@ fn focus_index_counts_remote_namesakes_but_drops_a_disconnected_endpoint() {
     let row = *rect;
     let frame = shell.compose(120, 30).unwrap();
     cell_symbol_position(&frame, row, "test");
-    cell_symbol_position(&frame, row, "blocked");
+    cell_symbol_position(&frame, row, "Needs you");
     shell.mark_endpoint_disconnected(&remote);
     let text = show_tree(&mut shell, 120, 30);
     assert_eq!(shell.tree.roster.agents, 1);
-    assert!(text.contains("reconnecting") && !text.contains("blocked"));
+    assert!(text.contains("reconnecting") && !text.contains("Needs you"));
     let frame = shell.compose(120, 30).unwrap();
     cell_symbol_position(&frame, shell.hits.workspace_body, "Build ◐ reconnecting");
 }
@@ -328,8 +330,8 @@ fn focus_index_counts_remote_namesakes_but_drops_a_disconnected_endpoint() {
 #[test]
 fn focus_index_refuses_ambiguous_focus_and_keeps_popups_off_the_input_pin() {
     let mut shell = populated_tree_shell();
-    let active_bg = shell.config.palette.accent;
     let frame = shell.compose(120, 30).unwrap();
+    let active_bg = shell.tree.highlights.active_background();
     let buf = frame.to_ratatui_buffer().unwrap();
     let focused_row = shell
         .hits
@@ -446,11 +448,12 @@ fn ledger_groups_siblings_and_aligns_states_at_32_and_40_columns() {
         shell.sidebar_width = width;
         let frame = shell.compose(120, 30).unwrap();
         let buf = frame.to_ratatui_buffer().unwrap();
-        let text = |rect: Rect| {
+        let line = |rect: Rect, y: u16| {
             (rect.x..rect.right())
-                .map(|x| buf[(x, rect.y)].symbol())
+                .map(|x| buf[(x, y)].symbol())
                 .collect::<String>()
         };
+        let text = |rect: Rect| line(rect, rect.y);
         let rows = &shell.hits.tree_rows[1..];
         assert_eq!(rows[0].0.height, 1);
         let parent = text(rows[0].0);
@@ -464,12 +467,16 @@ fn ledger_groups_siblings_and_aligns_states_at_32_and_40_columns() {
         for (rect, id) in rows {
             if let ClientNavigatorTarget::Pane { pane_id, .. } = &id.target {
                 let word = match pane_id.as_str() {
-                    "alpha-child" => "blocked",
-                    "pane_2" => "working",
-                    "pane_1" => "idle",
-                    _ => "unknown",
+                    "alpha-child" => "Needs you",
+                    "pane_2" => "Working",
+                    "pane_1" => "Idle",
+                    _ => {
+                        assert!(text(*rect).ends_with("unknown  "), "a plain terminal");
+                        continue;
+                    }
                 };
-                assert!(text(*rect).ends_with(&format!("{word}  ")), "{} lacks {word}", text(*rect));
+                let below = line(*rect, rect.y + 1);
+                assert!(below.starts_with(&format!("▎    {word} · ")) || below.starts_with(&format!("▌    {word} · ")), "{below}");
             }
         }
     }
@@ -487,15 +494,10 @@ fn ledger_narrow_rows_keep_urgent_state_and_grapheme_ellipsis_without_empty_deta
     let child = shell.hits.tree_rows[2].0;
     assert_eq!(child.height, 2);
     let buf = frame.to_ratatui_buffer().unwrap();
-    let text = (child.x..child.right())
-        .map(|x| buf[(x, child.y)].symbol())
-        .collect::<String>();
-    assert!(
-        text.contains('墨')
-            && text.contains('…')
-            && text.ends_with("blocked"),
-        "{text}"
-    );
+    let [name, status] = [child.y, child.y + 1]
+        .map(|y| (child.x..child.right()).map(|x| buf[(x, y)].symbol()).collect::<String>());
+    assert!(name.contains('墨') && name.contains('…'), "{name}");
+    assert!(status.contains("Needs you · ≥0m"), "{status}");
 }
 
 #[test]
@@ -535,7 +537,7 @@ fn apollo_tree_rich_row_and_fold_keep_urgency_and_detail() {
     let mut s = populated_tree_shell();
     preview_tree(&mut s, 0);
     let text = show_tree(&mut s, 120, 40);
-    for value in ["checking tests", "blocked", "≥0m"] {
+    for value in ["alpha-agent", "Needs you · ≥0m"] {
         assert!(text.contains(value), "missing {value}");
     }
     let out = s.handle_input_bytes(b"\x1b[D");
@@ -544,10 +546,10 @@ fn apollo_tree_rich_row_and_fold_keep_urgency_and_detail() {
     assert!(!folded.contains("alpha-agent"));
     assert!(folded
         .lines()
-        .any(|r| r.contains("alpha-space") && r.contains("1·blocked")));
+        .any(|r| r.contains("alpha-space") && r.contains("1·Needs you")));
     assert!(folded.contains("review-beta"));
     s.handle_input_bytes(b"\x1b[C");
-    assert!(show_tree(&mut s, 120, 40).contains("checking tests"));
+    assert!(show_tree(&mut s, 120, 40).contains("Needs you"));
 }
 
 #[test]
@@ -723,7 +725,7 @@ fn apollo_tree_clock_tracks_projected_transitions_and_only_ticks_visible_rows() 
     s.observe_tree_agents_at(&id, Some(1), &snap, now + dt + dt);
     assert_eq!(
         s.tree.age(&id, "alpha-child").unwrap().label(now + dt + dt),
-        "0m"
+        "<1m"
     );
     snap.boot_id = "next".into();
     s.observe_tree_agents_at(&id, Some(1), &snap, now + dt + dt);
@@ -878,9 +880,8 @@ fn apollo_tree_wide_unicode_and_hover_do_not_obscure_keyboard_and_server_markers
             assert!(
                 rows[rect.y as usize].contains("界")
                     && rows[rect.y as usize].contains("👩‍💻")
-                    && rows[rect.y as usize].contains("blocked")
             );
-            assert!(rows[rect.y as usize + 1].contains("fallback title"));
+            assert!(rows[rect.y as usize + 1].contains("Needs you"));
         }
     }
 }
@@ -904,7 +905,7 @@ fn apollo_tree_palette_machine_fold_is_available_only_for_visible_online_machine
     assert!(s.collapsed_endpoints.contains(&ClientEndpointId::Local));
     assert!(!s.collapsed_endpoints.contains(&remote));
     let text = show_tree(&mut s, 120, 40);
-    assert!(text.contains("▸ Local") && text.contains("2·blocked"), "{text}");
+    assert!(text.contains("▸ Local") && text.contains("2·Needs you"), "{text}");
     assert!(!text.contains("alpha-agent"));
 }
 
@@ -1043,7 +1044,7 @@ fn apollo_tree_acknowledged_done_with_same_sequence_resets_elapsed_clock_on_real
             .age(&id, pane)
             .unwrap()
             .label(std::time::Instant::now()),
-        "0m"
+        "<1m"
     );
 }
 
@@ -1316,7 +1317,7 @@ fn tree_fix_orphan_blocker_is_not_focusable_or_lost_and_has_no_invented_workspac
     preview_tree(&mut s, 0);
     let text = show_tree(&mut s, 120, 40);
     assert!(
-        text.contains("missing workspace") && text.contains("blocked"),
+        text.contains("Needs you · missing workspace"),
         "orphaned attention must be explained"
     );
     assert!(!s.hits.workspaces.iter().any(|w| w.workspace_id == "absent"));
@@ -1357,7 +1358,7 @@ fn tree_fix_collapsing_group_keeps_only_focused_child_workspace_with_parent_urge
     assert!(
         folded.contains("alpha-space")
             && folded.contains("beta-space")
-            && folded.contains("2·blocked")
+            && folded.contains("2·Needs you")
             && !folded.contains("2 blocked")
     );
     let folded = sidebar_only(&folded, s.layout(120, 40).sidebar);
@@ -1573,7 +1574,7 @@ mod edge_bands;
 mod layers;
 
 #[test]
-fn tree_child_icon_and_three_text_lines_read_as_banded_without_color() {
+fn tree_child_status_stands_below_its_name_at_every_width() {
     let mut shell = populated_tree_shell();
     let mut snap = shell.snapshot.clone().unwrap();
     snap.agents[1].name = Some("墨a".into());
@@ -1588,22 +1589,13 @@ fn tree_child_icon_and_three_text_lines_read_as_banded_without_color() {
         let child = shell.hits.tree_rows[2].0;
         assert_eq!(child.height, 2);
         assert!(col("*") < col("墨"));
-        if width > 24 {
-            assert_eq!(col("墨"), cell_symbol_position(&frame, child, "checking").0, "align session detail with the child name");
-        }
-        let agent_y = cell_symbol_position(&frame, sidebar, "墨").1;
-        let badge_x = if width > 24 { col("blocked") } else { col("!") };
-        let buf = frame.to_ratatui_buffer().unwrap();
-        assert_eq!(
-            buf[(badge_x - 1, agent_y)].symbol(),
-            " ",
-            "separate the urgency badge"
-        );
+        let (x, y) = cell_symbol_position(&frame, child, "墨");
+        assert_eq!(cell_symbol_position(&frame, child, "Needs you"), (x, y + 1));
     }
 }
 
 #[test]
-fn tree_row_background_covers_three_lines_but_not_the_divider() {
+fn tree_row_background_covers_both_lines_but_not_the_divider() {
     for palette in [
         Palette::catppuccin(),
         Palette::catppuccin_latte(),
@@ -1641,16 +1633,15 @@ fn tree_row_background_covers_three_lines_but_not_the_divider() {
                 for (rect, bg) in [
                     (child, selected),
                     (workspace, strip),
-                    // The focused entry stays solid under the pointer.
-                    (sibling, palette.accent),
+                    // The focused entry keeps its tint under the pointer.
+                    (sibling, s.tree.highlights.active_background()),
                     (beta, if hovered == beta { hover } else { card }),
                 ] {
                     assert_eq!(rect.height, if rect == workspace { 1 } else { 2 });
                     for y in rect.y..rect.bottom() {
                         for x in rect.x..rect.right() {
-                            // A pill or a slanted end covers its own cells.
-                            let own = if rect == workspace { x < rect.x + 17 } else { false }
-                                || (rect == sibling && (x < rect.x + 2 || x + 2 >= rect.right()));
+                            // A pill covers its own cells.
+                            let own = rect == workspace && x < rect.x + 17;
                             if !own {
                                 assert_eq!(buf[(x, y)].bg, bg, "width={width}, cell=({x}, {y})");
                             }
@@ -1732,7 +1723,7 @@ fn folded_machine_status_has_the_header_background_on_both_lines() {
         let divider = shell.hits.sidebar_divider.x;
         assert_eq!(machine.height, 1);
         let row = &frame_rows(&frame)[machine.y as usize];
-        assert!(row.contains("Agents") && row.contains("▸ Local") && row.contains("2·blocked"));
+        assert!(row.contains("Agents") && row.contains("▸ Local") && row.contains("2·Needs you"));
         let buf = frame.to_ratatui_buffer().unwrap();
         for x in machine.x..machine.x + 8 {
             assert_eq!(buf[(x, machine.y)].bg, palette.sidebar_bg, "a title is not a second input target");
@@ -1751,7 +1742,7 @@ fn folded_machine_status_has_the_header_background_on_both_lines() {
         assert_eq!(machine.height, 2);
         let rows = frame_rows(&frame);
         assert!(rows[machine.y as usize].contains(">▸ Local"));
-        assert!(rows[machine.y as usize + 1].contains("2 agents · blocked"));
+        assert!(rows[machine.y as usize + 1].contains("2 agents · Needs you"));
         let buf = frame.to_ratatui_buffer().unwrap();
         for y in machine.y..machine.bottom() {
             // The pill with the machine name covers the start of the first line.
@@ -1800,7 +1791,7 @@ fn light_tree_highlighted_text_meets_contrast_floor() {
                 for y in rect.y..rect.bottom() {
                     for x in rect.x..rect.right() {
                         let cell = &buf[(x, y)];
-                        if cell.symbol().trim().is_empty() {
+                        if matches!(cell.symbol().trim(), "" | "▎" | "▌") {
                             continue;
                         }
                         let required = if cell.symbol() == "●" { 3.0 } else { 4.5 };
@@ -1817,26 +1808,6 @@ fn light_tree_highlighted_text_meets_contrast_floor() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join(", "));
-}
-
-#[test]
-fn narrow_tree_separates_a_clipped_name_from_its_blocked_badge() {
-    let mut s = populated_tree_shell();
-    let mut snap = s.snapshot.clone().unwrap();
-    snap.agents[1].name = Some("claude-code-long-name".into());
-    s.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
-    s.sidebar_width = 18;
-    preview_tree(&mut s, 0);
-    let frame = s.compose(120, 40).unwrap();
-    let side = s.layout(120, 40).sidebar;
-    let (x, y) = cell_symbol_position(&frame, side, "!");
-    let buf = frame.to_ratatui_buffer().unwrap();
-    assert_eq!(
-        buf[(x - 1, y)].symbol(),
-        " ",
-        "the clipped name runs into its badge"
-    );
-    assert!(frame_rows(&frame)[y as usize].contains("… !"));
 }
 
 #[test]
@@ -1884,7 +1855,7 @@ fn builtin_tree_hover_remains_readable_and_distinct_from_focus_and_selection() {
             for y in rect.y..rect.bottom() {
                 for x in rect.x..rect.right() {
                     let c = &buf[(x, y)];
-                    let shape = matches!(c.symbol(), "●" | "○" | "·" | "\u{e0ba}" | "\u{e0bc}");
+                    let shape = matches!(c.symbol(), "●" | "○" | "·" | "\u{e0ba}" | "\u{e0bc}" | "▎" | "▌");
                     if c.symbol().trim().is_empty() || shape {
                         continue;
                     }
@@ -2063,7 +2034,7 @@ fn highlighted_machine_keeps_semantic_badges_and_disabled_label_colors() {
 }
 
 #[test]
-fn notebook_aligns_renamed_agent_task_and_colored_workspace_in_terminal_cells() {
+fn notebook_aligns_the_name_and_status_of_an_agent_in_terminal_cells() {
     for (icon, width) in [("*", 1), ("界", 2)] {
         let mut shell = populated_tree_shell();
         shell.config.tab_look.icons.insert("pi".into(), icon.into());
@@ -2076,9 +2047,9 @@ fn notebook_aligns_renamed_agent_task_and_colored_workspace_in_terminal_cells() 
         shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
         let frame = shell.compose(120, 30).unwrap();
         let buf = frame.to_ratatui_buffer().unwrap();
-        for (pane, name, task, workspace) in [
-            ("pane_1", "builder", "packing crates", "alpha-space"),
-            ("alpha-child", "alpha-agent", "checking tests", "alpha-space"),
+        for (pane, name, status, workspace) in [
+            ("pane_1", "builder", "Working · ", "alpha-space"),
+            ("alpha-child", "alpha-agent", "Needs you · ", "alpha-space"),
         ] {
             let rect = shell.hits.tree_rows.iter().find(|(_,id)| matches!(&id.target, ClientNavigatorTarget::Pane{pane_id,..} if pane_id == pane)).unwrap().0;
             let y = rect.y;
@@ -2093,7 +2064,7 @@ fn notebook_aligns_renamed_agent_task_and_colored_workspace_in_terminal_cells() 
                     .collect::<String>()
                     .starts_with(text)
             };
-            assert!(starts_with(y, name) && starts_with(y + 1, task));
+            assert!(starts_with(y, name) && starts_with(y + 1, status));
             assert!(buf[(name_x, y)].modifier.contains(Modifier::BOLD));
             // Grouped rows drop the workspace line; the group header names it.
             let header = shell.hits.tree_rows.iter().find(|(_,id)| matches!(&id.target, ClientNavigatorTarget::Workspace{workspace_id,..} if workspace_id == "ws_1")).unwrap().0;
@@ -2169,10 +2140,11 @@ fn workspace_colors_qualify_endpoints_and_color_disclosure_and_continuation() {
     let ws = cell_symbol_position(&frame, body, "alpha-space");
     let disclosure = (body.x..ws.0).find(|&x| buf[(x, ws.1)].symbol() == "\u{f07c}").unwrap();
     assert_eq!(buf[(disclosure, ws.1)].fg, buf[ws].fg);
-    // The box above names the active workspace in the same color as its pill.
+    // The box above has an edge in the same color as the pill of the active workspace.
     let focus_area = Rect::new(body.x, 0, body.width, body.y);
-    let focus_workspace = cell_symbol_position(&frame, focus_area, "alpha-space");
-    assert_eq!(buf[focus_workspace].fg, buf[ws].bg);
+    let edge = cell_symbol_position(&frame, focus_area, "▌");
+    cell_symbol_position(&frame, focus_area, "alpha-space");
+    assert_eq!(buf[edge].fg, buf[ws].bg);
 }
 
 #[test]
@@ -2267,7 +2239,7 @@ fn notebook_review_scoped_machine_keeps_unfold_and_disconnect_evidence() {
     s.tree.workspace_only = true;
     s.collapsed_endpoints.insert(ClientEndpointId::Local);
     let text = show_tree(&mut s, 120, 40);
-    assert!(text.contains("▸ Local") && text.contains("1·blocked"), "{text}");
+    assert!(text.contains("▸ Local") && text.contains("1·Needs you"), "{text}");
     let hit = s
         .hits
         .machines
@@ -2311,15 +2283,15 @@ fn notebook_review_scoped_folded_parent_reports_only_linked_workspace_agents() {
     let text = show_tree(&mut s, 120, 40);
     assert!(
         text.lines()
-            .any(|line| line.contains("alpha-space") && line.contains("1·working")),
+            .any(|line| line.contains("alpha-space") && line.contains("1·Working")),
         "{text}"
     );
-    assert!(!text.contains("2·blocked") && !text.contains("alpha-agent"));
+    assert!(!text.contains("2·Needs you") && !text.contains("alpha-agent"));
     assert!(s.hits.tree_toggles.iter().any(|(_,id)|matches!(&id.target,ClientNavigatorTarget::Workspace{workspace_id,..} if workspace_id=="ws_1")));
 }
 
 #[test]
-fn notebook_review_narrow_entries_keep_task_and_workspace_under_the_name() {
+fn notebook_review_narrow_entries_keep_the_status_under_the_name() {
     let mut s = populated_tree_shell();
     s.sidebar_width = 22;
     let f = s.compose(120, 40).unwrap();
@@ -2329,7 +2301,7 @@ fn notebook_review_narrow_entries_keep_task_and_workspace_under_the_name() {
     let x = (row.x..row.right())
         .find(|&x| buf[(x, row.y)].symbol() == "a")
         .unwrap();
-    assert_eq!(buf[(x, row.y + 1)].symbol(), "c");
+    assert_eq!(buf[(x, row.y + 1)].symbol(), "N");
     // The workspace is named once, by the group header directly above.
     let header = (row.x..row.right()).map(|x| buf[(x, row.y - 1)].symbol()).collect::<String>();
     assert!(header.contains("alpha"), "{header}");
@@ -2490,12 +2462,11 @@ fn mixed_notebook_lists_agents_then_each_plain_terminal_once() {
     let agent = pane_hit("alpha-child");
     let terminal = pane_hit("pane_1");
     assert_eq!((agent.height, terminal.height), (2, 2));
-    assert!(buf[cell_symbol_position(&frame, agent, "checking tests")]
-        .modifier
-        .contains(Modifier::DIM | Modifier::ITALIC));
+    assert!(buf[cell_symbol_position(&frame, agent, "≥0m")].modifier.contains(Modifier::DIM));
+    assert!(!buf[cell_symbol_position(&frame, agent, "Needs you")].modifier.contains(Modifier::DIM));
     assert!(buf[at("build shell")].modifier.contains(Modifier::BOLD));
     let [_, card, ..] = shell.tree.highlights.backgrounds();
-    assert_eq!(buf[(terminal.x + 4, terminal.y)].bg, shell.config.palette.accent);
+    assert_eq!(buf[(terminal.x + 4, terminal.y)].bg, shell.tree.highlights.active_background());
     assert_eq!(buf[(agent.x + 4, agent.y)].bg, card);
     for id in ["pane_2", "pane_3"] {
         pane_hit(id);
@@ -3049,7 +3020,7 @@ fn test_detached_agent(
     origin_workspace_id: Option<&str>,
 ) -> crate::api::schema::DetachedAgentInfo {
     crate::api::schema::DetachedAgentInfo {
-        terminal_id: terminal_id.into(),
+        names: None, terminal_id: terminal_id.into(),
         name: Some(name.into()),
         native_session_name: None,
         agent: Some("codex".into()),
