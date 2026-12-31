@@ -287,6 +287,20 @@ apollo_sentinel_check() {
     [ -z "$problems" ]
 }
 
+# wait_agent_row WINDOW MARK NAME WORD SECONDS: an agent in the sidebar on the screen that cap()
+# prints, whose status is the line below its name. MARK is the edge and the sign of the selection.
+# shellcheck disable=SC2034 # used by the scripts that source this one
+HERE_EDGE='▌ ' OTHER_EDGE='▎ ' ANY_EDGE='(▌|▎)[ >]' SELECTED='(▌|▎)>'
+wait_agent_row() {
+    local deadline=$(($(date +%s) + $5)) end='([[:space:]]|▕)*' time='(<1m|(≥)?[0-9]+[mhd])'
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        cap "$1" | awk 'NR > 1 { print last "\t" $0 } { last = $0 }' |
+            LC_ALL=C grep -Eq -- "│$2 [^ ]+ $3$end"$'\t'".*│(▌|▎) +$4( · ([^ ]+ · )?$time)?$end\$" && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
 apollo_env_cleanup() {
     local status=$? entry pid start pass entries=()
     set +eu

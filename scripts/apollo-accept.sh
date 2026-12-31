@@ -212,7 +212,7 @@ APOLLO_ENV_STOP_HOOK=stop_servers
 
 # --- tmux helpers -------------------------------------------------------------
 SESSION=accept
-TAB_ROW_RE='(X [^ ]+ #1|│ +1( |$))'
+TAB_ROW_RE='(X 1 [^ ]+ #1|│ +1( |$))'
 
 # capture-pane -p -e with SGR stripped, so styled runs read as text.
 cap() { tm capture-pane -p -e -t "$SESSION:$1" 2>/dev/null | sed $'s/\e\\[[0-9;:]*m//g'; }
@@ -464,11 +464,11 @@ if runs local; then
         else
             not_ok 2 "echo rt-ok did not round-trip: $(screen_tail local)"
         fi
-        label=$(cap local | grep -Eo 'X [^ ]+ #1' | head -n1)
+        label=$(cap local | grep -Eo 'X 1 [^ ]+ #1' | head -n1)
         if [ -n "$label" ]; then
             ok 2 "label: '$label'"
         else
-            not_ok 2 "configured label ' {icon} {name}{zoom} ' (X <name> #1) missing; tab row: $(cap local | grep -E "$TAB_ROW_RE" | tail -n1 | sed 's/│.*$//')"
+            not_ok 2 "configured label ' {icon} {name}{zoom} ' (X 1 <name> #1) missing; tab row: $(cap local | grep -E "$TAB_ROW_RE" | tail -n1 | sed 's/│.*$//')"
         fi
     else
         not_ok 2 "apollo drew no tab row: $(screen_tail local)"
@@ -671,21 +671,21 @@ check_tree_agent_rename() {
     shift 3
     # A name on the other machine changes nothing here.
     if [ "$kind" = remote ]; then here_before=$(tree_agent_names apollo_env_run) || return 1; fi
-    window tree-observer "$APOLLO" "$@" && wait_for tree-observer 'ink-agent.*blocked' 40 || return 1
+    window tree-observer "$APOLLO" "$@" && wait_agent_row tree-observer "$ANY_EDGE" ink-agent 'Needs you' 40 || return 1
     for name in tree-name ''; do
         tm send-keys -t "$SESSION:tree" r && wait_for tree 'rename agent' 5 && wait_for tree 'esc cancel' 5 || return 1
         tm send-keys -t "$SESSION:tree" C-c || return 1
         if [ -n "$name" ]; then tm send-keys -t "$SESSION:tree" -l "$name" || return 1; fi
         tm send-keys -t "$SESSION:tree" Enter || return 1
-        label=${name:-pi}
-        wait_for tree-observer "│.* $label +! blocked([[:space:]]|▕)*$" 8 || return 1
+        label=${name:-work #2} # its folder and pane
+        wait_agent_row tree-observer "$ANY_EDGE" "$label" 'Needs you' 8 || return 1
         (set -o pipefail; "$run" "$APOLLO" agent get "$child" | "$PYTHON_BIN" -I -c '
 import json,sys
 a=json.load(sys.stdin)["result"]["agent"]
 sys.exit((a["pane_id"],a.get("name"),a["focused"]) != (sys.argv[1],sys.argv[2] or None,False))' "$child" "$name") || return 1
         if [ -n "$name" ]; then
             tm send-keys -t "$SESSION:tree" C-q w && wait_for tree '│(| )>.*tree-alpha' 5 &&
-                tm send-keys -t "$SESSION:tree" Down && wait_for tree "│ >.* $label +! blocked" 5 || return 1
+                tm send-keys -t "$SESSION:tree" Down && wait_agent_row tree "$SELECTED" "$label" 'Needs you' 5 || return 1
         fi
     done
     if [ "$kind" = remote ]; then [ "$(tree_agent_names apollo_env_run)" = "$here_before" ] || return 1; fi
@@ -747,17 +747,17 @@ check_workspace_tree() {
         not_ok tree "$kind: agent not between its workspace and the next workspace"; close_window tree; return
     fi
     tm send-keys -t "$SESSION:tree" Left
-    if ! wait_for tree 'tree-alpha.*1·blocked' 5 || grep -q 'ink-agent' <<<"$(cap tree)"; then
+    if ! wait_for tree 'tree-alpha.*1·Needs you' 5 || grep -q 'ink-agent' <<<"$(cap tree)"; then
         not_ok tree "$kind: folding did not hide the agent and preserve its urgency"; close_window tree; return
     fi
-    tm send-keys -t "$SESSION:tree" Right; wait_for tree 'ink-agent.*blocked' 5 || { not_ok tree "$kind: agent not restored after unfold"; close_window tree; return; }
-    tm send-keys -t "$SESSION:tree" Down; wait_for tree '│ >.*ink-agent' 5 || { not_ok tree "$kind: child was not visibly selected"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Right; wait_agent_row tree "$ANY_EDGE" ink-agent 'Needs you' 5 || { not_ok tree "$kind: agent not restored after unfold"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Down; wait_agent_row tree "$SELECTED" ink-agent 'Needs you' 5 || { not_ok tree "$kind: child was not visibly selected"; close_window tree; return; }
     if ! check_tree_agent_rename "$kind" "$run" "$child" "$@"; then
         not_ok rename "$kind: selected agent rename did not meet the server and client checks"; close_window tree-observer; close_window tree; return
     fi
     close_window tree-observer
     tm send-keys -t "$SESSION:tree" C-q w; wait_for tree '│(| )>.*tree-alpha' 5 || { not_ok tree "$kind: selector did not reopen after rename"; close_window tree; return; }
-    tm send-keys -t "$SESSION:tree" Down; wait_for tree "│ >.* pi +! blocked" 5 || { not_ok tree "$kind: child was not reselected after rename"; close_window tree; return; }
+    tm send-keys -t "$SESSION:tree" Down; wait_agent_row tree "$SELECTED" 'work #2' 'Needs you' 5 || { not_ok tree "$kind: child was not reselected after rename"; close_window tree; return; }
     tm send-keys -t "$SESSION:tree" Enter
     if round_trip tree "$marker" >/dev/null && "$run" "$APOLLO" pane wait-output "$child" --source visible --regex "(?m)^${marker}[ \t]*\r?$" --timeout 5000 >/dev/null; then
         ok tree "$kind: folded branch kept blocked count and Enter sent input to the exact child pane"
@@ -858,7 +858,7 @@ PYRECENT
     close_window fold
     window fold "$APOLLO" || return 1
     # Remote metadata is visible before the restored endpoint accepts pane input.
-    if ! wait_for fold '│ (| )  󰏿 remote-reviewer +● working *()?([[:space:]]|▕)*$' 30 ||
+    if ! wait_agent_row fold "$HERE_EDGE" remote-reviewer Working 30 ||
         ! round_trip fold palette-restart-ready >/dev/null ||
         ! remote_env_run "$APOLLO" pane wait-output "$dest" --source visible --regex '(?m)^palette-restart-ready[ \t]*\r?$' --timeout 5000 >/dev/null; then
         echo 'new client did not restore input to the original remote pane' >&2; return 1
@@ -883,7 +883,8 @@ import json,sys
 agents=json.load(sys.stdin)["result"]["agents"]
 assert any(a["pane_id"]==sys.argv[1] and a["agent_status"]=="blocked" for a in agents)
 print(len(agents))' "$fold_pane") || { not_ok machine 'server did not confirm the remote blocker'; return; }
-    summary="${total}·blocked"
+    # The sidebar is too narrow for the words.
+    summary="${total} !"
     window fold "$APOLLO" || { not_ok machine 'federated window did not start'; return; }
     if ! wait_for fold 'fold-child' 30; then
         not_ok machine "remote child missing: $(screen_tail fold)"; close_window fold; return

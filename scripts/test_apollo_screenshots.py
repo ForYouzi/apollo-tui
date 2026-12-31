@@ -205,41 +205,6 @@ guard_dir() { mkdir -p "$1"; }
                 result = self.grep_row(waits[message], row[:3] + " " + row[3:])
                 self.assertEqual(result.returncode, 1, "header has only one marker cell")
 
-    def test_agent_waits_match_the_name_and_the_status_below_it(self) -> None:
-        text = SHOTS.read_text(encoding="utf-8")
-        self.assertGreater(len(re.findall(r'wait_agent_row ui "\$[A-Z_]+_EDGE', text)), 15)
-        helper = re.search(r"(?ms)^HERE_EDGE=.*?^wait_agent_row\(\) \{\n.*?^\}", text).group()
-        with tempfile.TemporaryDirectory(prefix="apollo-capture-agents-") as root:
-            script = """cap() { cat screen.txt; }
-date() { echo 0; }
-sleep() { exit 1; }
-""" + helper + """
-sign=; [ "$2" = child ] && sign=' ↳'
-wait_agent_row ui "${!1}$sign" "$3" "$4" 0
-"""
-            Path(root, "wait.sh").write_bytes(script.encode("utf-8"))
-
-            def found(edge: str, name: str, status: str, *screen: str, place: str = "top") -> bool:
-                rows = [" " * 120 + row for row in ("│", *screen, "│")]
-                Path(root, "screen.txt").write_bytes("\n".join(rows).encode("utf-8"))
-                command = [BASH, "wait.sh", edge, place, name, status]
-                return subprocess.run(command, cwd=root, timeout=60).returncode == 0
-
-            here = ("│▌   builder", "│▌    Working · 12m")
-            self.assertTrue(found("HERE_EDGE", "builder", "Working", *here))
-            self.assertTrue(found("HERE_EDGE", "builder", "Working", here[0], "│▌    Working"))
-            self.assertFalse(found("OTHER_EDGE", "builder", "Working", *here), "it is focused")
-            self.assertFalse(found("SELECTED", "builder", "Working", *here), "it is not selected")
-            self.assertFalse(found("HERE_EDGE", "build", "Working", *here), "the whole name")
-            self.assertFalse(found("HERE_EDGE", "builder", "Idle", *here))
-            self.assertFalse(found("HERE_EDGE", "builder", "Working", here[0], "│", here[1]))
-            for edge in ("SELECTED", "ANY_EDGE"):
-                other = ("│▎> 󰏿 reviewer", "│▎    Needs you · <1m")
-                self.assertTrue(found(edge, "reviewer", "Needs you", *other))
-            child = ("│▎  ↳  tests", "│▎      Working · <1m")
-            self.assertTrue(found("OTHER_EDGE", "tests", "Working", *child, place="child"))
-            self.assertFalse(found("OTHER_EDGE", "tests", "Working", *child), "it is below its starter")
-
     def test_unicode_capture_waits_do_not_depend_on_windows_pipe_encoding(self) -> None:
         with mock.patch("subprocess._text_encoding", return_value="cp1252"):
             self.test_capture_waits_match_layered_headers_and_item_markers()

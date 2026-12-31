@@ -513,21 +513,6 @@ wait_absent() {
     done
     return 1
 }
-# wait_agent_row WINDOW MARK NAME WORD SECONDS: an agent in the sidebar, whose status is the line
-# below its name. MARK is the edge and the sign of the selection.
-HERE_EDGE='▌ '
-OTHER_EDGE='▎ '
-ANY_EDGE='(▌|▎)[ >]'
-SELECTED='(▌|▎)>'
-wait_agent_row() {
-    local deadline=$(($(date +%s) + $5))
-    while [ "$(date +%s)" -le "$deadline" ]; do
-        cap "$1" | awk 'NR > 1 { print last "\t" $0 } { last = $0 }' |
-            LC_ALL=C grep -Eq -- "│$2 [^ ]+ $3 *"$'\t'".*│(▌|▎) +$4( · [^ ]+)? *\$" && return 0
-        sleep 0.2
-    done
-    return 1
-}
 # Select a rendered tree row without assuming how many terminal siblings precede it.
 select_tree_row() {
     local step
