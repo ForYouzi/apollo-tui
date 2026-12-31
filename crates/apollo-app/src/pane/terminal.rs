@@ -7119,7 +7119,8 @@ mod tests {
         // It leaves the screen, and what comes meanwhile is there when it is back.
         pane.forget_drawn_rows();
         pane.process_pty_bytes(PaneId::from_raw(1), 0, b"!", &tx);
-        assert_eq!(copied(), 0);
+        // On Windows what comes is read from that copy at once: `windows_recent_fallback`.
+        assert_eq!(copied(), if cfg!(windows) { 5 } else { 0 });
         let mut expected = drawn;
         expected[(4, 2)].set_symbol("!");
         let again = draw();
