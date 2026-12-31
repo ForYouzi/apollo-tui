@@ -116,6 +116,6 @@ team.send.lookup	team send	stays	src/app/mailbox/tests.rs::retry_only_send_never
 team.send	team send	stays	src/app/mailbox/tests.rs::polling_is_fifo_nondestructive_bounded_and_contains_only_recipient_messages
 team.poll	team poll	stays	tests/core_teams.rs::a_team_works_from_commands_and_ends_with_core
 team.ack	team ack	stays	src/app/mailbox/tests.rs::ack_is_recipient_only_idempotent_and_retains_receipt_without_redelivery
-agent.message	api call	stays	tests/core_children.rs::a_person_writes_to_a_child_without_leaving_the_tab
+agent.message	api call	stays	tests/core_children.rs::a_person_types_to_a_child_without_leaving_the_tab
 agent.find_installed	api call	stays	tests/core_children.rs::an_agent_starts_from_the_list_of_the_installed_ones
 agent.launch	api call	stays	tests/core_children.rs::an_agent_starts_from_the_list_of_the_installed_ones

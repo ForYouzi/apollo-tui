@@ -47,14 +47,19 @@ pub(crate) struct PopupResolvedGeometry {
     pub inner: Rect,
 }
 
-/// The rows under the program in the box that looks at an agent: a line, a field for text, and a
-/// line of keys.
-pub(crate) const PEEK_ROWS: u16 = 3;
+/// A card has air around the program from this size on.
+const ROOMY: (u16, u16) = (60, 16);
 
 impl PopupResolvedGeometry {
-    /// Leaves room under the program for the text field.
-    pub(crate) fn with_field(mut self) -> Self {
-        self.inner.height = self.inner.height.saturating_sub(PEEK_ROWS).max(1);
+    /// The card with an agent: a bar instead of the upper line, and a little air.
+    pub(crate) fn as_card(mut self) -> Self {
+        if self.outer.width >= ROOMY.0 && self.outer.height >= ROOMY.1 {
+            self.inner.x += 1;
+            // One column at the right is free already.
+            self.inner.width -= 1;
+            self.inner.y += 1;
+            self.inner.height -= 1;
+        }
         self
     }
 }

@@ -1,8 +1,8 @@
-//! Looking at an agent that another one started, writing to it, and what its menu does.
+//! Looking at an agent that another one started, and what its menu does.
 use super::*;
 use crate::api::schema::Method;
 use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts, Starter};
-use crate::protocol::{ClientShellPeek, PeekMessage, PeekState};
+use crate::protocol::{ClientShellPeek, PeekState};
 
 const CHILD: &str = "t7";
 
@@ -55,16 +55,15 @@ impl Window {
                 AgentStatus::Blocked => PeekState::Blocked,
                 _ => PeekState::Idle,
             },
-            None,
         );
     }
 
-    /// The picture of the box comes with what the window says about its program.
-    fn shows(&mut self, state: PeekState, message: Option<PeekMessage>) {
-        self.shows_child(CHILD, state, message);
+    /// The picture of the card comes with what the window says about its program.
+    fn shows(&mut self, state: PeekState) {
+        self.shows_child(CHILD, state);
     }
 
-    fn shows_child(&mut self, child: &str, state: PeekState, message: Option<PeekMessage>) {
+    fn shows_child(&mut self, child: &str, state: PeekState) {
         let mut shown = surface_with_popup();
         shown.boot_id = self.boot.into();
         let popup = shown.popup.as_mut().unwrap();
@@ -77,7 +76,6 @@ impl Window {
             agent: Some("pi".into()),
             starter: "claude".into(),
             state,
-            message,
         });
         self.shell.set_pane_surface(shown);
     }
@@ -95,7 +93,7 @@ impl Window {
         out
     }
 
-    /// A right click on the title of the box.
+    /// A right click on the bar of the card.
     fn open_menu(&mut self) {
         let title = self.shell.hits.popup.as_ref().unwrap().rect;
         let click = MouseEvent {
@@ -128,191 +126,218 @@ fn requests(out: ClientShellInput) -> Vec<(String, Method)> {
     out.actions.into_iter().filter_map(request).collect()
 }
 
-fn sent(out: ClientShellInput) -> (String, String) {
-    match requests(out).pop() {
-        Some((id, Method::AgentMessage(message))) => {
-            assert_eq!(message.target, CHILD);
-            (id, message.text)
+/// What the program of the child gets.
+fn typed(out: &ClientShellInput) -> usize {
+    let for_child = |message: &&ClientMessage| {
+        matches!(message, ClientMessage::ClientShellPopupInput { terminal_id, .. } if terminal_id == CHILD)
+    };
+    out.requests.iter().filter(for_child).count()
+}
+
+fn closes(out: ClientShellInput) -> bool {
+    matches!(requests(out)[..], [(_, Method::PopupClose(_))])
+}
+
+#[test]
+fn the_bar_says_who_it_is_how_it_is_and_what_closes_it() {
+    let mut window = Window::new(AgentStatus::Working);
+    let shown = window.draw();
+    let bar = shown.lines().find(|line| line.contains(" ✕ ")).unwrap();
+    for text in ["reviewer", "Working · ", "ctrl+b x close"] {
+        assert!(bar.contains(text), "{text}: {shown}");
+    }
+    window.shows(PeekState::Blocked);
+    assert!(window.draw().contains("Needs you"));
+    window.shows(PeekState::Ended);
+    let shown = window.draw();
+    assert!(shown.contains("Ended") && shown.contains("esc close"), "{shown}");
+}
+
+#[test]
+fn a_narrow_bar_keeps_the_sign_and_the_name() {
+    let mut window = Window::new(AgentStatus::Working);
+    for (width, all) in [(60, true), (34, false), (20, false)] {
+        window.size = (width, 20);
+        window.shows(PeekState::Working);
+        let shown = window.draw();
+        let bar = shown.lines().find(|line| line.contains(" ✕ ")).expect(&shown);
+        assert!(bar.contains("rev"), "{width}: {shown}");
+        assert_eq!(bar.contains("close"), all, "{width}: {shown}");
+    }
+    // A wide icon goes before the name does.
+    window.size = (40, 20);
+    let icons = &mut window.shell.config.tab_look.icons;
+    icons.insert("pi".into(), "a very wide icon of a person's own".into());
+    window.shows(PeekState::Working);
+    let shown = window.draw();
+    let bar = shown.lines().find(|line| line.contains(" ✕ ")).expect(&shown);
+    assert!(bar.contains("reviewer") && !bar.contains("wide"), "{shown}");
+}
+
+#[test]
+fn every_key_and_all_text_is_for_the_program() {
+    for status in [AgentStatus::Idle, AgentStatus::Working, AgentStatus::Blocked] {
+        let mut window = Window::new(status);
+        for keys in ["a", "\r", "\t", "\x1b", "\x1b[200~two\nlines\x1b[201~"] {
+            let out = window.keys(keys);
+            assert_eq!(typed(&out), 1, "{keys:?}");
+            assert!(requests(out).is_empty(), "{keys:?}");
         }
-        other => panic!("no message: {other:?}"),
+    }
+    let mut window = Window::new(AgentStatus::Idle);
+    window.shows(PeekState::NoAgent);
+    assert_eq!(typed(&window.keys("x")), 1, "a shell takes keys too");
+}
+
+#[test]
+fn a_program_that_ended_gets_nothing_and_escape_closes_the_card() {
+    for state in [PeekState::Ended, PeekState::HasTab] {
+        let mut window = Window::new(AgentStatus::Working);
+        window.shows(state);
+        let out = window.keys("a text\r");
+        assert!(out.requests.is_empty() && out.actions.is_empty());
+        assert!(closes(window.keys("\x1b")));
+
+        // A second Escape was meant for the card as well.
+        window.shell.set_pane_surface(surface());
+        window.draw();
+        assert!(window.keys("\x1b").requests.is_empty());
+        assert!(!window.keys("x").requests.is_empty(), "the pane has the keys");
     }
 }
 
 #[test]
-fn the_box_says_who_it_is_and_shows_only_keys_without_the_prefix() {
+fn a_click_on_the_sign_or_behind_the_card_closes_it() {
     let mut window = Window::new(AgentStatus::Working);
-    let shown = window.draw();
-    assert!(
-        shown.contains("reviewer · working · from claude"),
-        "{shown}"
-    );
-    assert!(shown.contains("Message to reviewer"), "{shown}");
-    let keys = "↵ send   shift+↵ new line   tab keys to the program";
-    assert!(
-        shown.contains(keys) && shown.contains("esc close"),
-        "{shown}"
-    );
-    assert!(!shown.contains("prefix"), "{shown}");
-
-    let direct = window.keys("\t");
-    assert!(direct.requests.is_empty());
-    let shown = window.draw();
-    assert!(
-        shown.contains("Message to reviewer"),
-        "the hint stays: {shown}"
-    );
-    assert!(
-        shown.contains("tab back to the text") && !shown.contains("esc close"),
-        "{shown}"
-    );
-}
-
-#[test]
-fn text_begins_where_the_keys_begin() {
-    let mut window = Window::new(AgentStatus::Idle);
-    window.keys("hello");
-    let shown = window.draw();
-    let column = |text: &str| {
-        let line = shown.lines().find(|line| line.contains(text)).unwrap();
-        line[..line.find(text).unwrap()].chars().count()
-    };
-    assert_eq!(column("hello"), column("↵ send"));
-}
-
-#[test]
-fn enter_sends_all_lines_and_a_failure_brings_them_back() {
-    let mut window = Window::new(AgentStatus::Idle);
-    assert!(
-        requests(window.keys("\r")).is_empty(),
-        "an empty field sends nothing"
-    );
-    let typed = window.keys("one");
-    assert!(typed.requests.is_empty(), "the text is in the field only");
-    window.keys("\n");
-    window.keys("\x1b[200~two\nthree\x1b[201~");
-    let (_, text) = sent(window.keys("\r"));
-    assert_eq!(text, "one\ntwo\nthree");
-    let message = |failed| {
-        Some(PeekMessage {
-            number: 4,
-            text: "one\ntwo\nthree".into(),
-            failed,
-        })
-    };
-    window.shows(PeekState::Idle, message(false));
-    let shown = window.draw();
-    assert!(
-        shown.contains("one two three") && shown.contains("sending…"),
-        "{shown}"
-    );
-    window.keys("four");
-    assert!(
-        requests(window.keys("\r")).is_empty(),
-        "one after the other"
-    );
-
-    // It comes back once, however often the picture is drawn.
-    for _ in 0..2 {
-        window.shows(PeekState::Idle, message(true));
-    }
-    let (_, text) = sent(window.keys("\r"));
-    assert_eq!(text, "one\ntwo\nthree\nfour");
-}
-
-#[test]
-fn the_box_of_a_program_that_ended_keeps_the_keys_until_one_closes_it() {
-    let mut window = Window::new(AgentStatus::Working);
-    window.keys("\t");
-    window.shows(PeekState::Ended, None);
-    let shown = window.draw();
-    assert!(shown.contains("reviewer · ended · from claude"), "{shown}");
-    assert!(
-        shown.contains("esc close") && !shown.contains("send"),
-        "{shown}"
-    );
-    let typed = window.keys("a text\r");
-    assert!(typed.requests.is_empty() && typed.actions.is_empty());
-    assert!(window.draw().contains("a text"));
-    let closed = requests(window.keys("\x1b"));
-    assert!(
-        matches!(closed[..], [(_, Method::PopupClose(_))]),
-        "{closed:?}"
-    );
-
-    // A second Escape was meant for the box as well.
-    window.shell.set_pane_surface(surface());
     window.draw();
-    assert!(window.keys("\x1b").requests.is_empty());
-    assert!(
-        !window.keys("x").requests.is_empty(),
-        "the pane has the keys"
-    );
-}
-
-#[test]
-fn a_program_that_is_no_agent_takes_keys_but_no_text() {
-    let mut window = Window::new(AgentStatus::Idle);
-    window.shows(PeekState::NoAgent, None);
-    assert!(window.draw().contains("No agent runs here now"));
-    let typed = window.keys("rm all\r");
-    assert!(typed.requests.is_empty() && typed.actions.is_empty());
-    window.keys("\t");
-    assert!(!window.keys("x").requests.is_empty());
-}
-
-#[test]
-fn a_key_that_is_held_down_sends_nothing() {
-    let mut window = Window::new(AgentStatus::Idle);
-    window.keys("not yet");
-    let held = |code| {
-        let mut key = crate::input::TerminalKey::new(code, crossterm::event::KeyModifiers::NONE);
-        key.kind = crossterm::event::KeyEventKind::Repeat;
-        crate::raw_input::RawInputEvent::Key(key)
+    let hits = &window.shell.hits;
+    let (sign, card) = (hits.peek_close, hits.popup.clone().unwrap());
+    let click = |window: &mut Window, column, row| {
+        let mut out = ClientShellInput::default();
+        let kind = MouseEventKind::Down(crossterm::event::MouseButton::Left);
+        let modifiers = crossterm::event::KeyModifiers::NONE;
+        window.shell.handle_mouse(MouseEvent { kind, column, row, modifiers }, &mut out);
+        out
     };
-    use crossterm::event::KeyCode;
-    let out = window
-        .shell
-        .handle_raw_events(vec![held(KeyCode::Enter), held(KeyCode::Esc)]);
+    assert!(closes(click(&mut window, sign.x + 1, sign.y)));
+    assert!(closes(click(&mut window, card.rect.x - 1, card.rect.y + 3)));
+    let inside = click(&mut window, card.inner_rect.x, card.inner_rect.y);
+    assert!(requests(inside).is_empty());
+    let bar = click(&mut window, card.rect.x + 2, card.rect.y);
+    assert!(requests(bar).is_empty());
+}
+
+#[test]
+fn the_panes_behind_the_card_lose_color_and_keep_their_place() {
+    let mut window = Window::new(AgentStatus::Working);
+    let with = window.shell.compose(120, 36).unwrap();
+    window.shell.set_pane_surface(surface());
+    let without = window.shell.compose(120, 36).unwrap();
+    let area = window.shell.layout(120, 36).pane_surface;
+    let at = usize::from(area.y) * usize::from(with.width) + usize::from(area.x);
+    let (dimmed, plain) = (&with.cells[at], &without.cells[at]);
+    assert_eq!(dimmed.symbol, plain.symbol);
+    assert_ne!((dimmed.fg, dimmed.modifier), (plain.fg, plain.modifier));
+    // The sidebar can be used meanwhile.
+    let title = |frame: &FrameData| (frame.cells[2].symbol.clone(), frame.cells[2].fg);
+    assert_eq!(title(&with), title(&without));
+}
+
+#[test]
+fn a_program_that_is_over_gets_no_mouse_and_no_key_that_is_still_held() {
+    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MouseButton};
+    let mut window = Window::new(AgentStatus::Working);
+    let key = |code, kind| {
+        let mut key = crate::input::TerminalKey::new(code, KeyModifiers::NONE);
+        key.kind = kind;
+        vec![crate::raw_input::RawInputEvent::Key(key)]
+    };
+    let held = KeyCode::Char('j');
+    let out = window.shell.handle_raw_events(key(held, KeyEventKind::Press));
+    assert_eq!(typed(&out), 1);
+    window.shows(PeekState::HasTab);
+    window.draw();
+    let out = window.shell.handle_raw_events(key(held, KeyEventKind::Repeat));
+    assert_eq!(typed(&out), 0);
+    // It got the press, so it hears that the key is up.
+    let out = window.shell.handle_raw_events(key(held, KeyEventKind::Release));
+    assert_eq!(typed(&out), 1);
+    let inner = window.shell.hits.popup.clone().unwrap().inner_rect;
+    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::ScrollUp] {
+        let mut out = ClientShellInput::default();
+        let (column, row) = (inner.x + 1, inner.y + 1);
+        let modifiers = KeyModifiers::NONE;
+        window.shell.handle_mouse(MouseEvent { kind, column, row, modifiers }, &mut out);
+        assert!(out.requests.is_empty() && out.actions.is_empty(), "{kind:?}");
+    }
+    // An Escape that is held since before was not meant for the card.
+    let out = window.shell.handle_raw_events(key(KeyCode::Esc, KeyEventKind::Repeat));
     assert!(requests(out).is_empty());
-    assert!(window.draw().contains("not yet"));
 }
 
 #[test]
-fn a_question_is_answered_with_keys_before_text_is_sent() {
-    let mut window = Window::new(AgentStatus::Blocked);
-    assert!(window.draw().contains("Tab to answer with keys"));
-    window.keys("yes");
-    assert!(requests(window.keys("\r")).is_empty());
-    let shown = window.draw();
-    assert!(
-        shown.contains("yes") && shown.contains("tab to answer with keys"),
-        "{shown}"
-    );
-
-    window.keys("\t");
-    assert!(
-        !window.keys("1").requests.is_empty(),
-        "the program gets the key"
-    );
-    window.child_is(AgentStatus::Working);
-    window.keys("\t");
-    assert_eq!(sent(window.keys("\r")).1, "yes");
-}
-
-#[test]
-fn escape_closes_the_box_and_the_text_stays() {
+fn nothing_is_pasted_into_the_card_while_apollo_has_the_keys() {
+    for keys in ["\x02w", "\x02"] {
+        let mut window = Window::new(AgentStatus::Idle);
+        assert!(window.shell.clipboard_image_target().is_some());
+        window.keys(keys);
+        assert!(window.shell.clipboard_image_target().is_none(), "{keys:?}");
+    }
     let mut window = Window::new(AgentStatus::Idle);
-    window.keys("later");
-    let closed = requests(window.keys("\x1b"));
-    assert!(
-        matches!(closed[..], [(_, Method::PopupClose(_))]),
-        "{closed:?}"
-    );
-    assert!(window.draw().contains("later"));
+    window.keys("\x02w");
+    assert_eq!(typed(&window.keys("\x1b[200~text\x1b[201~")), 0);
 }
 
 #[test]
-fn the_title_of_the_box_has_the_menu_of_the_entry() {
+fn a_message_stays_in_front_of_the_card() {
+    let mut window = Window::new(AgentStatus::Working);
+    window.size = (80, 24);
+    window.keys("\x02");
+    window.keys("[");
+    let shown = window.draw();
+    assert!(shown.contains("Not for the card over the tab"), "{shown}");
+    assert!(shown.contains("Close it first"), "{shown}");
+    let toast = window.shell.hits.notification_toast;
+    let mut out = ClientShellInput::default();
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: toast.x + 1,
+        row: toast.y,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+    window.shell.handle_mouse(click, &mut out);
+    assert!(requests(out).is_empty(), "the card stays");
+    assert!(!window.draw().contains("Not for the card"));
+}
+
+#[test]
+fn the_program_has_the_size_of_its_place_in_the_card() {
+    let mut window = Window::new(AgentStatus::Working);
+    for size in (10..140).step_by(3).flat_map(|cols| (6..44).step_by(2).map(move |rows| (cols, rows))) {
+        window.size = size;
+        window.shows(PeekState::Working);
+        window.draw();
+        let area = window.shell.layout(size.0, size.1).pane_surface;
+        let percent = Some(crate::popup_size::PopupSize::Percent(90));
+        let own = crate::app::state::PopupPaneState {
+            pane_id: crate::layout::PaneId::from_raw(1),
+            terminal_id: crate::terminal::TerminalId::of_core(CHILD),
+            width: percent,
+            height: percent,
+            peek: Some(Default::default()),
+        };
+        let own = own.geometry(area);
+        let shown = window.shell.hits.popup.as_ref();
+        assert_eq!(own.map(|own| own.inner), shown.map(|hit| hit.inner_rect), "{size:?}");
+        if let Some(own) = own {
+            assert_eq!(own.outer.intersection(own.inner), own.inner, "{size:?}");
+            assert!(!own.inner.is_empty(), "{size:?}");
+        }
+    }
+}
+
+#[test]
+fn the_title_of_the_card_has_the_menu_of_the_entry() {
     let mut window = Window::new(AgentStatus::Working);
     window.open_menu();
     let all = ["Peek", "Rename agent", "Keep as a tab", "Interrupt", "End"];
@@ -329,7 +354,7 @@ fn the_title_of_the_box_has_the_menu_of_the_entry() {
 }
 
 #[test]
-fn the_keys_of_the_commands_reach_the_agent_in_the_box() {
+fn the_keys_of_the_commands_reach_the_agent_in_the_card() {
     let mut window = Window::new(AgentStatus::Working);
     let stopped = requests(window.keys("\x02I"));
     let [(_, Method::AgentInterrupt(target))] = &stopped[..] else {
@@ -355,11 +380,11 @@ fn control_mode_stays_on_from_one_agent_to_the_next() {
     let mut window = Window::new(AgentStatus::Idle);
     let is_on = |window: &Window| window.shell.mode == ClientShellMode::Prefix;
     window.keys("\x02");
-    window.shows_child("t8", PeekState::Idle, None);
+    window.shows_child("t8", PeekState::Idle);
     assert!(is_on(&window), "another one");
     window.shell.set_pane_surface(surface());
     assert!(is_on(&window), "a pane");
-    window.shows(PeekState::Idle, None);
+    window.shows(PeekState::Idle);
     assert!(is_on(&window), "an agent without a pane again");
     // Another popup takes the keys, as always.
     window.shell.set_pane_surface(surface_with_popup());
@@ -375,15 +400,15 @@ fn an_agent_that_is_not_ended_gets_the_keys_again() {
     window.open_menu();
     let end = window.menu().iter().position(|item| item == "End").unwrap();
     window.keys(&"\x1b[B".repeat(end));
-    window.keys("\r");
+    assert_eq!(typed(&window.keys("\r")), 0);
     assert!(window.draw().contains("End reviewer?"));
+    assert_eq!(typed(&window.keys("x")), 0);
     window.keys("\x1b");
-    window.keys("go on");
-    assert!(window.draw().contains("go on"));
+    assert_eq!(typed(&window.keys("g")), 1);
 }
 
 #[test]
-fn what_works_on_a_pane_does_not_begin_behind_the_box() {
+fn what_works_on_a_pane_does_not_begin_behind_the_card() {
     for key in ["[", "r"] {
         let mut window = Window::new(AgentStatus::Idle);
         window.keys("\x02");
@@ -392,25 +417,6 @@ fn what_works_on_a_pane_does_not_begin_behind_the_box() {
         assert_eq!(mode, ClientShellMode::Prefix, "{key}");
         assert!(window.draw().contains("over the tab"), "{key}");
     }
-}
-
-#[test]
-fn every_text_that_did_not_get_there_comes_back() {
-    let failed = |number, text: &str| {
-        let text = text.to_owned();
-        Some(PeekMessage { number, text, failed: true })
-    };
-    let mut window = Window::new(AgentStatus::Idle);
-    window.shows_child("t8", PeekState::Idle, failed(2, "to the second"));
-    assert!(window.draw().contains("to the second"));
-    window.shows(PeekState::Idle, failed(1, "to the first"));
-    assert!(window.draw().contains("to the first"));
-    // Whoever counts them begins again after a restart.
-    window.keys("\x15");
-    window.boot = "boot-2";
-    window.child_is(AgentStatus::Idle);
-    window.shows(PeekState::Idle, failed(1, "after a restart"));
-    assert!(window.draw().contains("after a restart"));
 }
 
 #[test]
@@ -425,26 +431,6 @@ fn a_kept_agent_gets_its_tab_in_the_workspace_that_is_shown_alone() {
         panic!("its own tab: {kept:?}");
     };
     assert_eq!(place.workspace_id.as_ref(), Some(&workspace));
-}
-
-#[test]
-fn the_key_to_paste_works_in_the_field() {
-    let mut window = Window::new(AgentStatus::Idle);
-    let key = crate::input::TerminalKey::new(
-        crossterm::event::KeyCode::Char('v'),
-        crossterm::event::KeyModifiers::CONTROL,
-    );
-    let paste = |window: &mut Window| {
-        let mut out = ClientShellInput::default();
-        let read = || Some("from elsewhere".to_owned());
-        window
-            .shell
-            .handle_modal_paste_shortcut_with(&key, &mut out, read)
-    };
-    assert!(paste(&mut window));
-    assert!(window.draw().contains("from elsewhere"));
-    window.keys("\t");
-    assert!(!paste(&mut window), "its program gets the key itself");
 }
 
 #[test]
@@ -592,7 +578,7 @@ fn a_question_that_comes_anyway_says_it_too() {
 }
 
 #[test]
-fn a_question_of_the_agent_in_the_box_is_no_news() {
+fn a_question_of_the_agent_in_the_card_is_no_news() {
     let mut window = Window::new(AgentStatus::Blocked);
     window.shell.config.toast_delivery = crate::config::ToastDelivery::Apollo;
     window.shell.config.toast_delay_seconds = 0;

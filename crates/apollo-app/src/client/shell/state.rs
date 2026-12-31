@@ -119,9 +119,8 @@ pub(super) struct ShellHitMap {
     /// before (and include) its frame: only those spare its own links.
     pub(super) link_popup: Option<(usize, Rect)>,
     pub(super) popup: Option<PaneHit>,
-    /// The text field and the keys of the box with an agent that has no pane.
-    pub(super) peek_field: Rect,
-    pub(super) peek_keys: Vec<(Rect, super::peek::PeekCommand)>,
+    /// The sign that closes the card with an agent.
+    pub(super) peek_close: Rect,
     pub(super) pane_splits: Vec<PaneSplitHit>,
     pub(super) agents: Vec<(Rect, String)>,
     pub(super) endpoint_agents: Vec<(Rect, ClientEndpointId, String)>,
@@ -805,11 +804,6 @@ pub(super) enum PendingEndpointKind {
     /// The new tab or workspace in which this agent starts.
     PlaceForAgent {
         kind: &'static str,
-    },
-    /// Text for an agent without a pane. It goes back into its field when it did not get there.
-    AgentMessage {
-        to: (ClientEndpointId, String),
-        text: String,
     },
     ReloadConfig,
     IntegrationList,
@@ -1910,7 +1904,6 @@ impl ClientShellState {
             self.note_left_view(front);
         }
         if previous_popup != next_popup {
-            self.peek.direct = false;
             self.tree.dirty = true;
             self.command_dialog_request = None;
             if next_popup.is_some() && matches!(self.overlay, Some(ClientShellOverlay::Settings(_)))
@@ -2055,7 +2048,15 @@ impl ClientShellState {
             .set_scene(std::mem::take(&mut surface.graphics));
         self.pane_surface = Some(surface);
         self.pane_surface_generation = self.active_snapshot_generation;
-        self.follow_peek(had_peek);
+        if had_peek && self.peeked().is_none() {
+            self.peek.left = Some(std::time::Instant::now());
+        }
+        if self.pane_mouse_gesture.as_ref().is_some_and(|gesture| gesture.hit.popup)
+            && self.peeked().is_some()
+            && self.peek_target().is_none()
+        {
+            self.pane_mouse_gesture = None;
+        }
         self.invalidate_link_hover();
         self.resume_mobile_switcher_if_ready();
         self.reconcile_input_source();

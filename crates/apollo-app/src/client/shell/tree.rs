@@ -216,7 +216,7 @@ pub(super) struct FocusPane {
 }
 
 impl FocusPane {
-    /// An agent without a pane, in the box over the tab.
+    /// An agent without a pane, in the card over the tab.
     fn of_child(
         endpoint: &ClientShellEndpoint,
         agent: &crate::protocol::ClientShellAgent,

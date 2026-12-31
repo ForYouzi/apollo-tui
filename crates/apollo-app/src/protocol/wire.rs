@@ -1329,7 +1329,6 @@ pub struct ClientShellPeek {
     pub agent: Option<String>,
     pub starter: String,
     pub state: PeekState,
-    pub message: Option<PeekMessage>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, bincode::Decode)]
@@ -1343,14 +1342,6 @@ pub enum PeekState {
     Ended,
     /// Somebody gave it a tab.
     HasTab,
-}
-
-/// A text that is on its way to the agent, or that did not get there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bincode::Decode)]
-pub struct PeekMessage {
-    pub number: u64,
-    pub text: String,
-    pub failed: bool,
 }
 
 /// Terminal ANSI bytes encoded by the server for network-efficient clients.

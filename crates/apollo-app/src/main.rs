@@ -527,6 +527,24 @@ fn exit_if_nested_disabled(config: &config::Config) {
     }
 }
 
+/// Whether this is a terminal of the Apollo app. It names itself as our own panes do, but those
+/// have `APOLLO_ENV` too.
+fn is_in_the_app(variable: impl Fn(&str) -> Option<String>) -> bool {
+    let version = variable("TERM_PROGRAM_VERSION");
+    variable("TERM_PROGRAM").as_deref() == Some("kitty")
+        && version.is_some_and(|version| version.starts_with("apollo "))
+        && variable("APC_TERMINAL_ID").is_some_and(|id| !id.is_empty())
+        && variable(APOLLO_ENV_VAR).is_none()
+}
+
+/// Two programs with the same layout, one inside the other, would give its panes two sizes.
+fn exit_if_in_the_app() {
+    if is_in_the_app(|name| std::env::var(name).ok()) {
+        eprintln!("Can't open Apollo TUI in the Apollo app. Open it in another terminal.");
+        std::process::exit(1);
+    }
+}
+
 fn args_as_utf8<I>(args: I) -> Result<Vec<String>, String>
 where
     I: IntoIterator<Item = std::ffi::OsString>,
@@ -655,6 +673,7 @@ fn main() -> io::Result<()> {
 
     // Hidden client mode: connect to an existing server's client socket.
     if args.get(1).map(|s| s.as_str()) == Some("client") {
+        exit_if_in_the_app();
         let loaded_config = config::Config::load();
         exit_if_nested_disabled(&loaded_config.config);
         logging::started();
@@ -853,6 +872,7 @@ fn main() -> io::Result<()> {
         }
     }
 
+    exit_if_in_the_app();
     if let Some(remote_launch) = remote_launch {
         logging::started();
         if let Err(err) = remote::run_remote(remote_launch) {
@@ -1069,6 +1089,22 @@ mod tests {
     fn nested_apollo_does_not_block_without_env() {
         let config = config::Config::default();
         assert!(!should_block_nested_for_env(&config, None));
+    }
+
+    #[test]
+    fn a_pane_of_our_own_is_no_terminal_of_the_app() {
+        let is_in = |own: Option<&str>, version: &str| {
+            is_in_the_app(|name| match name {
+                "TERM_PROGRAM" => Some("kitty".to_owned()),
+                "TERM_PROGRAM_VERSION" => Some(version.to_owned()),
+                "APC_TERMINAL_ID" => Some("t1".to_owned()),
+                APOLLO_ENV_VAR => own.map(str::to_owned),
+                _ => None,
+            })
+        };
+        assert!(is_in(None, "apollo 1.0.3"));
+        assert!(!is_in(Some(APOLLO_ENV_VALUE), "apollo 1.0.3"));
+        assert!(!is_in(None, "0.42.0"));
     }
 
     #[test]

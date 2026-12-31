@@ -242,10 +242,6 @@ impl App {
                 self.installed_agents_found(found);
                 return Vec::new();
             }
-            AppEvent::MessageAnswered(answer) => {
-                self.message_answered(answer);
-                return Vec::new();
-            }
             AppEvent::NotDone { title, why } => {
                 self.tell_own_person(title, why);
                 return Vec::new();

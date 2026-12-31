@@ -585,7 +585,6 @@ impl ClientShellState {
                 | PendingEndpointKind::AgentRename
                 | PendingEndpointKind::PanePathAt { .. }
                 | PendingEndpointKind::PlaceForAgent { .. }
-                | PendingEndpointKind::AgentMessage { .. }
                 | PendingEndpointKind::PinWorkspace
                 | PendingEndpointKind::PopupCommand
                 | PendingEndpointKind::ReloadConfig

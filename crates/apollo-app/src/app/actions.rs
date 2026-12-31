@@ -1486,7 +1486,6 @@ impl AppState {
             AppEvent::WorktreeRemoveFinished(_) => Vec::new(),
             AppEvent::WorktreeReadFinished(_) => Vec::new(),
             AppEvent::InstalledAgentsFound(_)
-            | AppEvent::MessageAnswered(_)
             | AppEvent::NotDone { .. } => Vec::new(),
             AppEvent::TabBarCommandFinished { .. } => Vec::new(),
         }

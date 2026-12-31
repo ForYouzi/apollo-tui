@@ -543,6 +543,59 @@ fn a_window_without_a_terminal_or_inside_a_pane_starts_nothing() {
     assert_eq!(world.core(&["server", "ls"])["sessions"], json!([]));
 }
 
+/// The two would lay out the same panes for two sizes. Commands work there: agents use them.
+#[test]
+fn a_window_does_not_open_in_a_terminal_of_the_apollo_app() {
+    use std::os::unix::process::CommandExt;
+
+    let Some(world) = World::new("in-the-app") else {
+        return;
+    };
+    let app = [
+        ("TERM_PROGRAM", "kitty"),
+        ("TERM_PROGRAM_VERSION", "apollo 1.0.3"),
+        ("APC_TERMINAL_ID", "t1"),
+    ];
+    let run = |args: &[&str], variables: &[(&str, &str)]| {
+        let mut command = world.command(env!("CARGO_BIN_EXE_apollo"), args);
+        // Without the terminal of the person who runs the tests.
+        // SAFETY: the function is safe to call between fork and exec.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        let output = command.envs(variables.iter().copied()).output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        (output.status.code(), output.stdout, said)
+    };
+    let refused = "Can't open Apollo TUI in the Apollo app. Open it in another terminal.\n";
+    for args in [
+        &[][..],
+        &["--session", "x"],
+        &["session", "attach", "x"],
+        &["--remote", "nowhere.invalid"],
+    ] {
+        let (code, shown, said) = run(args, &app);
+        assert_eq!((code, &*said), (Some(1), refused), "{args:?}");
+        assert!(shown.is_empty(), "{args:?}");
+    }
+    assert_eq!(world.core(&["server", "ls"])["sessions"], json!([]));
+
+    // Each of them alone says nothing, and neither do two.
+    for left_out in 0..app.len() {
+        let mut some = app.to_vec();
+        some.remove(left_out);
+        let (_, _, said) = run(&[], &some);
+        assert!(!said.contains("Apollo app"), "{some:?}: {said}");
+    }
+    for args in [&["--version"][..], &["--help"], &["agent", "list"]] {
+        let (code, shown, said) = run(args, &app);
+        assert!(code == Some(0) && !shown.is_empty(), "{args:?}: {said}");
+    }
+}
+
 /// Two repositories with a worktree each, of which one doesn't answer any more: whoever reads its
 /// config waits, as for a disk of the network that is gone.
 struct Stuck {

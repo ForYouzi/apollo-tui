@@ -171,7 +171,7 @@ guard_dir() { mkdir -p "$1"; }
             "shortcut-help", "navigator", "split", "zoom", "remote",
             "ledger-overview", "ledger-folded", "ledger-long-names",
             "ledger-reconnecting", "focus-single", "focus-preview", "focus-blocked",
-            "start-agent", "agent-children", "agent-message", "agent-keys", "background-agents",
+            "start-agent", "agent-children", "agent-card", "agent-question", "background-agents",
         }
         self.assertEqual(rendered, expected)
 

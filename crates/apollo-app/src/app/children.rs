@@ -24,7 +24,7 @@ use crate::terminal::{Facts, TerminalId, TerminalState};
 const UNTIED: &str = "apollo.untied";
 /// A command of a person's own over the tabs of one window of the app. It ends with its view.
 const POPUP_OF_APP: &str = "apollo.popup";
-/// The part of the panes that the box over them takes.
+/// The part of the panes that the card over them takes.
 const PEEK_SIZE: PopupSize = PopupSize::Percent(90);
 /// Whoever started whom is not followed any further.
 const CHAIN_MAX: usize = 32;
@@ -38,8 +38,9 @@ pub(crate) struct Child {
     pub starters: Vec<TerminalId>,
 }
 
-/// The box over the tab, which stays until a person closes it.
+/// The card over the tab, which stays until a person closes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct Peek {
     /// How its program was called last, which agent it was, and who started it.
     name: String,
@@ -531,7 +532,7 @@ impl App {
         }
     }
 
-    /// The child in the box over the tab.
+    /// The child in the card over the tab.
     pub(super) fn peeked(&self) -> Option<&TerminalId> {
         let popup = self.state.popup_pane.as_ref();
         let popup = popup.filter(|popup| popup.peek.is_some())?;
@@ -558,7 +559,7 @@ impl App {
         }
     }
 
-    /// What the box over the tab says about its program.
+    /// What the card over the tab says about its program.
     pub(crate) fn shown_peek(&self) -> Option<ClientShellPeek> {
         let popup = self.state.popup_pane.as_ref()?;
         let last = popup.peek.as_ref()?;
@@ -582,11 +583,10 @@ impl App {
             agent: now.agent,
             starter: now.starter,
             state,
-            message: self.messages.of(id).cloned(),
         })
     }
 
-    /// Shows a child in a box over the tab.
+    /// Shows a child in a card over the tab.
     pub(super) fn open_peek(&mut self, id: &TerminalId) -> Result<AgentInfo, &'static str> {
         let Some(pane_id) = self.child(id).map(|child| child.pane_id) else {
             return Err("this agent is gone");
@@ -615,7 +615,7 @@ impl App {
         self.child_info(id).ok_or("this agent is gone")
     }
 
-    /// Whoever goes somewhere else looks away from the box.
+    /// Whoever goes somewhere else looks away from the card.
     pub(crate) fn leave_peek_for(&mut self, method: &Method) {
         let goes = match method {
             Method::PaneFocus(target) => self.child_target(&target.pane_id).is_none(),

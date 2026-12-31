@@ -15,7 +15,7 @@
 #
 # Scenes, each a `capture-pane -p -e` to $T/out/<name>.ansi: hero, prefix,
 # workspace-tree, command-palette, shortcut-help, navigator, links, split, zoom,
-# start-agent, agent-children, agent-message, agent-keys, background-agents,
+# start-agent, agent-children, agent-card, agent-question, background-agents,
 # remote, and the ledger-* and focus-* views of the sidebar. Each is rendered to SVG by apollo-ansi-to-svg.py
 # (links twice: `links` underlines the cells inside OSC 8 links, which the
 # capture keeps; `links-plain` does not). tmux keeps no images, so the local
@@ -372,7 +372,9 @@ printf '    test tests::greets_by_name ... '"$g"'ok'"$r"'\n'
 printf '    test flags::names_verbose ... '"$e"'FAILED'"$r"'\n\n'
 printf '• '"$b"'Edited'"$r"' src/flags.rs ('"$g"'+2'"$r"' '"$e"'-1'"$r"')\n\n'
 if [ -n "$ask" ]; then
+    printf "$b"'›'"$r$d"' Ask Codex to do anything'"$r"'\n\n'"$d"'  ? for shortcuts'"$r"'\033[2A\r\033[2C'
     while [ ! -e "$ask" ]; do sleep 0.2; done
+    printf '\r\033[J'
     printf '\033]7501;state=blocked:app=codex\007'
     printf "$b"'  Would you like to run the following command?'"$r"'\n\n'
     printf '  $ cargo test --workspace\n\n'
@@ -830,7 +832,7 @@ wait_agent_row ui "$OTHER_EDGE ↳" docs Idle 10 || scene_failed ui "docs is not
 notes=$(starts notes "$T/bin/notes-demo") || die "could not start notes"
 wait_agent_row ui "$OTHER_EDGE ↳" notes Idle 10 || scene_failed ui "notes is not below builder"
 hcli agent focus "$notes" >/dev/null || die "could not look at notes"
-wait_for ui 'notes · idle · from builder' 5 || scene_failed ui "no box for notes"
+wait_for ui ' notes .* close ' 5 || scene_failed ui "no card for notes"
 prefix ui t
 typing ui
 wait_for ui ' 4 notes ' 8 || scene_failed ui "notes was not kept as a tab"
@@ -842,20 +844,17 @@ wait_agent_row ui "$HERE_EDGE" builder Working 5 || scene_failed ui "builder los
 sleep 1
 shoot ui agent-children
 hcli agent focus "$tests" >/dev/null || die "could not look at tests"
-wait_for ui 'tests · working · from builder' 5 || scene_failed ui "no box for tests"
-wait_for ui 'Message to tests' 5 || scene_failed ui "the box has no empty field"
+wait_for ui ' tests .*Working · .* close ' 5 || scene_failed ui "no card for tests"
+wait_for ui 'Ask Codex to do anything' 5 || scene_failed ui "the card does not show the input of the program"
 sleep 0.5
-shoot ui agent-message
+shoot ui agent-card
 : >"$T/ask"
-wait_for ui 'tests · blocked · from builder' 8 || scene_failed ui "tests asked nothing"
-tm send-keys -t "$SESSION:ui" Tab
-wait_for ui 'back to the text' 5 || scene_failed ui "the program did not get the keys"
+wait_for ui ' tests .*Needs you · .* close ' 8 || scene_failed ui "tests asked nothing"
 sleep 0.5
-shoot ui agent-keys
-tm send-keys -t "$SESSION:ui" Tab
-wait_absent ui 'back to the text' 5 || scene_failed ui "the field did not get the keys back"
-tm send-keys -t "$SESSION:ui" Escape
-wait_absent ui 'from builder' 5 || scene_failed ui "the box did not close"
+shoot ui agent-question
+prefix ui x
+typing ui
+wait_absent ui ' ✕ ' 5 || scene_failed ui "the card did not close"
 hcli agent stop "$tests" >/dev/null || die "could not end tests"
 hcli agent stop "$docs" >/dev/null || die "could not end docs"
 notes_tab=$(hcli agent list | "$PYTHON_BIN" -I -c 'import json,sys; print(*(a["tab_id"] for a in json.load(sys.stdin)["result"]["agents"] if a["terminal_id"]==sys.argv[1]))' "$notes") ||
@@ -904,7 +903,7 @@ wait_for ui 'build-host ◐ reconnecting' 16 || scene_failed ui "fixture did not
 shoot ui ledger-reconnecting
 
 # --- render, gate, write PNGs -------------------------------------------------------
-for name in hero prefix links workspace-tree command-palette shortcut-help navigator split zoom start-agent agent-children agent-message agent-keys background-agents remote ledger-overview ledger-folded ledger-long-names ledger-reconnecting focus-single focus-preview focus-blocked; do
+for name in hero prefix links workspace-tree command-palette shortcut-help navigator split zoom start-agent agent-children agent-card agent-question background-agents remote ledger-overview ledger-folded ledger-long-names ledger-reconnecting focus-single focus-preview focus-blocked; do
     flags=()
     [ "$name" = links ] && flags+=(--underline-links)
     [ -f "$OUT/graphics/$name.json" ] && flags+=("--graphics=$OUT/graphics/$name.json")

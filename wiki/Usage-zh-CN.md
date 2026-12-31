@@ -6,6 +6,8 @@
 
 在工作目录中运行 `apollo`。你的程序运行在 [apollo-core](https://github.com/apollo-dev-tools/apollo-core) 中，所有窗口关闭后，它仍会保持终端运行。`apollo` 先找 `apollo-core`，再找 `apc`，查找位置是 `PATH` 和 `~/.local/bin`（Windows 上为 `%LOCALAPPDATA%\Programs\apollo-core`）；没有 core 在运行时会启动它。绝不会使用另一个恰好也叫 `apc` 的程序。core 缺失或过旧时，Apollo 用一行文字说明，并给出对应的命令。需要几组互相独立的工作区时，参见[会话](#会话)。Apollo 应用显示同样的工作区和标签页；apollo-core 的[布局](https://github.com/apollo-dev-tools/apollo-core/wiki/Layout-zh-CN)页面说明它们如何保存。
 
+Apollo TUI 不会在 Apollo 应用的终端中打开，因为两者会给同样的窗格设定不同的大小。它会输出 `Can't open Apollo TUI in the Apollo app. Open it in another terminal.` 并以退出码 1 结束。`apollo agent list` 等命令在那里可以正常使用。
+
 ## 关于 Apollo
 
 按 `prefix+p` 并选择 `About Apollo`，查看当前连接的快照。按 `c` 复制完整报告，包括窗口外的行。分享前请先检查。`Copy sent` 表示 Apollo 已发出剪贴板请求，终端可能会阻止该请求。按 `Esc` 关闭。
@@ -246,22 +248,22 @@ apollo agent stop <target>
 
 ![智能体 tests 和 docs 位于启动它们的 builder 下方；notes 已保留为标签页](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-children.png)
 
-点击它、在它上面按 `Enter`，或用切换智能体的按键转到它，即可在标签页上方的框中查看它。框中有一个文本栏：
+点击它、在它上面按 `Enter`，或用切换智能体的按键转到它，即可在标签页上方的卡片中查看它。卡片顶部的横条显示它的名称、状态和持续时间。后面的窗格会变暗，大小不变。
 
-- `Enter` 把文本发送给智能体。`Shift+Enter`、`Alt+Enter` 或 `Ctrl+j` 换行，粘贴的多行文本保持多行。在智能体收到之前，例如有人正在它的终端中输入时，文本留在文本栏中并显示 `sending…`。无法送达时，文本回到文本栏，并且只有这个窗口说明原因。
-- `Tab` 把按键和鼠标交给框中的程序，再按 `Tab` 收回。智能体提问时，文本栏会说明这一点并保留你的文本：请先用按键回答。
-- 按键属于文本栏时，`Esc` 关闭框。智能体继续运行，文本栏中的文本下次仍在。`prefix+x` 随时可关闭框。智能体结束时，框会说明这一点，并连同你的文本保留到你关闭它为止。
-- 复制模式和大小调整模式只用于窗格。请先关闭框，或将智能体保留为标签页。
+- 所有按键、粘贴的文本以及卡片中的鼠标操作都交给程序，因此你直接在它自己的输入框中输入。`Esc` 和 `Tab` 也交给它。
+- `prefix+x`、点击 `✕` 或点击变暗的部分可关闭卡片。智能体继续运行，你输入的内容留在它的输入框中。
+- 智能体结束时，卡片会说明这一点，并保留到你关闭它为止。此时 `Esc` 也能关闭它。
+- 复制模式和大小调整模式只用于窗格。请先关闭卡片，或将智能体保留为标签页。
 
-![标签页上方的框中是智能体 tests 的屏幕，下方是空的消息文本栏](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-message.png)
+![标签页上方的卡片中是智能体 tests 的屏幕，横条显示其状态，下方是它自己的输入框](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-card.png)
 
-![智能体提出问题，框中的程序获得按键以便回答](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-keys.png)
+![智能体提出问题，横条显示 Needs you，按键交给程序](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-question.png)
 
-右键点击该条目或框的标题可进行更多操作：
+右键点击该条目或卡片的横条可进行更多操作：
 
-- `Keep as a tab` 让智能体在启动它的智能体所在的工作区中拥有自己的标签页。此后它与其他智能体无异，启动它的智能体结束后它仍继续运行。框打开时的按键是 `prefix+t`。右键点击它并选择 `Send back to ...` 可撤销。
+- `Keep as a tab` 让智能体在启动它的智能体所在的工作区中拥有自己的标签页。此后它与其他智能体无异，启动它的智能体结束后它仍继续运行。卡片打开时的按键是 `prefix+t`。右键点击它并选择 `Send back to ...` 可撤销。
 - `Interrupt` 停止它当前的工作。
-- `End` 在询问后结束该智能体。框打开时的按键是 `prefix+shift+e`。
+- `End` 在询问后结束该智能体。卡片打开时的按键是 `prefix+shift+e`。
 - `Rename agent` 更改它的名称。
 
 `apollo agent list` 在 `STARTED BY AGENTS` 表格中列出这些智能体，包括终端 ID 和启动者（JSON 输出中位于 `children` 字段）。`apollo agent focus`、`rename`、`reattach` 和 `stop` 接受其 ID 或列表中的名称。

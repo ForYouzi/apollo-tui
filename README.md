@@ -67,7 +67,7 @@ For a manual install, place the zip and `SHA256SUMS` from the same release in a 
 - **Close the window, keep the work.** apollo-core runs your panes and agents. They go on when every window closes, and come back after a restart of the computer.
 - **Click what you see.** URLs, `ls` names and `git status` paths become links. They work even with mouse capture on.
 - **Task notebook.** The sidebar lists agents first, then ordinary terminals. An agent has two lines: its name, then its status and for how long. A thin edge has the color of its workspace, and a light tint marks the focused one. Use `Focus workspace` to filter just this window, or press `Ctrl+Q`, then `w` to open the full tree.
-- **Agents that start agents.** An agent that another one started is listed below it. Look at it, write to it or answer it in a box over your tab, or keep it as a tab.
+- **Agents that start agents.** An agent that another one started is listed below it. Look at it, write to it or answer it in a card over your tab, or keep it as a tab.
 - **Agent tabs.** Each tab shows its position and the name of its agent, such as `2 Fix the login`. A name you give wins. The Apollo app and `apc ls` use the same names. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a vim-style control mode that turns the tab bar red until `Esc`, and ` ZOOM` on a zoomed tab.
 - **One config file.** Everything lives in `~/.config/apollo/config.toml`; client looks go in its `[apollo.ui]` table.
@@ -82,10 +82,10 @@ These captures come from an isolated Apollo demo session. Demo programs report t
 <table>
   <tr>
     <td width="50%"><a href="assets/screenshots/agent-children.png"><img src="assets/screenshots/agent-children.png" alt="The agents tests and docs below builder, one step to the right with an arrow; notes is an agent with a tab of its own" width="100%"/></a><br/><sub><b>Agents that start agents</b> — <code>builder</code> started <code>tests</code> and <code>docs</code>, so they are listed below it with <code>↳</code>. It also started <code>notes</code>, which is kept as a tab.</sub></td>
-    <td width="50%"><a href="assets/screenshots/agent-message.png"><img src="assets/screenshots/agent-message.png" alt="A box over the tab with the screen of the agent tests and an empty field for a message" width="100%"/></a><br/><sub><b>Write to one of them</b> — Click <code>tests</code> to open it in a box over your tab. Type a message and press <code>Enter</code>.</sub></td>
+    <td width="50%"><a href="assets/screenshots/agent-card.png"><img src="assets/screenshots/agent-card.png" alt="A card over the dimmed tab with the screen of the agent tests; the bar shows its name, state and time" width="100%"/></a><br/><sub><b>Write to one of them</b> — Click <code>tests</code> to open it in a card over your tab. Type into its own input.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/agent-keys.png"><img src="assets/screenshots/agent-keys.png" alt="The agent tests asks before it runs a command; the program in the box has the keys" width="100%"/></a><br/><sub><b>Answer its question</b> — <code>Tab</code> gives your keys to the program in the box, and <code>Tab</code> again takes them back.</sub></td>
+    <td width="50%"><a href="assets/screenshots/agent-question.png"><img src="assets/screenshots/agent-question.png" alt="The agent tests asks before it runs a command, and the bar of the card says Needs you" width="100%"/></a><br/><sub><b>Answer its question</b> — All keys go to the program, also <code>Esc</code>. <code>Ctrl+Q</code>, then <code>x</code>, or a click on ✕ closes the card.</sub></td>
     <td width="50%"><a href="assets/screenshots/start-agent.png"><img src="assets/screenshots/start-agent.png" alt="A list with three installed agents, then the others in gray" width="100%"/></a><br/><sub><b>Start an agent</b> — Press <code>Ctrl+Q</code>, then <code>C</code>, to choose one of the installed agents. It starts in a new tab or a new workspace.</sub></td>
   </tr>
   <tr>
