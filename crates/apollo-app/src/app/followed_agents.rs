@@ -278,11 +278,19 @@ impl App {
         }
     }
 
-    /// For how long an agent has its status, as core counts it.
-    pub(crate) fn status_age_ms(&self, terminal: &str) -> Option<u64> {
+    /// Since when an agent has its status, as core counts it.
+    fn status_since(&self, terminal: &str) -> Option<u64> {
         let record = self.on_core.as_ref()?.agents.record(terminal)?;
-        let since = record.status.as_ref().map(|_| record.status_ms).filter(|since| *since > 0)?;
-        Some(SystemClock.now_ms().saturating_sub(since))
+        record.status.as_ref().map(|_| record.status_ms).filter(|since| *since > 0)
+    }
+
+    pub(crate) fn status_age_ms(&self, terminal: &str) -> Option<u64> {
+        Some(SystemClock.now_ms().saturating_sub(self.status_since(terminal)?))
+    }
+
+    pub(crate) fn status_times(&self) -> std::collections::BTreeMap<String, u64> {
+        let terminals = self.state.terminals.keys();
+        terminals.filter_map(|id| Some((id.to_string(), self.status_since(id.as_str())?))).collect()
     }
 
     /// Whether the agent said that something failed.

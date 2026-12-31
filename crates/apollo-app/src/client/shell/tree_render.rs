@@ -196,6 +196,7 @@ impl TreeHighlights {
     }
 }
 
+/// Draws a text, cut with `…` before `right`, and gives the column behind it.
 pub(super) fn ledger_label(
     buffer: &mut Buffer,
     x: u16,
@@ -204,15 +205,15 @@ pub(super) fn ledger_label(
     text: &str,
     cells: u16,
     style: Style,
-) {
+) -> u16 {
     if x >= right {
-        return;
+        return x;
     }
     if cells <= right - x {
-        put_cells(buffer, x, y, right, text, style);
+        put_cells(buffer, x, y, right, text, style)
     } else {
         let end = put_cells(buffer, x, y, right - 1, text, style);
-        put_cells(buffer, end, y, right, "…", style);
+        put_cells(buffer, end, y, right, "…", style)
     }
 }
 

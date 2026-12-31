@@ -423,8 +423,8 @@ impl Workspace {
     ) -> Option<String> {
         let tab = self.tabs.get(tab_idx)?;
         let of_core = || {
-            let mut names = self.names_in_tab(tab_idx, terminals);
-            names.find_map(|names| names.tab.clone())
+            let mut inside = self.terminals_in_tab(tab_idx, terminals);
+            inside.find_map(|terminal| terminal.shown_tab().map(str::to_owned))
         };
         let name = tab.custom_name.clone().or_else(of_core);
         Some(name.unwrap_or_else(|| (tab_idx + 1).to_string()))
@@ -1056,23 +1056,23 @@ impl Workspace {
         if let Some(name) = &self.custom_name {
             return name.clone();
         }
-        let mut names = (0..self.tabs.len()).flat_map(|tab| self.names_in_tab(tab, terminals));
-        names
-            .find_map(|names| names.workspace.clone())
+        let mut inside = (0..self.tabs.len()).flat_map(|tab| self.terminals_in_tab(tab, terminals));
+        inside
+            .find_map(|terminal| terminal.names.as_ref()?.workspace.clone())
             .unwrap_or_else(|| self.automatic_display_name_for_cwd(&self.identity_cwd))
     }
 
-    /// What core calls the terminals of a tab, in the order of its panes.
-    fn names_in_tab<'a>(
+    /// In the order of its panes.
+    fn terminals_in_tab<'a>(
         &'a self,
         tab_idx: usize,
         terminals: &'a HashMap<TerminalId, TerminalState>,
-    ) -> impl Iterator<Item = &'a crate::shared::records::Names> {
+    ) -> impl Iterator<Item = &'a TerminalState> {
         let tab = self.tabs.get(tab_idx);
         let panes = tab.into_iter().flat_map(|tab| {
             tab.layout.pane_ids().into_iter().filter_map(|pane| tab.terminal_id(pane))
         });
-        panes.filter_map(|id| terminals.get(id)?.names.as_ref())
+        panes.filter_map(|id| terminals.get(id))
     }
 
     fn automatic_display_name_for_cwd(&self, cwd: &std::path::Path) -> String {

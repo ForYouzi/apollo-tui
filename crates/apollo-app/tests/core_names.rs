@@ -2,6 +2,8 @@
 
 #![cfg(unix)]
 
+#[path = "support/subscriber.rs"]
+mod subscriber;
 #[path = "support/world.rs"]
 mod world;
 
@@ -109,6 +111,13 @@ fn the_names_of_core_are_shown_from_the_start_and_after_every_change() {
     world.result(&["agent", "rename", &pane, "--clear"]);
     at("Shop · Fix the login", "Fix the login", "Shop");
     world.fails(&["agent", "get", "Fix the login"]);
+    // With its workspace the agent has another name too, but nothing happened to its pane.
+    let events = subscriber::Subscriber::start(&world, &[]);
+    world.result(&["workspace", "rename", workspace, "Store"]);
+    at("Store · Fix the login", "Fix the login", "Store");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert_eq!(events.names(), ["workspace_renamed"]);
+    world.result(&["workspace", "rename", workspace, "Shop"]);
     window.types("title Measure it\r");
     at("Shop · Measure it", "Measure it", "Shop");
     // A title is the text of a program, and in no log.

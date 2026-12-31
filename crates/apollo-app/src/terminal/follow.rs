@@ -396,6 +396,14 @@ impl TerminalState {
         });
 
         self.names.clone_from(&facts.record.names);
+        // Taken back here, asleep because another agent has it, or cleared by anybody.
+        let id = self.id.as_str();
+        let sleeps = facts.names.dormant.get(id).map(|dormant| dormant.name.clone());
+        let cleared = facts.names.cleared.get(id).cloned();
+        let hidden = sleeps.into_iter().chain(cleared).filter(|_| self.agent_name.is_none());
+        let told = self.names.as_ref().filter(|names| names.given);
+        let mut gone = hidden.chain(self.taken_back.take());
+        self.taken_back = gone.find(|gone| told.is_some_and(|names| names.agent == *gone));
         self.follow_metadata(facts.metadata, now);
         let effective_state_change = self.recompute_effective_state(
             previous_label.clone(),
@@ -917,5 +925,55 @@ mod tests {
         world.agent.kind = Some("codex".into());
         world.follow();
         assert_eq!(world.terminal.agent_name, None);
+    }
+
+    #[test]
+    fn a_name_that_another_agent_took_or_a_person_took_back_is_gone_at_once() {
+        let mut world = World::with("claude");
+        let claude = |terminal| Running { terminal, kind: Some("claude"), session: None, label: None };
+        let told = |agent: &str, given| {
+            Some(crate::shared::records::Names {
+                agent: agent.into(),
+                short: agent.into(),
+                tab: Some(agent.into()),
+                given,
+                ..Default::default()
+            })
+        };
+        let shown = |world: &World| world.terminal.shown_names().map(|names| names.agent);
+        world.names.give("reviewer", claude("t1"), None);
+        world.record.names = told("reviewer", true);
+        world.follow();
+        assert_eq!(shown(&world).as_deref(), Some("reviewer"));
+        // It has the label still, and core reads that.
+        world.names.give("reviewer", claude("t2"), None);
+        world.follow();
+        assert_eq!((shown(&world), world.terminal.shown_tab()), (None, None));
+        world.names.give("tester", claude("t1"), None);
+        world.record.names = told("tester", true);
+        world.follow();
+        assert_eq!(shown(&world).as_deref(), Some("tester"));
+
+        world.terminal.clear_agent_name();
+        assert_eq!(shown(&world), None, "before core knows");
+        world.names.clear("t1", Some("tester"));
+        world.follow();
+        assert_eq!(shown(&world), None);
+        world.record.names = told("storefront #1", false);
+        world.follow();
+        assert_eq!(shown(&world).as_deref(), Some("storefront #1"));
+
+        world.terminal.set_manual_label("Logs".into());
+        world.record.names = told("Logs", true);
+        world.follow();
+        world.terminal.clear_manual_label();
+        world.follow();
+        assert_eq!(shown(&world), None, "also while core tells the old one again");
+        world.terminal.set_manual_label("Logs".into());
+        assert_eq!(shown(&world).as_deref(), Some("Logs"));
+        world.terminal.clear_manual_label();
+        world.record.names = told("storefront #1", false);
+        world.follow();
+        assert_eq!(shown(&world).as_deref(), Some("storefront #1"));
     }
 }

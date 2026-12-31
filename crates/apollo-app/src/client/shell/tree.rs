@@ -379,6 +379,8 @@ pub(super) struct Tree {
     pub(super) folded: HashSet<TreeId>,
     pub(super) times: HashMap<ClientEndpointId, Ages>,
     pub(super) deadline: Option<Instant>,
+    /// The last frame that was drawn only for newer times.
+    ticked_at: Option<Instant>,
     #[cfg(test)]
     pub(super) rebuilds: usize,
 }
@@ -417,9 +419,17 @@ impl ClientShellState {
             .or_default()
             .observe(gen, s, now);
     }
+    /// When to draw again for the times on the screen. Many agents would each have a minute of
+    /// their own.
+    pub(super) fn next_tree_tick(&self) -> Option<Instant> {
+        let next = self.hits.tree_age_deadline?;
+        let soonest = self.tree.ticked_at.map(|at| at + tree_age::REDRAW);
+        Some(soonest.map_or(next, |at| next.max(at)))
+    }
     pub(crate) fn tick_tree_age(&mut self, now: Instant) -> bool {
         if self.tree.deadline.is_some_and(|d| now >= d) {
             self.tree.deadline = None;
+            self.tree.ticked_at = Some(now);
             return true;
         }
         false

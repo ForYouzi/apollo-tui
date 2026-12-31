@@ -1,5 +1,10 @@
 use super::*;
 
+/// What a rename box starts with: the name that a person gave, never one that core worked out.
+pub(super) fn given_label(given: bool, label: &str) -> &str {
+    if given { label } else { "" }
+}
+
 impl ClientShellState {
     pub(super) fn complete_onboarding(&mut self, outcome: &mut ClientShellInput) {
         if self.snapshot.is_none() {
@@ -257,7 +262,7 @@ impl ClientShellState {
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
             origin: None,
             title: "rename workspace",
-            input: TextEditor::new(&workspace.label, false),
+            input: TextEditor::new(given_label(workspace.custom_label, &workspace.label), false),
             target: ClientRenameTarget::Workspace { workspace_id },
         }));
     }
@@ -304,11 +309,9 @@ impl ClientShellState {
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
             origin: None,
             title: "rename tab",
-            input: TextEditor::new(&tab.label, false),
+            input: TextEditor::new(given_label(tab.custom_label, &tab.label), false),
             target: ClientRenameTarget::Tab {
                 tab_id: tab.tab_id.clone(),
-                auto_name: !tab.custom_label,
-                original_name: tab.label.clone(),
             },
         }));
     }
@@ -888,11 +891,7 @@ impl ClientShellState {
                     env: Default::default(),
                 },
             )),
-            ClientRenameTarget::Tab {
-                tab_id,
-                auto_name,
-                original_name,
-            } => (!(trimmed.is_empty() || auto_name && trimmed == original_name)).then(|| {
+            ClientRenameTarget::Tab { tab_id } => (!trimmed.is_empty()).then(|| {
                 crate::api::schema::Method::TabRename(crate::api::schema::TabRenameParams {
                     tab_id,
                     label: trimmed.to_owned(),

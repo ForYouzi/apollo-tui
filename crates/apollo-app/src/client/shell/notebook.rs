@@ -38,6 +38,8 @@ pub(in crate::client::shell) fn folded_summary(count: usize, status: AgentStatus
 const BETWEEN: &str = " · ";
 /// The cells that a workspace keeps in front of a name that is too long.
 const PREFIX_LEAST: u16 = 4;
+/// The cells of the name itself before the workspace gets any.
+const NAME_LEAST: u16 = 8;
 
 /// Draws the sign of an agent that another one started, and gives the column of its text.
 pub(super) fn draw_below(
@@ -112,14 +114,16 @@ impl Note<'_> {
         let quiet = colors.row.add_modifier(Modifier::DIM);
         let start = self.draw_mark(buffer, (rect.x, y, right), colors, config);
         let mut x = start;
-        if !self.prefix.is_empty() {
-            // The workspace gives way first: the name says more.
-            let room = right.saturating_sub(x);
-            let taken = display_width(self.name).saturating_add(display_width(BETWEEN));
-            let width = display_width(self.prefix);
+        // The workspace gives way first: the name says more.
+        let room = right.saturating_sub(x);
+        let width = display_width(self.prefix);
+        let name = display_width(self.name);
+        let least = width.min(PREFIX_LEAST) + display_width(BETWEEN) + name.min(NAME_LEAST);
+        if width > 0 && room >= least {
+            let taken = name.saturating_add(display_width(BETWEEN));
             let cells = width.min(room.saturating_sub(taken).max(PREFIX_LEAST));
             let end = x.saturating_add(cells).min(right);
-            ledger_label(buffer, x, y, end, self.prefix, width, quiet);
+            let end = ledger_label(buffer, x, y, end, self.prefix, width, quiet);
             x = put_cells(buffer, end, y, right, BETWEEN, quiet);
         }
         let status = self.status.unwrap_or(AgentStatus::Unknown);
@@ -154,8 +158,7 @@ impl Note<'_> {
         if width > 0 && room >= gap + width.min(PREFIX_LEAST) {
             x = put_cells(buffer, x, y, right, between(first), quiet);
             let end = x + width.min(room - gap);
-            ledger_label(buffer, x, y, end, self.place, width, quiet);
-            (x, first) = (end, false);
+            (x, first) = (ledger_label(buffer, x, y, end, self.place, width, quiet), false);
         }
         let (label, next) = time?;
         let gap = between(first);
@@ -406,6 +409,48 @@ pub(in crate::client::shell) fn cli_icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two rows of an agent whose name a workspace is in front of, or below.
+    fn rows(width: u16, prefix: &str, place: &str) -> [String; 2] {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, 2));
+        let note = Note {
+            cli: None,
+            name: "Fix the login",
+            prefix,
+            place,
+            status: Some(AgentStatus::Working),
+            age: None,
+            terminal: None,
+        };
+        let config = ClientShellConfig::from_config(&crate::config::Config::default());
+        let mut looks = TreeHighlights::default();
+        looks.refresh(&config.palette);
+        note.draw(&mut buffer, Rect::new(0, 0, width, 2), looks.card, &config, Instant::now(), &mut None);
+        [0, 1].map(|y| {
+            let text: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            text.trim_end().to_owned()
+        })
+    }
+
+    #[test]
+    fn a_narrow_row_keeps_the_name_before_the_workspace() {
+        let first = |width| rows(width, "storefront", "")[0].chars().skip(2).collect::<String>();
+        assert_eq!(first(40), "storefront · Fix the login");
+        assert_eq!(first(24), "store… · Fix the login");
+        assert_eq!(first(18), "sto… · Fix the …");
+        assert_eq!(first(14), "Fix the log…", "no room for both");
+        assert_eq!(first(8), "Fix t…");
+    }
+
+    #[test]
+    fn a_cut_workspace_of_wide_glyphs_leaves_no_gap() {
+        let text = |row: &str| row.replace(' ', "");
+        let [name, _] = rows(26, "商店空间商店", "");
+        assert!(text(&name).ends_with("…·Fixthelogin"), "{name}");
+        assert!(name.contains("… · Fix") && !name.contains("…  "), "{name}");
+        let [_, status] = rows(18, "", "商店空间商店");
+        assert!(status.ends_with('…') && !status.contains("…  "), "{status}");
+    }
     #[test]
     fn every_detected_cli_has_a_distinct_default_mark() {
         let look = tab_look::TabLook::default();

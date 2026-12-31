@@ -475,8 +475,77 @@ fn times_draw_the_screen_again_at_most_twice_a_minute() {
     shell.tree.dirty = true;
     shell.compose(120, 40).unwrap();
     let after = |seconds| now + std::time::Duration::from_secs(seconds);
-    assert!(!shell.tick_tree_age(after(25)));
-    assert!(shell.tick_tree_age(after(40)));
+    assert!(!shell.tick_tree_age(after(4)));
+    // What a pane printed draws them too, and puts nothing off.
+    shell.compose(120, 40).unwrap();
+    assert!(shell.tick_tree_age(after(6)));
+    shell.compose(120, 40).unwrap();
+    assert!(!shell.tick_tree_age(after(34)), "the other one waits for the next half minute");
+    assert!(shell.tick_tree_age(after(37)));
+}
+
+#[test]
+fn by_priority_a_child_says_its_workspace_only_when_nobody_above_does() {
+    use crate::protocol::endpoint::{SessionFacts, Starter};
+    let mut shell = populated_tree_shell();
+    shell.config.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    let mut second = |starter: &str| {
+        let starter = Starter { id: starter.into(), name: "it".into() };
+        shell.endpoints[0].facts = Some(std::sync::Arc::new(SessionFacts {
+            children: [("pane_2".to_owned(), starter)].into(),
+            ..Default::default()
+        }));
+        shell.tree.dirty = true;
+        let frame = shell.compose(140, 40).unwrap();
+        let rect = item_row(&shell, "pane_2").unwrap();
+        let buf = frame.to_ratatui_buffer().unwrap();
+        (rect.x..rect.right()).map(|x| buf[(x, rect.y + 1)].symbol()).collect::<String>()
+    };
+    assert!(!second("alpha-child").contains("beta"), "its starter is above it");
+    assert!(second("a-shell").contains("beta"), "a shell is not in the list of agents");
+}
+
+#[test]
+fn a_rename_box_starts_only_with_a_name_that_a_person_gave() {
+    use crate::api::schema::Method;
+    for given in [false, true] {
+        let mut shell = populated_tree_shell();
+        let mut snap = shell.snapshot.clone().unwrap();
+        let focused = snap.focused_tab_id.clone().unwrap();
+        let tab = snap.tabs.iter_mut().find(|tab| tab.tab_id == focused).unwrap();
+        (tab.label, tab.custom_label) = ("Fix the login".into(), given);
+        let mine = snap.focused_workspace_id.clone().unwrap();
+        let space = snap.workspaces.iter_mut().find(|space| space.workspace_id == mine).unwrap();
+        (space.label, space.custom_label) = ("storefront".into(), given);
+        shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+        type Open = fn(&mut ClientShellState);
+        let boxes: [(Open, &str); 2] = [
+            (ClientShellState::open_rename_tab_overlay, "Fix the login"),
+            (ClientShellState::open_rename_workspace_overlay, "storefront"),
+        ];
+        for (open, name) in boxes {
+            open(&mut shell);
+            let Some(ClientShellOverlay::Rename(rename)) = &shell.overlay else {
+                panic!("no box");
+            };
+            assert_eq!(rename.input.trim(), if given { name } else { "" });
+            let saved = shell.handle_input_bytes(b"\r");
+            assert_eq!(saved.actions.is_empty(), !given, "Enter alone gives no name");
+            // The same words from a person are a name of their own.
+            open(&mut shell);
+            shell.handle_input_bytes(&[0x15]);
+            shell.handle_input_bytes(name.as_bytes());
+            let saved = shell.handle_input_bytes(b"\r");
+            let [ClientShellAction::Endpoint { request, .. }] = &saved.actions[..] else {
+                panic!("{name} was not given");
+            };
+            match &request.method {
+                Method::TabRename(params) => assert_eq!(params.label, name),
+                Method::WorkspaceRename(params) => assert_eq!(params.label, name),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
 }
 
 #[test]

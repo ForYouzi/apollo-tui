@@ -10,6 +10,8 @@ pub(super) const REDRAW: Duration = Duration::from_secs(30);
 pub(super) struct Age {
     status: AgentStatus,
     since: Instant,
+    /// How old it was then. A computer that just started has no earlier `Instant` on Windows.
+    before: Duration,
     lower_bound: bool,
 }
 impl Age {
@@ -23,8 +25,11 @@ impl Age {
         };
         if self.lower_bound { format!("≥{text}") } else { text }
     }
+    fn elapsed(self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.since) + self.before
+    }
     fn minutes(self, now: Instant) -> u64 {
-        now.saturating_duration_since(self.since).as_secs() / 60
+        self.elapsed(now).as_secs() / 60
     }
     /// When the label changes next.
     pub(super) fn next(self, now: Instant) -> Instant {
@@ -34,7 +39,8 @@ impl Age {
             60..1440 => 60,
             _ => 1440,
         };
-        self.since + Duration::from_secs((minutes / step + 1) * step * 60)
+        let then = Duration::from_secs((minutes / step + 1) * step * 60);
+        now + then.saturating_sub(self.elapsed(now))
     }
 }
 #[derive(Default)]
@@ -83,6 +89,7 @@ impl Ages {
                 old => Age {
                     status: a.agent_status,
                     since: now,
+                    before: Duration::ZERO,
                     lower_bound: old.is_none(),
                 },
             };
@@ -93,12 +100,12 @@ impl Ages {
     pub(super) fn told(&mut self, ages_ms: &std::collections::BTreeMap<String, u64>, now: Instant) {
         self.background.clear();
         for (pane, ms) in ages_ms {
-            let Some(since) = now.checked_sub(Duration::from_millis(*ms)) else { continue };
+            let before = Duration::from_millis(*ms);
             if let Some(age) = self.agents.get_mut(pane) {
-                age.since = since;
+                (age.since, age.before) = (now, before);
                 age.lower_bound = false;
             } else {
-                let age = Age { status: AgentStatus::Unknown, since, lower_bound: false };
+                let age = Age { status: AgentStatus::Unknown, since: now, before, lower_bound: false };
                 self.background.insert(pane.clone(), age);
             }
         }
@@ -116,7 +123,12 @@ mod tests {
     #[test]
     fn a_label_is_as_short_as_in_the_app_and_says_when_it_changes() {
         let since = Instant::now();
-        let age = |lower_bound| Age { status: AgentStatus::Working, since, lower_bound };
+        let age = |lower_bound| Age {
+            status: AgentStatus::Working,
+            since,
+            before: Duration::ZERO,
+            lower_bound,
+        };
         let minute = 60;
         for (seconds, label, next) in [
             (0, "<1m", minute),
@@ -142,14 +154,15 @@ mod tests {
         let pane = agent.pane_id.clone();
         shot.agents = vec![agent];
         let mut ages = Ages::default();
-        let now = Instant::now() + Duration::from_secs(3600);
+        let now = Instant::now();
         ages.observe(None, &shot, now);
         assert_eq!(ages.get(&pane).unwrap().label(now), "≥0m");
-        ages.told(&[(pane.clone(), 12 * 60_000), ("t9".to_owned(), 3 * 3_600_000)].into(), now);
+        ages.told(&[(pane.clone(), 12 * 60_000), ("t9".to_owned(), 3000 * 3_600_000)].into(), now);
         assert_eq!(ages.get(&pane).unwrap().label(now), "12m");
         ages.observe(None, &shot, now + Duration::from_secs(60));
         assert_eq!(ages.get(&pane).unwrap().label(now + Duration::from_secs(60)), "13m");
-        assert_eq!(ages.get("t9").unwrap().label(now), "3h", "one in the background");
+        assert_eq!(ages.get("t9").unwrap().label(now), "125d", "older than this computer runs");
+        assert_eq!(ages.get(&pane).unwrap().next(now), now + Duration::from_secs(60));
         ages.told(&Default::default(), now);
         assert!(ages.get("t9").is_none());
     }

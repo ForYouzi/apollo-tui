@@ -64,12 +64,17 @@ impl RosterEntry {
 }
 impl RosterPane {
     /// Says the workspace of an agent that has no heading above it.
-    fn say_workspace(&mut self, names: Option<&crate::api::schema::ShownNames>, workspace: &str) {
+    fn say_workspace(
+        &mut self,
+        names: Option<&crate::api::schema::ShownNames>,
+        workspace: &str,
+        below_an_agent: bool,
+    ) {
         let before = names.filter(|names| !names.given && names.agent != names.short);
         if before.is_some_and(|names| names.agent.ends_with(&names.short)) {
             self.prefix = workspace.to_owned();
-        } else if self.below == 0 {
-            // Right below its starter, that one says it.
+        } else if !below_an_agent {
+            // The one that started it says it, where that is in the list.
             self.place = workspace.to_owned();
         }
     }
@@ -234,7 +239,13 @@ impl Roster {
             let mut entry = pane(e, TreeId::agent(e, a), ws, short_name(e.facts.as_deref(), a).into(), ink);
             (entry.below, entry.urgency) = (row.depth, row.rank.0);
             if flat {
-                entry.say_workspace(names_of(e.facts.as_deref(), &a.pane_id), &ws.label);
+                let starter = families::starter_of(row.endpoint.facts, a);
+                let agents = e.snapshot.iter().flat_map(|snapshot| &snapshot.agents);
+                let below = starter.is_some_and(|starter| {
+                    agents.into_iter().any(|agent| agent.pane_id == starter.id)
+                });
+                let names = names_of(e.facts.as_deref(), &a.pane_id);
+                entry.say_workspace(names, &ws.label, below);
             }
             out.rows.push(RosterEntry::Agent(
                 entry,

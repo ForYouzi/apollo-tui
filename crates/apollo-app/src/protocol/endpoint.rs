@@ -496,6 +496,38 @@ mod tests {
     }
 
     #[test]
+    fn names_and_times_are_optional_for_servers_and_windows_of_other_versions() {
+        let message = EndpointSnapshot {
+            core: snapshot(),
+            session_facts: Some(SessionFacts {
+                hostname: Some("orbit".into()),
+                ..Default::default()
+            }),
+        };
+        let mut value = serde_json::to_value(&message).unwrap();
+        let facts = &value["session_facts"];
+        assert!(facts.get("names").is_none() && facts.get("status_ages_ms").is_none());
+        let read = |value: &serde_json::Value| {
+            let decoded: EndpointSnapshot = serde_json::from_value(value.clone()).unwrap();
+            decoded.session_facts.unwrap()
+        };
+        assert!(read(&value).names.is_empty(), "an older server tells none");
+        value["session_facts"]["names"] = serde_json::json!({
+            "w1:p1": {"agent": "Shop · Fix it", "short": "Fix it", "given": false, "later": 1},
+            "w1:p2": {"agent": 5},
+        });
+        value["session_facts"]["status_ages_ms"] = serde_json::json!({"w1:p1": 7, "w1:p2": "soon"});
+        value["session_facts"]["from_a_newer_server"] = serde_json::json!(true);
+        let facts = read(&value);
+        assert_eq!(facts.names.keys().collect::<Vec<_>>(), ["w1:p1"]);
+        assert_eq!(facts.names["w1:p1"].short, "Fix it");
+        assert_eq!(facts.status_ages_ms, [("w1:p1".to_owned(), 7)].into());
+        value["session_facts"]["names"] = serde_json::json!([1]);
+        let facts = read(&value);
+        assert!(facts.names.is_empty() && facts.hostname.as_deref() == Some("orbit"));
+    }
+
+    #[test]
     fn v022_optional_metadata_maps_discard_bad_entries_without_losing_session_facts() {
         let old = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/endpoint-snapshot-v1.json"));
         let mut value: serde_json::Value = serde_json::from_str(old).unwrap();
