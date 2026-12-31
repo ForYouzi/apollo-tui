@@ -119,6 +119,7 @@ impl App {
         let Some(leading) = self.leading() else { return };
         leading.holds = holds;
         leading.ways_back = WaysBack::default();
+        leading.unclear.clear();
         tracing::debug!("{} the windows", if holds { "leads" } else { "no longer leads" });
         self.lead_conversations(holds);
         self.look_at_settings(Look::Leads(holds));
@@ -212,7 +213,14 @@ impl App {
     /// Brings what core says about the agent of a terminal into its document. While no window is
     /// open, a command that goes on does it, such as one that waits for an agent.
     pub(super) fn keep_agent(&mut self, id: &TerminalId) {
-        let Some(keep) = self.agent_to_keep(id) else { return };
+        let keep = self.agent_to_keep(id);
+        if keep != Some(Keep::Unsure) {
+            // Core sees it again, or another one.
+            if let Some(leading) = self.leading() {
+                leading.unclear.remove(id);
+            }
+        }
+        let Some(keep) = keep else { return };
         if !self.leads() && !self.nobody_leads() {
             return;
         }
