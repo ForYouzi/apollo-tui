@@ -1417,6 +1417,29 @@ fn a_window_on_a_saved_machine_does_not_start_a_stopped_core_here_again() {
     core_here_stays_stopped(&world);
 }
 
+/// The core there says nothing about agents, as one before 0.1.4.
+#[test]
+fn a_window_says_once_that_core_there_is_too_old_to_know_agents() {
+    let Some(world) = World::new("old") else {
+        return;
+    };
+    let core = world.core.join("apollo-core").display().to_string();
+    let hide = r#"$| = 1; sysread STDIN, $b, 65536; $b =~ s/"agents":/"hidden":/;
+        do { print $b } while sysread STDIN, $b, 65536"#;
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' --on '*) '{core}' \"$@\" | perl -e '{hide}' ;;\n\
+         *) exec '{core}' \"$@\" ;; esac\n"
+    );
+    world.program("here/bin/apollo-core", &script);
+    let mut window = on_the_other_machine(&world);
+    window.sees("agents on office show no state");
+    window.sees("apollo machine update office");
+    wait("the notice goes", || {
+        (!window.shown().contains("show no state")).then_some(())
+    });
+    window.types_until("echo go''es-on", "goes-on", PATIENCE);
+}
+
 impl Window {
     /// Clicks on a workspace of [`World::workspace`] until it is in front.
     fn goes_to(&mut self, label: &str, patience: Duration) {

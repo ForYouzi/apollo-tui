@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
+use serde_json::json;
 
 use crate::api::schema::{
     AgentPromptParams, AgentReattachParams, AgentRenameParams, AgentSendKeysParams,
@@ -8,7 +9,6 @@ use crate::api::schema::{
     ResponseResult, SplitDirection,
 };
 use crate::app::App;
-use crate::detect::AgentState;
 use crate::shared::records::{Record, BY_OLD_SCREEN, BY_PROGRAM, BY_SCREEN};
 
 use super::responses::{encode_error, encode_error_body, encode_success};
@@ -473,7 +473,25 @@ impl App {
         };
         let nothing = Record::default();
         let record = self.record(terminal_id).unwrap_or(&nothing);
-        let explain = explain(terminal.effective_agent_label(), terminal.state, record);
+        // What a hook says about a plain shell is only here: core forgets it.
+        let hook = terminal.hook_authority.as_ref().map(|hook| hook.source.as_str());
+        let owner = self.on_core.as_ref().and_then(|on| on.agents.owner(terminal_id.as_str()));
+        let explain = json!({
+            "agent": terminal.effective_agent_label(),
+            "state": terminal.state.label(),
+            "state_by": match record.status_by.as_deref() {
+                Some(BY_PROGRAM) => Some("agent"),
+                Some(BY_SCREEN | BY_OLD_SCREEN) => Some("screen"),
+                Some(_) => Some("hook"),
+                None => hook.map(|_| "hook"),
+            },
+            "source": record.status_by.as_deref().or(hook),
+            "message": record.status.as_ref().and_then(|status| status.message.as_deref()),
+            "since_ms": record.status.as_ref().map(|_| record.status_ms),
+            "age_ms": self.status_age_ms(terminal_id.as_str()),
+            "suspended": record.suspended,
+            "pid": owner.map(|(_, owner)| owner.pid),
+        });
         encode_success(id, ResponseResult::AgentExplain { explain })
     }
 
@@ -982,27 +1000,6 @@ fn agent_not_found(id: String, target: &str) -> String {
         "agent_not_found",
         format!("agent target {target} not found"),
     )
-}
-
-fn explain(agent: Option<&str>, state: AgentState, record: &Record) -> serde_json::Value {
-    let source = record.status_by.as_deref();
-    let state_by = match source {
-        None => None,
-        Some(BY_PROGRAM) => Some("agent"),
-        Some(BY_SCREEN | BY_OLD_SCREEN) => Some("screen"),
-        Some(_) => Some("hook"),
-    };
-    let status = record.status.as_ref();
-    serde_json::json!({
-        "agent": agent,
-        "state": state.label(),
-        "state_by": state_by,
-        "source": source,
-        "message": status.and_then(|status| status.message.as_deref()),
-        "since_ms": status.map(|_| record.status_ms),
-        "suspended": record.suspended,
-        "pid": record.agent.flatten().map(|(_, owner)| owner.pid),
-    })
 }
 
 #[cfg(test)]

@@ -6,6 +6,8 @@
 mod rogue;
 #[path = "support/slow_line.rs"]
 mod slow_line;
+#[path = "support/subscriber.rs"]
+mod subscriber;
 #[path = "support/world.rs"]
 mod world;
 
@@ -14,6 +16,7 @@ use std::time::{Duration, Instant};
 use rogue::Rogue;
 use serde_json::{json, Value};
 use slow_line::{line_goes_down, line_is_back, slow_line};
+use subscriber::Subscriber;
 use world::{wait_until, Window, World};
 
 /// Says how it is by OSC 7501. `idle 0.3` is a prompt after which it works that long and is idle.
@@ -180,12 +183,74 @@ fn a_person_can_ask_who_says_how_an_agent_is() {
     let said = world.says(&["agent", "explain", &first]);
     assert_eq!(
         said,
-        "agent: gemini\nstate: blocked\ntold by: apollo-core, which reads its screen\n"
+        "agent: gemini\nstate: blocked\ntold by: apollo-core, which reads its screen\nfor: <1m\n"
     );
 
     run(&world, &second, "claude");
     wait_for_status(&world, &second, "idle");
     assert_eq!(explain(&second)["state_by"], "agent");
+
+    // Core forgets what a hook says about a plain shell.
+    let (third, terminal) = pane(&world);
+    let report = [
+        "pane",
+        "report-agent",
+        &third,
+        "--source",
+        "someone",
+        "--agent",
+        "pi",
+    ];
+    works(&world, &[&report[..], &["--state", "working"]].concat());
+    wait_until("core forgot it", || {
+        world.terminal(&terminal)["status"].is_null()
+    });
+    let why = explain(&third);
+    assert_eq!(
+        (&why["state"], &why["state_by"], &why["source"]),
+        (&json!("working"), &json!("hook"), &json!("someone"))
+    );
+}
+
+/// The one that listens is the only program of Apollo that runs.
+#[test]
+fn who_listens_hears_of_agents_that_ran_before_and_of_new_ones() {
+    let Some(world) = world("listen") else { return };
+    let (first, terminal) = pane(&world);
+    let (second, _) = pane(&world);
+    let core = |terminal: &str, line: &str| {
+        world.core(&["send", terminal, line]);
+    };
+    core(&terminal, "gemini");
+    wait_until("core sees it", || {
+        world.terminal(&terminal)["agent"]["kind"] == "gemini"
+    });
+    assert!(
+        document(&world, &terminal).is_null(),
+        "nobody wrote it down"
+    );
+    let wanted = [
+        json!({"type": "pane.agent_status_changed", "pane_id": first, "agent_status": "blocked"}),
+        json!({"type": "pane.agent_detected"}),
+    ];
+    let subscriber = Subscriber::start(&world, &wanted);
+    let heard = std::cell::RefCell::new(Vec::new());
+    let hears = |what: &str, pane: &str| {
+        wait_until(what, || {
+            let mut heard = heard.borrow_mut();
+            heard.extend(subscriber.take());
+            let is = |event: &Value| event["event"] == what && event["data"]["pane_id"] == pane;
+            heard.iter().any(is)
+        });
+    };
+    wait_until("it is written down", || {
+        document(&world, &terminal)["kind"] == "gemini"
+    });
+    core(&terminal, "blocked");
+    hears("pane.agent_status_changed", &first);
+    let other = world.result(&["pane", "get", &second])["pane"]["terminal_id"].take();
+    core(other.as_str().unwrap(), "codex");
+    hears("pane_agent_detected", &second);
 }
 
 #[test]

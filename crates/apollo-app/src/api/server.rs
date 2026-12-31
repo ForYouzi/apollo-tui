@@ -275,6 +275,14 @@ fn handle_connection(
     let request_id = request.id.clone();
     let method = api_method_name(&request.method);
 
+    if matches!(request.method, Method::EventsSubscribe(_) | Method::EventsWait(_))
+        && crate::engine::role() == Some(crate::engine::Role::Command)
+    {
+        // These are answered here. The main loop hears of them by this, and writes down which agents
+        // run while no window does it.
+        let list = Method::WorkspaceList(crate::api::schema::EmptyParams::default());
+        handle_request(Request { id: request_id.clone(), method: list }, api_tx);
+    }
     match request.method {
         Method::EventsSubscribe(params) => {
             let result = stream_subscriptions(

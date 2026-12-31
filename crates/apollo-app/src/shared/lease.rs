@@ -94,8 +94,10 @@ impl Holder {
     pub(crate) fn keep(&mut self, store: &dyn Store, clock: &dyn Clock) -> bool {
         let now = clock.now_ms();
         if std::mem::take(&mut self.changed) {
-            if let (Some((_, version)), Ok((_, latest))) = (&self.held, store.get(&self.document)) {
-                if *version != latest {
+            if let (Some((_, version)), Ok((value, latest))) = (&self.held, store.get(&self.document)) {
+                // After core began anew, another one can have it with the same number.
+                let lease: Lease = serde_json::from_value(value).unwrap_or_default();
+                if *version != latest || lease.holder != self.me {
                     self.held = None;
                 }
             }

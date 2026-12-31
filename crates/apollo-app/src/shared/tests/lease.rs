@@ -52,3 +52,20 @@ fn a_holder_with_another_clock_loses_the_lease_when_it_stops_to_renew() {
     fake.sleep_ms(LEASE_MS);
     assert!(second.keep(&*fake, &*fake));
 }
+
+/// Core keeps no lease when it begins anew, and counts from the start again.
+#[test]
+fn a_lease_with_the_same_number_can_be_of_somebody_else() {
+    let fake = Fake::new();
+    let mut first = Holder::new("windows", "a");
+    assert!(first.keep(&*fake, &*fake));
+    let version = fake.doc(first.document()).1;
+    let (now, other) = (fake.now_ms(), Fake::new());
+    other.sleep_ms(now.saturating_sub(other.now_ms()));
+    let mut second = Holder::new("windows", "b");
+    assert!(second.keep(&*other, &*other));
+    assert_eq!(other.doc(second.document()).1, version);
+    first.look_again();
+    assert!(!first.keep(&*other, &*other));
+    assert!(second.keep(&*other, &*other));
+}

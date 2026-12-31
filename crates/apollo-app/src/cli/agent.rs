@@ -116,6 +116,9 @@ fn explained(explain: &serde_json::Value) -> Vec<String> {
         format!("state: {}", text("state")),
         format!("told by: {by}"),
     ];
+    if let Some(age) = explain["age_ms"].as_u64() {
+        lines.push(format!("for: {}", crate::client::short_age(age / 60_000)));
+    }
     if let Some(message) = explain["message"].as_str() {
         lines.push(format!("message: {message}"));
     }

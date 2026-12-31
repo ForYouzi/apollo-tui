@@ -2,7 +2,7 @@
 //! how they are. The one that leads keeps what core has no place for: the documents about agents,
 //! their names, how they start again, and the panes of programs that ended.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,6 +29,8 @@ pub(super) const LEASE: &str = "windows";
 const TIDY_EVERY: Duration = Duration::from_secs(30);
 /// How often it looks whether the lease is free or needs a renewal. Mostly that asks nobody.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// So long an agent has to look like none before it counts as gone.
+const MISSED: Duration = Duration::from_secs(30);
 const DRAWN_BY_THEN: Duration = Duration::from_secs(2);
 
 pub(super) struct Leading {
@@ -41,6 +43,8 @@ pub(super) struct Leading {
     returns: bool,
     /// The terminals whose processes core lists now.
     asked: HashSet<TerminalId>,
+    /// Agents that live and look like none, while core sees none, and since when.
+    unclear: HashMap<TerminalId, Instant>,
 }
 
 impl Leading {
@@ -52,6 +56,7 @@ impl Leading {
             ways_back: WaysBack::default(),
             returns,
             asked: HashSet::new(),
+            unclear: HashMap::new(),
         }
     }
 }
@@ -77,18 +82,17 @@ impl App {
         crate::thread_spawn::spawn_named("apollo-lease", move || {
             let mut lease = Holder::new(LEASE, &me);
             let mut held = false;
+            let (left, name) = (store.clone(), me.clone());
+            // It gives back only what is its own.
+            crate::engine::at_exit(move || {
+                lease::give_back(left.as_ref(), &lease::document(LEASE), &name);
+            });
             loop {
                 let holds = lease.keep(store.as_ref(), &SystemClock);
-                if std::mem::replace(&mut held, holds) != holds {
-                    if holds {
-                        let (store, me) = (store.clone(), me.clone());
-                        crate::engine::at_exit(move || {
-                            lease::give_back(store.as_ref(), &lease::document(LEASE), &me);
-                        });
-                    }
-                    if events.blocking_send(AppEvent::Core(CoreNews::Leads(holds))).is_err() {
-                        return;
-                    }
+                let turned = std::mem::replace(&mut held, holds) != holds;
+                let news = AppEvent::Core(CoreNews::Leads(holds));
+                if turned && events.blocking_send(news).is_err() {
+                    return;
                 }
                 match told.recv_timeout(LOOK_EVERY) {
                     Ok(()) => lease.look_again(),
@@ -128,6 +132,14 @@ impl App {
 
     /// Does what only one window does, if it is this one.
     pub(super) fn lead(&mut self) {
+        if crate::engine::role() == Some(Role::Command) {
+            // Only one that goes on hears something new.
+            let heard = self.on_core.as_mut().is_some_and(|on| on.agents.take_changed());
+            if heard && self.nobody_leads() {
+                self.tidy_names_now();
+            }
+            return;
+        }
         let now = Instant::now();
         let Some(leading) = self.leading().filter(|leading| leading.holds) else { return };
         let is_due = now >= leading.tidy_at;
@@ -149,11 +161,10 @@ impl App {
             "workspace.", "worktree.",
         ];
         let name = method.operation().name;
-        let Some(store) = self.store() else { return };
         if !about_terminals.iter().any(|start| name.starts_with(start)) {
             return;
         }
-        if !lease::is_held(store.as_ref(), &SystemClock, LEASE) {
+        if self.nobody_leads() {
             if let (None, Some(core)) = (crate::core::machines::elsewhere(), self.core()) {
                 let on = self.on_core.as_ref();
                 if on.is_some_and(|on| on.agents.records.iter().any(|(_, record)| is_helper(record))) {
@@ -172,14 +183,19 @@ impl App {
                     self.hear_conversation(&id);
                 }
             }
-            if let Some(on) = &mut self.on_core {
-                on.agents.look_at_names();
-            }
-            self.tidy_names();
+            self.tidy_names_now();
         }
         if matches!(name, "agent.get" | "agent.list" | "pane.get" | "pane.list") {
             self.wait_for_screens();
         }
+    }
+
+    /// Whether this is a command and no window is there that leads.
+    fn nobody_leads(&self) -> bool {
+        crate::engine::role() == Some(Role::Command)
+            && self
+                .store()
+                .is_some_and(|store| !lease::is_held(store.as_ref(), &SystemClock, LEASE))
     }
 
     fn terminals_to_keep(&self) -> Vec<TerminalId> {
@@ -197,12 +213,7 @@ impl App {
     /// open, a command that goes on does it, such as one that waits for an agent.
     pub(super) fn keep_agent(&mut self, id: &TerminalId) {
         let Some(keep) = self.agent_to_keep(id) else { return };
-        let nobody_leads = || {
-            let store = self.store();
-            store.is_some_and(|store| !lease::is_held(store.as_ref(), &SystemClock, LEASE))
-        };
-        let is_command = crate::engine::role() == Some(Role::Command);
-        if !self.leads() && !(is_command && nobody_leads()) {
+        if !self.leads() && !self.nobody_leads() {
             return;
         }
         match keep {
@@ -254,11 +265,21 @@ impl App {
             let owner = self.on_core.as_ref().and_then(|on| on.agents.owner(id.as_str()));
             let sight = self.recognize_agent_in(id, &list);
             let told = self.record(id).and_then(|record| record.agent);
-            if let (Sight::Unclear, Some(None), Some((_, owner))) = (sight, told, owner) {
-                // It lives, and core looked long enough: it is no agent any more.
-                if list.lives(owner.pid) {
-                    self.agent_ended(id, owner);
+            let Some(leading) = self.leading() else { return };
+            // Core tells none also for a moment after its agent is in front again.
+            let looks_like_none = match (sight, told, owner) {
+                (Sight::Unclear, Some(None), Some((_, owner))) if list.lives(owner.pid) => {
+                    let since = leading.unclear.entry(id.clone()).or_insert_with(Instant::now);
+                    since.elapsed() >= MISSED
                 }
+                _ => {
+                    leading.unclear.remove(id);
+                    false
+                }
+            };
+            if let Some((_, owner)) = owner.filter(|_| looks_like_none) {
+                leading.unclear.remove(id);
+                self.agent_ended(id, owner);
             }
             self.write_way_back(id);
         }
@@ -370,7 +391,8 @@ pub(crate) fn end_old_helpers(core: &Core) {
             && terminal["address"].as_str().is_some_and(|address| !address.contains('/'));
         if is_one {
             tracing::info!("ends the helper of an older Apollo");
-            core.post("terminal.kill", json!({"terminal": terminal["address"]}));
+            // With an answer: the connection can end right after this.
+            let _ = core.call("terminal.kill", json!({"terminal": terminal["address"]}));
         }
     }
 }

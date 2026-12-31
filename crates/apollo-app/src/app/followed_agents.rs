@@ -65,6 +65,11 @@ impl Agents {
             .is_some_and(|status| status.state == AgentState::Working)
     }
 
+    /// Whether an agent came, went or got another name since the last call.
+    pub(super) fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
     /// Something about the names may have changed that nobody looked at.
     pub(super) fn look_at_names(&mut self) {
         self.changed = true;
@@ -131,6 +136,9 @@ impl App {
     /// Core started again or this process missed something.
     pub(super) fn hear_terminals(&mut self, terminals: &Value) {
         self.load_agents(terminals);
+        // A core that began anew has no lease.
+        self.look_at_lease();
+        self.keep_all_agents();
         self.follow_all_conversations();
     }
 
@@ -327,7 +335,7 @@ impl App {
                 .filter(|(terminal, (agent, _))| {
                     agents.record(terminal).is_some_and(|record| {
                         agent.kind.is_some()
-                            && record.agent.is_some()
+                            && record.agent.flatten().is_some()
                             && record.status.is_none()
                             && !record.suspended
                             && !record.shell_in_front()
@@ -940,10 +948,12 @@ impl App {
     /// Hides names of agents that ended and gives them back, takes over names that another client
     /// gave, and puts the labels right.
     pub(super) fn tidy_names(&mut self) {
-        let Some(agents) = self.agents() else { return };
-        if !std::mem::take(&mut agents.changed) {
-            return;
+        if self.agents().is_some_and(Agents::take_changed) {
+            self.tidy_names_now();
         }
+    }
+
+    pub(super) fn tidy_names_now(&mut self) {
         let Some(on) = &self.on_core else { return };
         let mut next = on.agents.names.clone();
         let running: Vec<_> = self
