@@ -94,9 +94,6 @@ pub(crate) struct Agent {
     /// it keeps its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unclear: Option<String>,
-    /// Its first prompt is on the screen, though its state is not clear yet.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ready: bool,
     /// What decides whether a report of a hook counts.
     #[serde(default)]
     pub reports: HookMemory,

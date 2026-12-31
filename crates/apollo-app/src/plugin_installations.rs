@@ -434,7 +434,6 @@ mod tests {
                 &crate::config::Config::default(),
                 crate::app::AppPolicy {
                     persist_plugin_registry: true,
-                    ..crate::app::AppPolicy::TEST
                 },
                 rx,
                 crate::api::EventHub::default(),
@@ -454,7 +453,6 @@ mod tests {
                 &crate::config::Config::default(),
                 crate::app::AppPolicy {
                     persist_plugin_registry: true,
-                    ..crate::app::AppPolicy::TEST
                 },
                 rx,
                 crate::api::EventHub::default(),

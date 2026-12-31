@@ -5,7 +5,7 @@ use crate::start_program::StartProgram as _;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -368,6 +368,9 @@ pub(crate) struct Core {
     shared: Mutex<Shared>,
     next_id: AtomicU64,
     hello: Value,
+    is_far: bool,
+    /// It can change when core ends and a newer one comes.
+    knows_agents: AtomicBool,
     ahead: Mutex<Ahead>,
     /// All that is followed on another machine. Here a call takes no time.
     kept: Mutex<Kept>,
@@ -384,7 +387,7 @@ fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Starts `command` and greets core.
 type Dialed = (Child, Line, BufReader<ChildStdout>, Value);
 
-fn dial(command: &mut Command) -> Result<Dialed, CoreError> {
+fn dial(command: &mut Command, is_far: bool) -> Result<Dialed, CoreError> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -413,7 +416,7 @@ fn dial(command: &mut Command) -> Result<Dialed, CoreError> {
         .map_err(|error| CoreError::unreachable(format!("bad greeting of apollo-core: {error}")))?;
     let hello = &reply["result"];
     match reply["error"]["data"]["kind"].as_str() {
-        _ if reply["error"].is_null() => check(hello)?,
+        _ if reply["error"].is_null() => check(hello, is_far)?,
         Some("unsupported_generation") => return Err(too_new("")),
         _ => return Err(CoreError::from_reply(&reply["error"])),
     }
@@ -436,8 +439,14 @@ fn too_new(version: &str) -> CoreError {
     )
 }
 
-/// Whether Apollo can work with the core that said this about itself.
-fn check(hello: &Value) -> Result<(), CoreError> {
+/// Whether core says which agents run, or that a person turned that off. One before 0.1.4 can't.
+fn knows_agents(hello: &Value) -> bool {
+    hello["agents"].is_boolean()
+}
+
+/// Whether Apollo can work with the core that said this about itself. One on another machine works
+/// without a word about its agents: somebody else may have to update it.
+fn check(hello: &Value, is_far: bool) -> Result<(), CoreError> {
     let version = hello["version"].as_str().unwrap_or("?");
     let generation = hello["generation"].as_u64().unwrap_or(0);
     if generation > GENERATION.into() {
@@ -447,7 +456,10 @@ fn check(hello: &Value) -> Result<(), CoreError> {
         let methods = hello["methods"].as_array();
         methods.is_some_and(|methods| methods.iter().any(|known| known == method))
     };
-    if generation == u64::from(GENERATION) && METHODS.iter().all(has) {
+    if generation == u64::from(GENERATION)
+        && METHODS.iter().all(has)
+        && (is_far || knows_agents(hello))
+    {
         return Ok(());
     }
     Err(CoreError::new(
@@ -461,26 +473,29 @@ fn check(hello: &Value) -> Result<(), CoreError> {
 
 impl Core {
     pub(crate) fn connect(command: Command) -> Result<Arc<Self>, CoreError> {
-        Self::connect_with(command, Kept::only(apollo_hooks::DOCUMENT))
+        Self::connect_with(command, Kept::only(apollo_hooks::DOCUMENT), false)
     }
 
     /// Keeps documents: each call takes a trip to another machine.
     pub(crate) fn connect_far(command: Command) -> Result<Arc<Self>, CoreError> {
-        Self::connect_with(command, Kept::default())
+        Self::connect_with(command, Kept::default(), true)
     }
 
     fn connect_with(
         mut command: Command,
         kept: Kept,
+        is_far: bool,
     ) -> Result<Arc<Self>, CoreError> {
-        let (child, line, reader, hello) = dial(&mut command)?;
+        let (child, line, reader, hello) = dial(&mut command, is_far)?;
         let core = Arc::new(Self {
             command: Mutex::new(command),
             line: Mutex::new(line),
             child: Mutex::new(child),
             shared: Mutex::default(),
             next_id: AtomicU64::new(1),
+            knows_agents: AtomicBool::new(knows_agents(&hello)),
             hello,
+            is_far,
             ahead: Mutex::default(),
             kept: Mutex::new(kept),
             told: Condvar::new(),
@@ -509,6 +524,11 @@ impl Core {
     /// What core said about itself.
     pub(crate) fn hello(&self) -> &Value {
         &self.hello
+    }
+
+    /// Whether it says which agents run and how they are.
+    pub(crate) fn knows_agents(&self) -> bool {
+        self.knows_agents.load(Ordering::Acquire)
     }
 
     /// The permanent id of this core.
@@ -1136,8 +1156,8 @@ fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
         if !super::machines::may_dial() {
             continue;
         }
-        let dialed = dial(&mut lock(&core.command));
-        let (child, mut line, reader, _) = match dialed {
+        let dialed = dial(&mut lock(&core.command), core.is_far);
+        let (child, mut line, reader, hello) = match dialed {
             Ok(dialed) => dialed,
             Err(error) => {
                 tracing::debug!(
@@ -1149,6 +1169,7 @@ fn come_back(core: &Weak<Core>, streams: Vec<Open>) {
             }
         };
         core.hang_up();
+        core.knows_agents.store(knows_agents(&hello), Ordering::Release);
         *lock(&core.child) = child;
         {
             let mut current = lock(&core.line);
@@ -1396,30 +1417,43 @@ mod tests {
     use super::*;
 
     fn hello(generation: u32, methods: &[&str]) -> Value {
-        json!({"generation": generation, "version": "0.0.9", "methods": methods})
+        json!({"generation": generation, "version": "0.0.9", "methods": methods, "agents": true})
     }
 
     #[test]
     fn a_core_that_lacks_a_method_has_to_be_updated() {
-        assert_eq!(check(&hello(GENERATION, METHODS)), Ok(()));
+        assert_eq!(check(&hello(GENERATION, METHODS), false), Ok(()));
         for old in [
             hello(GENERATION, &METHODS[1..]),
             hello(0, METHODS),
             json!({}),
         ] {
-            let error = check(&old).unwrap_err();
+            let error = check(&old, false).unwrap_err();
             assert_eq!(error.kind, "needs_update");
             assert!(error.message.ends_with(" update`"), "{error}");
         }
-        assert!(check(&hello(GENERATION, &[]))
+        assert!(check(&hello(GENERATION, &[]), false)
             .unwrap_err()
             .message
             .starts_with("apollo-core 0.0.9 is too old for this apollo; run `"));
     }
 
     #[test]
+    fn a_core_that_says_nothing_about_agents_is_too_old_here_and_works_on_another_machine() {
+        let mut hello = hello(GENERATION, METHODS);
+        for off_or_on in [false, true] {
+            hello["agents"] = json!(off_or_on);
+            assert_eq!(check(&hello, false), Ok(()));
+        }
+        hello.as_object_mut().unwrap().remove("agents");
+        assert_eq!(check(&hello, false).unwrap_err().kind, "needs_update");
+        assert_eq!(check(&hello, true), Ok(()));
+        assert!(check(&json!({}), true).is_err());
+    }
+
+    #[test]
     fn a_core_of_another_generation_wants_a_newer_apollo() {
-        let error = check(&hello(GENERATION + 1, METHODS)).unwrap_err();
+        let error = check(&hello(GENERATION + 1, METHODS), false).unwrap_err();
         assert_eq!(error.kind, "too_new");
         assert!(error.message.ends_with(crate::brand::INSTALL_COMMAND));
         assert!(error.message.contains("apollo-core 0.0.9 is too new"));

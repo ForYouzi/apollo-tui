@@ -39,38 +39,6 @@ fn a_lease_that_is_given_back_is_free_at_once() {
     assert!(!first.keep(&*fake, &*fake), "it has to notice that somebody else has it");
 }
 
-/// The holder renews it all the time, and over a slow line each look would hold up a key.
-#[test]
-fn what_is_told_of_a_lease_needs_no_look() {
-    let fake = Fake::new();
-    let (mut first, mut second) = (Holder::new("detect", "a"), Holder::new("detect", "b"));
-    assert!(first.keep(&*fake, &*fake) && !second.keep(&*fake, &*fake));
-    let looks = Arc::new(AtomicU64::new(0));
-    let count = looks.clone();
-    fake.on_call(move |_, _| {
-        count.fetch_add(1, Ordering::Relaxed);
-    });
-    let hear = |holder: &mut Holder| {
-        let (value, version) = fake.doc(holder.document());
-        holder.hear(value, version, &*fake);
-    };
-    for _ in 0..4 {
-        fake.sleep_ms(6_000);
-        assert!(first.keep(&*fake, &*fake));
-        looks.store(0, Ordering::Relaxed);
-        for holder in [&mut first, &mut second] {
-            hear(holder);
-        }
-        assert!(first.keep(&*fake, &*fake) && !second.keep(&*fake, &*fake));
-        assert_eq!(looks.load(Ordering::Relaxed), 0);
-    }
-    lease::give_back(&*fake, first.document(), "a");
-    hear(&mut second);
-    assert!(second.keep(&*fake, &*fake), "it is free at once");
-    hear(&mut first);
-    assert!(!first.keep(&*fake, &*fake), "somebody else has it");
-}
-
 #[test]
 fn a_holder_with_another_clock_loses_the_lease_when_it_stops_to_renew() {
     let fake = Fake::new();
@@ -83,4 +51,21 @@ fn a_holder_with_another_clock_loses_the_lease_when_it_stops_to_renew() {
     assert!(!second.keep(&*fake, &*fake));
     fake.sleep_ms(LEASE_MS);
     assert!(second.keep(&*fake, &*fake));
+}
+
+/// Core keeps no lease when it begins anew, and counts from the start again.
+#[test]
+fn a_lease_with_the_same_number_can_be_of_somebody_else() {
+    let fake = Fake::new();
+    let mut first = Holder::new("windows", "a");
+    assert!(first.keep(&*fake, &*fake));
+    let version = fake.doc(first.document()).1;
+    let (now, other) = (fake.now_ms(), Fake::new());
+    other.sleep_ms(now.saturating_sub(other.now_ms()));
+    let mut second = Holder::new("windows", "b");
+    assert!(second.keep(&*other, &*other));
+    assert_eq!(other.doc(second.document()).1, version);
+    first.look_again();
+    assert!(!first.keep(&*other, &*other));
+    assert!(second.keep(&*other, &*other));
 }

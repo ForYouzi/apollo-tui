@@ -235,25 +235,17 @@ cli_projection! {
 }
 
 pub(crate) struct Explain {
-    pub(crate) target: Option<String>,
-    pub(crate) file: Option<String>,
-    pub(crate) agent: Option<String>,
+    pub(crate) target: String,
     pub(crate) json: bool,
-    pub(crate) verbose: bool,
 }
 
 cli_projection! {
     ExplainProjection for Explain {
-        target => Field::new(None).input(Input::positional("target", 0, |slot, value| {
-            *slot = Some(value.to_owned()); Ok(())
-        }).value_name("TARGET").configure(|arg| arg.required(false).allow_hyphen_values(false).conflicts_with("file"))),
-        file => Field::new(None).input(optional_text("file", "PATH").path().configure(|arg| arg.requires("agent"))),
-        agent => Field::new(None).input(optional_text("agent", "LABEL").configure(|arg| arg.requires("file").conflicts_with("target"))),
+        target => Field::new(String::new()).input(target()),
         json => Field::new(false)
             .input(Input::flag("json", |slot, _| { *slot = true; Ok(()) }))
             .input(Input::value("format", "FORMAT", |slot, value| { *slot = parse_choice(EXPLAIN_FORMATS, "explain format", value)?; Ok(()) })
                 .configure(|arg| choices(arg, EXPLAIN_FORMATS))),
-        verbose => Field::new(false).input(Input::flag("verbose", |slot, _| { *slot = true; Ok(()) }).configure(|arg| arg.short('v'))),
     }
 }
 
@@ -320,8 +312,8 @@ pub(crate) fn command() -> Command {
             .after_help("The pane must be at its interactive shell prompt. Success means the expected agent was detected in the same terminal and is ready for input.\n\nnext: apollo agent prompt <TARGET> <TEXT> --wait"))
         .subcommand(leaf("attach", AttachProjection::arguments(), "Attach directly to an agent terminal")
             .override_usage("apollo agent attach <TARGET> [OPTIONS]"))
-        .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
-            .group(ArgGroup::new("explain_source").args(["target", "file"]).required(true)))
+        .subcommand(leaf("explain", ExplainProjection::arguments(), "Say which agent runs, how it is, and who says so")
+            .override_usage("apollo agent explain <TARGET> [OPTIONS]"))
         .subcommand(leaf("interrupt", TargetProjection::arguments(), "Tell an agent to stop its work, as with Esc")
             .override_usage("apollo agent interrupt <TARGET>"))
         .subcommand(leaf("detach", TargetProjection::arguments(), "Detach an agent from its tab and keep it running in the background")

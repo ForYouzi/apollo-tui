@@ -169,8 +169,6 @@ pub(crate) struct GhosttyPaneTerminal {
     pub core: Mutex<GhosttyPaneCore>,
     #[cfg(test)]
     pub(super) scroll_metrics_reads: std::sync::atomic::AtomicUsize,
-    #[cfg(all(test, unix))]
-    pub(super) detection_text_reads: std::sync::atomic::AtomicUsize,
     key_encoder: Mutex<crate::ghostty::KeyEncoder>,
     pending_pty_responses: Arc<Mutex<Vec<Bytes>>>,
 }
@@ -209,11 +207,6 @@ impl GhosttyPaneCore {
 
     fn show(&mut self, told: &Told) {
         self.show_title(&told.title);
-        let progress: String = told.progress.chars().filter(|c| !c.is_control()).collect();
-        if self.agent_osc_state.latest_progress() != progress {
-            self.agent_osc_state
-                .observe(format!("\x1b]9;{progress}\x07").as_bytes());
-        }
     }
 }
 
@@ -221,16 +214,12 @@ impl GhosttyPaneCore {
 #[derive(Debug, Default)]
 pub(super) struct Told {
     pub(super) title: String,
-    /// What came after `9;`.
-    pub(super) progress: String,
 }
 
 impl Told {
     pub(super) fn of(record: &serde_json::Value) -> Self {
-        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
         Self {
-            title: text(&record["title"]),
-            progress: text(&record["progress"]["raw"]),
+            title: record["title"].as_str().unwrap_or_default().to_owned(),
         }
     }
 }
@@ -576,11 +565,6 @@ impl PaneTerminal {
         self.ghostty.detection_text()
     }
 
-    /// The flag permits reuse only when a later read cannot refresh Windows fallback text.
-    pub(crate) fn detection_text_for_cache(&self) -> (String, bool) {
-        self.ghostty.detection_text_for_cache()
-    }
-
     pub(crate) fn try_compression_activity(&self) -> Result<Option<u64>, crate::ghostty::Error> {
         self.ghostty.try_compression_activity()
     }
@@ -688,19 +672,6 @@ impl PaneTerminal {
 
     pub fn terminal_title(&self) -> Option<String> {
         self.ghostty.terminal_title()
-    }
-
-    pub fn agent_osc_title(&self) -> String {
-        self.ghostty.agent_osc_title()
-    }
-
-    pub fn agent_osc_progress(&self) -> String {
-        self.ghostty.agent_osc_progress()
-    }
-
-    /// Clears retained OSC title/progress evidence on foreground agent change.
-    pub fn clear_agent_osc_state(&self) {
-        self.ghostty.clear_agent_osc_state()
     }
 
     pub fn keyboard_protocol(&self) -> crate::input::KeyboardProtocol {
@@ -1515,8 +1486,6 @@ impl GhosttyPaneTerminal {
         Ok(Self {
             #[cfg(test)]
             scroll_metrics_reads: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(all(test, unix))]
-            detection_text_reads: std::sync::atomic::AtomicUsize::new(0),
             core: Mutex::new(GhosttyPaneCore {
                 #[cfg(test)]
                 dirty_collection_hook: None,
@@ -1666,7 +1635,6 @@ impl GhosttyPaneTerminal {
         core.cursor_settle_state = CursorPositionSettleState::default();
         let told = told.unwrap_or_else(|| Told {
             title: core.agent_osc_state.terminal_title().unwrap_or_default().to_owned(),
-            progress: core.agent_osc_state.latest_progress().to_owned(),
         });
         core.agent_osc_state = AgentOscStateTracker::default();
         core.show(&told);
@@ -1803,32 +1771,6 @@ impl GhosttyPaneTerminal {
             .lock()
             .ok()
             .and_then(|core| core.agent_osc_state.terminal_title().map(str::to_string))
-    }
-
-    /// Returns the latest OSC 0/2 title retained for agent detection, or `""`
-    /// if no title has been seen or the last update was an empty clear.
-    pub fn agent_osc_title(&self) -> String {
-        self.core
-            .lock()
-            .map(|core| core.agent_osc_state.latest_title().to_owned())
-            .unwrap_or_default()
-    }
-
-    /// Returns the latest OSC 9 progress payload retained for agent detection,
-    /// or `""` if none has been seen.
-    pub fn agent_osc_progress(&self) -> String {
-        self.core
-            .lock()
-            .map(|core| core.agent_osc_state.latest_progress().to_owned())
-            .unwrap_or_default()
-    }
-
-    /// Clears retained OSC title/progress evidence when the pane's foreground
-    /// agent changes, so a new agent process starts from a blank OSC slate.
-    pub fn clear_agent_osc_state(&self) {
-        if let Ok(mut core) = self.core.lock() {
-            core.agent_osc_state.clear_retained();
-        }
     }
 
     pub fn process_pty_bytes(
@@ -2459,17 +2401,10 @@ impl GhosttyPaneTerminal {
     }
 
     pub fn detection_text(&self) -> String {
-        self.detection_text_for_cache().0
-    }
-
-    pub(crate) fn detection_text_for_cache(&self) -> (String, bool) {
-        #[cfg(all(test, unix))]
-        self.detection_text_reads
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.core
             .lock()
             .ok()
-            .and_then(|mut core| ghostty_detection_text_for_cache(&mut core).ok())
+            .and_then(|mut core| ghostty_detection_text(&mut core).ok())
             .unwrap_or_default()
     }
 
@@ -3126,12 +3061,6 @@ fn ghostty_visible_ansi(core: &GhosttyPaneCore) -> Result<String, crate::ghostty
 }
 
 fn ghostty_detection_text(core: &mut GhosttyPaneCore) -> Result<String, crate::ghostty::Error> {
-    ghostty_detection_text_for_cache(core).map(|(text, _)| text)
-}
-
-fn ghostty_detection_text_for_cache(
-    core: &mut GhosttyPaneCore,
-) -> Result<(String, bool), crate::ghostty::Error> {
     let lines = core
         .terminal
         .rows()
@@ -3139,16 +3068,7 @@ fn ghostty_detection_text_for_cache(
         .map(|rows| usize::from(rows).max(1))
         .unwrap_or(DEFAULT_DETECTION_ROWS);
     let text = ghostty_recent_text_for_terminal(&core.terminal, lines)?;
-    Ok(finish_detection_text(core, text, lines))
-}
-
-fn finish_detection_text(core: &mut GhosttyPaneCore, text: String, lines: usize) -> (String, bool) {
-    // Windows fallback reads may refresh deferred history without a content revision.
-    let reusable = !cfg!(windows) || !text.trim().is_empty();
-    (
-        finish_recent_snapshot(core, text, lines, false).text,
-        reusable,
-    )
+    Ok(finish_recent_snapshot(core, text, lines, false).text)
 }
 
 #[cfg(windows)]
@@ -7084,16 +7004,15 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let new = || crate::ghostty::Terminal::new(20, 5, 0).unwrap();
         let pane = GhosttyPaneTerminal::new(new(), tx).unwrap();
-        let record = serde_json::json!({"title": "work", "progress": {"raw": "4;1;-1"}});
+        let record = serde_json::json!({"title": "work"});
         pane.replace_terminal(new(), Some(Told::of(&record))).unwrap();
-        let told = || (pane.agent_osc_title(), pane.agent_osc_progress());
-        let both = ("work".to_owned(), "4;1;-1".to_owned());
-        assert_eq!(told(), both);
+        let told = Some("work".to_owned());
+        assert_eq!(pane.terminal_title(), told);
         pane.forget().unwrap();
-        assert_eq!(told(), both, "core said nothing");
-        let record = serde_json::json!({"title": "", "progress": null});
+        assert_eq!(pane.terminal_title(), told, "core said nothing");
+        let record = serde_json::json!({"title": ""});
         pane.replace_terminal(new(), Some(Told::of(&record))).unwrap();
-        assert_eq!(told(), Default::default());
+        assert_eq!(pane.terminal_title(), None);
     }
 
     /// It is as large as the whole screen, also when that is empty.

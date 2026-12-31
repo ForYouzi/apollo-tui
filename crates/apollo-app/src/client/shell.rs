@@ -10,6 +10,7 @@ mod machine_list;
 mod machine_diagnostics;
 mod tree;
 mod tree_age;
+pub(crate) use tree_age::short_age;
 mod tree_input;
 mod tree_render;
 mod workspace_navigation;

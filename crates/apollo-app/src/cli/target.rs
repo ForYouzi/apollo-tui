@@ -224,13 +224,7 @@ fn validate_machine_command(args: &[String]) -> Result<(), String> {
     let subcommand = args.get(2).map(String::as_str).unwrap_or_default();
     let supported = match command {
         "workspace" | "worktree" | "tab" | "pane" | "notification" => true,
-        "agent" => {
-            subcommand != "attach"
-                && !(subcommand == "explain"
-                    && args[3..]
-                        .iter()
-                        .any(|arg| arg == "--file" || arg.starts_with("--file=")))
-        }
+        "agent" => subcommand != "attach",
         "api" => matches!(subcommand, "snapshot" | "call" | "subscribe"),
         "status" => subcommand == "server",
         "plugin" => matches!(
@@ -251,7 +245,7 @@ fn validate_machine_command(args: &[String]) -> Result<(), String> {
         ),
         "server" => matches!(
             subcommand,
-            "stop" | "reload-config" | "agent-manifests" | "reload-agent-manifests"
+            "stop" | "reload-config"
         ),
         _ => false,
     };
@@ -387,7 +381,6 @@ mod tests {
             &["config", "reset-keys"],
             &["machine", "remove", "mac"],
             &["session", "delete", "default"],
-            &["server", "update-agent-manifests"],
             &["agent", "attach", "w4:p1"],
             &["terminal", "attach", "w4:p1"],
             &["terminal", "session", "control", "w4:p1"],

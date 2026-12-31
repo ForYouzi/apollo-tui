@@ -515,7 +515,7 @@ impl App {
             return available_shell_name(runtime);
         };
         let shell = self.on_core.as_ref()?.agents.record(id.as_str())?.pid?;
-        super::agent_watch::idle_shell(&core, id.as_str(), shell)
+        super::idle_shell::idle_shell(&core, id.as_str(), shell)
     }
 
     /// Whether this agent has the terminal now.
@@ -530,7 +530,7 @@ impl App {
         let Some(core) = self.core() else {
             return runtime_hosts_agent(runtime, expected);
         };
-        super::agent_watch::processes(&core, id.as_str()).is_some_and(|processes| {
+        super::idle_shell::processes(&core, id.as_str()).is_some_and(|processes| {
             matches!(processes.look_for(None, &crate::detect::Here), Sight::InFront(agent, _) if agent == expected)
         })
     }

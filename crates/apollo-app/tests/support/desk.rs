@@ -154,7 +154,6 @@ impl Desk {
     pub fn records(&self) -> Vec<Value> {
         let list = self.call("terminal.list", json!({}));
         let all = list["terminals"].as_array().unwrap();
-        // Not the helper.
         let mut own: Vec<_> = all
             .iter()
             .filter(|record| record["labels"]["apollo.pane"].is_string())

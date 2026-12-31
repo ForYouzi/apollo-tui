@@ -35,6 +35,7 @@ mod loop_config;
 mod machine_setup;
 mod notifications;
 mod shell;
+pub(crate) use shell::short_age;
 mod shell_runtime;
 mod startup;
 mod state;

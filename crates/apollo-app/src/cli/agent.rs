@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use crate::api::schema::{
     AgentPromptParams, AgentReadParams, AgentReattachParams, AgentRenameParams,
-    AgentSendKeysParams, AgentStartParams, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody,
-    ErrorResponse, Method, PaneProcessInfoParams, PaneTarget, Request,
+    AgentSendKeysParams, AgentStartParams, AgentTarget, AgentWaitParams, EmptyParams,
+    Method, PaneProcessInfoParams, PaneTarget, Request,
 };
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -84,189 +84,48 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
-    let bindings::Explain {
-        file,
-        agent,
-        json,
-        verbose,
-        target,
-    } = params;
-
-    let explain = if let Some(path) = file {
-        if target.is_some() {
-            eprintln!("usage: apollo agent explain --file PATH --agent LABEL [--json]");
-            return Ok(2);
-        }
-        let Some(agent_label) = agent else {
-            eprintln!("apollo agent explain --file requires --agent LABEL");
-            return Ok(2);
-        };
-        let content = match std::fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(err) => {
-                let response = ErrorResponse {
-                    id: "cli:agent:explain".into(),
-                    error: ErrorBody {
-                        code: "agent_explain_file_read_failed".into(),
-                        message: format!("failed to read agent explain file {path}: {err}"),
-                    },
-                };
-                let response = serde_json::to_string(&response).map_err(std::io::Error::other)?;
-                eprintln!("{response}");
-                return Ok(1);
-            }
-        };
-        crate::detect::manifest::explain_to_json_value(&crate::detect::manifest::explain_for_label(
-            &agent_label,
-            &content,
-        ))
-    } else {
-        let Some(target) = target else {
-            eprintln!("usage: apollo agent explain <target> [--json]");
-            eprintln!("usage: apollo agent explain --file PATH --agent LABEL [--json]");
-            return Ok(2);
-        };
-        if agent.is_some() {
-            eprintln!("--agent is only valid with --file");
-            return Ok(2);
-        }
-
-        let response = super::send_request(&Request {
-            id: "cli:agent:explain".into(),
-            method: Method::AgentExplain(AgentTarget {
-                target: target.to_owned(),
-            }),
-        })?;
+    let bindings::Explain { target, json } = params;
+    let response = super::send_request(&Request {
+        id: "cli:agent:explain".into(),
+        method: Method::AgentExplain(AgentTarget { target }),
+    })?;
+    if json || response.get("error").is_some() {
         if response.get("error").is_some() {
-            eprintln!("{}", serde_json::to_string(&response).unwrap());
-            return Ok(1);
+            return super::print_response(&response);
         }
-        response["result"]["explain"].clone()
-    };
-
-    if json {
-        println!("{explain}");
-    } else {
-        print_agent_explain_text(&explain, verbose);
+        println!("{}", response["result"]["explain"]);
+        return Ok(0);
+    }
+    for line in explained(&response["result"]["explain"]) {
+        println!("{line}");
     }
     Ok(0)
 }
 
-fn print_agent_explain_text(explain: &serde_json::Value, verbose: bool) {
-    println!("agent: {}", explain["agent"].as_str().unwrap_or("unknown"));
-    println!("state: {}", explain["state"].as_str().unwrap_or("unknown"));
-    println!(
-        "manifest: {} {}",
-        explain["manifest_source"].as_str().unwrap_or("none"),
-        explain["manifest_version"].as_str().unwrap_or("unknown")
-    );
-    if let Some(rule) = explain["matched_rule"].as_object() {
-        let rule_id = rule
-            .get("id")
-            .and_then(|value| value.as_str())
-            .unwrap_or("-");
-        println!(
-            "rule: {} (region={} priority={})",
-            rule_id,
-            rule.get("region")
-                .and_then(|value| value.as_str())
-                .unwrap_or("-"),
-            rule.get("priority")
-                .and_then(|value| value.as_i64())
-                .unwrap_or(0),
-        );
-        if let Some(preview) = matched_rule_region_preview(explain, rule_id) {
-            println!("evidence: {preview:?}");
-        }
-    } else {
-        println!("rule: none");
+/// What `agent.explain` answered, for a person.
+fn explained(explain: &serde_json::Value) -> Vec<String> {
+    let text = |field: &str| explain[field].as_str().unwrap_or("unknown").to_owned();
+    let by = match explain["state_by"].as_str() {
+        Some("agent") => "the agent itself".to_owned(),
+        Some("screen") => "apollo-core, which reads its screen".to_owned(),
+        Some("hook") => format!("the hook {}", text("source")),
+        _ => "nobody".to_owned(),
+    };
+    let mut lines = vec![
+        format!("agent: {}", text("agent")),
+        format!("state: {}", text("state")),
+        format!("told by: {by}"),
+    ];
+    if let Some(age) = explain["age_ms"].as_u64() {
+        lines.push(format!("for: {}", crate::client::short_age(age / 60_000)));
     }
-    if let Some(reason) = explain["fallback_reason"].as_str() {
-        println!("fallback_reason: {reason}");
+    if let Some(message) = explain["message"].as_str() {
+        lines.push(format!("message: {message}"));
     }
-    if let Some(reason) = explain["screen_detection_skip_reason"].as_str() {
-        println!("screen_detection_skip_reason: {reason}");
+    if explain["suspended"] == true {
+        lines.push("suspended: it waits behind its shell".to_owned());
     }
-    if let Some(reason) = explain["skipped_update_reason"].as_str() {
-        println!("skipped_update_reason: {reason}");
-    }
-    if let Some(warning) = explain["warning"].as_str() {
-        println!("warning: {warning}");
-    }
-
-    if !verbose {
-        return;
-    }
-
-    println!(
-        "visible: idle={} blocker={} working={}",
-        explain["visible_idle"].as_bool().unwrap_or(false),
-        explain["visible_blocker"].as_bool().unwrap_or(false),
-        explain["visible_working"].as_bool().unwrap_or(false)
-    );
-    println!(
-        "cached_remote_version: {}",
-        explain["cached_remote_version"].as_str().unwrap_or("none")
-    );
-    println!(
-        "local_override_shadowing_remote: {}",
-        explain["local_override_shadowing_remote"]
-            .as_bool()
-            .unwrap_or(false)
-    );
-    if let Some(status) = explain["remote_update_status"].as_str() {
-        println!("remote_update_status: {status}");
-    }
-    if let Some(error) = explain["remote_update_error"].as_str() {
-        println!("remote_update_error: {error}");
-    }
-    if let Some(evaluated_rules) = explain["evaluated_rules"]
-        .as_array()
-        .filter(|rules| !rules.is_empty())
-    {
-        println!("evaluated_rules:");
-        for rule in evaluated_rules {
-            println!(
-                "  {} {} priority={} region={} state={}",
-                if rule["matched"].as_bool().unwrap_or(false) {
-                    "✓"
-                } else {
-                    "✗"
-                },
-                rule["id"].as_str().unwrap_or("-"),
-                rule["priority"].as_i64().unwrap_or(0),
-                rule["region"].as_str().unwrap_or("-"),
-                rule["state"].as_str().unwrap_or("unknown")
-            );
-            let evidence = &rule["evidence"];
-            println!(
-                "    matchers: contains={:?} regex={:?} line_regex={:?} all={} any={} not={}",
-                evidence["contains"],
-                evidence["regex"],
-                evidence["line_regex"],
-                evidence["all_count"].as_u64().unwrap_or(0),
-                evidence["any_count"].as_u64().unwrap_or(0),
-                evidence["not_count"].as_u64().unwrap_or(0)
-            );
-            println!(
-                "    region: bytes={} preview={:?}",
-                evidence["region_bytes"].as_u64().unwrap_or(0),
-                evidence["region_preview"].as_str().unwrap_or("")
-            );
-        }
-    }
-}
-
-fn matched_rule_region_preview<'a>(
-    explain: &'a serde_json::Value,
-    rule_id: &str,
-) -> Option<&'a str> {
-    explain["evaluated_rules"]
-        .as_array()?
-        .iter()
-        .find(|rule| rule["id"].as_str() == Some(rule_id))?["evidence"]["region_preview"]
-        .as_str()
-        .filter(|preview| !preview.is_empty())
+    lines
 }
 
 fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {

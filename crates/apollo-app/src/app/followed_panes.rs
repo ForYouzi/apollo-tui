@@ -129,14 +129,6 @@ impl App {
                 }
                 continue;
             }
-            if runtime.watches_screen() {
-                // This process reads how its agent is.
-                followed.leaves.remove(id);
-                if !follows && followed.may_attach(id) {
-                    followed.attach(id, terminal, true);
-                }
-                continue;
-            }
             if !follows {
                 // Its program draws for the new size now, and not when a person looks at it.
                 if alone && terminal.wants_size() && followed.may_attach(id) {

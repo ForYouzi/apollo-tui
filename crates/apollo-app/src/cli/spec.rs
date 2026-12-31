@@ -164,20 +164,7 @@ fn server_command() -> Command {
                 ),
         )
         .subcommand(Command::new("reload-config").about("Read config.toml again in every window"))
-        .subcommand(
-            Command::new("agent-manifests")
-                .about("Show active agent detection manifests")
-                .arg(json_flag()),
-        )
-        .subcommand(
-            Command::new("update-agent-manifests")
-                .about("Fetch and reload agent detection manifests")
-                .arg(json_flag()),
-        )
-        .subcommand(
-            Command::new("reload-agent-manifests")
-                .about("Reload local agent detection manifest overrides"),
-        );
+;
     #[cfg(windows)]
     let command = command.arg(
         flag("allow-unelevated-clients")

@@ -250,12 +250,8 @@ impl World {
         let Value::Array(mut terminals) = answer["terminals"].take() else {
             panic!("{answer}");
         };
-        // The helper runs beside them, and `here` also lists those of `there`.
-        terminals.retain(|terminal| {
-            let address = terminal["address"].as_str().unwrap();
-            let name = terminal["name"].as_str().unwrap_or_default();
-            !name.starts_with("tui-helper") && !address.contains('/')
-        });
+        // `here` also lists those of `there`.
+        terminals.retain(|terminal| !terminal["address"].as_str().unwrap().contains('/'));
         terminals
     }
 

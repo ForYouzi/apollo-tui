@@ -796,15 +796,6 @@ fn a_child_that_lost_its_starter_unseen_is_in_the_background_later() {
     window.wait_for("↳");
     window.hang_up().end();
     // Nobody of Apollo runs when it happens.
-    let all = world.call("terminal.list", json!({}));
-    for helper in all["terminals"].as_array().unwrap() {
-        if helper["name"]
-            .as_str()
-            .is_some_and(|name| name.starts_with("tui-helper"))
-        {
-            world.call("terminal.kill", json!({"terminal": helper["address"]}));
-        }
-    }
     world.call("terminal.kill", json!({"terminal": terminal}));
     wait_until("claude ended", || has_ended(&world, &terminal));
     assert!(!has_ended(&world, &child));

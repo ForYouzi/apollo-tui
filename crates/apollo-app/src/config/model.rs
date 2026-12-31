@@ -11,19 +11,10 @@ use super::{
 
 pub const MAX_TOAST_DELAY_SECONDS: u64 = 3600;
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// All its settings are gone. An old config can still have them.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default)]
-pub struct UpdateConfig {
-    pub manifest_check: bool,
-}
-
-impl Default for UpdateConfig {
-    fn default() -> Self {
-        Self {
-            manifest_check: true,
-        }
-    }
-}
+pub struct UpdateConfig {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1343,19 +1334,6 @@ impl Default for AdvancedConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn update_config_defaults_and_parses() {
-        let default_config = Config::default();
-        assert!(default_config.update.manifest_check);
-
-        let toml = r#"
-[update]
-manifest_check = false
-"#;
-        let config: Config = toml::from_str(toml).unwrap();
-        assert!(!config.update.manifest_check);
-    }
 
     #[test]
     fn terminal_default_shell_defaults_empty_and_parses() {

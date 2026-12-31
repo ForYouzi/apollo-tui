@@ -19,8 +19,6 @@ pub(crate) enum Role {
     Window,
     /// Answers one command. It never changes the size of a pane.
     Command,
-    /// Does what has to go on while no window is open. It looks only at panes it has to read.
-    Helper,
 }
 
 /// How long the end of this process waits for a change of the layout.
@@ -243,18 +241,12 @@ pub(crate) fn start(role: Role) -> std::io::Result<()> {
         let _ends_too = EndsProcess;
         let failed = ready.clone();
         let result = crate::server::headless::run_engine(ready);
-        let left = result.is_ok() && crate::core::machines::elsewhere().is_some();
         if let Err(error) = result {
             tracing::error!("cannot go on: {}", crate::logging::known(&error));
             if let Err(std::sync::mpsc::SendError(Err(error))) = failed.send(Err(error)) {
                 // It worked before. The panic hook of a window gives the terminal back.
                 panic!("Apollo cannot go on: {error}");
             }
-        }
-        if role == Role::Helper {
-            // The next window or command starts another one. Without an error somebody stopped
-            // Apollo on the machine of this one, and nobody starts it again.
-            std::process::exit(i32::from(!left));
         }
     })?;
     started

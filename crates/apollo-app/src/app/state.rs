@@ -981,11 +981,8 @@ pub struct AppState {
     pub host_terminal_appearance: Option<HostAppearance>,
     /// True when the foreground host explicitly reported appearance via Mode 2031.
     pub host_terminal_appearance_explicit: bool,
-    /// Cached integration recommendations and detection manifest summaries.
+    /// Cached integration recommendations.
     pub integration_recommendations: Vec<crate::integration::IntegrationRecommendation>,
-    pub agent_manifest_summaries: Vec<crate::detect::manifest::AgentManifestSummary>,
-    /// Cached remote detection manifest update diagnostics for runtime/API status.
-    pub agent_manifest_update_status: crate::detect::manifest_update::ManifestUpdateStatus,
     /// Installed or linked plugins known to this running Apollo instance.
     pub(crate) installed_plugins: InstalledPluginRegistry,
     /// Pane ids opened through the plugin pane API.
@@ -1032,10 +1029,6 @@ impl AppState {
         _pane_id: crate::layout::PaneId,
     ) -> bool {
         true
-    }
-
-    pub(crate) fn refresh_agent_manifest_summaries(&mut self) {
-        self.agent_manifest_summaries = crate::detect::manifest::manifest_summaries();
     }
 
     pub(crate) fn integration_updates_available(&self) -> bool {
@@ -1227,9 +1220,6 @@ impl AppState {
             host_terminal_appearance: None,
             host_terminal_appearance_explicit: false,
             integration_recommendations: Vec::new(),
-            agent_manifest_summaries: Vec::new(),
-            agent_manifest_update_status:
-                crate::detect::manifest_update::ManifestUpdateStatus::default(),
             installed_plugins: std::collections::HashMap::new(),
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,

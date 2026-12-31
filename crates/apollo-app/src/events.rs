@@ -3,10 +3,13 @@
 //! Background tasks (PTY child watchers, future hook listeners, etc.) send
 //! events to the main loop through this channel. No polling needed.
 
+#[cfg(test)]
 use std::time::Instant;
 
 use crate::app::{RepositoryLease, WorktreeSubject};
-use crate::detect::{Agent, AgentState};
+#[cfg(test)]
+use crate::detect::Agent;
+use crate::detect::AgentState;
 use crate::layout::PaneId;
 use crate::workspace::{GitStatusCacheEntry, WorkspaceGitStatus};
 
@@ -97,8 +100,8 @@ pub(crate) enum CoreNews {
     Document(String),
     /// The document about a window: its name, and what core has under it.
     Window(String, Box<serde_json::Value>),
-    /// The lease of who looks at the agents, as core has it now.
-    Lease(Box<serde_json::Value>),
+    /// Whether this window does now for all others what only one does.
+    Leads(bool),
     /// The answer that the first of the waiting news needs is here.
     Came,
     /// A terminal changed: its address, what happened, and core's data about it.
@@ -149,9 +152,8 @@ pub enum AppEvent {
     PaneDied { pane_id: PaneId },
     /// A worktree-removal runtime could not be restored normally.
     WorktreeRuntimeRestoreFailed { pane_id: PaneId, operation_id: u64 },
-    /// The current Codex input screen is visible during managed startup.
-    CodexPromptObserved { pane_id: PaneId, ready: bool },
-    /// Fallback detector state changed in a pane.
+    /// An agent that says nothing got another state. Only tests tell it so: core does otherwise.
+    #[cfg(test)]
     StateChanged {
         pane_id: PaneId,
         agent: Option<Agent>,
@@ -215,12 +217,6 @@ pub enum AppEvent {
         source: String,
         agent_label: String,
         seq: Option<u64>,
-    },
-    /// Remote agent detection manifest update check finished.
-    AgentDetectionManifestsUpdated {
-        updated: Vec<crate::detect::manifest_update::ManifestUpdateCommit>,
-        activated: Vec<crate::detect::Agent>,
-        status: crate::detect::manifest_update::ManifestUpdateStatus,
     },
     /// A pane child reported its shell current directory through terminal
     /// metadata such as OSC 7.

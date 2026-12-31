@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
+use serde_json::json;
 
 use crate::api::schema::{
     AgentPromptParams, AgentReattachParams, AgentRenameParams, AgentSendKeysParams,
@@ -8,6 +9,7 @@ use crate::api::schema::{
     ResponseResult, SplitDirection,
 };
 use crate::app::App;
+use crate::shared::records::{Record, BY_OLD_SCREEN, BY_PROGRAM, BY_SCREEN};
 
 use super::responses::{encode_error, encode_error_body, encode_success};
 
@@ -456,75 +458,41 @@ impl App {
         )
     }
 
+    /// Which agent runs, how it is, and who says so.
     pub(super) fn handle_agent_explain(&mut self, id: String, target: AgentTarget) -> String {
         let resolved = match self.resolve_agent_target(&target.target) {
             Ok(resolved) => resolved,
             Err(err) => return encode_error_body(id, self.agent_target_error_body(err)),
         };
-        let Some((pane, _workspace_id)) = self.lookup_runtime(resolved.ws_idx, resolved.pane_id)
-        else {
-            return agent_not_found(id, &target.target);
-        };
-        let Some(terminal_id) = self
-            .state
-            .workspaces
-            .get(resolved.ws_idx)
+        let workspace = self.state.workspaces.get(resolved.ws_idx);
+        let found = workspace
             .and_then(|workspace| workspace.terminal_id(resolved.pane_id))
-        else {
+            .and_then(|terminal_id| Some((terminal_id, self.state.terminals.get(terminal_id)?)));
+        let Some((terminal_id, terminal)) = found else {
             return agent_not_found(id, &target.target);
         };
-        let Some(terminal) = self.state.terminals.get(terminal_id) else {
-            return agent_not_found(id, &target.target);
-        };
-        if terminal.full_lifecycle_hook_authority_active() {
-            let explain = serde_json::json!({
-                "agent": terminal.effective_agent_label().unwrap_or("unknown"),
-                "state": crate::detect::manifest::agent_state_label(terminal.state),
-                "manifest_source": null,
-                "manifest_version": null,
-                "cached_remote_version": null,
-                "local_override_shadowing_remote": false,
-                "remote_update_status": null,
-                "remote_update_error": null,
-                "matched_rule": null,
-                "visible_idle": false,
-                "visible_blocker": false,
-                "visible_working": false,
-                "screen_detection_skipped": true,
-                "screen_detection_skip_reason": "full_lifecycle_hook_authority",
-                "skip_state_update": false,
-                "skipped_update_reason": null,
-                "fallback_reason": null,
-                "warning": null,
-                "evaluated_rules": [],
-            });
-            return encode_success(id, ResponseResult::AgentExplain { explain });
-        }
-        let Some(agent) = terminal.effective_known_agent().or(terminal.detected_agent) else {
-            return encode_error(
-                id,
-                "agent_explain_unavailable",
-                format!(
-                    "agent target {} does not have a detected agent label",
-                    target.target
-                ),
-            );
-        };
-
-        let screen = pane.detection_text();
-        let osc_title = pane.agent_osc_title();
-        let osc_progress = pane.agent_osc_progress();
-        let explain = crate::detect::manifest::explain_with_input(
-            agent,
-            crate::detect::manifest::DetectionInput {
-                screen: &screen,
-                osc_title: &osc_title,
-                osc_progress: &osc_progress,
+        let nothing = Record::default();
+        let record = self.record(terminal_id).unwrap_or(&nothing);
+        // What a hook says about a plain shell is only here: core forgets it.
+        let hook = terminal.hook_authority.as_ref().map(|hook| hook.source.as_str());
+        let owner = self.on_core.as_ref().and_then(|on| on.agents.owner(terminal_id.as_str()));
+        let explain = json!({
+            "agent": terminal.effective_agent_label(),
+            "state": terminal.state.label(),
+            "state_by": match record.status_by.as_deref() {
+                Some(BY_PROGRAM) => Some("agent"),
+                Some(BY_SCREEN | BY_OLD_SCREEN) => Some("screen"),
+                Some(_) => Some("hook"),
+                None => hook.map(|_| "hook"),
             },
-        );
-        let value = crate::detect::manifest::explain_to_json_value(&explain);
-
-        encode_success(id, ResponseResult::AgentExplain { explain: value })
+            "source": record.status_by.as_deref().or(hook),
+            "message": record.status.as_ref().and_then(|status| status.message.as_deref()),
+            "since_ms": record.status.as_ref().map(|_| record.status_ms),
+            "age_ms": self.status_age_ms(terminal_id.as_str()),
+            "suspended": record.suspended,
+            "pid": owner.map(|(_, owner)| owner.pid),
+        });
+        encode_success(id, ResponseResult::AgentExplain { explain })
     }
 
     pub(super) fn handle_agent_send_keys(

@@ -2,7 +2,6 @@
 //! late holder can still do must be harmless.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::layout::Extra;
 use super::names::part;
@@ -70,18 +69,6 @@ impl Holder {
         self.changed = true;
     }
 
-    /// Somebody read the document after it changed: nothing waits for that here.
-    pub(crate) fn hear(&mut self, value: Value, version: u64, clock: &dyn Clock) {
-        if self.held.as_ref().is_some_and(|(_, held)| *held == version) {
-            return;
-        }
-        self.held = None;
-        let lease: Lease = serde_json::from_value(value).unwrap_or_default();
-        if self.is_free(&lease, version, clock.now_ms()) {
-            self.look_at_ms = 0;
-        }
-    }
-
     /// Whether this process can take a lease that it sees now. If not, it knows when to look again.
     fn is_free(&mut self, lease: &Lease, version: u64, now: u64) -> bool {
         if self.seen.is_none_or(|(seen, _)| seen != version) {
@@ -107,8 +94,10 @@ impl Holder {
     pub(crate) fn keep(&mut self, store: &dyn Store, clock: &dyn Clock) -> bool {
         let now = clock.now_ms();
         if std::mem::take(&mut self.changed) {
-            if let (Some((_, version)), Ok((_, latest))) = (&self.held, store.get(&self.document)) {
-                if *version != latest {
+            if let (Some((_, version)), Ok((value, latest))) = (&self.held, store.get(&self.document)) {
+                // After core began anew, another one can have it with the same number.
+                let lease: Lease = serde_json::from_value(value).unwrap_or_default();
+                if *version != latest || lease.holder != self.me {
                     self.held = None;
                 }
             }

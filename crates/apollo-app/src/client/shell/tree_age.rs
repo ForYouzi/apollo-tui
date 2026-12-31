@@ -6,6 +6,16 @@ use std::time::{Duration, Instant};
 /// The least time between two frames that only show newer times, as in the Apollo app.
 pub(super) const REDRAW: Duration = Duration::from_secs(30);
 
+/// `<1m`, `12m`, `3h` or `2d`.
+pub(crate) fn short_age(minutes: u64) -> String {
+    match minutes {
+        0 => "<1m".into(),
+        1..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Age {
     status: AgentStatus,
@@ -16,14 +26,11 @@ pub(super) struct Age {
 }
 impl Age {
     pub(super) fn label(self, now: Instant) -> String {
-        let minutes = self.minutes(now);
-        let text = match minutes {
-            0 if !self.lower_bound => return "<1m".into(),
-            0..60 => format!("{minutes}m"),
-            60..1440 => format!("{}h", minutes / 60),
-            _ => format!("{}d", minutes / 1440),
-        };
-        if self.lower_bound { format!("≥{text}") } else { text }
+        match (self.minutes(now), self.lower_bound) {
+            (0, true) => "≥0m".into(),
+            (minutes, true) => format!("≥{}", short_age(minutes)),
+            (minutes, false) => short_age(minutes),
+        }
     }
     fn elapsed(self, now: Instant) -> Duration {
         now.saturating_duration_since(self.since) + self.before

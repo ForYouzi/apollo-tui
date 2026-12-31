@@ -128,7 +128,7 @@ fn the_list_of_machines_is_that_of_core() {
 
 /// The commands of its tab bar run there too, on the line that it has anyway.
 #[test]
-fn a_window_and_the_helper_have_one_line_each_to_a_machine() {
+fn a_window_has_one_line_to_a_machine() {
     let Some(world) = World::new("lines") else {
         return;
     };
@@ -161,11 +161,10 @@ fn a_window_and_the_helper_have_one_line_each_to_a_machine() {
         parents.sort();
         parents
     };
-    let both = wait("two lines", || {
-        Some(lines()).filter(|lines| lines.len() >= 2)
+    let all = wait("its line", || {
+        Some(lines()).filter(|lines| !lines.is_empty())
     });
-    assert_eq!(both.len(), 2, "{both:?}");
-    assert_ne!(both[0], both[1], "one process has two");
+    assert_eq!(all.len(), 1, "{all:?}");
     window.types_until("echo ty''ped", "typed", PATIENCE);
 
     // New settings end it there.
@@ -921,90 +920,6 @@ fn a_window_shows_a_machine_and_comes_back_after_a_lost_connection() {
     window.see("afterwards");
 }
 
-/// Whether the helper for the machine runs here.
-fn has_helper(world: &World) -> bool {
-    let output = world
-        .command("here", "apollo-core")
-        .args(["--json", "ls"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&output.stdout).contains(r#""name":"tui-helper-"#)
-}
-
-#[test]
-fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo_there() {
-    let Some(world) = World::new("help") else {
-        return;
-    };
-    world.add_machine();
-    let office = ["--machine", "office"];
-    let made = world.json(&[&office[..], &["workspace", "create", "--label", "far"]].concat());
-    let pane = made["result"]["root_pane"]["pane_id"].as_str().unwrap();
-    let helps = |yes: bool| wait("the helper", || (has_helper(&world) == yes).then_some(()));
-    let with_a_window = |tab: &str| {
-        let window = world.remote_window(&[]);
-        window.see(tab);
-        helps(true);
-    };
-    with_a_window(" #1 ");
-    // Nobody looks, and still the pane of a program that ends is closed.
-    world.says(
-        &[
-            &office[..],
-            &["pane", "split", pane, "--direction", "right"],
-        ]
-        .concat(),
-    );
-    world.says(&[&office[..], &["pane", "run", pane, "exit"]].concat());
-    wait("one pane there", || {
-        let left = world.panes("there").len() == 1;
-        left.then_some(())
-    });
-
-    let id = world.machine_id();
-    world.says(&["machine", "disable", &id]);
-    helps(false);
-    world.says(&["machine", "enable", &id]);
-    with_a_window(" #2 ");
-    world.says(&[&office[..], &["server", "stop"]].concat());
-    helps(false);
-    assert!(world.runs("there"));
-}
-
-#[test]
-fn a_helper_that_is_still_on_its_way_ends_when_somebody_stops_apollo_there() {
-    let Some(world) = World::new("late") else {
-        return;
-    };
-    world.add_machine();
-    let office = ["--machine", "office"];
-    world.json(&[&office[..], &["workspace", "create"]].concat());
-    world.says(&["machine", "disable", &world.machine_id()]);
-    let helps = |yes: bool| wait("the helper", || (has_helper(&world) == yes).then_some(()));
-    helps(false);
-    world.says(&["machine", "enable", &world.machine_id()]);
-    // The helper gets its line to the other computer when this test says so.
-    let (held, go) = (world.path("held"), world.path("go"));
-    let core = world.path("here/bin/apollo-core");
-    let script = format!(
-        "#!/bin/sh\ncase \" $* \" in *' --on '*) case $(ps -o args= -p $PPID) in *--now*)\n\
-         : >'{}'; while [ ! -e '{}' ]; do sleep 0.05; done ;; esac ;; esac\nexec '{}' \"$@\"\n",
-        held.display(),
-        go.display(),
-        world.core.join("apollo-core").display()
-    );
-    std::fs::remove_file(&core).unwrap();
-    world.program("here/bin/apollo-core", &script);
-    let window = world.remote_window(&[]);
-    wait("the helper asks for its line", || {
-        held.exists().then_some(())
-    });
-    drop(window);
-    world.says(&[&office[..], &["server", "stop"]].concat());
-    std::fs::write(go, "").unwrap();
-    helps(false);
-}
-
 #[test]
 fn files_dropped_on_a_window_reach_the_program_there_whole() {
     let Some(world) = World::new("img") else {
@@ -1502,6 +1417,29 @@ fn a_window_on_a_saved_machine_does_not_start_a_stopped_core_here_again() {
     core_here_stays_stopped(&world);
 }
 
+/// The core there says nothing about agents, as one before 0.1.4.
+#[test]
+fn a_window_says_once_that_core_there_is_too_old_to_know_agents() {
+    let Some(world) = World::new("old") else {
+        return;
+    };
+    let core = world.core.join("apollo-core").display().to_string();
+    let hide = r#"$| = 1; sysread STDIN, $b, 65536; $b =~ s/"agents":/"hidden":/;
+        do { print $b } while sysread STDIN, $b, 65536"#;
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' --on '*) '{core}' \"$@\" | perl -e '{hide}' ;;\n\
+         *) exec '{core}' \"$@\" ;; esac\n"
+    );
+    world.program("here/bin/apollo-core", &script);
+    let mut window = on_the_other_machine(&world);
+    window.sees("agents on office show no state");
+    window.sees("apollo machine update office");
+    wait("the notice goes", || {
+        (!window.shown().contains("show no state")).then_some(())
+    });
+    window.types_until("echo go''es-on", "goes-on", PATIENCE);
+}
+
 impl Window {
     /// Clicks on a workspace of [`World::workspace`] until it is in front.
     fn goes_to(&mut self, label: &str, patience: Duration) {
@@ -1657,8 +1595,7 @@ fn an_agent_on_another_machine_comes_back_with_its_conversation_and_its_options(
     assert_eq!(again, expected, "{}", window.shown());
 }
 
-/// The settings there change while the window and the helper run, and the ones here say the
-/// opposite.
+/// The settings there change while the window runs, and the ones here say the opposite.
 #[test]
 fn whether_agents_there_come_back_is_up_to_the_settings_there() {
     let setting = |returns: bool| format!("[session]\nresume_agents_on_restore = {returns}\n");
@@ -1901,10 +1838,13 @@ impl Faraway {
             .status
             .success());
         far.hook_tells();
+        // Only a window says how an agent starts again.
+        let window = far.world.window(&[]);
         wait("core there knows how it starts again", || {
             far.labels()["apollo.resume"].is_string().then_some(())
         });
         std::thread::sleep(Duration::from_secs(2));
+        drop(window);
         Some(far)
     }
 

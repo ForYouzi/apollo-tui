@@ -324,13 +324,9 @@ fn headless_api_request_drains_all_pending_internal_events_before_reading_state(
         server
             .app
             .event_tx
-            .try_send(AppEvent::AgentDetectionManifestsUpdated {
-                updated: Vec::new(),
-                activated: Vec::new(),
-                status: crate::detect::manifest_update::ManifestUpdateStatus {
-                    last_result: Some(format!("{i}")),
-                    ..Default::default()
-                },
+            .try_send(AppEvent::NotDone {
+                title: format!("{i}"),
+                why: String::new(),
             })
             .unwrap();
     }
@@ -353,12 +349,7 @@ fn headless_api_request_drains_all_pending_internal_events_before_reading_state(
     assert_eq!(response["result"]["type"], "workspace_list");
     let last = crate::app::APP_EVENT_DRAIN_LIMIT.to_string();
     assert_eq!(
-        server
-            .app
-            .state
-            .agent_manifest_update_status
-            .last_result
-            .as_deref(),
+        server.app.own_notice.as_ref().map(|notice| notice.title.as_str()),
         Some(last.as_str())
     );
     assert!(server.app.event_rx.try_recv().is_err());
@@ -6109,16 +6100,6 @@ fn headless_scheduled_tasks_expire_agent_metadata() {
                     } if title.is_none()
                 )
         }));
-}
-
-#[test]
-fn headless_scheduled_tasks_clears_disabled_agent_manifest_update_deadline() {
-    let mut server = test_headless_server();
-    let now = Instant::now();
-    server.app.next_agent_manifest_update_check = Some(now - Duration::from_millis(1));
-
-    assert!(!server.handle_scheduled_tasks_headless(now));
-    assert_eq!(server.app.next_agent_manifest_update_check, None);
 }
 
 #[test]

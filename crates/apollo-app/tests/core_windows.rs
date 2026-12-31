@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[path = "support/world.rs"]
 mod world;
@@ -999,33 +999,37 @@ fn a_view_of_the_agents_reaches_an_open_window_and_goes_again() {
     window.wait_without("waiting");
 }
 
+/// Until 1.0.2 a program of Apollo worked in the background. Core does its work now.
 #[test]
-fn a_program_of_somebody_else_with_the_name_of_the_helper_lives_on() {
+fn a_window_ends_the_helpers_of_an_older_apollo_and_no_program_of_somebody_else() {
     let Some(world) = World::new("name") else {
         return;
     };
-    let other = world.core(&[
-        "run",
-        "--bg",
-        "--keep",
-        "--name",
-        "tui-helper",
-        "sleep",
-        "300",
-    ]);
-    let other = other["address"].as_str().unwrap().to_owned();
+    let start = |name: &str, labels: Value| {
+        let run = json!({"argv": ["sleep", "300"], "name": name, "labels": labels, "keep": true,
+                         "rm": true, "no_parent": true});
+        world.call("terminal.run", run)["address"].take()
+    };
+    let old = [
+        start(
+            "tui-helper-2",
+            json!({"tui.helper": "1", "tui.helper-version": "1.0.2"}),
+        ),
+        start("tui-helper-1234abcd", json!({"tui.helper": "1"})),
+    ];
+    let other = start("tui-helper", json!({}));
     let window = Window::open(&world, &[]);
     window.wait_for("$");
-    wait_until("the helper runs under another name", || {
-        let list = world.core(&["ls"]);
-        let all = list["terminals"].as_array().unwrap();
-        assert!(
-            all.iter()
-                .any(|one| one["address"] == other && one["state"] == "live"),
-            "{list}"
-        );
-        all.iter().any(|one| one["name"] == "tui-helper-2")
+    let live = || -> Vec<Value> {
+        let list = world.programs(&world.session).into_iter();
+        let live = list.filter(|one| one["state"] == "live");
+        live.map(|one| one["address"].clone()).collect()
+    };
+    wait_until("the helpers end", || {
+        let live = live();
+        old.iter().all(|one| !live.contains(one))
     });
+    assert!(live().contains(&other));
 }
 
 #[test]

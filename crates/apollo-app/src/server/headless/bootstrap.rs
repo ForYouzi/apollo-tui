@@ -12,14 +12,8 @@ pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::
         .enable_all()
         .build()
         .map_err(io::Error::other)?;
-    let policy = app::AppPolicy {
-        // One command or the helper has nobody to tell about them.
-        background_updates: app::AppPolicy::ENGINE.background_updates
-            && crate::engine::has_window(),
-        ..app::AppPolicy::ENGINE
-    };
     runtime.block_on(async {
-        let app = app::App::try_new(&loaded_config.config, policy, api_rx, event_hub)?;
+        let app = app::App::try_new(&loaded_config.config, app::AppPolicy::ENGINE, api_rx, event_hub)?;
         let mut server = HeadlessServer::new(app, &loaded_config.diagnostics)?;
         let core = crate::core::connect()?;
         server.app.join_core(
@@ -28,11 +22,6 @@ pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::
         )?;
         server.take_told_title();
         let _ = ready.send(Ok(()));
-        if crate::engine::has_window() {
-            crate::thread_spawn::spawn_named("apollo-start-helper", move || {
-                crate::helper::ensure(&core);
-            })?;
-        }
         server.run().await
     })
 }

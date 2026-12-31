@@ -118,12 +118,12 @@ The window and the commands for a machine use the same session: the one you name
 - The layout of a machine is in the core of that machine. A layout that Apollo 0.5.8 kept there stays with Apollo 0.5.8.
 - Names of machines follow the rules of core, as above. There is one list for each session, shared with the Apollo app.
 - Programs in a pane there get no `APOLLO_*` variables, and there is no `apollo` command for them unless you install it. They can use `apc`.
-- An agent that reports nothing itself has a new status only while a window or the helper of some computer is connected to that machine. The helper is a program without a window. It starts with the first window or command on a machine, runs in core on your computer, and ends when you turn the machine off or remove it.
-- A pane whose program ended while neither a window nor a helper was connected closes when the next one comes. Hooks of plugins run also with no window.
-- An agent that started while neither a window nor a helper was connected comes back as a shell. One that changed its conversation meanwhile comes back with the conversation before. If its hook told core the new conversation, it comes back with that one.
+- The core there finds out which agents run and how they are, also while nobody is connected. This needs core 0.1.4 or newer there. With an older one everything else works, and a window says once `agents on <machine> show no state`, with the command that updates it.
+- A pane whose program ended while no window was connected closes when the next one comes. Hooks of plugins run also with no window.
+- An agent that started while no window was connected comes back as a shell. One that changed its conversation meanwhile comes back with the conversation before. If its hook told core the new conversation, it comes back with that one.
 - Plugins there use `apc`: `APOLLO_BIN_PATH` leads to a program that only says that Apollo is not there. See [Plugins on another machine](Usage#plugins-on-another-machine).
 - `apollo --machine <name> plugin install`, `update` and `uninstall` work, as nobody can run Apollo there for it.
-- While nobody is connected, hooks run for the start of a session, for agents and for `pane.exited`. Those for the closed pane, tab and workspace run when the next window or helper comes.
+- While nobody is connected, hooks run for the start of a session, for agents and for `pane.exited`. Those for the closed pane, tab and workspace run when the next window comes.
 - `apollo --machine <name> server stop` ends the terminals of Apollo there. Core there runs on.
 - `manage_ssh_config` under `[remote]` has no effect. Core runs `ssh`, and connections share one login.
 
