@@ -1,7 +1,4 @@
-#![allow(dead_code)]
-
 #[allow(
-    dead_code,
     non_camel_case_types,
     non_snake_case,
     non_upper_case_globals,
@@ -18,7 +15,6 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::mem;
-use std::ops::RangeInclusive;
 use std::os::raw::c_char;
 use std::ptr;
 use std::slice;
@@ -95,12 +91,6 @@ pub struct RowSelection {
     pub end_x: u16,
 }
 
-impl RowSelection {
-    pub fn range(self) -> RangeInclusive<u16> {
-        self.start_x..=self.end_x
-    }
-}
-
 impl Dirty {
     fn from_raw(value: ffi::GhosttyRenderStateDirty) -> Self {
         match value {
@@ -155,13 +145,6 @@ pub const MOD_CTRL: u16 = ffi::GHOSTTY_MODS_CTRL as u16;
 pub const MOD_ALT: u16 = ffi::GHOSTTY_MODS_ALT as u16;
 pub const MOD_SUPER: u16 = ffi::GHOSTTY_MODS_SUPER as u16;
 
-pub const KEY_ENTER: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ENTER;
-pub const KEY_UP: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ARROW_UP;
-pub const KEY_DOWN: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ARROW_DOWN;
-pub const KEY_LEFT: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ARROW_LEFT;
-pub const KEY_RIGHT: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_ARROW_RIGHT;
-pub const KEY_A: ffi::GhosttyKey = ffi::GhosttyKey_GHOSTTY_KEY_A;
-
 pub const MOUSE_ACTION_PRESS: ffi::GhosttyMouseAction =
     ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS;
 pub const MOUSE_ACTION_RELEASE: ffi::GhosttyMouseAction =
@@ -182,15 +165,11 @@ pub const MOUSE_BUTTON_WHEEL_LEFT: ffi::GhosttyMouseButton =
     ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_SIX;
 pub const MOUSE_BUTTON_WHEEL_RIGHT: ffi::GhosttyMouseButton =
     ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_SEVEN;
-pub const MOUSE_FORMAT_SGR: ffi::GhosttyMouseFormat =
-    ffi::GhosttyMouseFormat_GHOSTTY_MOUSE_FORMAT_SGR;
 pub const MOUSE_FORMAT_SGR_PIXELS: ffi::GhosttyMouseFormat =
     ffi::GhosttyMouseFormat_GHOSTTY_MOUSE_FORMAT_SGR_PIXELS;
 
 pub const MODE_APPLICATION_CURSOR_KEYS: u16 = 1;
 pub const MODE_FOCUS_EVENT: u16 = 1004;
-pub const MODE_MOUSE_UTF8: u16 = 1005;
-pub const MODE_MOUSE_SGR: u16 = 1006;
 pub const MODE_MOUSE_ALTERNATE_SCROLL: u16 = 1007;
 pub const MODE_MOUSE_SGR_PIXELS: u16 = 1016;
 pub const MODE_BRACKETED_PASTE: u16 = 2004;
@@ -838,6 +817,7 @@ pub fn unicode_codepoint_width(codepoint: u32) -> u8 {
     unsafe { ffi::ghostty_unicode_codepoint_width(codepoint) }
 }
 
+#[cfg(test)]
 pub fn unicode_grapheme_width(codepoints: &[u32]) -> (usize, u8) {
     let mut width = 0u8;
     let consumed = unsafe {
@@ -1362,6 +1342,7 @@ impl Terminal {
         self.get_usize(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_TOTAL_ROWS)
     }
 
+    #[cfg(test)]
     pub fn scrollback_rows(&self) -> Result<usize, Error> {
         self.get_usize(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS)
     }
@@ -3683,6 +3664,7 @@ impl<'a> RowCellIter<'a> {
         unsafe { ffi::ghostty_render_state_row_cells_next(self.cells.raw) }
     }
 
+    #[cfg(test)]
     pub fn select(&mut self, x: u16) -> Result<(), Error> {
         unsafe { ffi::ghostty_render_state_row_cells_select(self.cells.raw, x).into_result() }
     }
@@ -3797,6 +3779,7 @@ impl<'a> RowCellIter<'a> {
         Ok(has_hyperlink)
     }
 
+    #[cfg(test)]
     pub fn style(&self) -> Result<CellStyle, Error> {
         let mut style = ffi::GhosttyStyle {
             size: mem::size_of::<ffi::GhosttyStyle>(),
@@ -4605,7 +4588,7 @@ mod tests {
         key_encoder.set_from_terminal(&terminal);
         let mut key_event = KeyEvent::new().unwrap();
         key_event.set_action(ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS);
-        key_event.set_key(KEY_A);
+        key_event.set_key(ffi::GhosttyKey_GHOSTTY_KEY_A);
         key_event.set_mods(MOD_CTRL | MOD_SHIFT);
         key_event.set_utf8("A");
         key_event.set_unshifted_codepoint('a' as u32);

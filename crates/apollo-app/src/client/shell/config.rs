@@ -314,7 +314,6 @@ impl ClientShellConfig {
             preferences_path: None,
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
-            update_channel: config.update.channel.as_str(),
             startup_onboarding: false,
             local_process: false,
             tab_look: super::tab_look::TabLook::for_client(apollo_ui),
@@ -693,9 +692,6 @@ impl ClientShellConfig {
         let invalid_section =
             |section: &str| invalid_sections.iter().any(|invalid| invalid == section);
 
-        if !invalid_section("update") {
-            self.update_channel = config.update.channel.as_str();
-        }
         if !invalid_section("keys")
             && self.keybinding_source != ClientShellKeybindingSource::Endpoint
         {

@@ -1,7 +1,5 @@
 //! Apollo brand identity: the name and version shown by `apollo --version`.
 
-pub const IS_APOLLO: bool = str_eq(env!("CARGO_BIN_NAME"), "apollo");
-
 const fn str_eq(left: &str, right: &str) -> bool {
     let (left, right) = (left.as_bytes(), right.as_bytes());
     if left.len() != right.len() {
@@ -66,18 +64,14 @@ pub const fn update_advice(os: &str, arch: &str) -> &'static str {
     }
 }
 
-/// apollo never updates itself; `update` and `channel set` print the installer,
+/// The word that `apollo status`, `apollo about` and the About box say: there is no other channel.
+pub const CHANNEL: &str = "stable";
+
+/// apollo never updates itself; `update` prints the installer,
 /// or that this computer gets no newer version.
 pub fn update_notice(args: &[String]) -> Option<&'static str> {
-    match (
-        args.first().map(String::as_str),
-        args.get(1).map(String::as_str),
-    ) {
-        (Some("update"), _) | (Some("channel"), Some("set")) => {
-            Some(update_advice(std::env::consts::OS, std::env::consts::ARCH))
-        }
-        _ => None,
-    }
+    (args.first().map(String::as_str) == Some("update"))
+        .then(|| update_advice(std::env::consts::OS, std::env::consts::ARCH))
 }
 
 #[cfg(test)]
@@ -92,7 +86,7 @@ mod tests {
             .strip_prefix("\0APOLLO_IDENTITY=")
             .and_then(|rest| rest.strip_suffix('\0'))
             .expect("framed identity");
-        // Every channel: the identity is the line `--version` prints.
+        // The identity is the line `--version` prints.
         assert_eq!(line, super::version_line());
         assert_eq!(
             line,

@@ -3,13 +3,13 @@ use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use portable_pty::CommandBuilder;
+use crate::core::LaunchCommand;
 
 pub(crate) const APOLLO_PANE_ID_ENV_VAR: &str = "APOLLO_PANE_ID";
 pub(crate) const APOLLO_TAB_ID_ENV_VAR: &str = "APOLLO_TAB_ID";
 pub(crate) const APOLLO_WORKSPACE_ID_ENV_VAR: &str = "APOLLO_WORKSPACE_ID";
 
-pub(crate) fn apply_pane_base_env(cmd: &mut CommandBuilder) {
+pub(crate) fn apply_pane_base_env(cmd: &mut LaunchCommand) {
     cmd.env_remove(crate::api::SOCKET_PATH_ENV_VAR);
     if !crate::place::place().is_here() {
         // These programs are not there.

@@ -1,6 +1,7 @@
 //! The commands and hooks of plugins, on this computer and on another one in the same way. A script
 //! of `apollo_hooks` runs them there, in a terminal of core that belongs to no process of Apollo.
 
+use std::cell::Cell;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -11,14 +12,18 @@ use apollo_hooks::{About, End, Hooks, Run, Table, STARTUP};
 use serde_json::Value;
 
 use crate::api::schema::{InstalledPluginInfo, PluginCommandLogInfo, PluginCommandStatus};
-use crate::core::Core;
+use crate::core::{Core, CoreError};
 
 /// The word for this program in what all clients share.
 pub(crate) const CLIENT: &str = "tui";
 /// Core tells a program with it in which terminal it runs.
 pub(crate) const TERMINAL_VARIABLE: &str = "APC_TERMINAL_ID";
 
-struct Calls(Arc<Core>);
+struct Calls {
+    core: Arc<Core>,
+    /// It wrote, or tried to: the answer can be lost.
+    wrote: Cell<bool>,
+}
 
 impl apollo_hooks::Core for Calls {
     fn ask(
@@ -27,9 +32,26 @@ impl apollo_hooks::Core for Calls {
         params: Value,
         limit: Duration,
     ) -> Result<Value, apollo_hooks::Error> {
-        self.0
-            .call_for(method, params, limit)
-            .map_err(|error| apollo_hooks::Error::new(error.kind.to_string(), error.message))
+        let is_write = method == "doc.set";
+        let answer = if is_write && self.core.is_away() {
+            // Not even sent, so this can be done again.
+            Err(CoreError::new("lost", "the connection to apollo-core is lost"))
+        } else {
+            let answer = self.core.call_for(method, params, limit);
+            if is_write && can_be_written(&answer) {
+                self.wrote.set(true);
+            }
+            answer
+        };
+        answer.map_err(|error| apollo_hooks::Error::new(error.kind.to_string(), error.message))
+    }
+}
+
+/// Core refuses a write when somebody else wrote meanwhile. Then nothing is written.
+fn can_be_written(answer: &Result<Value, CoreError>) -> bool {
+    match answer {
+        Ok(_) => true,
+        Err(error) => matches!(error.kind.as_str(), "timeout" | "lost" | "unavailable"),
     }
 }
 
@@ -51,9 +73,14 @@ impl Plugins {
             })
         });
         Self {
-            core: Calls(core.clone()),
+            core: Calls { core: core.clone(), wrote: Cell::new(false) },
             windows: windows.map(String::as_str),
         }
+    }
+
+    /// Whether this can have written a document. Then nobody may do the same again.
+    pub(crate) fn wrote_document(&self) -> bool {
+        self.core.wrote.get()
     }
 
     pub(crate) fn hooks(&self) -> Hooks<'_> {
@@ -210,6 +237,10 @@ pub(crate) fn log_from(run: Run) -> Option<PluginCommandLogInfo> {
         End::Code(0) => (PluginCommandStatus::Succeeded, Some(0), None),
         End::Code(code) => (PluginCommandStatus::Failed, code.try_into().ok(), None),
         End::Refused => (PluginCommandStatus::Failed, None, Some(too_many())),
+        End::TooLong => {
+            let error = "what this command gets is too long for this system, so it did not run";
+            (PluginCommandStatus::Failed, None, Some(error.to_owned()))
+        }
         End::Lost | End::Running => {
             let error = "the plugin command was interrupted".to_owned();
             (PluginCommandStatus::Failed, None, Some(error))
@@ -387,6 +418,11 @@ mod tests {
             (running.status, running.stdout),
             (PluginCommandStatus::Running, None)
         );
+        let too_long = log_from(run(End::TooLong)).unwrap();
+        assert_eq!(too_long.status, PluginCommandStatus::Failed);
+        assert_eq!(too_long.exit_code, None);
+        assert!(too_long.error.unwrap().contains("did not run"));
+
         let lost = log_from(run(End::Lost)).unwrap();
         assert_eq!(
             lost.error.as_deref(),
@@ -397,5 +433,15 @@ mod tests {
             ..run(End::Lost)
         };
         assert!(log_from(unknown).is_none());
+    }
+
+    #[test]
+    fn only_a_write_that_core_refused_can_be_done_again() {
+        let failed = |kind: &str| Err(CoreError::new(kind, "no"));
+        assert!(!can_be_written(&failed("conflict")));
+        for kind in ["timeout", "lost"] {
+            assert!(can_be_written(&failed(kind)), "{kind}");
+        }
+        assert!(can_be_written(&Ok(Value::Null)));
     }
 }

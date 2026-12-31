@@ -38,7 +38,7 @@ impl ClientShellState {
             runtime.active_agents = Some(snap.agents.len());
             runtime.background_agents = e.facts.as_ref().map(|f| f.detached_agents.len());
         }
-        let report = Report::new(self.config.update_channel, self.config_diagnostic.is_some(), self.last_composed_size, connection, runtime);
+        let report = Report::new(self.config_diagnostic.is_some(), self.last_composed_size, connection, runtime);
         self.overlay = Some(ClientShellOverlay::Inspection(Inspection {
             lines: report.lines(), scroll: 0, about: true, copy_sent: None, max_scroll: 0,
         }));

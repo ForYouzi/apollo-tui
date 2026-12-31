@@ -78,20 +78,30 @@ fn external_api_batch_stops_immediately_when_shutdown_is_requested() {
     assert_eq!(responses.try_iter().count(), 0);
 }
 
+fn expired_toast() -> crate::app::state::ToastNotification {
+    crate::app::state::ToastNotification {
+        kind: crate::app::state::ToastKind::Finished,
+        title: "expired".into(),
+        context: String::new(),
+        position: None,
+        target: None,
+    }
+}
+
 #[test]
 fn scheduled_work_runs_between_external_api_batches() {
     let mut server = test_headless_server();
     let responses = queue_requests(&mut server, EXTERNAL_EVENT_DRAIN_LIMIT + 1);
     let now = Instant::now();
-    server.app.config_diagnostic_deadline = Some(now);
-    server.app.state.config_diagnostic = Some("expired diagnostic".into());
+    server.app.toast_deadline = Some(now);
+    server.app.state.toast = Some(expired_toast());
 
     server.drain_api_requests_with_shutdown_check();
     assert_eq!(responses.try_iter().count(), EXTERNAL_EVENT_DRAIN_LIMIT);
     assert_eq!(server.app.api_rx.len(), 1);
-    assert!(server.handle_scheduled_tasks_headless(now, false));
-    assert!(server.app.state.config_diagnostic.is_none());
-    assert!(server.app.config_diagnostic_deadline.is_none());
+    assert!(server.handle_scheduled_tasks_headless(now));
+    assert!(server.app.state.toast.is_none());
+    assert!(server.app.toast_deadline.is_none());
     assert_eq!(server.app.api_rx.len(), 1);
 }
 
@@ -115,8 +125,8 @@ async fn server_loop_drains_api_backlog_and_runs_scheduled_work() {
             .unwrap();
     };
     (0..count).for_each(&request);
-    server.app.config_diagnostic_deadline = Some(Instant::now());
-    server.app.state.config_diagnostic = Some("expired diagnostic".into());
+    server.app.toast_deadline = Some(Instant::now());
+    server.app.state.toast = Some(expired_toast());
     // The session is stopped when all have an answer; one more request wakes the loop.
     let should_quit = server.should_quit.clone();
     let stops = std::thread::spawn(move || {
@@ -138,8 +148,8 @@ async fn server_loop_drains_api_backlog_and_runs_scheduled_work() {
         assert_eq!(response["id"], index.to_string());
         assert!(response.get("result").is_some());
     }
-    assert!(server.app.state.config_diagnostic.is_none());
-    assert!(server.app.config_diagnostic_deadline.is_none());
+    assert!(server.app.state.toast.is_none());
+    assert!(server.app.toast_deadline.is_none());
     assert_eq!(server.app.terminal_runtimes.len(), 0);
 }
 

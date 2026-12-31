@@ -4,8 +4,6 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::sync::Arc;
-#[cfg(windows)]
-use std::{fs::OpenOptions, io::Write as _};
 
 #[cfg(windows)]
 use tokio::sync::mpsc;
@@ -33,72 +31,30 @@ pub(super) fn raw_console_reader_loop(
     let mut handoff = WindowsInputHandoff::default();
 
     while !should_quit.load(Ordering::Acquire) {
-        let mut trace = windows_input_trace_enabled().then(WindowsInputTraceBatch::default);
-        match windows_console_input_items(handle, &mut mapper, trace.as_mut()) {
+        match windows_console_input_items(handle, &mut mapper) {
             WindowsInputItems::Items(items) => {
-                process_platform_input_items(items, &mut pump, &mut handoff, trace.as_mut());
+                process_platform_input_items(items, &mut pump, &mut handoff);
             }
             WindowsInputItems::Idle => {
-                process_platform_input_items(
-                    mapper.idle(),
-                    &mut pump,
-                    &mut handoff,
-                    trace.as_mut(),
-                );
-                push_platform_input_events(pump.idle(), &mut handoff, trace.as_mut());
+                process_platform_input_items(mapper.idle(), &mut pump, &mut handoff);
+                push_platform_input_events(pump.idle(), &mut handoff);
             }
             WindowsInputItems::Closed => return,
         }
-        let handoff_open = handoff.try_flush(&event_tx);
-        if let Some(trace) = trace
-            .filter(|trace| !trace.raw_keys.is_empty() || !trace.mapped_event_groups.is_empty())
-        {
-            write_trace(
-                MAPPER_TRACE,
-                &format!(
-                    "raw_keys={:?} mapped_event_groups={:?}",
-                    trace.raw_keys, trace.mapped_event_groups
-                ),
-            );
-        }
-        if !handoff_open {
+        if !handoff.try_flush(&event_tx) {
             return;
         }
     }
 }
-
-/// The file for all keys and what became of them, when `scripts/test_windows_input.ps1` asks for
-/// it. The log never has what a person types.
-#[cfg(windows)]
-const MAPPER_TRACE: &str = "APOLLO_WINDOWS_INPUT_TRACE";
-
-#[cfg(windows)]
-pub(super) fn trace_input_transport(value: &str) {
-    write_trace("APOLLO_WINDOWS_INPUT_TRACE_FILE", value);
-}
-
-#[cfg(windows)]
-fn write_trace(variable: &str, value: &str) {
-    let Some(path) = std::env::var_os(variable) else {
-        return;
-    };
-    if let Ok(mut output) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(output, "{value}");
-    }
-}
-
-#[cfg(not(windows))]
-fn trace_input_transport(_value: &str) {}
 
 #[cfg(windows)]
 fn process_platform_input_items(
     items: Vec<PlatformInputItem>,
     pump: &mut WindowsInputPump,
     handoff: &mut WindowsInputHandoff,
-    mut trace: Option<&mut WindowsInputTraceBatch>,
 ) {
     for item in items {
-        push_platform_input_events(pump.process(item), handoff, trace.as_deref_mut());
+        push_platform_input_events(pump.process(item), handoff);
     }
 }
 
@@ -106,15 +62,10 @@ fn process_platform_input_items(
 fn push_platform_input_events(
     events: Vec<crate::protocol::ClientInputEvent>,
     handoff: &mut WindowsInputHandoff,
-    trace: Option<&mut WindowsInputTraceBatch>,
 ) {
-    if events.is_empty() {
-        return;
+    if !events.is_empty() {
+        handoff.push(events);
     }
-    if let Some(trace) = trace {
-        trace.mapped_event_groups.push(events.clone());
-    }
-    handoff.push(events);
 }
 
 #[cfg(windows)]
@@ -167,13 +118,6 @@ enum WindowsInputItems {
     Items(Vec<PlatformInputItem>),
     Idle,
     Closed,
-}
-
-#[cfg(windows)]
-#[derive(Default)]
-struct WindowsInputTraceBatch {
-    raw_keys: Vec<WindowsKeyRecord>,
-    mapped_event_groups: Vec<Vec<crate::protocol::ClientInputEvent>>,
 }
 
 #[cfg(windows)]
@@ -277,7 +221,6 @@ fn windows_mouse_motion_can_replace(
 fn windows_console_input_items(
     handle: windows_sys::Win32::Foundation::HANDLE,
     mapper: &mut WindowsInputMapper,
-    mut trace: Option<&mut WindowsInputTraceBatch>,
 ) -> WindowsInputItems {
     const WAIT_OBJECT_0: u32 = 0;
     const WAIT_TIMEOUT: u32 = 258;
@@ -305,9 +248,6 @@ fn windows_console_input_items(
     let mut items = Vec::new();
     for record in records.iter().take(read as usize) {
         if let Some(record) = windows_console_input_record_from_os(*record) {
-            if let (Some(trace), WindowsInputRecord::Key(key)) = (trace.as_deref_mut(), record) {
-                trace.raw_keys.push(key);
-            }
             items.extend(mapper.translate(record));
         }
     }
@@ -991,7 +931,6 @@ impl WindowsInputMapper {
                 WindowsWin32InputModeItem::Bytes(bytes) => items.push(self.raw_byte_item(bytes)),
                 WindowsWin32InputModeItem::Key { bytes, record } => {
                     self.pending_escape_origin = None;
-                    trace_input_transport("transport=win32-serialized");
                     let win32_paste_bytes =
                         self.paste_payload_bytes_for_key(record).unwrap_or_default();
                     if let Some(raw_bytes) = self.win32_input_mode_key_record_raw_bytes(record) {
@@ -1603,11 +1542,6 @@ fn windows_record_modifiers(key: WindowsKeyRecord) -> crossterm::event::KeyModif
     }
 }
 
-#[cfg(windows)]
-fn windows_input_trace_enabled() -> bool {
-    std::env::var_os(MAPPER_TRACE).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2057,7 +1991,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_input_trace_preserves_mapped_event_groups() {
+    fn mapped_event_groups_stay_groups() {
         let groups = vec![
             vec![crate::protocol::ClientInputEvent::FocusGained],
             vec![
@@ -2065,15 +1999,13 @@ mod tests {
                 crate::protocol::ClientInputEvent::FocusGained,
             ],
         ];
-        let mut trace = WindowsInputTraceBatch::default();
         let mut handoff = WindowsInputHandoff::default();
 
         for events in &groups {
-            push_platform_input_events(events.clone(), &mut handoff, Some(&mut trace));
+            push_platform_input_events(events.clone(), &mut handoff);
         }
-        push_platform_input_events(Vec::new(), &mut handoff, Some(&mut trace));
+        push_platform_input_events(Vec::new(), &mut handoff);
 
-        assert_eq!(trace.mapped_event_groups, groups);
         assert_eq!(handoff.pending, VecDeque::from(groups));
     }
 

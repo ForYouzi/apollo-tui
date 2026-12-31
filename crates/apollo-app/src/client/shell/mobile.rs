@@ -934,10 +934,7 @@ fn mobile_items(
     }
 
     items.push(MobileItem::section("menu", palette));
-    for (index, (label, _)) in super::global_menu::global_menu_items(snapshot)
-        .into_iter()
-        .enumerate()
-    {
+    for (index, (label, _)) in super::global_menu::GLOBAL_MENU_ITEMS.iter().enumerate() {
         items.push(MobileItem {
             lines: vec![Line::from(Span::styled(
                 format!("  {label}"),
@@ -1078,21 +1075,11 @@ impl ClientShellState {
                     outcome,
                 );
             }
-            Some(ClientMobileTarget::Menu(index)) => {
-                let actionable = self.snapshot.as_deref().is_some_and(|snapshot| {
-                    super::global_menu::global_menu_items(snapshot)
-                        .get(index)
-                        .is_some_and(|(_, action)| {
-                            *action != super::global_menu::ClientGlobalMenuAction::WhatsNew
-                                || snapshot.release_notes.is_some()
-                        })
-                });
-                if actionable {
-                    self.mobile_switcher_suspended = true;
-                    self.activate_global_menu_item(index, outcome);
-                }
+            Some(ClientMobileTarget::Menu(index)) if self.snapshot.is_some() => {
+                self.mobile_switcher_suspended = true;
+                self.activate_global_menu_item(index, outcome);
             }
-            None => {}
+            Some(ClientMobileTarget::Menu(_)) | None => {}
         }
         outcome.repaint = true;
         true

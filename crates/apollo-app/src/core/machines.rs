@@ -634,14 +634,6 @@ pub(crate) fn with_settings(here: LoadedConfig) -> LoadedConfig {
     crate::config::for_machine(here, &machine.name, there)
 }
 
-/// The connection to the core that this process works with.
-pub(super) fn command() -> Result<Command, CoreError> {
-    match elsewhere() {
-        Some(machine) => machine.connect(),
-        None => connect_here(None),
-    }
-}
-
 /// The core of this computer, wherever this process works.
 pub(crate) fn home() -> Result<Arc<Core>, CoreError> {
     match super::active().filter(|_| elsewhere().is_none()) {

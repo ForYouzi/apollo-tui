@@ -12,7 +12,7 @@ Press `prefix+p` and choose `About Apollo` for a snapshot of the active connecti
 
 Run `apollo about` for the local session or `apollo about --json` for scripts. Neither starts core. A missing or slow core does not prevent local diagnostics. Missing values appear as `Unavailable` or JSON `null`, not zero. Terminal size is unavailable when stdout is not a terminal.
 
-The report shows the client version, build, configured channel, the version of core as `Server`, protocol compatibility and config health. Core has versions of its own. `version mismatch` means that the installed core is another one than the core that runs. System details describe the client OS, architecture, recognized shell and terminal, size and color support. Runtime counts cover workspaces, tabs, panes, attached agents (`Active agents`) and detached agents (`Background`). The report omits names of users, hosts and sessions, paths, raw environment values, configuration text and terminal contents.
+The report shows the client version, build, channel, the version of core as `Server`, protocol compatibility and config health. Core has versions of its own. `version mismatch` means that the installed core is another one than the core that runs. System details describe the client OS, architecture, recognized shell and terminal, size and color support. Runtime counts cover workspaces, tabs, panes, attached agents (`Active agents`) and detached agents (`Background`). The report omits names of users, hosts and sessions, paths, raw environment values, configuration text and terminal contents.
 
 ## List agents and panes
 
@@ -247,13 +247,13 @@ The first window or command starts a helper: `apollo helper` in a terminal of co
 
 An agent is `done` when it finished work that nobody saw yet, in any window. It is `idle` as soon as one window with the focus shows its tab. While no window is open, the tab that the next one opens with counts as seen. All windows, commands and the desktop app agree on that. An agent that reports an error is `blocked`, as it needs you, but it still takes a prompt.
 
-When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`, or `disabled` while notifications are off, which is the default.
+When several windows are open, the one with the focus rings the bell, plays sounds, sends notifications and writes to the clipboard. When none has the focus, it is the one that was used last. Without a window nothing of that happens, and `apollo notification show` answers `no_foreground_client`, or `disabled` while notifications are off, which is the default. On Windows a click on a system notification goes to its pane when `OpenConsole.exe` is there, as `conpty\x64\OpenConsole.exe` in the folder of Apollo or of apollo-core; the installer of apollo-core brings it. Without it the notification comes, a click does nothing, and the log says so.
 
 When the connection to core or a machine was lost and is back, a window waits 2 seconds before it tells you what agents did meanwhile. You hear it once, and only if the agent is still in that state and you are not looking at it.
 
 When the program of a new pane ends with an error within two seconds, the pane is gone at once. A notice then shows its exit code and its last lines. It names the machine when another one is in front.
 
-`apollo agent start` types its command into a pane whose shell waits. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
+`apollo agent start` types its command into a pane whose shell waits for a command. A shell that still starts has 10 seconds, or `--timeout` when that is shorter. It is refused while `sh`, `bash`, `zsh`, `ksh`, `tcsh`, `fish` or `nu` runs a script. On macOS and Linux it is also refused while `bash`, `zsh` or `tcsh` itself asks you something. In other shells Apollo can't tell such a question from the prompt. If the shell marks its prompt (OSC 133) and something is typed there already, it refuses. When it fails, takes too long or ends in a question for you, the name is free again.
 
 `apollo agent read <agent> --lines 200` also reads what an agent on the full screen, such as Claude Code, has above its screen. Core scrolls the agent for that and puts its view back; two readers take turns. The agent must be idle, else the command fails with `agent_not_idle`. While somebody is attached to it with `apollo agent attach`, it is not scrolled: a script gets only the lines on the screen, and no error. When core can't scroll as far as you asked, you get what it found, and the API says `truncated: true`.
 
@@ -318,7 +318,7 @@ A bad `[apollo]` value affects only apollo's settings, with an `invalid apollo c
 When something goes wrong, look into `apollo.log` in the state folder, `~/.local/state/apollo/`, or `%LOCALAPPDATA%\apollo` on Windows. `apollo --help` prints its path. All windows, commands and sessions write to this one file:
 
 ```text
-2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
+2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.1, session default
 2026-12-29T17:31:40.007Z error tui[4242]: cannot show a notification: No such file or directory (os error 2)
 2026-12-29T17:32:08.310Z info  tui[4242]: machine "office" is out of reach
 2026-12-29T18:02:51.660Z info  cmd[5151]: stops session default

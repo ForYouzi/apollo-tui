@@ -19,13 +19,7 @@ pub(crate) fn run_engine(ready: std::sync::mpsc::Sender<io::Result<()>>) -> io::
         ..app::AppPolicy::ENGINE
     };
     runtime.block_on(async {
-        let app = app::App::try_new(
-            &loaded_config.config,
-            policy,
-            config::config_diagnostic_summary(&loaded_config.diagnostics),
-            api_rx,
-            event_hub,
-        )?;
+        let app = app::App::try_new(&loaded_config.config, policy, api_rx, event_hub)?;
         let mut server = HeadlessServer::new(app, &loaded_config.diagnostics)?;
         let core = crate::core::connect()?;
         server.app.join_core(

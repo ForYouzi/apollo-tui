@@ -534,6 +534,51 @@ fn an_agent_starts_only_in_an_idle_shell_and_keeps_its_name_only_when_it_is_read
     assert!(!screen().contains("build claude"));
 }
 
+/// What Apollo types would be the answer.
+#[test]
+fn an_agent_does_not_start_in_a_shell_that_asks_something() {
+    let Some(world) = world("asks") else { return };
+    let start = |pane: &str| {
+        let args = ["agent", "start", "new", "--kind", "claude", "--pane", pane];
+        refused(&world, &args)
+    };
+    let shown = |pane: &str| world.says(&["pane", "read", pane]);
+    let asks = |pane: &str, line: &str| {
+        types(&world, pane, line);
+        wait_until("the question", || {
+            shown(pane).lines().any(|line| line.starts_with("sure?"))
+        });
+        assert_eq!(start(pane), "agent_pane_busy", "{line}");
+        assert!(!shown(pane).contains("claude"), "{}", shown(pane));
+    };
+
+    // The program of the pane is a script.
+    let script = world.root.join("ask.sh");
+    std::fs::write(&script, "printf 'sure? '\nread -r answer\n").unwrap();
+    let (first, _) = pane(&world);
+    asks(&first, &format!("exec sh '{}'", script.display()));
+
+    // The shell asks by itself, for a line and for one key.
+    let (second, _) = pane(&world);
+    types(&world, &second, "PS1='plain> ' exec bash --norc");
+    let waits = || shown(&second).trim_end().ends_with("plain>");
+    wait_until("the other shell is there", waits);
+    asks(&second, "printf 'sure? '; read -r answer");
+    works(&world, &["pane", "send-keys", &second, "ctrl+c"]);
+    wait_until("its prompt is back", waits);
+    types(&world, &second, "clear");
+    wait_until("the screen is empty", || !shown(&second).contains("sure"));
+    asks(&second, "printf 'sure? '; read -r -n 1 answer");
+    works(&world, &["pane", "send-keys", &second, "ctrl+c"]);
+    wait_until("its prompt is back", waits);
+
+    // At its prompt it starts one.
+    let args = [
+        "agent", "start", "new", "--kind", "claude", "--pane", &second,
+    ];
+    assert_eq!(world.result(&args)["agent"]["name"], "new");
+}
+
 /// The change of the layout runs again then, but a shell must not get the command again.
 #[test]
 fn an_agent_starts_once_when_the_layout_changes_meanwhile() {

@@ -7,6 +7,7 @@
 mod connection;
 mod find;
 mod kept;
+mod launch_command;
 pub(crate) mod machines;
 pub(crate) mod sessions;
 mod terminal;
@@ -15,10 +16,12 @@ mod typed;
 use std::sync::{Arc, OnceLock};
 
 pub(crate) use connection::{Asked, Core, CoreError, Stream, Viewer, GENERATION};
+pub(crate) use kept::Seen;
 pub(crate) use find::{
     find, program_in_use, start, PROGRAM_VARIABLE, SESSION_VARIABLE,
     SOCKET_VARIABLE,
 };
+pub(crate) use launch_command::LaunchCommand;
 pub(crate) use typed::{typed_at, Moment, PAUSE};
 pub(crate) use terminal::{
     end_own, home_will_do, kill, put, run, run_own, set_pane_shell, take_left_folder, type_steps,
@@ -42,11 +45,6 @@ pub(crate) fn connect() -> Result<Arc<Core>, CoreError> {
     crate::engine::is_on(core.id());
     crate::logging::rare(format_args!("connected to apollo-core"));
     Ok(CORE.get_or_init(|| core).clone())
-}
-
-/// Another connection to the same core, for commands that end when it closes.
-pub(crate) fn connect_apart() -> Result<Arc<Core>, CoreError> {
-    Core::connect(machines::command()?)
 }
 
 /// The core this process runs on, once [`connect`] succeeded.

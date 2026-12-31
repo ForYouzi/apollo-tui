@@ -110,7 +110,6 @@ fn terminal(term: &str) -> Option<&'static str> {
 
 impl Report {
     pub fn new(
-        channel: &'static str,
         warning: bool,
         size: Option<(u16, u16)>,
         connection: &'static str,
@@ -124,7 +123,7 @@ impl Report {
             build: ((7..=12).contains(&build.len())
                 && build.bytes().all(|b| b.is_ascii_hexdigit()))
             .then_some(build),
-            channel,
+            channel: crate::brand::CHANNEL,
             config: if warning { "Warning" } else { "Valid" },
             os: env::consts::OS,
             architecture: env::consts::ARCH,
@@ -217,7 +216,7 @@ mod tests {
         }
         let mut r = Runtime::connected(Some("0.0.1"), Some(true));
         r.panes = Some(0);
-        let report = Report::new("stable", false, None, "Local", r);
+        let report = Report::new(false, None, "Local", r);
         let text = report.lines().join("\n");
         assert!(text.contains("0.0.1 (version mismatch)") && text.contains("Compatible"));
         let json = serde_json::to_value(report).unwrap();

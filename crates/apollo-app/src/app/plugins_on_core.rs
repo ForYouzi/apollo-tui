@@ -4,8 +4,9 @@
 use std::time::{Duration, Instant};
 
 use apollo_hooks::{Event, Table};
-use serde_json::{json, Value};
+use serde_json::json;
 
+use super::hooks_beside::{self, Beside, Job, Late};
 use super::App;
 use crate::api::schema::EventEnvelope;
 use crate::engine::Role;
@@ -20,10 +21,32 @@ pub(super) struct PluginHooks {
     look_at: Instant,
     /// The plugins of another machine did not change since they were read.
     known: bool,
-    /// What the script had when this process last looked.
+    /// What the script has, or gets now.
     table: Option<Table>,
     /// Changes of the layout that are not written, though core still has their hooks.
     forget: Vec<String>,
+    /// Not in a process that answers one command: that waits for all it does.
+    beside: Option<Beside>,
+}
+
+/// What hooks hear of a change that is about to be written.
+#[derive(Default)]
+pub(super) enum Noted {
+    #[default]
+    Nothing,
+    /// The script has it, under these ids.
+    Ids(Vec<String>),
+    /// It comes after the change: no hook seems to be for it, or the script has no hooks yet.
+    Late(Late),
+}
+
+/// What became of a change.
+pub(super) enum Fate {
+    /// The number of the message that told all others.
+    Happened(u64),
+    Not,
+    /// It happened if the layout has this version.
+    Unclear(u64),
 }
 
 impl PluginHooks {
@@ -33,6 +56,7 @@ impl PluginHooks {
             known: false,
             table: None,
             forget: Vec::new(),
+            beside: None,
         }
     }
 }
@@ -42,6 +66,9 @@ impl App {
     pub(super) fn start_plugins(&mut self) {
         if let Some(core) = self.core() {
             self.plugin_runs = crate::plugin_runs::Runs::of(&core);
+            if crate::engine::role() != Some(Role::Command) {
+                self.work_beside(&core);
+            }
         }
         // A pane can still run from files of a plugin that was updated since.
         let folders: Vec<_> = self
@@ -58,6 +85,22 @@ impl App {
         if crate::engine::role() != Some(Role::Command) {
             self.clean_up_plugin_files();
         }
+    }
+
+    fn work_beside(&mut self, core: &std::sync::Arc<crate::core::Core>) {
+        let events = self.event_tx.clone();
+        let Some(on) = &mut self.on_core else { return };
+        match Beside::start(core, &on.me, events) {
+            Ok(beside) => on.hooks.beside = Some(beside),
+            Err(error) => tracing::error!(
+                "hooks of plugins hold up this process: {}",
+                crate::logging::known(&error)
+            ),
+        }
+    }
+
+    fn beside(&self) -> Option<&Beside> {
+        self.on_core.as_ref()?.hooks.beside.as_ref()
     }
 
     pub(super) fn knows_plugins(&mut self, known: bool) {
@@ -79,56 +122,53 @@ impl App {
         let _ = self.refresh_installed_plugins();
     }
 
-    /// Makes the script run the hooks of the plugins that this process knows, if it doesn't yet.
+    /// Makes the script run the hooks of the plugins that this process knows, if it doesn't yet. A
+    /// process that goes on does it beside its main loop.
     pub(super) fn set_plugin_hooks(&mut self) {
         if !self.policy.persist_plugin_registry || self.know_installed_plugins().is_err() {
             return;
         }
         let Some(core) = self.core() else { return };
-        let plugins = Plugins::of(&core);
-        let table = plugins.table(self.state.installed_plugins.values());
-        let terminal = core.call("terminal.get", json!({"terminal": apollo_hooks::NAME}));
-        let terminal = match terminal {
-            Ok(record) => record,
-            Err(error) if error.kind == "not_found" => Value::Null,
-            // It is asked again later.
-            Err(_) => return,
-        };
-        // Without hooks this process notes that the session began. Else hooks that come later take that
-        // moment for the beginning.
-        let is_set = plugins.hooks().is_set(&terminal, &table)
-            && (!table.is_empty() || plugins.hooks().is_begun().unwrap_or(true));
-        let set = if is_set { Ok(()) } else { plugins.set() };
-        let Some(on) = &mut self.on_core else { return };
-        match set {
-            Ok(()) => {
-                crate::logging::works("hooks of plugins");
-                on.hooks.table = Some(table);
+        let script = Plugins::of(&core);
+        let plugins: Vec<_> = self.state.installed_plugins.values().cloned().collect();
+        let table = script.table(&plugins);
+        let works = match self.beside() {
+            Some(beside) => {
+                beside.add(Job::Set(plugins));
+                true
             }
-            Err(error) => crate::logging::failing!(
-                "hooks of plugins",
-                "the hooks of plugins do not run: {}",
-                crate::plugin_hooks::known(&error)
-            ),
+            None => hooks_beside::set(&core, &script, &plugins).is_ok(),
+        };
+        if let Some(on) = &mut self.on_core {
+            on.hooks.table = works.then_some(table);
         }
     }
 
-    /// Notes for the script what this process did, and gives the ids of what some hook is for.
-    /// `layout` is the version that the layout gets with it.
+    /// The script did not get its hooks. The next change or look tries it again.
+    pub(super) fn hooks_not_set(&mut self) {
+        let sets = self.beside().is_some_and(Beside::sets);
+        if let Some(on) = self.on_core.as_mut().filter(|_| !sets) {
+            on.hooks.table = None;
+        }
+    }
+
+    /// Notes for the script what this process does, if some hook is for it. `layout` is the version
+    /// that the layout gets with it. Core is not asked when it told that no hook is for it: then
+    /// [`Self::settle_hooks`] makes sure that this was so.
     pub(super) fn note_for_hooks(
         &mut self,
         events: &[EventEnvelope],
         layout: Option<u64>,
-    ) -> Vec<String> {
+    ) -> Noted {
         let told_by_client = |event: &&EventEnvelope| {
             apollo_hooks::NAMES.contains(&(event.event.dot_name(), apollo_hooks::Teller::Client))
         };
         let events: Vec<_> = events.iter().filter(told_by_client).collect();
         let (Some(core), Some(me)) = (self.core(), self.my_name()) else {
-            return Vec::new();
+            return Noted::Nothing;
         };
         if events.is_empty() {
-            return Vec::new();
+            return Noted::Nothing;
         }
         self.keep_plugin_hooks(&core);
         let events: Vec<_> = events
@@ -140,14 +180,29 @@ impl App {
                 )),
             })
             .collect();
+        let late = |events, seen| Noted::Late(Late { events, seen, sent: 0, unclear: None });
+        if self.beside().is_some_and(Beside::sets) {
+            return late(events, None);
+        }
+        let known = core.followed(apollo_hooks::DOCUMENT);
+        if let Some((_, seen)) = known.filter(|(doc, _)| hooks_beside::nobody_wants(doc, &events)) {
+            return late(events, Some(seen));
+        }
+        if self.beside().is_some_and(Beside::is_busy) {
+            // Hooks hear in their order what happened.
+            return late(events, None);
+        }
         let noted = Plugins::of(&core).hooks().note(&me, &events, layout);
-        noted.unwrap_or_else(|error| {
-            tracing::error!(
-                "hooks of plugins do not hear what happened: {}",
-                crate::plugin_hooks::known(&error)
-            );
-            Vec::new()
-        })
+        noted.map_or_else(
+            |error| {
+                tracing::error!(
+                    "hooks of plugins do not hear what happened: {}",
+                    crate::plugin_hooks::known(&error)
+                );
+                Noted::Nothing
+            },
+            Noted::Ids,
+        )
     }
 
     /// The manifest of a plugin here can have changed since the script got its hooks.
@@ -163,7 +218,30 @@ impl App {
     }
 
     /// What became of a change of the layout with these events. The hooks run now, or never.
-    pub(super) fn settle_hooks(&mut self, ids: &[String], happened: bool) {
+    pub(super) fn settle_hooks(&mut self, noted: Noted, fate: Fate) {
+        match (noted, fate) {
+            (Noted::Ids(ids), Fate::Happened(_)) => self.settle_noted(&ids, true),
+            (Noted::Ids(ids), Fate::Not) => self.settle_noted(&ids, false),
+            (Noted::Late(late), Fate::Happened(sent)) => self.note_late(Late { sent, ..late }),
+            (Noted::Late(late), Fate::Unclear(version)) => {
+                self.note_late(Late { seen: None, unclear: Some(version), ..late });
+            }
+            // The script looks at the layout itself for what it has.
+            (Noted::Nothing, _) | (Noted::Ids(_), Fate::Unclear(_)) | (Noted::Late(_), Fate::Not) => {}
+        }
+    }
+
+    fn note_late(&self, late: Late) {
+        let (Some(core), Some(me)) = (self.core(), self.my_name()) else {
+            return;
+        };
+        match self.beside() {
+            Some(beside) => beside.add(Job::Note(late)),
+            None => hooks_beside::note_late(&core, &me, &late, false),
+        }
+    }
+
+    fn settle_noted(&mut self, ids: &[String], happened: bool) {
         let Some(core) = self.core().filter(|_| !ids.is_empty()) else {
             return;
         };
@@ -206,11 +284,12 @@ impl App {
             )),
             event: json!(event),
         });
-        if let Err(error) = Plugins::of(&core).hooks().show(&me, terminal.as_str(), shown, event) {
-            tracing::debug!(
-                "hooks of plugins do not hear how an agent is shown: {}",
-                crate::plugin_hooks::known(&error)
-            );
+        match self.beside() {
+            Some(beside) => beside.add(Job::Show(terminal.to_string(), shown, event)),
+            None => {
+                let script = Plugins::of(&core);
+                let _ = hooks_beside::show(&script, &me, terminal.as_str(), &shown, &event);
+            }
         }
     }
 
@@ -225,7 +304,7 @@ impl App {
             return;
         }
         let forget = self.on_core.as_mut().map(|on| std::mem::take(&mut on.hooks.forget));
-        self.settle_hooks(&forget.unwrap_or_default(), false);
+        self.settle_noted(&forget.unwrap_or_default(), false);
         // Only the file has what another session on that machine changed.
         if crate::core::machines::elsewhere().is_some() {
             if crate::persist::plugin_registry::try_load_anew().is_err() {

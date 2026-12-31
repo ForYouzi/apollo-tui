@@ -4,8 +4,7 @@ use std::time::Instant;
 use std::time::Duration;
 
 use super::{
-    background_update_check_enabled, binary_update_check_enabled, App, AUTO_UPDATE_CHECK_INTERVAL,
-    MIN_RENDER_INTERVAL,
+    background_update_check_enabled, App, AUTO_UPDATE_CHECK_INTERVAL, MIN_RENDER_INTERVAL,
 };
 fn retain_detached_process_after_wait(
     pid: u32,
@@ -175,33 +174,6 @@ impl App {
         }
     }
 
-    pub(crate) fn run_auto_update_check(&mut self) {
-        if !binary_update_check_enabled(
-            self.policy.background_updates,
-            self.update_version_check_enabled,
-        ) {
-            self.next_auto_update_check = None;
-            return;
-        }
-
-        self.next_auto_update_check = self
-            .state
-            .update_available
-            .is_none()
-            .then_some(Instant::now() + AUTO_UPDATE_CHECK_INTERVAL);
-
-        if self.state.update_available.is_some() {
-            return;
-        }
-
-        let update_tx = self.event_tx.clone();
-        if let Err(err) = crate::thread_spawn::spawn_named("apollo-update-check", move || {
-            crate::update::auto_update(update_tx)
-        }) {
-            tracing::error!("cannot look for updates: {}", crate::logging::known(&err));
-        }
-    }
-
     pub(crate) fn run_agent_manifest_update_check(&mut self) {
         if !background_update_check_enabled(
             self.policy.background_updates,
@@ -240,17 +212,14 @@ impl App {
         };
 
         [
-            self.config_diagnostic_deadline,
             self.toast_deadline,
             self.state.next_pending_agent_notification_deadline(),
             self.state.next_managed_agent_deadline(),
             include_git_refresh
                 .then(|| self.git_refresh_deadline())
                 .flatten(),
-            self.next_auto_update_check,
             self.next_agent_manifest_update_check,
             self.agent_metadata_deadline,
-            self.pending_agent_resume_deadline,
             self.pending_host_appearance_deadline,
             self.next_tab_bar_status_deadline(),
             self.silent_writer_deadline(),
@@ -328,7 +297,6 @@ mod tests {
         let mut app = super::super::App::new(
             &crate::config::Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             tokio::sync::mpsc::unbounded_channel().1,
             crate::api::EventHub::default(),
         );

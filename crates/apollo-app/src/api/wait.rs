@@ -854,7 +854,6 @@ mod tests {
         let mut app = crate::app::App::new(
             &crate::config::Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             app_requests,
             EventHub::default(),
         );

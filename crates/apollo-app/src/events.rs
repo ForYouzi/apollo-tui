@@ -134,6 +134,8 @@ pub(crate) enum CoreNews {
     Lost(crate::terminal::TerminalId),
     /// What came of a terminal that waited.
     Recovered(crate::terminal::TerminalId, crate::app::recovery::Outcome),
+    /// The script for the hooks of plugins did not get them.
+    HooksNotSet,
     /// The settings have another text now, and whether agents come back by it, if that is known.
     Settings(Option<bool>),
 }
@@ -213,11 +215,6 @@ pub enum AppEvent {
         source: String,
         agent_label: String,
         seq: Option<u64>,
-    },
-    /// A new version is available through the active installation manager.
-    UpdateReady {
-        version: String,
-        install_command: String,
     },
     /// Remote agent detection manifest update check finished.
     AgentDetectionManifestsUpdated {

@@ -1612,6 +1612,13 @@ impl GhosttyPaneTerminal {
         self.replace_terminal(terminal, None)
     }
 
+    /// Lets go of the copy of all rows that drawing keeps. The next draw makes another one.
+    pub(super) fn forget_drawn_rows(&self) {
+        if let (Ok(mut core), Ok(render_state)) = (self.lock(), crate::ghostty::RenderState::new()) {
+            core.render_state = render_state;
+        }
+    }
+
     fn lock(&self) -> std::io::Result<std::sync::MutexGuard<'_, GhosttyPaneCore>> {
         self.core
             .lock()
@@ -1664,6 +1671,9 @@ impl GhosttyPaneTerminal {
         core.agent_osc_state = AgentOscStateTracker::default();
         core.show(&told);
 
+        // This one is only for the cursor. The pane gets one without a copy of the rows, as nobody may
+        // ever draw it.
+        core.render_state = crate::ghostty::RenderState::new().map_err(failed)?;
         let mut render_state = crate::ghostty::RenderState::new().map_err(failed)?;
         render_state.update(&terminal).map_err(failed)?;
         let cursor = render_state.cursor().map_err(failed)?;
@@ -1671,7 +1681,6 @@ impl GhosttyPaneTerminal {
         if cursor.blinking || cursor.visual_style != crate::ghostty::CursorVisualStyle::Block {
             core.decscusr_tracker.observe(b"\x1b[1 q");
         }
-        core.render_state = render_state;
         core.synchronized_output_epoch = core.synchronized_output_epoch.wrapping_add(1);
         #[cfg(windows)]
         {
@@ -7085,6 +7094,45 @@ mod tests {
         let record = serde_json::json!({"title": "", "progress": null});
         pane.replace_terminal(new(), Some(Told::of(&record))).unwrap();
         assert_eq!(told(), Default::default());
+    }
+
+    /// It is as large as the whole screen, also when that is empty.
+    #[test]
+    fn only_a_pane_on_the_screen_keeps_a_copy_of_its_rows() {
+        let (tx, _rx) = mpsc::channel(4);
+        let new = || crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(new(), tx.clone()).unwrap();
+        let copied = || pane.core.lock().unwrap().render_state.rows().unwrap();
+        let draw = || {
+            let backend = ratatui::backend::TestBackend::new(20, 5);
+            let mut screen = ratatui::Terminal::new(backend).unwrap();
+            screen
+                .draw(|frame| pane.render(frame, Rect::new(0, 0, 20, 5), true))
+                .unwrap();
+            screen.backend().buffer().clone()
+        };
+        let text = b"\x1b[31mred\x1b[0m\r\n\r\nlast";
+        pane.process_pty_bytes(PaneId::from_raw(1), 0, text, &tx);
+        let drawn = draw();
+        assert_eq!(copied(), 5);
+
+        // It leaves the screen, and what comes meanwhile is there when it is back.
+        pane.forget_drawn_rows();
+        pane.process_pty_bytes(PaneId::from_raw(1), 0, b"!", &tx);
+        assert_eq!(copied(), 0);
+        let mut expected = drawn;
+        expected[(4, 2)].set_symbol("!");
+        let again = draw();
+        assert_eq!(again.content(), expected.content());
+
+        pane.forget().unwrap();
+        assert_eq!(copied(), 0);
+        let mut core_has = new();
+        core_has.write(text);
+        pane.load_snapshot(&core_has.snapshot().unwrap(), None).unwrap();
+        assert_eq!(copied(), 0, "nobody drew it yet");
+        assert_eq!(draw()[(0, 0)].style().fg, expected[(0, 0)].style().fg);
+        assert_eq!(copied(), 5);
     }
 
     #[test]

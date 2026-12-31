@@ -377,7 +377,6 @@ fn windows_stdin_reader_loop(
 ) {
     match windows_vti::console_input_handle() {
         Ok(handle) => {
-            windows_vti::trace_input_transport("reader=windows-console");
             windows_vti::raw_console_reader_loop(
                 handle,
                 event_tx,

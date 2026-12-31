@@ -12,7 +12,7 @@ import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW = ROOT / ".github/workflows/ci.yml"
+WORKFLOW = ROOT / ".github/workflows/checks.yml"
 DIGEST = "548ea629c0439c44d8fdae413af509aa26e1ede9fc579fd9bdd731ef7d918aa9"
 
 
@@ -25,11 +25,10 @@ def step(name):
 
 class WiringTest(unittest.TestCase):
     def test_setup_is_pinned_and_preserves_every_acceptance_gate(self):
-        text = WORKFLOW.read_text(encoding="utf-8")
-        check, mac = text.split("  check:\n", 1)[1].split("\n  windows-installer:\n", 1)[0].split("\n  mac-tests:\n", 1)
-        self.assertIn("    steps: &checks\n", check)
-        self.assertIn("os: [macos-latest]\n", mac)
-        self.assertIn("    steps: *checks\n", mac)
+        check = WORKFLOW.read_text(encoding="utf-8").split("  check:\n", 1)[1]
+        mac = (WORKFLOW.parent / "mac-tests.yml").read_text(encoding="utf-8")
+        self.assertIn("uses: ./.github/workflows/checks.yml\n", mac)
+        self.assertIn("os: macos-latest\n", mac)
         self.assertNotIn("brew install tmux", check)
         self.assertIn("scripts.test_ci_tmux", (ROOT / "justfile").read_text())
         setup = step("Install pinned tmux")

@@ -15,7 +15,9 @@ use super::events::LayoutEvent;
 use super::layout::{Extra, Layout, Pane, Pending, Spot, DOCUMENT};
 use super::names;
 use super::lease::Owner;
-use super::repair::{is_old, repair, start_labels, LiveTerminal};
+use super::repair::{
+    is_old, label_changes, leaving_labels, repair, start_labels, Labels, LiveTerminal,
+};
 use crate::app::state::{AppState, Mode, PaneFocusTarget};
 use crate::layout::PaneId;
 use crate::terminal::TerminalId;
@@ -92,6 +94,8 @@ pub(crate) trait Host {
     /// What was sent in this change didn't happen. When `surely` is false, that isn't known for
     /// what the last `take_emits` gave: the answer to its write can be lost.
     fn take_back_emits(&mut self, surely: bool);
+    /// Give terminals these labels. When this comes back, core has them, or can't be reached.
+    fn label(&mut self, changes: Vec<(String, Labels)>);
     /// The layout was written. Put the labels of terminals right here.
     fn written(&mut self, before: &Layout, after: &Layout);
     fn kill(&mut self, terminal: &TerminalId);
@@ -241,6 +245,8 @@ struct Core {
     started_on: Option<u64>,
     /// Terminals whose program ended by itself.
     ended: BTreeSet<String>,
+    /// Those that lost the labels of their pane for a write that did not get in.
+    unlabeled: BTreeSet<String>,
 }
 
 /// The shared layout as this process sees it. Clones are the same thing.
@@ -274,6 +280,7 @@ impl Shared {
                 behind: false,
                 started_on: None,
                 ended: BTreeSet::new(),
+                unlabeled: BTreeSet::new(),
             })),
         }
     }
@@ -596,6 +603,8 @@ impl Shared {
         core.started_on = None;
         core.trouble = None;
         core.coming = Coming::default();
+        // A repair gives them back when the change failed.
+        core.unlabeled.clear();
         result
     }
 
@@ -629,6 +638,9 @@ impl Shared {
         // round reads it: so most changes need no answer before they begin.
         let newest = !again && self.core().loaded;
         self.fetch(host, again, newest)?;
+        if again {
+            self.label_again(host);
+        }
         // What an earlier round sent never happened.
         host.take_back_emits(true);
         self.look_as_before(host);
@@ -707,15 +719,23 @@ impl Shared {
             }
             next.add_moved(old, new);
         }
-        let before = {
-            let mut core = self.core();
-            let before = core.layout.clone();
-            if next != before || !emit.is_empty() {
-                core.write(next.clone(), &emit)?;
+        let before = self.core().layout.clone();
+        if next != before || !emit.is_empty() {
+            // Whoever repairs gives a program its pane again by its label. When this process dies
+            // after the write, one that has no place any more must not have it.
+            let now_ms = self.core().clock.now_ms();
+            let leaves = leaving_labels(&before, &next, now_ms);
+            if !leaves.is_empty() {
+                host.label(leaves.clone());
             }
-            core.before = None;
-            before
-        };
+            let written = self.core().write_surely(next.clone(), &emit);
+            if let Err(trouble) = written {
+                let left = leaves.into_iter().map(|(terminal, _)| terminal);
+                self.core().unlabeled.extend(left);
+                return Err(trouble);
+            }
+        }
+        self.core().before = None;
         if next != before {
             host.written(&before, &next);
         }
@@ -726,6 +746,22 @@ impl Shared {
         // The change is written. If this fails, a repair does it later.
         let _ = self.forget_closing(host, &gone);
         Ok(result)
+    }
+
+    /// Gives back the labels that a round took which was not written. Only the layout that was read
+    /// after it says who still has a pane, and which: another client can have changed that.
+    fn label_again<H: Host>(&self, host: &mut H) {
+        let back = {
+            let mut core = self.core();
+            let unlabeled = std::mem::take(&mut core.unlabeled);
+            if unlabeled.is_empty() {
+                return;
+            }
+            let mut labels = label_changes(&Layout::default(), &core.layout);
+            labels.retain(|(terminal, _)| unlabeled.contains(terminal));
+            labels
+        };
+        host.label(back);
     }
 
     /// Bring the newest layout into the state. `again` also takes back what a failed round left
@@ -933,12 +969,39 @@ impl Core {
         Ok((base, layout))
     }
 
-    fn write(&mut self, next: Layout, emit: &[Emit]) -> Result<(), Trouble> {
-        let value = serde_json::to_value(&next)
-            .map_err(|err| Trouble::Error(ChangeError::Store(err.to_string())))?;
-        self.version = self.store.set(DOCUMENT, value, self.version, emit)?;
+    /// One step of a change. What it notes has to be there when the next step begins, so it failed
+    /// when its answer is lost.
+    fn write(&mut self, mut next: Layout, emit: &[Emit]) -> Result<(), Trouble> {
+        next.mark(self.clock.random());
+        self.version = self.set(&next, emit)?;
         self.layout = next;
         Ok(())
+    }
+
+    /// The end of a change. It is done when its mark is in the layout, also when its answer is lost.
+    fn write_surely(&mut self, mut next: Layout, emit: &[Emit]) -> Result<(), Trouble> {
+        let mark = next.mark(self.clock.random());
+        match self.set(&next, emit) {
+            Ok(version) => self.version = version,
+            // The version stays the old one: others can have written since, so the next write is
+            // refused, and what they did is read then.
+            Err(Trouble::Error(_)) if self.got_in(&mark) => {}
+            Err(trouble) => return Err(trouble),
+        }
+        self.layout = next;
+        Ok(())
+    }
+
+    fn set(&self, next: &Layout, emit: &[Emit]) -> Result<u64, Trouble> {
+        let value = serde_json::to_value(next)
+            .map_err(|err| Trouble::Error(ChangeError::Store(err.to_string())))?;
+        Ok(self.store.set(DOCUMENT, value, self.version, emit)?)
+    }
+
+    fn got_in(&self, mark: &str) -> bool {
+        let read = self.store.read(DOCUMENT).ok();
+        let layout = read.and_then(|(value, ..)| Layout::read(value).ok());
+        layout.is_some_and(|layout| layout.has_mark(mark))
     }
 
     /// The programs whose pane has another id than they know, as old id, new

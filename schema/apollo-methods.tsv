@@ -7,8 +7,6 @@ server.reload_config	server reload-config	stays	tests/core_commands.rs::a_window
 server.agent_manifests	server agent-manifests	stays	src/app/api.rs::server_agent_manifests_reports_status_without_resetting_runtimes
 server.reload_agent_manifests	server reload-agent-manifests	stays	tests/cli/api.rs::server_reload_agent_manifests_reports_runtime_override
 notification.show	notification show	stays	src/app/mod.rs::notification_show_api_creates_apollo_toast_with_position
-product_announcement.dismiss	api call	stays	tests/core_own_window.rs::what_one_window_dismissed_no_other_shows
-release_notes.dismiss	api call	stays	tests/core_own_window.rs::what_one_window_dismissed_no_other_shows
 command.invoke	api call	stays	tests/core_own_window.rs::a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile
 client.window_title.set	terminal title set	stays	tests/core_own_window.rs::a_title_reaches_every_window_also_a_later_one
 client.window_title.clear	terminal title clear	stays	tests/core_own_window.rs::a_title_reaches_every_window_also_a_later_one

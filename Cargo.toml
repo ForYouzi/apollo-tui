@@ -4,16 +4,19 @@ members = ["crates/apollo-app", "crates/ghostty-vt"]
 default-members = ["crates/apollo-app", "crates/ghostty-vt"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/apollo-dev-tools/apollo-tui"
 
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [workspace.dependencies]
 # Of apollo-core: what Apollo TUI and the Apollo app share.
-apollo-agents = { git = "https://github.com/apollo-dev-tools/apollo-core", rev = "a0be5d9507fb91f21e80b49de06573e1b713fa21" }
-apollo-hooks = { git = "https://github.com/apollo-dev-tools/apollo-core", rev = "a0be5d9507fb91f21e80b49de06573e1b713fa21" }
-apollo-layout = { git = "https://github.com/apollo-dev-tools/apollo-core", rev = "a0be5d9507fb91f21e80b49de06573e1b713fa21" }
+apollo-agents = "0.0.1"
+apollo-hooks = "0.0.2"
+apollo-layout = "0.0.3"
 
 # Internal
 ghostty-vt = { path = "crates/ghostty-vt" }
@@ -29,7 +32,7 @@ crossterm = "0.29"
 ctrlc = { version = "3.5.4", features = ["termination"] }
 interprocess = "2.4.11"
 libc = "0.2.192"
-portable-pty = "=0.9.0"
+portable-pty = "0.9.0"
 png = "0.18.1"
 ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
 regex = "1.13.2"
@@ -82,6 +85,3 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[patch.crates-io]
-portable-pty = { path = "vendor/portable-pty" }

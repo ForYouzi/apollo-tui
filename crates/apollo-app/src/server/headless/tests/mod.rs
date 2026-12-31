@@ -105,18 +105,6 @@ fn a_damaged_layout_is_still_told_after_the_settings_were_read_again() {
     assert!(told[2].contains('\n'), "{told:?}");
 }
 
-#[test]
-fn a_damaged_layout_is_still_told_when_a_passing_message_is_over() {
-    let mut server = test_headless_server();
-    server.app.layout_diagnostic = Some(DAMAGED.into());
-    server.app.state.config_diagnostic = Some("temporary error".into());
-    let now = Instant::now();
-    server.app.config_diagnostic_deadline = Some(now);
-    assert!(server.handle_scheduled_tasks_headless(now, false));
-    assert!(server.app.config_diagnostic_deadline.is_none());
-    assert_eq!(server.window_diagnostic(true).as_deref(), Some(DAMAGED));
-}
-
 fn test_headless_server() -> HeadlessServer {
     test_headless_server_with_event_hub(api::EventHub::default())
 }
@@ -126,13 +114,7 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     // These server scheduling fixtures have no clock widget.
     config.ui.tab_bar_right.clear();
     let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut app = crate::app::App::new(
-        &config,
-        crate::app::AppPolicy::TEST,
-        None,
-        api_rx,
-        event_hub,
-    );
+    let mut app = crate::app::App::new(&config, crate::app::AppPolicy::TEST, api_rx, event_hub);
 
     app.state.default_shell = crate::app::exiting_test_command().into();
     let dir = std::env::temp_dir().join(format!(
@@ -342,9 +324,13 @@ fn headless_api_request_drains_all_pending_internal_events_before_reading_state(
         server
             .app
             .event_tx
-            .try_send(AppEvent::UpdateReady {
-                version: format!("4.0.{i}"),
-                install_command: "apollo install".into(),
+            .try_send(AppEvent::AgentDetectionManifestsUpdated {
+                updated: Vec::new(),
+                activated: Vec::new(),
+                status: crate::detect::manifest_update::ManifestUpdateStatus {
+                    last_result: Some(format!("{i}")),
+                    ..Default::default()
+                },
             })
             .unwrap();
     }
@@ -365,10 +351,15 @@ fn headless_api_request_drains_all_pending_internal_events_before_reading_state(
     let response: serde_json::Value = serde_json::from_str(&response).unwrap();
 
     assert_eq!(response["result"]["type"], "workspace_list");
-    let expected_version = format!("4.0.{}", crate::app::APP_EVENT_DRAIN_LIMIT);
+    let last = crate::app::APP_EVENT_DRAIN_LIMIT.to_string();
     assert_eq!(
-        server.app.state.update_available.as_deref(),
-        Some(expected_version.as_str())
+        server
+            .app
+            .state
+            .agent_manifest_update_status
+            .last_result
+            .as_deref(),
+        Some(last.as_str())
     );
     assert!(server.app.event_rx.try_recv().is_err());
 }
@@ -1070,14 +1061,6 @@ async fn client_shell_receives_metadata_then_shell_free_pane_surface() {
     server.app.state.active = Some(0);
     server.app.state.selected = 0;
     server.app.state.mode = crate::app::Mode::Terminal;
-    server.app.state.product_announcement = Some(crate::app::state::ProductAnnouncementState {
-        version: "0.8.2".into(),
-        id: "client-shell".into(),
-        title: "Client shell".into(),
-        body: "announcement".into(),
-        scroll: 0,
-        preview: true,
-    });
     server.server_config_diagnostic_without_keybindings = Some("endpoint config warning".into());
 
     let (writer, control_rx, render_rx) = test_client_writer();
@@ -1106,15 +1089,6 @@ async fn client_shell_receives_metadata_then_shell_free_pane_surface() {
         snapshot.config_diagnostic.as_deref(),
         Some("endpoint config warning")
     );
-    assert_eq!(
-        snapshot.product_announcement.as_ref().map(|announcement| (
-            announcement.version.as_str(),
-            announcement.id.as_str(),
-            announcement.preview,
-        )),
-        Some(("0.8.2", "client-shell", true))
-    );
-
     server.render_and_stream();
     let initial_surface = match read_server_message(render_rx.recv().expect("pane surface")) {
         ServerMessage::PaneSurface(surface) => {
@@ -1678,7 +1652,7 @@ async fn retained_patches_only_reach_shells_viewing_the_dirty_tab() {
     let _ = first_control.recv().expect("first snapshot");
     let _ = second_control.recv().expect("second snapshot");
     assert!(server.focus_shell_client_on_tab(8, &second_tab_id));
-    assert!(server.claim_shell_tab_geometry(8, false));
+    assert!(server.claim_shell_tab_geometry(8));
     assert!(
         server.pty_sources_visible_to_any_render_target(&HashSet::from([first_pane, second_pane,]))
     );
@@ -2464,9 +2438,9 @@ async fn geometry_reapply_replaces_a_controller_that_left_the_tab() {
     let _ = second_control.recv().expect("second snapshot");
 
     assert!(server.focus_shell_client_on_tab(67, &second_tab_id));
-    assert!(server.claim_shell_tab_geometry(67, false));
+    assert!(server.claim_shell_tab_geometry(67));
     assert!(server.focus_shell_client_on_tab(67, &third_tab_id));
-    assert!(server.claim_shell_tab_geometry(67, false));
+    assert!(server.claim_shell_tab_geometry(67));
     assert!(server.focus_shell_client_on_tab(68, &second_tab_id));
     assert_eq!(
         server.tab_geometry_controllers.get(&second_tab_id),
@@ -2474,7 +2448,7 @@ async fn geometry_reapply_replaces_a_controller_that_left_the_tab() {
     );
     let stale_size = server.app.state.workspaces[0].test_runtimes[&second_pane].current_size();
 
-    assert!(server.reapply_controlled_shell_tab_geometry(false));
+    assert!(server.reapply_controlled_shell_tab_geometry());
 
     assert_eq!(
         server.tab_geometry_controllers.get(&second_tab_id),
@@ -2528,7 +2502,7 @@ async fn client_shell_tabs_render_accept_input_and_resize_independently() {
     let _ = second_control.recv().expect("second snapshot");
 
     assert!(server.focus_shell_client_on_tab(22, &second_tab_id));
-    assert!(server.claim_shell_tab_geometry(22, false));
+    assert!(server.claim_shell_tab_geometry(22));
     let second_size = server.app.state.workspaces[0].test_runtimes[&second_pane].current_size();
     assert_ne!(first_size, second_size);
     assert_eq!(
@@ -2576,7 +2550,7 @@ async fn client_shell_tabs_render_accept_input_and_resize_independently() {
     );
 
     assert!(server.focus_shell_client_on_tab(21, &second_tab_id));
-    assert!(server.claim_shell_tab_geometry(21, false));
+    assert!(server.claim_shell_tab_geometry(21));
     assert_ne!(
         server.app.state.workspaces[0].test_runtimes[&second_pane].current_size(),
         resized_second
@@ -2721,7 +2695,7 @@ async fn public_agent_focus_replaces_a_diverged_client_shell_projection() {
     let (control_rx, render_rx) = connect_test_shell(&mut server, 9, 80, 23);
     let _ = client_shell_snapshot(&control_rx);
     assert!(server.focus_shell_client_on_tab(9, &second_tab_id));
-    assert!(server.claim_shell_tab_geometry(9, false));
+    assert!(server.claim_shell_tab_geometry(9));
     server.render_and_stream();
     let diverged = client_shell_snapshot(&control_rx);
     assert_eq!(
@@ -3338,7 +3312,7 @@ async fn terminal_popup_is_visible_and_modal_only_on_its_owning_tab() {
     let _ = first_control.recv().expect("first snapshot");
     let _ = second_control.recv().expect("second snapshot");
     assert!(server.focus_shell_client_on_tab(32, &second_tab_id));
-    assert!(server.claim_shell_tab_geometry(32, false));
+    assert!(server.claim_shell_tab_geometry(32));
 
     let (popup_runtime, mut popup_input) =
         crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
@@ -3350,7 +3324,7 @@ async fn terminal_popup_is_visible_and_modal_only_on_its_owning_tab() {
         );
     let (_, popup_terminal_id) = server.app.install_test_popup_runtime(popup_runtime);
     server.popup_owner_tab_id = Some(first_tab_id);
-    assert!(server.apply_shell_tab_geometry(31, false));
+    assert!(server.apply_shell_tab_geometry(31));
     let popup_size = server
         .app
         .terminal_runtimes
@@ -3817,7 +3791,7 @@ async fn client_shell_mouse_motion_delivers_without_render_when_foreground() {
         ),
     );
     server.foreground_client_id = Some(11);
-    assert!(server.claim_unowned_shell_tab_geometry(11, false));
+    assert!(server.claim_unowned_shell_tab_geometry(11));
 
     let render_impact =
         server.handle_server_event_with_render_impact(ServerEvent::ClientShellPaneInput {
@@ -4085,7 +4059,7 @@ fn retained_test_server_with_control(
     );
     server.foreground_client_id = Some(1);
     server.sync_foreground_client_state();
-    assert!(server.claim_unowned_shell_tab_geometry(1, true));
+    assert!(server.claim_unowned_shell_tab_geometry(1));
 
     (server, client_control_rx, client_rx, pane_id)
 }
@@ -4294,7 +4268,7 @@ fn pending_host_appearance_is_released_by_headless_deadline() {
             .unwrap()
             <= deadline
     );
-    server.handle_scheduled_tasks_headless(deadline, false);
+    server.handle_scheduled_tasks_headless(deadline);
     assert!(server.app.pending_host_appearance_deadline.is_none());
 }
 
@@ -4575,7 +4549,7 @@ fn terminal_attach_disconnect_restores_client_shell_pane_size() {
     server.foreground_client_id = Some(1);
     server.sync_foreground_client_state();
     server.reconcile_client_shell_locations();
-    assert!(server.claim_unowned_shell_tab_geometry(1, true));
+    assert!(server.claim_unowned_shell_tab_geometry(1));
     let expected_shell_size = server
         .app
         .terminal_runtimes
@@ -5052,14 +5026,14 @@ fn failed_startup_git_refresh_retries_without_clients() {
         .expect("failed startup refresh schedules a retry");
     assert_eq!(Some(retry_at), server.app.git_refresh_deadline());
 
-    server.handle_scheduled_tasks_headless(retry_at, false);
+    server.handle_scheduled_tasks_headless(retry_at);
     assert!(server.app.git_refresh_in_flight);
     assert!(!server.app.git_identity_refresh_requested);
 
     // Once the retry starts, clientless servers stop polling again.
     server.app.git_refresh_in_flight = false;
     server.app.request_git_identity_refresh(retry_at);
-    server.handle_scheduled_tasks_headless(retry_at, false);
+    server.handle_scheduled_tasks_headless(retry_at);
     assert!(!server.app.git_refresh_in_flight);
 }
 
@@ -6107,7 +6081,7 @@ fn headless_scheduled_tasks_expire_agent_metadata() {
         Some("short lived")
     );
 
-    assert!(server.handle_scheduled_tasks_headless(deadline + Duration::from_millis(1), false));
+    assert!(server.handle_scheduled_tasks_headless(deadline + Duration::from_millis(1)));
 
     assert_eq!(server.app.agent_metadata_deadline, None);
     assert_eq!(
@@ -6143,54 +6117,8 @@ fn headless_scheduled_tasks_clears_disabled_agent_manifest_update_deadline() {
     let now = Instant::now();
     server.app.next_agent_manifest_update_check = Some(now - Duration::from_millis(1));
 
-    assert!(!server.handle_scheduled_tasks_headless(now, false));
+    assert!(!server.handle_scheduled_tasks_headless(now));
     assert_eq!(server.app.next_agent_manifest_update_check, None);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn headless_scheduled_tasks_start_pending_agent_resume_without_foreground_client() {
-    let mut server = test_headless_server();
-    let workspace = crate::workspace::Workspace::test_new("restored");
-    let pane_id = workspace.tabs[0].root_pane;
-    let terminal_id = workspace.terminal_id(pane_id).cloned().unwrap();
-    server.app.state.workspaces = vec![workspace];
-    server.app.state.active = Some(0);
-    server.app.state.ensure_test_terminals();
-    server
-        .app
-        .state
-        .terminals
-        .get_mut(&terminal_id)
-        .expect("test terminal should exist")
-        .pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
-        agent: "codex".into(),
-        argv: vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
-        dedupe_key: "apollo:codex\0codex\0Id\0codex-session".into(),
-    });
-
-    server.render_and_stream();
-    assert_ne!(server.app.state.view.terminal_area, Rect::default());
-
-    let now = Instant::now();
-    assert!(!server.handle_scheduled_tasks_headless(now, false));
-    assert!(server.app.terminal_runtimes.get(&terminal_id).is_none());
-    let deadline = server
-        .app
-        .pending_agent_resume_deadline
-        .expect("clientless resume should wait briefly for a host theme");
-
-    assert!(server.handle_scheduled_tasks_headless(deadline, false));
-    assert!(server.app.terminal_runtimes.get(&terminal_id).is_some());
-    assert!(server
-        .app
-        .state
-        .terminals
-        .get(&terminal_id)
-        .expect("test terminal should still exist")
-        .pending_agent_resume_plan
-        .is_none());
-    shutdown_test_runtimes(&mut server);
 }
 
 #[test]
@@ -6546,7 +6474,7 @@ fn client_shell_focus_promotes_and_reaches_reporting_pane() {
         );
         server.foreground_client_id = Some(2);
         server.sync_foreground_client_state();
-        assert!(server.claim_unowned_shell_tab_geometry(2, true));
+        assert!(server.claim_unowned_shell_tab_geometry(2));
         assert_eq!(
             server
                 .app
@@ -7382,87 +7310,6 @@ fn oversized_paste_rejection_notifies_only_the_sending_client() {
     assert_eq!(server.foreground_client_id, Some(2));
     assert_eq!(server.clients.len(), 3);
     assert!(server.app.state.toast.is_none());
-}
-
-#[test]
-fn update_notification_reaches_client_shell_independent_of_delivery() {
-    let mut server = test_headless_server();
-    let (client_tx, client_control_rx, _client_rx) = test_client_writer();
-
-    server.clients.insert(
-        1,
-        ClientConnection::new(
-            (80, 24),
-            crate::kitty_graphics::HostCellSize::default(),
-            1,
-            RenderEncoding::SemanticFrame,
-            Some(client_tx),
-        ),
-    );
-    server.foreground_client_id = Some(1);
-    server.app.state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
-
-    let changed = server.handle_internal_event_with_forwarding(AppEvent::UpdateReady {
-        version: "9.9.9".to_string(),
-        install_command: "apollo update".into(),
-    });
-
-    assert!(changed);
-    assert!(matches!(
-        read_server_message(
-            client_control_rx
-                .recv_timeout(Duration::from_millis(100))
-                .expect("semantic update notification")
-        ),
-        ServerMessage::SemanticNotification(protocol::SemanticNotification {
-            kind: protocol::SemanticNotificationKind::UpdateInstalled,
-            ..
-        })
-    ));
-}
-
-#[test]
-fn update_notification_is_semantic_for_system_delivery() {
-    let mut server = test_headless_server();
-    let (client_tx, client_control_rx, _client_rx) = test_client_writer();
-
-    server.clients.insert(
-        1,
-        ClientConnection::new(
-            (80, 24),
-            crate::kitty_graphics::HostCellSize::default(),
-            1,
-            RenderEncoding::SemanticFrame,
-            Some(client_tx),
-        ),
-    );
-    server.foreground_client_id = Some(1);
-    server.app.state.toast_config.delivery = crate::config::ToastDelivery::System;
-
-    let changed = server.handle_internal_event_with_forwarding(AppEvent::UpdateReady {
-        version: "9.9.9".to_string(),
-        install_command: "apollo update".into(),
-    });
-
-    assert!(changed);
-    match read_server_message(
-        client_control_rx
-            .recv_timeout(Duration::from_millis(100))
-            .expect("semantic update notification"),
-    ) {
-        ServerMessage::SemanticNotification(notification) => {
-            assert_eq!(
-                notification.kind,
-                protocol::SemanticNotificationKind::UpdateInstalled
-            );
-            assert_eq!(notification.title, "Apollo v9.9.9 available");
-            assert_eq!(
-                notification.body.as_deref(),
-                Some("detach, run `apollo update`, then run Apollo again to reconnect")
-            );
-        }
-        other => panic!("expected semantic update notification, got {other:?}"),
-    }
 }
 
 #[test]

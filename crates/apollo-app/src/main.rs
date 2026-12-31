@@ -51,10 +51,8 @@ mod plugin_hooks;
 mod plugin_runs;
 mod plugin_there;
 mod popup_size;
-mod product_announcements;
 mod protocol;
 mod raw_input;
-mod release_notes;
 mod remote;
 mod render_prof;
 mod render_signal;
@@ -72,7 +70,7 @@ mod terminal_notify;
 mod terminal_theme;
 mod thread_spawn;
 mod ui;
-mod update;
+mod version;
 mod workspace;
 mod worktree;
 
@@ -147,10 +145,6 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # kitty_graphics = true
 
 [update]
-# Legacy value reported by `apollo channel show`. It does not update Apollo.
-# Run `apollo update` to print the installer command.
-# channel = "stable"
-
 # Check a named agent-detection catalog (APOLLO_AGENT_DETECTION_MANIFEST_CATALOG_URL)
 # in the background. Apollo ships its manifests with each release.
 # manifest_check = true
@@ -315,9 +309,6 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # Ask for a tab name before creating a new tab.
 # Set false to create tabs immediately with generated names.
 # prompt_new_tab_name = false
-
-# Ask for a workspace name before interactive creation.
-# prompt_new_workspace_name = false
 
 # Draw borders around split panes.
 # "auto" draws them only for split panes, "always" also frames a lone pane
@@ -691,14 +682,12 @@ fn main() -> io::Result<()> {
         println!("       apollo session attach <name>");
         println!("       apollo completion zsh");
         println!("       apollo update");
-        println!("       apollo channel set <stable|preview>");
         println!("       apollo machine <subcommand> ...");
         println!("       apollo server stop");
         println!("       apollo server reload-config");
         println!("       apollo api <subcommand> ...");
         println!("       apollo completion <shell>");
         println!("       apollo config <subcommand> ...");
-        println!("       apollo channel <subcommand> ...");
         println!("       apollo workspace <subcommand> ...");
         println!("       apollo worktree <subcommand> ...");
         println!("       apollo tab <subcommand> ...");
@@ -727,20 +716,12 @@ fn main() -> io::Result<()> {
             ),
             ("apollo server stop", "End what Apollo runs in apollo-core"),
             (
-                "apollo channel set <stable|preview>",
-                "Print the installer command; do not switch channels",
-            ),
-            (
                 "apollo server reload-config",
                 "Read config.toml again in every window",
             ),
             (
                 "apollo config reset-keys",
                 "Back up config.toml and remove custom keybindings",
-            ),
-            (
-                "apollo channel <subcommand>",
-                "Inspect legacy channel settings",
             ),
             ("apollo machine <subcommand>", "Manage saved SSH machines"),
             (
@@ -867,7 +848,6 @@ fn main() -> io::Result<()> {
                 "update",
                 "status",
                 "config",
-                "channel",
                 "machine",
                 "workspace",
                 "worktree",

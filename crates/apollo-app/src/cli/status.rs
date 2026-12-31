@@ -85,7 +85,7 @@ fn print_full_status(json: bool) -> std::io::Result<i32> {
     println!("  version: {}", crate::build_info::version());
     println!(
         "  channel: {}",
-        crate::config::Config::load().config.update.channel.as_str()
+        crate::brand::CHANNEL
     );
     println!("  protocol: {}", crate::core::GENERATION);
     println!(
@@ -125,7 +125,7 @@ fn print_client_status(json: bool) -> std::io::Result<()> {
     println!("version: {}", crate::build_info::version());
     println!(
         "channel: {}",
-        crate::config::Config::load().config.update.channel.as_str()
+        crate::brand::CHANNEL
     );
     println!("protocol: {}", crate::core::GENERATION);
     println!(
@@ -300,7 +300,7 @@ struct UpdateStatusJson {
 fn client_status_json() -> ClientStatusJson {
     ClientStatusJson {
         version: crate::build_info::version(),
-        channel: crate::config::Config::load().config.update.channel.as_str(),
+        channel: crate::brand::CHANNEL,
         protocol: crate::core::GENERATION,
         endpoint_protocol_generation: crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
         endpoint_capabilities: vec![

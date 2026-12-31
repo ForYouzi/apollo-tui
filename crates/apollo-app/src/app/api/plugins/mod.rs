@@ -953,7 +953,6 @@ action = "open"
         App::new(
             &crate::config::Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         )
@@ -2116,7 +2115,6 @@ command = ["sh", "-c", "printf '%s\n%s\n%s\n' \"$APOLLO_PLUGIN_ROOT\" \"$APOLLO_
         let mut app = App::new(
             &crate::config::Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             event_hub.clone(),
         );
@@ -2199,7 +2197,6 @@ command = ["sh", "-c", "sleep 1"]
         let mut app = App::new(
             &crate::config::Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             event_hub.clone(),
         );
@@ -2278,7 +2275,6 @@ command = ["sh", "-c", "sleep 1"]
         let mut app = App::new(
             &crate::config::Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             event_hub.clone(),
         );
@@ -2357,7 +2353,6 @@ command = ["sh", "-c", "sleep 1"]
         let mut app = App::new(
             &crate::config::Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             event_hub.clone(),
         );

@@ -12,16 +12,11 @@ test:
 # Run repository maintenance contract tests
 maintenance-test:
     sh scripts/check-no-herdr.sh
-    {{python}} -m unittest scripts.test_ci_tmux scripts.test_apollo_accept scripts.test_apollo_ansi_to_svg scripts.test_apollo_graphics_host scripts.test_apollo_install scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_check_wiki scripts.test_conventional_commits scripts.test_mac_proof scripts.test_third_party_notices scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
+    {{python}} -m unittest scripts.test_ci_tmux scripts.test_apollo_accept scripts.test_apollo_ansi_to_svg scripts.test_apollo_graphics_host scripts.test_apollo_install scripts.test_apollo_screenshots scripts.test_check_apollo_docs scripts.test_check_wiki scripts.test_conventional_commits scripts.test_dead_code scripts.test_mac_proof scripts.test_third_party_notices scripts.test_vendor_libghostty_vt scripts.test_windows_cross
 
 # Write THIRD-PARTY-NOTICES, the license texts of what is built in; `just notices --check` compares
 notices *args:
     {{python}} -I scripts/third_party_notices.py {{args}}
-
-# Local interactive Windows Terminal input qualification (never runs in normal CI).
-[windows]
-test-windows-input *args:
-    pwsh -NoProfile -File scripts/test_windows_input.ps1 -AllowInputInjection -ClearClipboard {{args}}
 
 # Run one nextest filter, e.g. `just test-one codex_stale_working`
 test-one filter:
@@ -36,6 +31,7 @@ ui-hot-path-architecture-test:
 lint:
     cargo fmt --check
     cargo clippy --all-targets --locked --features apollo -- -D warnings
+    {{python}} scripts/dead_code.py
 
 [script("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
 [windows]

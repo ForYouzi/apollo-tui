@@ -364,7 +364,7 @@ async fn focused_surface_reassertion_reclaims_tab_geometry() {
 
     let (other_control, _) = connect_test_shell(&mut server, 7, 68, 17);
     let _ = other_control.recv().expect("other client snapshot");
-    assert!(server.claim_shell_tab_geometry(7, false));
+    assert!(server.claim_shell_tab_geometry(7));
     assert_eq!(
         server.app.state.workspaces[0].test_runtimes[&pane_id].current_size(),
         (17, 67)

@@ -30,7 +30,7 @@ It requires Python 3.7 or newer and curl. A Mac needs macOS 11 or newer. Linux a
 
 Version 0.5.8 is the last one for Intel Macs. On an Intel Mac, the installer says so and changes nothing. It still installs 0.5.8 there with `--version 0.5.8`. That version needs no apollo-core.
 
-Pass options after `-s --`, for example `curl -fsSL … | sh -s -- --version 1.0.0`:
+Pass options after `-s --`, for example `curl -fsSL … | sh -s -- --version 1.0.1`:
 
 - `--version <x.y.z>` selects a published version.
 - `--no-link` skips the link in `~/.local/bin`; run the printed command instead.
@@ -52,7 +52,7 @@ It selects the latest published release, verifies the checksum before extraction
 To pass options, run this in PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1))) -Version 1.0.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1))) -Version 1.0.1
 ```
 
 - `-Version <x.y.z>` selects a published version, from 0.5.0 on.
@@ -99,19 +99,19 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 Continue only if the command succeeds and the zip you chose is listed as `OK`. Use a new directory, never an old installation. For example, on Apple silicon:
 
 ```sh
-mkdir apollo-1.0.0 && unzip apollo-1.0.0-macos-aarch64.zip -d apollo-1.0.0
-./apollo-1.0.0/apollo --version
+mkdir apollo-1.0.1 && unzip apollo-1.0.1-macos-aarch64.zip -d apollo-1.0.1
+./apollo-1.0.1/apollo --version
 ```
 
 On Windows, compare the hash with the line for your zip in `SHA256SUMS`, then extract it:
 
 ```powershell
-(Get-FileHash .\apollo-1.0.0-windows-x86_64.zip).Hash
-Expand-Archive .\apollo-1.0.0-windows-x86_64.zip -DestinationPath apollo-1.0.0
-.\apollo-1.0.0\apollo.exe --version
+(Get-FileHash .\apollo-1.0.1-windows-x86_64.zip).Hash
+Expand-Archive .\apollo-1.0.1-windows-x86_64.zip -DestinationPath apollo-1.0.1
+.\apollo-1.0.1\apollo.exe --version
 ```
 
-The zip contains `apollo` (`apollo.exe` on Windows), `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, the licenses of everything built in. Expect `apollo 1.0.0 (<commit>)`. Put the verified directory on `PATH`. Apollo does not update itself. `apollo update` prints the one-line installer without running it. On an Intel Mac, 0.5.8 prints it too, and the installer then says that there is no newer version. The legacy `apollo channel set stable` and `apollo channel set preview` commands print the same installer and do not change the config or stop anything. Keep the old directory for rollback.
+The zip contains `apollo` (`apollo.exe` on Windows), `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, the licenses of everything built in. Expect `apollo 1.0.1 (<commit>)`. Put the verified directory on `PATH`. Apollo does not update itself. `apollo update` prints the one-line installer without running it. On an Intel Mac, 0.5.8 prints it too, and the installer then says that there is no newer version. Keep the old directory for rollback.
 
 ## Start a separate session
 

@@ -46,7 +46,6 @@ impl RenderPipeline {
         let mut app = App::new(
             config,
             AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         );

@@ -291,9 +291,11 @@ impl TerminalState {
         let over = facts.is_over();
         let doc = facts.agent;
         let by = facts.record.status_by.as_deref();
-        self.awaiting_live_owner = false;
-        self.recent_agent_process_exit = doc.ended.as_ref().filter(|_| doc.kind.is_none()).and_then(
-            |ended| {
+        self.recent_agent_process_exit = doc
+            .ended
+            .as_ref()
+            .filter(|_| doc.kind.is_none())
+            .and_then(|ended| {
                 Some(RecentAgentProcessExit {
                     agent: parse_agent_label(&ended.kind)?,
                     observed_at: clock::instant(ended.at_ms),

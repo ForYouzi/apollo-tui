@@ -122,7 +122,6 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
         "status" => status::run_status_command(&args[2..])?,
         "completion" | "completions" => completion::run_completion_command(&args[2..])?,
         "config" => run_config_command(&args[2..])?,
-        "channel" => run_channel_command(&args[2..])?,
         "machine" => machine::run_machine_command(&args[2..])?,
         "workspace" => workspace::run_workspace_command(&args[2..])?,
         "worktree" => worktree::run_worktree_command(&args[2..])?,
@@ -155,30 +154,6 @@ fn api_group(name: &str) -> Option<clap::Command> {
         "plugin" => plugin::command(),
         _ => return None,
     })
-}
-
-fn run_channel_command(args: &[String]) -> std::io::Result<i32> {
-    match args.first().map(|arg| arg.as_str()) {
-        Some("show") if args.len() == 1 => {
-            let config = crate::config::Config::load().config;
-            println!("{}", config.update.channel.as_str());
-            Ok(0)
-        }
-        Some("help" | "--help" | "-h") => {
-            print_channel_help();
-            Ok(0)
-        }
-        _ => {
-            print_channel_help();
-            Ok(2)
-        }
-    }
-}
-
-fn print_channel_help() {
-    eprintln!("apollo channel commands:");
-    eprintln!("  apollo channel show                  print the legacy channel value from config");
-    eprintln!("  apollo channel set <stable|preview>  print the installer command; do not switch channels");
 }
 
 fn run_config_command(args: &[String]) -> std::io::Result<i32> {

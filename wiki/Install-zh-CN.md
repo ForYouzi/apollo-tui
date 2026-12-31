@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/
 
 0.5.8 是支持 Intel Mac 的最后一个版本。在 Intel Mac 上，安装脚本会说明这一点，并且不做任何改动。用 `--version 0.5.8` 仍可在那里安装 0.5.8。该版本不需要 apollo-core。
 
-在 `-s --` 之后传入选项，例如 `curl -fsSL … | sh -s -- --version 1.0.0`：
+在 `-s --` 之后传入选项，例如 `curl -fsSL … | sh -s -- --version 1.0.1`：
 
 - `--version <x.y.z>` 选择已发布的版本。
 - `--no-link` 不创建 `~/.local/bin` 链接；改用脚本打印的命令启动。
@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/apo
 要传入选项，请在 PowerShell 中运行：
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1))) -Version 1.0.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/install.ps1))) -Version 1.0.1
 ```
 
 - `-Version <x.y.z>` 选择已发布的版本，从 0.5.0 开始。
@@ -99,19 +99,19 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 只有命令成功、且所选 zip 显示 `OK` 时才继续。请使用新目录，不要用旧的安装目录。以 Apple 芯片为例：
 
 ```sh
-mkdir apollo-1.0.0 && unzip apollo-1.0.0-macos-aarch64.zip -d apollo-1.0.0
-./apollo-1.0.0/apollo --version
+mkdir apollo-1.0.1 && unzip apollo-1.0.1-macos-aarch64.zip -d apollo-1.0.1
+./apollo-1.0.1/apollo --version
 ```
 
 在 Windows 上，先把哈希值与 `SHA256SUMS` 中对应 zip 的那一行比较，再解压：
 
 ```powershell
-(Get-FileHash .\apollo-1.0.0-windows-x86_64.zip).Hash
-Expand-Archive .\apollo-1.0.0-windows-x86_64.zip -DestinationPath apollo-1.0.0
-.\apollo-1.0.0\apollo.exe --version
+(Get-FileHash .\apollo-1.0.1-windows-x86_64.zip).Hash
+Expand-Archive .\apollo-1.0.1-windows-x86_64.zip -DestinationPath apollo-1.0.1
+.\apollo-1.0.1\apollo.exe --version
 ```
 
-zip 包含 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE`、`NOTICE` 和 `THIRD-PARTY-NOTICES`（程序内含的所有第三方代码的许可证）。应看到 `apollo 1.0.0 (<commit>)`。把校验过的目录加入 `PATH`。Apollo 不会自我更新。`apollo update` 只打印一行安装命令，不会执行。在 Intel Mac 上，0.5.8 也会打印这行命令，安装脚本随后会说明没有更新的版本。旧命令 `apollo channel set stable` 和 `apollo channel set preview` 也只打印这行命令，不修改配置，也不停止任何程序。保留旧目录以便回滚。
+zip 包含 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE`、`NOTICE` 和 `THIRD-PARTY-NOTICES`（程序内含的所有第三方代码的许可证）。应看到 `apollo 1.0.1 (<commit>)`。把校验过的目录加入 `PATH`。Apollo 不会自我更新。`apollo update` 只打印一行安装命令，不会执行。在 Intel Mac 上，0.5.8 也会打印这行命令，安装脚本随后会说明没有更新的版本。保留旧目录以便回滚。
 
 ## 启动独立会话
 

@@ -1,6 +1,9 @@
 //! The documents that a process follows on another machine. Core tells about each change of them,
 //! so what came once is still true, and nobody waits for the line to read it again. A write that
 //! came too late fails as it does without this, and the next read asks core.
+//!
+//! On this computer a read takes no time, so only one document is kept: which events the hooks of
+//! plugins are for. Every change of the layout needs that.
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,8 +28,24 @@ struct Known {
     is_there: Option<bool>,
 }
 
+/// Until when what is known of a document holds: it differs when the document changed, or when news
+/// could be lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Seen {
+    gaps: u64,
+    version: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Kept {
+    /// The one document that is kept, else all that are followed.
+    only: Option<&'static str>,
+    /// Goes up when news were lost.
+    gaps: u64,
+    /// The name of this process in what it tells all others, and the last message of its own that
+    /// came back. Core sends news in their order, so all from before that came too.
+    me: String,
+    heard: u64,
     /// Names, and with a `*` at the end how they begin, by the channel of the subscription.
     followed: HashMap<u32, Vec<String>>,
     known: HashMap<String, Known>,
@@ -46,13 +65,45 @@ fn is_named(names: &[String], name: &str) -> bool {
 }
 
 impl Kept {
+    pub(super) fn only(document: &'static str) -> Self {
+        Self { only: Some(document), ..Self::default() }
+    }
+
+    /// The line is lost: nobody tells what changes from here on.
+    pub(super) fn forget(&mut self) {
+        let (only, gaps, me) = (self.only, self.gaps + 1, std::mem::take(&mut self.me));
+        *self = Self { only, gaps, me, ..Self::default() };
+    }
+
+    pub(super) fn knows_itself(&mut self, me: &str) {
+        me.clone_into(&mut self.me);
+    }
+
+    /// Whether this message of this process came back. `None`: that will not be known.
+    pub(super) fn has_heard(&self, message: u64, seen: Seen) -> Option<bool> {
+        (self.gaps == seen.gaps).then_some(self.heard >= message)
+    }
+
+    /// A followed document as it is, as far as core told.
+    pub(super) fn followed(&self, name: &str) -> Option<(Value, Seen)> {
+        self.followed.values().find(|names| is_named(names, name))?;
+        let doc = self.docs.get(name)?;
+        let version = self.known.get(name)?.version;
+        let seen = Seen { gaps: self.gaps, version };
+        (doc["version"] == version).then(|| (doc.clone(), seen))
+    }
+
+    fn keeps(&self, name: &str) -> bool {
+        self.only.is_none_or(|only| only == name)
+    }
+
     /// What a call that goes to core says about documents.
     pub(super) fn about(&self, method: &str, params: &Value) -> Option<About> {
-        let name = || params["name"].as_str().map(str::to_owned);
+        let name = || params["name"].as_str().filter(|name| self.keeps(name)).map(str::to_owned);
         match method {
             "doc.get" => name().map(About::Get),
             "doc.set" => name().map(|name| About::Set(name, params["value"].clone())),
-            "doc.list" => {
+            "doc.list" if self.only.is_none() => {
                 let prefix = params["prefix"].as_str()?.to_owned();
                 Some(About::List(prefix, self.changes))
             }
@@ -67,14 +118,11 @@ impl Kept {
 
     /// What core would say. `None`: only core knows it.
     pub(super) fn answer(&self, method: &str, params: &Value) -> Option<Value> {
+        if self.only.is_some() {
+            return None;
+        }
         match method {
-            "doc.get" => {
-                let name = params["name"].as_str()?;
-                self.followed.values().find(|names| is_named(names, name))?;
-                let doc = self.docs.get(name)?;
-                let known = self.known.get(name)?;
-                (doc["version"] == known.version).then(|| doc.clone())
-            }
+            "doc.get" => self.followed(params["name"].as_str()?).map(|(doc, _)| doc),
             "doc.list" => {
                 let prefix = params["prefix"].as_str()?;
                 let whole = |followed: &&String| {
@@ -124,7 +172,7 @@ impl Kept {
     }
 
     fn keep(&mut self, name: String, value: &Value, answer: &Value) {
-        let Some(version) = answer["version"].as_u64() else {
+        let Some(version) = answer["version"].as_u64().filter(|_| self.keeps(&name)) else {
             return;
         };
         if self.known.get(&name).is_some_and(|known| version < known.version) {
@@ -138,7 +186,7 @@ impl Kept {
     }
 
     /// Only core can tell now how it is with this document.
-    fn doubt(&mut self, name: &str) {
+    pub(super) fn doubt(&mut self, name: &str) {
         self.changes += 1;
         self.docs.remove(name);
         let known = self.known.entry(name.to_owned());
@@ -149,6 +197,9 @@ impl Kept {
         let (Some(name), Some(version)) = (doc["name"].as_str(), doc["version"].as_u64()) else {
             return;
         };
+        if !self.keeps(name) {
+            return;
+        }
         let known = self.known.get(name);
         if known.is_none_or(|known| known.version < version) {
             self.changes += 1;
@@ -180,6 +231,9 @@ impl Kept {
 
     /// News of core on a stream of `events.subscribe`, in lines.
     pub(super) fn news(&mut self, channel: u32, bytes: &[u8]) {
+        if self.only.is_some() && !self.followed.contains_key(&channel) {
+            return;
+        }
         let line = self.lines.entry(channel).or_default();
         line.extend_from_slice(bytes);
         let Some(end) = line.iter().rposition(|byte| *byte == b'\n') else {
@@ -192,9 +246,14 @@ impl Kept {
             };
             let params = &message["params"];
             if message["method"] == "missed" {
+                self.gaps += 1;
                 self.start_again(channel, &params["docs"]);
             } else if params["type"] == "doc" {
                 self.hear(&params["data"], None);
+            } else if params["type"] == "topic" {
+                let told = &params["data"]["data"];
+                let sent = told["sent"].as_u64().filter(|_| told["from"] == self.me.as_str());
+                self.heard = self.heard.max(sent.unwrap_or(0));
             }
         }
     }
@@ -295,6 +354,39 @@ mod tests {
         kept.came(about, &Ok(docs));
         assert_eq!(names(&kept, "a."), Some(vec!["a.new".into(), "a.stays".into()]));
         assert_eq!(get(&kept, "a.gone"), None, "its version is not known");
+    }
+
+    #[test]
+    fn one_document_alone_is_kept_until_it_changes_or_news_are_lost() {
+        let mut kept = Kept::only("a.one");
+        kept.knows_itself("me");
+        follow(&mut kept, 7, &["a.*"], &["a.one", "a.two"]);
+        assert_eq!(kept.followed("a.two"), None);
+        assert_eq!(get(&kept, "a.one"), None, "here core answers");
+        let (doc, seen) = kept.followed("a.one").unwrap();
+        assert_eq!(doc["value"], "x");
+        news(&mut kept, "a.two", 9);
+        assert_eq!(kept.followed("a.one").unwrap().1, seen);
+
+        // What this process tells comes back behind all that others did before.
+        let told = |from: &str, sent: u64| {
+            let line = json!({"method": "event", "params": {
+                "type": "topic", "data": {"topic": "t", "data": {"from": from, "sent": sent}}}});
+            format!("{line}\n")
+        };
+        kept.news(7, told("me", 3).as_bytes());
+        kept.news(7, told("other", 8).as_bytes());
+        assert_eq!((kept.has_heard(3, seen), kept.has_heard(4, seen)), (Some(true), Some(false)));
+
+        news(&mut kept, "a.one", 2);
+        assert_eq!(kept.followed("a.one"), None);
+        missed(&mut kept, 7, json!([{"name": "a.one", "version": 2}]));
+        assert_eq!(kept.has_heard(4, seen), None);
+        kept.came(About::Get("a.one".into()), &Ok(json!({"value": "y", "version": 2})));
+        let (_, seen) = kept.followed("a.one").unwrap();
+        kept.forget();
+        assert_eq!((kept.followed("a.one"), kept.has_heard(1, seen)), (None, None));
+        assert!(kept.about("doc.get", &json!({"name": "a.two"})).is_none());
     }
 
     #[test]

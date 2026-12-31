@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     io,
+    path::{Path, PathBuf},
     ptr::null_mut,
     sync::{mpsc, Arc, LazyLock, Mutex},
     time::Duration,
@@ -11,7 +12,7 @@ use windows::{
     core::HSTRING,
     Data::Xml::Dom::XmlDocument,
     Win32::System::Com::{CoCreateGuid, CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED},
-    UI::Notifications::{ToastNotification, ToastNotificationManager, ToastNotifier},
+    UI::Notifications::{ToastNotification, ToastNotificationManager},
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -95,7 +96,7 @@ fn issue_activation(
     Ok(token)
 }
 
-fn scheme_for_executable(executable: &std::path::Path) -> String {
+fn scheme_for_executable(executable: &Path) -> String {
     let hash = Sha256::digest(executable.as_os_str().as_encoded_bytes());
     format!(
         "apollo-notification-{:016x}",
@@ -154,25 +155,19 @@ impl Drop for RegistryKey {
     }
 }
 
-fn register(executable: &std::path::Path, scheme: &str) -> io::Result<()> {
-    let parent = executable
-        .parent()
-        .ok_or_else(|| io::Error::other("missing executable directory"))?;
-    let host = parent.join("conpty/x64/OpenConsole.exe");
-    if !host.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "Windows notification activation requires the bundled ConPTY runtime",
-        ));
-    }
+/// Without it Windows shows nothing of a program that was not installed as a package.
+fn register_identity() -> io::Result<()> {
     let identity = RegistryKey::create(&format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
     identity.set("DisplayName", "Apollo")?;
     // Unpackaged protocol toasts use a stub activator; no COM server is installed.
-    identity.set("CustomActivator", ACTIVATOR)?;
+    identity.set("CustomActivator", ACTIVATOR)
+}
+
+fn register_click(executable: &Path, scheme: &str, host: &Path) -> io::Result<()> {
     let protocol = RegistryKey::create(&format!(r"Software\Classes\{scheme}"))?;
     protocol.set("URL Protocol", "")?;
     let command = RegistryKey::create(&format!(r"Software\Classes\{scheme}\shell\open\command"))?;
-    // The pinned, app-local console host avoids flashing a new terminal on click.
+    // This console host avoids flashing a new terminal on click.
     command.set(
         "",
         &format!(
@@ -181,6 +176,58 @@ fn register(executable: &std::path::Path, scheme: &str) -> io::Result<()> {
             executable.display()
         ),
     )
+}
+
+/// The console host beside Apollo, else the one that comes with apollo-core. Only by its full path: the
+/// open folder can be a project of anybody.
+fn console_host(executable: &Path, core: Option<&Path>) -> Option<PathBuf> {
+    let programs = [Some(executable), core].into_iter().flatten();
+    programs
+        .filter_map(Path::parent)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(r"conpty\x64\OpenConsole.exe"))
+        .find(|host| host.is_file())
+}
+
+/// What a click on a notification starts, as it is registered.
+struct Clicks {
+    executable: PathBuf,
+    scheme: String,
+    host: Option<PathBuf>,
+}
+
+impl Clicks {
+    fn new(executable: PathBuf) -> Self {
+        Self {
+            scheme: scheme_for_executable(&executable),
+            executable,
+            host: None,
+        }
+    }
+
+    /// Looks for the console host at each notification, as an update of core can replace or remove it.
+    /// False: a click does nothing.
+    fn work(&mut self, core: Option<&Path>) -> bool {
+        const WHAT: &str = "clicks on notifications";
+        let Some(host) = console_host(&self.executable, core) else {
+            self.host = None;
+            crate::logging::failing!(
+                WHAT,
+                "clicks on notifications do nothing: there is no OpenConsole.exe beside Apollo or apollo-core"
+            );
+            return false;
+        };
+        if self.host.as_ref() != Some(&host) {
+            if let Err(error) = register_click(&self.executable, &self.scheme, &host) {
+                self.host = None;
+                crate::logging::failing!(WHAT, "clicks on notifications do nothing: {error}");
+                return false;
+            }
+            self.host = Some(host);
+        }
+        crate::logging::works(WHAT);
+        true
+    }
 }
 
 fn activation_message() -> u32 {
@@ -262,11 +309,15 @@ fn create_window() -> io::Result<HWND> {
     Ok(window)
 }
 
-fn notification_xml(title: &str, body: Option<&str>, uri: &str) -> io::Result<XmlDocument> {
+/// `uri` is what a click opens. Without one a click does nothing.
+fn notification_xml(title: &str, body: Option<&str>, uri: Option<&str>) -> io::Result<XmlDocument> {
     let xml = winrt(XmlDocument::new())?;
-    winrt(xml.LoadXml(&HSTRING::from(r#"<toast activationType="protocol"><visual><binding template="ToastGeneric"/></visual><audio silent="true"/></toast>"#)))?;
+    winrt(xml.LoadXml(&HSTRING::from(r#"<toast><visual><binding template="ToastGeneric"/></visual><audio silent="true"/></toast>"#)))?;
     let root = winrt(xml.DocumentElement())?;
-    winrt(root.SetAttribute(&HSTRING::from("launch"), &HSTRING::from(uri)))?;
+    if let Some(uri) = uri {
+        winrt(root.SetAttribute(&HSTRING::from("activationType"), &HSTRING::from("protocol")))?;
+        winrt(root.SetAttribute(&HSTRING::from("launch"), &HSTRING::from(uri)))?;
+    }
     let binding = winrt(winrt(xml.GetElementsByTagName(&HSTRING::from("binding")))?.Item(0))?;
     for text in std::iter::once(title).chain(body) {
         let element = winrt(xml.CreateElement(&HSTRING::from("text")))?;
@@ -280,9 +331,10 @@ fn notification_xml(title: &str, body: Option<&str>, uri: &str) -> io::Result<Xm
 fn show(
     request: &Request,
     window: HWND,
-    scheme: &str,
+    clicks: &mut Clicks,
+    core: Option<&Path>,
     group: &str,
-    notifier: &ToastNotifier,
+    send: impl FnOnce(&ToastNotification) -> io::Result<()>,
 ) -> io::Result<bool> {
     let token = {
         issue_activation(
@@ -291,8 +343,9 @@ fn show(
             Arc::clone(&request.callback),
         )?
     };
-    let uri = format!("{scheme}://{:x}/{token:032x}", window as usize);
-    let xml = notification_xml(&request.title, request.body.as_deref(), &uri)?;
+    let uri = format!("{}://{:x}/{token:032x}", clicks.scheme, window as usize);
+    let uri = clicks.work(core).then_some(uri.as_str());
+    let xml = notification_xml(&request.title, request.body.as_deref(), uri)?;
     let notification = winrt(ToastNotification::CreateToastNotification(&xml))?;
     winrt(notification.SetGroup(&HSTRING::from(group)))?;
     // Only pane notifications replace one another; custom messages stay distinct.
@@ -300,7 +353,7 @@ fn show(
         winrt(notification.SetTag(&HSTRING::from(format!("{token:032x}"))))?;
     }
     // Setting can report ELEMENT_NOT_FOUND before the first successful Show.
-    winrt(notifier.Show(&notification))?;
+    send(&notification)?;
     Ok(true)
 }
 
@@ -313,17 +366,16 @@ fn run(requests: mpsc::Receiver<Request>, ready: mpsc::SyncSender<io::Result<usi
         }
     };
     let initialize = || -> io::Result<_> {
-        let executable = std::env::current_exe()?;
-        let scheme = scheme_for_executable(&executable);
-        register(&executable, &scheme)?;
+        let clicks = Clicks::new(std::env::current_exe()?);
+        register_identity()?;
         let group = format!("{:032x}", random_token()?);
         let notifier = winrt(ToastNotificationManager::CreateToastNotifierWithId(
             &HSTRING::from(APP_ID),
         ))?;
         let window = create_window()?;
-        Ok((window, scheme, group, notifier))
+        Ok((window, clicks, group, notifier))
     };
-    let (window, scheme, group, notifier) = match initialize() {
+    let (window, mut clicks, group, notifier) = match initialize() {
         Ok(state) => state,
         Err(err) => {
             let _ = ready.send(Err(err));
@@ -335,7 +387,9 @@ fn run(requests: mpsc::Receiver<Request>, ready: mpsc::SyncSender<io::Result<usi
         while unsafe { GetMessageW(&mut message, window, 0, 0) } > 0 {
             if message.message == SHOW_MESSAGE {
                 while let Ok(request) = requests.try_recv() {
-                    let result = show(&request, window, &scheme, &group, &notifier);
+                    let core = crate::core::program_in_use();
+                    let send = |notification: &_| winrt(notifier.Show(notification));
+                    let result = show(&request, window, &mut clicks, core, &group, send);
                     let _ = request.ready.send(result);
                 }
             } else {
@@ -520,7 +574,7 @@ mod tests {
     fn notification_text_remains_literal_xml_and_unicode() {
         let _apartment = ComApartment::new().expect("COM");
         let title = "Agent <done> & 😀";
-        let xml = notification_xml(title, Some("body & <tag>"), "apollo-test://1/123").expect("XML");
+        let xml = notification_xml(title, Some("body & <tag>"), Some("apollo-test://1/123")).expect("XML");
         let texts = xml
             .GetElementsByTagName(&HSTRING::from("text"))
             .expect("texts");
@@ -532,5 +586,116 @@ mod tests {
             texts.Item(1).expect("body").InnerText().expect("text"),
             HSTRING::from("body & <tag>")
         );
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("apollo-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// A folder with a program, and the console host beside it.
+    fn with_host(folder: &Path, name: &str) -> (PathBuf, PathBuf) {
+        let host = folder.join(name).join(r"conpty\x64\OpenConsole.exe");
+        std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+        std::fs::write(&host, "").unwrap();
+        (folder.join(name).join("program.exe"), host)
+    }
+
+    fn registered(scheme: &str) -> Option<String> {
+        let path = format!(r"Software\Classes\{scheme}\shell\open\command");
+        let mut text = [0u16; 1024];
+        let mut size = std::mem::size_of_val(&text) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                super::super::wide_null(&path).as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        (status == 0).then(|| String::from_utf16_lossy(&text[..size as usize / 2 - 1]))
+    }
+
+    struct Registered(String);
+
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            let path = super::super::wide_null(&format!(r"Software\Classes\{}", self.0));
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path.as_ptr()) };
+        }
+    }
+
+    #[test]
+    fn the_console_host_comes_from_apollo_or_from_core_by_its_full_path() {
+        let folder = folder("console-host");
+        let (core, of_core) = with_host(&folder, "core");
+        let alone = folder.join("apollo.exe");
+        assert_eq!(console_host(&alone, None), None);
+        assert_eq!(console_host(&alone, Some(&folder.join("other/apc.exe"))), None);
+        assert_eq!(console_host(&alone, Some(&core)), Some(of_core));
+        for open_folder in ["apc.exe", r"core\apc.exe", r".\apc.exe"] {
+            assert_eq!(console_host(&alone, Some(Path::new(open_folder))), None);
+        }
+        let (apollo, of_apollo) = with_host(&folder, "apollo");
+        assert_eq!(console_host(&apollo, Some(&core)), Some(of_apollo));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_click_is_registered_again_when_its_console_host_goes() {
+        let folder = folder("click");
+        let (core, first) = with_host(&folder, "core");
+        let (newer, second) = with_host(&folder, "newer core");
+        let mut clicks = Clicks::new(folder.join("apollo.exe"));
+        let _registered = Registered(clicks.scheme.clone());
+        let line = |host: &Path| {
+            let apollo = folder.join("apollo.exe");
+            let (host, apollo) = (host.display(), apollo.display());
+            Some(format!("\"{host}\" --headless -- \"{apollo}\" --notification-activate \"%1\""))
+        };
+        assert!(clicks.work(Some(&core)));
+        assert_eq!(registered(&clicks.scheme), line(&first));
+        assert!(clicks.work(Some(&newer)));
+        assert_eq!(registered(&clicks.scheme), line(&second));
+        std::fs::remove_file(second).unwrap();
+        assert!(!clicks.work(Some(&newer)));
+        assert!(clicks.work(Some(&core)));
+        assert_eq!(registered(&clicks.scheme), line(&first));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_notification_is_sent_without_a_click_when_there_is_no_console_host() {
+        let _apartment = ComApartment::new().expect("COM");
+        let folder = folder("no-click");
+        let (core, _) = with_host(&folder, "core");
+        let mut clicks = Clicks::new(folder.join("apollo.exe"));
+        let _registered = Registered(clicks.scheme.clone());
+        let (ready, _response) = mpsc::sync_channel(1);
+        let request = Request {
+            title: "done".into(),
+            body: None,
+            key: "general".into(),
+            callback: Arc::new(|| {}),
+            ready,
+        };
+        for (core, has_click) in [(None, false), (Some(core.as_path()), true)] {
+            let mut sent = Vec::new();
+            let shown = show(&request, null_mut(), &mut clicks, core, "group", |notification| {
+                let root = winrt(winrt(notification.Content())?.DocumentElement())?;
+                sent.push(winrt(root.GetAttribute(&HSTRING::from("launch")))?.to_string_lossy());
+                Ok(())
+            });
+            assert!(shown.unwrap());
+            assert_eq!(sent.len(), 1);
+            assert_eq!(!sent[0].is_empty(), has_click, "{sent:?}");
+            assert_eq!(registered(&clicks.scheme).is_some(), has_click);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

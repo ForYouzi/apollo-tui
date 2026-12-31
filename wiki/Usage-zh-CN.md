@@ -12,7 +12,7 @@
 
 运行 `apollo about` 查看本地会话，或运行 `apollo about --json` 供脚本使用。两者都不会启动 core。即使 core 未运行或响应缓慢，也能查看本地诊断信息。缺失值显示为 `Unavailable` 或 JSON `null`，而不是零。当标准输出不是终端时，终端尺寸不可用。
 
-报告显示客户端版本、构建标识、配置的更新通道、core 的版本（显示为 `Server`）、协议兼容性和配置状态。core 有自己的版本号。`version mismatch` 表示已安装的 core 与正在运行的 core 不是同一版本。系统信息包括客户端的操作系统、架构、可识别的 shell 和终端、终端尺寸与颜色支持。运行时统计包括工作区、标签页、窗格、已连接智能体（`Active agents`）和后台智能体（`Background`）的数量。报告不含用户名、主机名、会话名称、路径、原始环境变量值、配置文本或终端内容。
+报告显示客户端版本、构建标识、更新通道、core 的版本（显示为 `Server`）、协议兼容性和配置状态。core 有自己的版本号。`version mismatch` 表示已安装的 core 与正在运行的 core 不是同一版本。系统信息包括客户端的操作系统、架构、可识别的 shell 和终端、终端尺寸与颜色支持。运行时统计包括工作区、标签页、窗格、已连接智能体（`Active agents`）和后台智能体（`Background`）的数量。报告不含用户名、主机名、会话名称、路径、原始环境变量值、配置文本或终端内容。
 
 ## 列出智能体与窗格
 
@@ -247,13 +247,13 @@ apollo agent stop <target>
 
 智能体完成了工作，但还没有人在任何窗口中看过时，状态是 `done`。只要有一个拥有焦点的窗口显示了它的标签页，状态就变为 `idle`。没有窗口打开时，下一个窗口打开后会显示的标签页视为已看过。所有窗口、命令和桌面应用的结论都一致。报告错误的智能体状态是 `blocked`，因为它需要你处理，但仍可以向它发送提示。
 
-打开多个窗口时，由拥有焦点的窗口响铃、播放声音、发送通知和写入剪贴板。没有窗口拥有焦点时，由最近使用的窗口负责。没有窗口时，这些都不会发生，`apollo notification show` 会返回 `no_foreground_client`；通知关闭时（默认）返回 `disabled`。
+打开多个窗口时，由拥有焦点的窗口响铃、播放声音、发送通知和写入剪贴板。没有窗口拥有焦点时，由最近使用的窗口负责。没有窗口时，这些都不会发生，`apollo notification show` 会返回 `no_foreground_client`；通知关闭时（默认）返回 `disabled`。 在 Windows 上，如果 Apollo 或 apollo-core 的文件夹中有 `conpty\x64\OpenConsole.exe`，点击系统通知会转到对应的窗格；apollo-core 的安装脚本会带上这个文件。没有它时，通知仍会出现，但点击没有作用，日志中会有说明。
 
 与 core 或某台机器的连接断开并恢复后，窗口会等待 2 秒，再告诉你智能体在此期间的变化。只提醒一次，而且只在智能体仍处于该状态、你也没有正在查看它时才提醒。
 
 新窗格中的程序在两秒内因错误结束时，该窗格会立即消失。此时会有一条通知显示退出码和最后几行输出。如果前台显示的是另一台机器，通知会写明是哪一台机器。
 
-`apollo agent start` 会把命令输入到 shell 正在等待的窗格中。如果 shell 标记了提示符（OSC 133），而那里已经输入了内容，它会拒绝启动。如果它失败、用时过长，或停在需要你回答的问题上，名称会重新可用。
+`apollo agent start` 会把命令输入到 shell 正在等待命令的窗格中。仍在启动的 shell 有 10 秒时间；如果 `--timeout` 更短，则以它为准。当 `sh`、`bash`、`zsh`、`ksh`、`tcsh`、`fish` 或 `nu` 正在运行脚本时，它会拒绝启动。在 macOS 和 Linux 上，当 `bash`、`zsh` 或 `tcsh` 自己正在向你提问时，它也会拒绝。在其他 shell 中，Apollo 无法区分这样的提问和提示符。如果 shell 标记了提示符（OSC 133），而那里已经输入了内容，它会拒绝启动。如果它失败、用时过长，或停在需要你回答的问题上，名称会重新可用。
 
 `apollo agent read <agent> --lines 200` 也会读取全屏智能体（例如 Claude Code）在屏幕上方的内容。为此 core 会滚动该智能体，然后恢复它的视图；两个读取者轮流进行。智能体必须空闲，否则命令以 `agent_not_idle` 失败。当有人用 `apollo agent attach` 连接到它时，不会滚动它：脚本只得到屏幕上的行，也没有错误。如果 core 无法滚动到您要求的位置，您会得到已找到的内容，API 会返回 `truncated: true`。
 
@@ -318,7 +318,7 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 出问题时，请查看状态目录 `~/.local/state/apollo/`（Windows 上为 `%LOCALAPPDATA%\apollo`）中的 `apollo.log`。`apollo --help` 会打印它的路径。所有窗口、命令和会话都写入这一个文件：
 
 ```text
-2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.0, session default
+2026-12-29T17:30:12.123Z info  tui[4242]: started, apollo 1.0.1, session default
 2026-12-29T17:31:40.007Z error tui[4242]: cannot show a notification: No such file or directory (os error 2)
 2026-12-29T17:32:08.310Z info  tui[4242]: machine "office" is out of reach
 2026-12-29T18:02:51.660Z info  cmd[5151]: stops session default

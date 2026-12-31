@@ -532,47 +532,28 @@ impl HeadlessServer {
         }
     }
 
-    fn finish_shell_tab_geometry_change(&mut self, start_pending_agent_resumes: bool) {
+    fn finish_shell_tab_geometry_change(&mut self) {
         for client in self.clients.values_mut() {
             client.request_recompute();
         }
-        if !start_pending_agent_resumes {
-            self.app.pending_agent_resume_deadline = None;
-            return;
-        }
-        let now = Instant::now();
-        self.app.sync_pending_agent_resume_deadline(now);
-        if self
-            .app
-            .start_pending_agent_resumes(self.app.pending_agent_resume_due(now))
-        {
-            for client in self.clients.values_mut() {
-                client.request_recompute();
-            }
-        }
     }
 
-    pub(super) fn apply_shell_tab_geometry(
-        &mut self,
-        client_id: u64,
-        start_pending_agent_resumes: bool,
-    ) -> bool {
+    pub(super) fn apply_shell_tab_geometry(&mut self, client_id: u64) -> bool {
         let Some(target) = self.shell_target_for_client(client_id) else {
             return false;
         };
-        self.apply_shell_tab_geometry_to_target(client_id, target, start_pending_agent_resumes)
+        self.apply_shell_tab_geometry_to_target(client_id, target)
     }
 
     fn apply_shell_tab_geometry_to_target(
         &mut self,
         client_id: u64,
         target: crate::ui::TabSurfaceTarget,
-        start_pending_agent_resumes: bool,
     ) -> bool {
         if !self.resize_shell_tab_geometry_to_target(client_id, target) {
             return false;
         }
-        self.finish_shell_tab_geometry_change(start_pending_agent_resumes);
+        self.finish_shell_tab_geometry_change();
         true
     }
 
@@ -624,10 +605,7 @@ impl HeadlessServer {
         true
     }
 
-    pub(super) fn resize_tabs_for_only_shell_client(
-        &mut self,
-        start_pending_agent_resumes: bool,
-    ) -> bool {
+    pub(super) fn resize_tabs_for_only_shell_client(&mut self) -> bool {
         let active_shell_count = self
             .clients
             .values()
@@ -641,13 +619,10 @@ impl HeadlessServer {
         }) else {
             return false;
         };
-        self.apply_shell_tab_geometry(client_id, start_pending_agent_resumes)
+        self.apply_shell_tab_geometry(client_id)
     }
 
-    pub(super) fn reapply_controlled_shell_tab_geometry(
-        &mut self,
-        start_pending_agent_resumes: bool,
-    ) -> bool {
+    pub(super) fn reapply_controlled_shell_tab_geometry(&mut self) -> bool {
         let mut viewed_tabs = HashMap::<String, Vec<u64>>::new();
         for (&client_id, client) in &self.clients {
             if !client.is_active_shell_client() || client.writer.is_none() {
@@ -671,7 +646,7 @@ impl HeadlessServer {
             }
         }
 
-        if self.resize_tabs_for_only_shell_client(start_pending_agent_resumes) {
+        if self.resize_tabs_for_only_shell_client() {
             return true;
         }
 
@@ -699,16 +674,12 @@ impl HeadlessServer {
             reapplied |= self.resize_shell_tab_geometry_to_target(client_id, target);
         }
         if reapplied {
-            self.finish_shell_tab_geometry_change(start_pending_agent_resumes);
+            self.finish_shell_tab_geometry_change();
         }
         reapplied
     }
 
-    pub(super) fn claim_shell_tab_geometry(
-        &mut self,
-        client_id: u64,
-        start_pending_agent_resumes: bool,
-    ) -> bool {
+    pub(super) fn claim_shell_tab_geometry(&mut self, client_id: u64) -> bool {
         if !self
             .clients
             .get(&client_id)
@@ -723,14 +694,10 @@ impl HeadlessServer {
         if self.tab_geometry_controllers.insert(tab_id, client_id) == Some(client_id) {
             return false;
         }
-        self.apply_shell_tab_geometry(client_id, start_pending_agent_resumes)
+        self.apply_shell_tab_geometry(client_id)
     }
 
-    pub(super) fn claim_unowned_shell_tab_geometry(
-        &mut self,
-        client_id: u64,
-        start_pending_agent_resumes: bool,
-    ) -> bool {
+    pub(super) fn claim_unowned_shell_tab_geometry(&mut self, client_id: u64) -> bool {
         if !self
             .clients
             .get(&client_id)
@@ -745,14 +712,10 @@ impl HeadlessServer {
             return false;
         }
         self.tab_geometry_controllers.insert(tab_id, client_id);
-        self.apply_shell_tab_geometry(client_id, start_pending_agent_resumes)
+        self.apply_shell_tab_geometry(client_id)
     }
 
-    pub(super) fn resize_shell_tab_if_controller(
-        &mut self,
-        client_id: u64,
-        start_pending_agent_resumes: bool,
-    ) -> bool {
+    pub(super) fn resize_shell_tab_if_controller(&mut self, client_id: u64) -> bool {
         if !self
             .clients
             .get(&client_id)
@@ -766,7 +729,7 @@ impl HeadlessServer {
         if self.tab_geometry_controllers.get(&tab_id) != Some(&client_id) {
             return false;
         }
-        self.apply_shell_tab_geometry(client_id, start_pending_agent_resumes)
+        self.apply_shell_tab_geometry(client_id)
     }
 
     pub(super) fn shell_geometry_controller_for_terminal(
@@ -818,7 +781,7 @@ impl HeadlessServer {
         client_id: u64,
         target: crate::ui::TabSurfaceTarget,
     ) -> bool {
-        self.apply_shell_tab_geometry_to_target(client_id, target, true)
+        self.apply_shell_tab_geometry_to_target(client_id, target)
     }
 
     /// Applies a public socket request, including its session-wide focus projection.
@@ -927,7 +890,7 @@ impl HeadlessServer {
             self.reconcile_client_shell_locations();
         }
         let geometry_changed =
-            method_claims_geometry && self.reapply_controlled_shell_tab_geometry(false);
+            method_claims_geometry && self.reapply_controlled_shell_tab_geometry();
         changed | geometry_changed
     }
 
@@ -976,10 +939,10 @@ impl HeadlessServer {
         }
         let geometry_changed = method_claims_geometry
             && if reconcile {
-                self.reapply_controlled_shell_tab_geometry(false)
+                self.reapply_controlled_shell_tab_geometry()
             } else {
-                self.claim_shell_tab_geometry(client_id, false)
-                    || self.resize_shell_tab_if_controller(client_id, false)
+                self.claim_shell_tab_geometry(client_id)
+                    || self.resize_shell_tab_if_controller(client_id)
             };
         changed | navigation_changed | geometry_changed
     }

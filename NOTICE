@@ -11,6 +11,5 @@ apollo-core (https://github.com/apollo-dev-tools/apollo-core), a separate progra
 the upstream self-update, release channels and remote installer are removed.
 
 This product includes third-party code under its own licenses. THIRD-PARTY-NOTICES has the text of
-each. Two parts are vendored:
+each. One part is vendored:
 - libghostty-vt (MIT), see vendor/libghostty-vt/LICENSE
-- portable-pty (MIT), see vendor/portable-pty/LICENSE.md

@@ -91,8 +91,10 @@ pub enum RawInputEvent {
         colors: Vec<(u8, RgbColor)>,
     },
     HostColorSchemeChanged(HostAppearance),
-    // The dimensions are only read by the Unix client.
-    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(unix, test)),
+        expect(dead_code, reason = "only the client on Unix reads the size")
+    )]
     HostCellSizeReport {
         width_px: u32,
         height_px: u32,

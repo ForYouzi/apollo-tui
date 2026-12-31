@@ -14,8 +14,10 @@ use std::{
 
 mod clipboard_image;
 mod config_backup;
+mod environment;
 mod notifications;
 mod power;
+pub(crate) use environment::registry_variables;
 pub(crate) use notifications::{
     foreground_desktop_notification_host, maybe_activate_desktop_notification,
     show_actionable_desktop_notification, show_desktop_notification,
@@ -1124,7 +1126,7 @@ impl ProcessSnapshot {
     }
 }
 
-pub(crate) fn apply_pane_runtime_marker_platform(command: &mut portable_pty::CommandBuilder) {
+pub(crate) fn apply_pane_runtime_marker_platform(command: &mut crate::core::LaunchCommand) {
     if command_uses_git_bash(command) {
         command.env(PANE_RUNTIME_MARKER_ENV_VAR, next_pane_runtime_marker());
     }
@@ -1985,7 +1987,7 @@ fn process_executable_path(process: HANDLE) -> Option<String> {
     String::from_utf16(&path[..len as usize]).ok()
 }
 
-fn command_uses_git_bash(command: &portable_pty::CommandBuilder) -> bool {
+fn command_uses_git_bash(command: &crate::core::LaunchCommand) -> bool {
     let Some(program) = command.get_argv().first() else {
         return false;
     };
@@ -4972,12 +4974,12 @@ mod tests {
             .expect("create MSYS runtime fixture");
         fs::write(root.join("cmd").join("git.exe"), []).expect("create Git fixture");
 
-        let mut git_bash = portable_pty::CommandBuilder::new(root.join("bin").join("bash.exe"));
+        let mut git_bash = crate::core::LaunchCommand::new(root.join("bin").join("bash.exe"));
         super::apply_pane_runtime_marker_platform(&mut git_bash);
-        let mut path_resolved_git_bash = portable_pty::CommandBuilder::new("bash.exe");
+        let mut path_resolved_git_bash = crate::core::LaunchCommand::new("bash.exe");
         path_resolved_git_bash.env("PATH", root.join("bin"));
         super::apply_pane_runtime_marker_platform(&mut path_resolved_git_bash);
-        let mut cmd = portable_pty::CommandBuilder::new("cmd.exe");
+        let mut cmd = crate::core::LaunchCommand::new("cmd.exe");
         super::apply_pane_runtime_marker_platform(&mut cmd);
 
         assert!(git_bash

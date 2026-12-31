@@ -587,8 +587,6 @@ impl ClientShellState {
                 | PendingEndpointKind::PlaceForAgent { .. }
                 | PendingEndpointKind::AgentMessage { .. }
                 | PendingEndpointKind::PinWorkspace
-                | PendingEndpointKind::ProductAnnouncementDismiss { .. }
-                | PendingEndpointKind::ReleaseNotesDismiss
                 | PendingEndpointKind::PopupCommand
                 | PendingEndpointKind::ReloadConfig
                 | PendingEndpointKind::IntegrationList

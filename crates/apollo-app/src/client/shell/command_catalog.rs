@@ -339,12 +339,7 @@ impl ClientShellState {
                             .any(|p| matches!(p.kind, PendingEndpointKind::CopyLink(_))))
                     .then_some(spec.context)
                 }
-                WhatsNew
-                    if s.release_notes.is_none()
-                        || !(s.latest_release_notes_available || s.update_available.is_some()) =>
-                {
-                    Some("no release notes available")
-                }
+                WhatsNew => Some("no release notes available"),
                 IndexNext | IndexPrevious
                     if !desktop
                         || !self.hits.focus_index

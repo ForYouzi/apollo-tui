@@ -34,7 +34,7 @@ pub use self::{
         ConfigReloadStatus, HostCursorModeConfig, LoadedConfig, NewTerminalCwdConfig,
         PaneBordersConfig, ShellModeConfig, SidebarCollapsedModeConfig, StatusIndicatorStyle,
         TabBarPositionConfig, ToastApolloPosition, ToastClipboardPosition, ToastConfig,
-        ToastDelivery, UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
+        ToastDelivery, MAX_TOAST_DELAY_SECONDS,
     },
     sidebar::{
         AgentSidebarToken, AgentsSidebarConfig, SidebarConfig, SidebarTokenStyle,

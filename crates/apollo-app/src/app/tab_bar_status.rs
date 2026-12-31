@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -27,6 +28,46 @@ pub(super) struct TabBarCommandRuntime {
     timeout: Duration,
     next_run_at: std::time::Instant,
     running: bool,
+}
+
+/// The commands that run now, by their calls to core, or `None` when they have to end.
+pub(super) struct Runs(Mutex<Option<HashSet<u64>>>);
+
+impl Default for Runs {
+    fn default() -> Self {
+        Self(Mutex::new(Some(HashSet::new())))
+    }
+}
+
+impl Runs {
+    fn lock(&self) -> MutexGuard<'_, Option<HashSet<u64>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs a command, if it does not have to end already.
+    fn run(&self, core: &Core, params: Value, limit: Duration) -> Result<Value, CoreError> {
+        let over = || CoreError::new("cancelled", "the command is not needed any more");
+        if self.lock().is_none() {
+            return Err(over());
+        }
+        // Without the lock: the line can be slow, and the window ends all of them with it.
+        let asked = core.ask("machine.exec", params)?;
+        let is_counted = self.lock().as_mut().map(|calls| calls.insert(asked.id()));
+        if is_counted.is_none() {
+            core.cancel(asked.id());
+            return Err(over());
+        }
+        let ended = core.hear_for(&asked, limit);
+        if let Some(calls) = self.lock().as_mut() {
+            calls.remove(&asked.id());
+        }
+        ended
+    }
+
+    fn end(&self, core: &Core) {
+        let calls = self.lock().take();
+        calls.into_iter().flatten().for_each(|call| core.cancel(call));
+    }
 }
 
 impl App {
@@ -141,17 +182,7 @@ impl App {
 
         let generation = self.tab_bar_status_generation;
         let (environment, cwd) = self.custom_command_env();
-        let core = match self.core_of_tab_bar() {
-            Ok(core) => core,
-            Err(error) => {
-                crate::logging::failing!(
-                    "status commands",
-                    "cannot run the commands of the tab bar: {}",
-                    crate::logging::known(&error)
-                );
-                None
-            }
-        };
+        let core = self.core();
         for runtime in &mut self.tab_bar_commands {
             if runtime.running || now < runtime.next_run_at {
                 continue;
@@ -167,8 +198,9 @@ impl App {
             params["cwd"] = json!(cwd);
             params["timeout"] = json!(timeout.as_secs());
             let events = self.event_tx.clone();
+            let runs = Arc::clone(&self.tab_bar_runs);
             let started = crate::thread_spawn::spawn_named("apollo-status-command", move || {
-                let result = run_status_command(&core, params, timeout);
+                let result = run_status_command(&core, &runs, params, timeout);
                 let _ = events.blocking_send(crate::events::AppEvent::TabBarCommandFinished {
                     generation,
                     segment_index,
@@ -191,20 +223,12 @@ impl App {
         changed
     }
 
-    /// The connection that these commands run on. They have one for themselves, as core ends them
-    /// when it closes.
-    fn core_of_tab_bar(&mut self) -> Result<Option<Arc<Core>>, CoreError> {
-        if self.tab_bar_core.is_none() && self.core().is_some() {
-            self.tab_bar_core = Some(crate::core::connect_apart()?);
-        }
-        Ok(self.tab_bar_core.clone())
-    }
-
     /// Ends the commands that still run. What they say after this counts no more.
     pub(super) fn stop_tab_bar_commands(&mut self) {
         self.tab_bar_status_generation = self.tab_bar_status_generation.wrapping_add(1);
-        if let Some(core) = self.tab_bar_core.take() {
-            core.close();
+        let runs = std::mem::take(&mut self.tab_bar_runs);
+        if let Some(core) = self.core() {
+            runs.end(&core);
         }
     }
 
@@ -420,14 +444,13 @@ fn params_there(command: &str, facts: &Facts) -> Value {
 
 fn run_status_command(
     core: &Core,
+    runs: &Runs,
     params: Value,
     timeout: Duration,
 ) -> Result<Option<String>, String> {
     let _place = super::command_places::Place::take(core, timeout + COMMAND_ANSWER)?;
-    let ended = core
-        .call_for("machine.exec", params, timeout + COMMAND_ANSWER)
-        .map_err(|error| error.to_string())?;
-    command_result(&ended, timeout)
+    let ended = runs.run(core, params, timeout + COMMAND_ANSWER);
+    command_result(&ended.map_err(|error| error.to_string())?, timeout)
 }
 
 /// What a command that ended says: its last line.
@@ -459,7 +482,6 @@ mod tests {
         App::new(
             &Config::default(),
             crate::app::AppPolicy::TEST,
-            None,
             api_rx,
             crate::api::EventHub::default(),
         )

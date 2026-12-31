@@ -552,7 +552,7 @@ pub(crate) mod tests {
     }
 
     /// Talk to the person who runs a command, before or after a window.
-    const TALKERS: [&str; 12] = [
+    const TALKERS: [&str; 11] = [
         "main.rs",
         "cli.rs",
         "cli/",
@@ -564,7 +564,6 @@ pub(crate) mod tests {
         "remote.rs",
         "remote/",
         "server/headless/bootstrap.rs",
-        "update.rs",
     ];
 
     fn sources(folder: &Path, found: &mut Vec<PathBuf>) {

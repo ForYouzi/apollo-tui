@@ -116,41 +116,6 @@ struct AgentNameOwner {
     session_ref: Option<crate::agent_resume::AgentSessionRef>,
 }
 
-/// Disk-only ownership. This is not a displayed name or a runtime session fact.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct UnmanagedAlias {
-    pub name: String,
-    pub owner: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_ref: Option<crate::agent_resume::AgentSessionRef>,
-}
-
-impl UnmanagedAlias {
-    pub(crate) fn validated(mut self) -> Option<Self> {
-        if crate::app::validate_agent_name(&self.name).is_err()
-            || self.owner.is_empty()
-            || self.owner.trim() != self.owner
-            || self.owner.chars().any(char::is_control)
-        {
-            return None;
-        }
-        if let Some(agent) = crate::detect::parse_agent_label(&self.owner) {
-            self.owner = crate::detect::agent_label(agent).into();
-        }
-        if let Some(reference) = self.session_ref.take() {
-            use crate::agent_resume::{AgentSessionRef, AgentSessionRefKind};
-            self.session_ref = Some(match reference.kind {
-                AgentSessionRefKind::Id => AgentSessionRef::id(reference.value)?,
-                AgentSessionRefKind::Path if matches!(self.owner.as_str(), "pi" | "omp") => {
-                    AgentSessionRef::path(reference.value)?
-                }
-                AgentSessionRefKind::Path => return None,
-            });
-        }
-        Some(self)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RecentAgentProcessExit {
     agent: Agent,
@@ -189,10 +154,6 @@ pub struct TerminalState {
     native_session_name: Option<String>,
     native_session_name_seq: Option<u64>,
     pub(crate) command: crate::terminal::command::CommandState,
-    dormant_alias: Option<UnmanagedAlias>,
-    recovered_name: bool,
-    imported_legacy_name: bool,
-    awaiting_live_owner: bool,
     managed_agent: Option<ManagedAgent>,
     codex_prompt_ready: bool,
     managed_agent_launch_session: Option<crate::agent_resume::PersistedAgentSession>,
@@ -212,7 +173,6 @@ pub struct TerminalState {
     /// An agent whose hook took back what it said. It may still be there.
     unclear_agent: Option<String>,
     agent_process_acquisition_pending: bool,
-    pub pending_agent_resume_plan: Option<crate::agent_resume::AgentResumePlan>,
     pub restore_error: Option<String>,
 }
 
@@ -243,10 +203,6 @@ impl TerminalState {
             native_session_name: None,
             native_session_name_seq: None,
             command: crate::terminal::command::CommandState::default(),
-            dormant_alias: None,
-            recovered_name: false,
-            imported_legacy_name: false,
-            awaiting_live_owner: false,
             managed_agent: None,
             codex_prompt_ready: false,
             managed_agent_launch_session: None,
@@ -265,7 +221,6 @@ impl TerminalState {
             recent_agent_process_exit: None,
             unclear_agent: None,
             agent_process_acquisition_pending: false,
-            pending_agent_resume_plan: None,
             restore_error: None,
         }
     }
@@ -280,17 +235,13 @@ impl TerminalState {
         let starts_acquisition = self.program_status.is_none()
             && !suppressed
             && !self.should_ignore_detected_state_under_full_lifecycle_hook(Some(agent), false);
-        let last_observation = self.fallback_observed_at;
-        let current_observation = last_observation.is_none_or(|last| now >= last)
+        let current_observation = self.fallback_observed_at.is_none_or(|last| now >= last)
             && self
                 .recent_agent_process_exit
                 .is_none_or(|exit| now > exit.observed_at)
             && !suppressed;
-        if foreground_proof
-            && current_observation
-            && (self.dormant_alias.is_some() || self.live_name_owner.is_some())
-        {
-            self.observe_alias_owner(crate::detect::agent_label(agent), None, None);
+        if foreground_proof && current_observation && self.live_name_owner.is_some() {
+            self.observe_live_owner(crate::detect::agent_label(agent), None);
         }
         let mutation = self.set_detected_state_with_screen_signals_at(
             Some(agent),
@@ -301,11 +252,6 @@ impl TerminalState {
             false,
             now,
         );
-        // An older queued probe must not rewind the timestamp used to check
-        // the next probe. Keep unrelated stock detection mutations intact.
-        if self.dormant_alias.is_some() {
-            self.fallback_observed_at = self.fallback_observed_at.max(last_observation);
-        }
         if starts_acquisition {
             self.codex_prompt_ready = false;
             self.agent_process_acquisition_pending = true;
@@ -912,11 +858,7 @@ impl TerminalState {
                         .as_ref()
                         .map(|owner| owner.agent_label.as_str())
                         != self.effective_agent_label()));
-        if stale_program_name
-            || (agent.is_none()
-                && self.recent_agent_process_exit.is_some()
-                && self.dormant_alias.is_none())
-        {
+        if stale_program_name || (agent.is_none() && self.recent_agent_process_exit.is_some()) {
             self.clear_agent_name();
         }
         let effective_state_change = self.recompute_effective_state(
@@ -1023,8 +965,7 @@ impl TerminalState {
         if owner_conflicts && !foreground_takeover_allowed {
             return None;
         }
-        // Keep the carried ref: an ID retained by arbitration is not fresh
-        // evidence for claiming a restored name or binding a ref-less name.
+        // Keep the carried ref: an ID retained by arbitration is not fresh evidence.
         let offered_ref = session_ref.clone();
         let session_ref = session_ref.map(|session_ref| {
             if self.lifecycle_hook_report_replaces_persisted_session(
@@ -1060,7 +1001,7 @@ impl TerminalState {
         let affirmed = offered_ref
             .as_ref()
             .filter(|r| Some(*r) == session_ref.as_ref());
-        self.observe_alias_owner(&agent_label, offered_ref.as_ref(), affirmed);
+        self.observe_live_owner(&agent_label, affirmed);
         if foreground_takeover_allowed {
             self.suppress_current_full_lifecycle_hook_authority(
                 FullLifecycleHookSuppressionReason::HookClear,
@@ -1991,11 +1932,7 @@ impl TerminalState {
             })
         });
         if authoritative {
-            self.observe_alias_owner(
-                &session.agent,
-                Some(&session.session_ref),
-                Some(&session.session_ref),
-            );
+            self.observe_live_owner(&session.agent, Some(&session.session_ref));
         }
         self.persisted_agent_session = Some(session);
     }
@@ -2344,9 +2281,6 @@ impl TerminalState {
     }
 
     fn fallback_agent_label(&self) -> Option<&str> {
-        if self.awaiting_live_owner {
-            return None;
-        }
         self.hook_authority
             .as_ref()
             .filter(|authority| self.hook_authority_is_effective(authority))
@@ -2417,41 +2351,13 @@ impl TerminalState {
         self.manual_label = None;
     }
 
-    fn activate_alias(&mut self, alias: UnmanagedAlias) {
-        self.agent_name = Some(alias.name);
-        self.agent_name_owner = Some(AgentNameOwner {
-            agent_label: alias.owner,
-            session_ref: alias.session_ref,
-        });
-        self.recovered_name = true;
-    }
-
-    pub(crate) fn dormant_alias_name(&self) -> Option<&str> {
-        self.dormant_alias.as_ref().map(|alias| alias.name.as_str())
-    }
-
-    pub(crate) fn discard_dormant_alias(&mut self) {
-        self.awaiting_live_owner = false;
-        self.dormant_alias = None;
-    }
-
-    pub(crate) fn named_alias_has_reference(&self) -> bool {
-        self.managed_agent.is_none()
-            && !self.imported_legacy_name
-            && self
-                .agent_name_owner
-                .as_ref()
-                .is_some_and(|o| o.session_ref.is_some())
-    }
-
-    pub(crate) fn has_recovered_name(&self) -> bool {
-        self.recovered_name && self.agent_name.is_some()
-    }
-
-    pub(crate) fn verified_agent_identity(&self, server_id: &str) -> Option<crate::api::schema::AgentIdentity> {
+    pub(crate) fn verified_agent_identity(
+        &self,
+        server_id: &str,
+    ) -> Option<crate::api::schema::AgentIdentity> {
         let owner = self.live_name_owner.as_ref()?;
         let reference = owner.session_ref.as_ref()?;
-        if self.restore_error.is_some() || self.pending_agent_resume_plan.is_some()
+        if self.restore_error.is_some()
             || self.effective_agent_label() != Some(owner.agent_label.as_str())
             || !self.session_ref_is_current(reference)
         { return None; }
@@ -2493,23 +2399,20 @@ impl TerminalState {
     }
 
     /// Apply fresh owner evidence only after the report or probe is accepted.
-    fn observe_alias_owner(
+    fn observe_live_owner(
         &mut self,
         owner: &str,
-        offered: Option<&crate::agent_resume::AgentSessionRef>,
         affirmed: Option<&crate::agent_resume::AgentSessionRef>,
     ) {
         let canonical_owner = crate::detect::parse_agent_label(owner)
             .map(crate::detect::agent_label)
             .unwrap_or(owner);
         if self.restore_error.is_some()
-            || self.pending_agent_resume_plan.is_some()
             || (self.program_status_active()
                 && self.effective_agent_label() != Some(canonical_owner))
         {
             return;
         }
-        self.awaiting_live_owner = false;
         // Only a supplied AND accepted ref is provenance for explicit names.
         if let Some(reference) = affirmed {
             if !self.live_name_owner.as_ref().is_some_and(|live| {
@@ -2535,51 +2438,12 @@ impl TerminalState {
         {
             self.retire_live_identity();
         }
-        // A contradictory offer can retire a restored claim, but it cannot
-        // bind or displace an explicit name until the reference is affirmed.
         if self.agent_name.is_some() {
-            if self.has_recovered_name()
-                && self
-                    .agent_name_owner
-                    .as_ref()
-                    .and_then(|o| o.session_ref.as_ref())
-                    .zip(offered)
-                    .is_some_and(|(saved, reported)| saved != reported)
-            {
-                self.clear_agent_name();
-            } else {
-                self.reconcile_agent_name_owner(owner, affirmed);
-            }
-            return;
-        }
-        let Some(alias) = self.dormant_alias.as_ref() else {
-            return;
-        };
-        let owner = crate::detect::parse_agent_label(owner)
-            .map(crate::detect::agent_label)
-            .unwrap_or(owner);
-        if owner != alias.owner
-            || alias
-                .session_ref
-                .as_ref()
-                .zip(offered)
-                .is_some_and(|(a, b)| a != b)
-        {
-            self.dormant_alias = None;
-        } else if alias.session_ref.is_none() || affirmed.is_some() {
-            if let Some(mut alias) = self.dormant_alias.take() {
-                if alias.session_ref.is_none() {
-                    alias.session_ref = affirmed.cloned();
-                }
-                self.activate_alias(alias);
-            }
+            self.reconcile_agent_name_owner(owner, affirmed);
         }
     }
 
     pub fn set_agent_name(&mut self, name: String) {
-        self.discard_dormant_alias();
-        self.recovered_name = false;
-        self.imported_legacy_name = false;
         self.agent_name = (!name.is_empty()).then_some(name);
         self.agent_name_owner = self.effective_agent_label().map(|owner| AgentNameOwner {
             agent_label: owner.into(),
@@ -2755,9 +2619,6 @@ impl TerminalState {
     }
 
     pub fn clear_agent_name(&mut self) {
-        self.discard_dormant_alias();
-        self.recovered_name = false;
-        self.imported_legacy_name = false;
         self.codex_prompt_ready = false;
         if self
             .managed_agent_launch_session
@@ -2787,7 +2648,6 @@ impl TerminalState {
         self.last_agent_completion_seq = None;
         self.launch_argv = None;
         self.respawn_shell_on_exit = false;
-        self.pending_agent_resume_plan = None;
         self.clear_agent_name();
     }
 
@@ -2814,19 +2674,9 @@ impl TerminalState {
         }) {
             return;
         }
-        // A live explicit name belongs to the agent in this terminal, not its
-        // current conversation. Restored names still require exact provenance.
-        let recovered = self.has_recovered_name();
+        // A name belongs to the agent in this terminal, not to its current conversation.
         match self.agent_name_owner.as_mut() {
-            Some(owner)
-                if owner.agent_label != agent_label
-                    || (recovered
-                        && owner
-                            .session_ref
-                            .as_ref()
-                            .zip(session_ref)
-                            .is_some_and(|(current, incoming)| current != incoming)) =>
-            {
+            Some(owner) if owner.agent_label != agent_label => {
                 self.agent_name = None;
                 self.agent_name_owner = None;
             }
