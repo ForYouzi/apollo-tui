@@ -164,6 +164,14 @@ fn a_narrow_bar_keeps_the_sign_and_the_name() {
         assert!(bar.contains("rev"), "{width}: {shown}");
         assert_eq!(bar.contains("close"), all, "{width}: {shown}");
     }
+    // A wide icon goes before the name does.
+    window.size = (40, 20);
+    let icons = &mut window.shell.config.tab_look.icons;
+    icons.insert("pi".into(), "a very wide icon of a person's own".into());
+    window.shows(PeekState::Working);
+    let shown = window.draw();
+    let bar = shown.lines().find(|line| line.contains(" ✕ ")).expect(&shown);
+    assert!(bar.contains("reviewer") && !bar.contains("wide"), "{shown}");
 }
 
 #[test]
@@ -236,7 +244,100 @@ fn the_panes_behind_the_card_lose_color_and_keep_their_place() {
 }
 
 #[test]
-fn the_title_of_the_box_has_the_menu_of_the_entry() {
+fn a_program_that_is_over_gets_no_mouse_and_no_key_that_is_still_held() {
+    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MouseButton};
+    let mut window = Window::new(AgentStatus::Working);
+    let key = |code, kind| {
+        let mut key = crate::input::TerminalKey::new(code, KeyModifiers::NONE);
+        key.kind = kind;
+        vec![crate::raw_input::RawInputEvent::Key(key)]
+    };
+    let held = KeyCode::Char('j');
+    let out = window.shell.handle_raw_events(key(held, KeyEventKind::Press));
+    assert_eq!(typed(&out), 1);
+    window.shows(PeekState::HasTab);
+    window.draw();
+    let out = window.shell.handle_raw_events(key(held, KeyEventKind::Repeat));
+    assert_eq!(typed(&out), 0);
+    // It got the press, so it hears that the key is up.
+    let out = window.shell.handle_raw_events(key(held, KeyEventKind::Release));
+    assert_eq!(typed(&out), 1);
+    let inner = window.shell.hits.popup.clone().unwrap().inner_rect;
+    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::ScrollUp] {
+        let mut out = ClientShellInput::default();
+        let (column, row) = (inner.x + 1, inner.y + 1);
+        let modifiers = KeyModifiers::NONE;
+        window.shell.handle_mouse(MouseEvent { kind, column, row, modifiers }, &mut out);
+        assert!(out.requests.is_empty() && out.actions.is_empty(), "{kind:?}");
+    }
+    // An Escape that is held since before was not meant for the card.
+    let out = window.shell.handle_raw_events(key(KeyCode::Esc, KeyEventKind::Repeat));
+    assert!(requests(out).is_empty());
+}
+
+#[test]
+fn nothing_is_pasted_into_the_card_while_apollo_has_the_keys() {
+    for keys in ["\x02w", "\x02"] {
+        let mut window = Window::new(AgentStatus::Idle);
+        assert!(window.shell.clipboard_image_target().is_some());
+        window.keys(keys);
+        assert!(window.shell.clipboard_image_target().is_none(), "{keys:?}");
+    }
+    let mut window = Window::new(AgentStatus::Idle);
+    window.keys("\x02w");
+    assert_eq!(typed(&window.keys("\x1b[200~text\x1b[201~")), 0);
+}
+
+#[test]
+fn a_message_stays_in_front_of_the_card() {
+    let mut window = Window::new(AgentStatus::Working);
+    window.size = (80, 24);
+    window.keys("\x02");
+    window.keys("[");
+    let shown = window.draw();
+    assert!(shown.contains("Not for the card over the tab"), "{shown}");
+    assert!(shown.contains("Close it first"), "{shown}");
+    let toast = window.shell.hits.notification_toast;
+    let mut out = ClientShellInput::default();
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: toast.x + 1,
+        row: toast.y,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+    window.shell.handle_mouse(click, &mut out);
+    assert!(requests(out).is_empty(), "the card stays");
+    assert!(!window.draw().contains("Not for the card"));
+}
+
+#[test]
+fn the_program_has_the_size_of_its_place_in_the_card() {
+    let mut window = Window::new(AgentStatus::Working);
+    for size in (10..140).step_by(3).flat_map(|cols| (6..44).step_by(2).map(move |rows| (cols, rows))) {
+        window.size = size;
+        window.shows(PeekState::Working);
+        window.draw();
+        let area = window.shell.layout(size.0, size.1).pane_surface;
+        let percent = Some(crate::popup_size::PopupSize::Percent(90));
+        let own = crate::app::state::PopupPaneState {
+            pane_id: crate::layout::PaneId::from_raw(1),
+            terminal_id: crate::terminal::TerminalId::of_core(CHILD),
+            width: percent,
+            height: percent,
+            peek: Some(Default::default()),
+        };
+        let own = own.geometry(area);
+        let shown = window.shell.hits.popup.as_ref();
+        assert_eq!(own.map(|own| own.inner), shown.map(|hit| hit.inner_rect), "{size:?}");
+        if let Some(own) = own {
+            assert_eq!(own.outer.intersection(own.inner), own.inner, "{size:?}");
+            assert!(!own.inner.is_empty(), "{size:?}");
+        }
+    }
+}
+
+#[test]
+fn the_title_of_the_card_has_the_menu_of_the_entry() {
     let mut window = Window::new(AgentStatus::Working);
     window.open_menu();
     let all = ["Peek", "Rename agent", "Keep as a tab", "Interrupt", "End"];
@@ -253,7 +354,7 @@ fn the_title_of_the_box_has_the_menu_of_the_entry() {
 }
 
 #[test]
-fn the_keys_of_the_commands_reach_the_agent_in_the_box() {
+fn the_keys_of_the_commands_reach_the_agent_in_the_card() {
     let mut window = Window::new(AgentStatus::Working);
     let stopped = requests(window.keys("\x02I"));
     let [(_, Method::AgentInterrupt(target))] = &stopped[..] else {
@@ -294,7 +395,20 @@ fn control_mode_stays_on_from_one_agent_to_the_next() {
 }
 
 #[test]
-fn what_works_on_a_pane_does_not_begin_behind_the_box() {
+fn an_agent_that_is_not_ended_gets_the_keys_again() {
+    let mut window = Window::new(AgentStatus::Idle);
+    window.open_menu();
+    let end = window.menu().iter().position(|item| item == "End").unwrap();
+    window.keys(&"\x1b[B".repeat(end));
+    assert_eq!(typed(&window.keys("\r")), 0);
+    assert!(window.draw().contains("End reviewer?"));
+    assert_eq!(typed(&window.keys("x")), 0);
+    window.keys("\x1b");
+    assert_eq!(typed(&window.keys("g")), 1);
+}
+
+#[test]
+fn what_works_on_a_pane_does_not_begin_behind_the_card() {
     for key in ["[", "r"] {
         let mut window = Window::new(AgentStatus::Idle);
         window.keys("\x02");
@@ -464,7 +578,7 @@ fn a_question_that_comes_anyway_says_it_too() {
 }
 
 #[test]
-fn a_question_of_the_agent_in_the_box_is_no_news() {
+fn a_question_of_the_agent_in_the_card_is_no_news() {
     let mut window = Window::new(AgentStatus::Blocked);
     window.shell.config.toast_delivery = crate::config::ToastDelivery::Apollo;
     window.shell.config.toast_delay_seconds = 0;

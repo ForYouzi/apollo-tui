@@ -40,6 +40,7 @@ pub(crate) struct Child {
 
 /// The card over the tab, which stays until a person closes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct Peek {
     /// How its program was called last, which agent it was, and who started it.
     name: String,

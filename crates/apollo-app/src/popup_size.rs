@@ -55,7 +55,8 @@ impl PopupResolvedGeometry {
     pub(crate) fn as_card(mut self) -> Self {
         if self.outer.width >= ROOMY.0 && self.outer.height >= ROOMY.1 {
             self.inner.x += 1;
-            self.inner.width -= 2;
+            // One column at the right is free already.
+            self.inner.width -= 1;
             self.inner.y += 1;
             self.inner.height -= 1;
         }

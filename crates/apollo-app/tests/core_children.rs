@@ -228,6 +228,11 @@ fn a_person_types_to_a_child_without_leaving_the_tab() {
     window.wait_for("ctrl+q x close");
     window.types("run the tests\r");
     window.wait_for("got: run the tests");
+    world.api(
+        "agent.message",
+        json!({"target": child, "text": "from a script"}),
+    );
+    window.wait_for("got: from a script");
 
     // What is half written stays in the program, also while nobody looks.
     window.types("for later");

@@ -2051,6 +2051,12 @@ impl ClientShellState {
         if had_peek && self.peeked().is_none() {
             self.peek.left = Some(std::time::Instant::now());
         }
+        if self.pane_mouse_gesture.as_ref().is_some_and(|gesture| gesture.hit.popup)
+            && self.peeked().is_some()
+            && self.peek_target().is_none()
+        {
+            self.pane_mouse_gesture = None;
+        }
         self.invalidate_link_hover();
         self.resume_mobile_switcher_if_ready();
         self.reconcile_input_source();

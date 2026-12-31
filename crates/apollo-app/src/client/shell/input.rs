@@ -353,8 +353,10 @@ impl ClientShellState {
                     if self.insert_machine_text(&text) {
                         outcome.repaint = true;
                     } else if self.peeked().is_some() && self.overlay.is_none() {
-                        let text = ClientPaneInputEvent::Paste(text);
-                        self.push_peek_text(text, &mut outcome);
+                        if self.mode == ClientShellMode::Terminal {
+                            let text = ClientPaneInputEvent::Paste(text);
+                            self.push_peek_text(text, &mut outcome);
+                        }
                     } else if let Some(target) = self.popup_target() {
                         super::push_target_event(
                             target,
@@ -622,7 +624,7 @@ impl ClientShellState {
             crate::input::RepeatPlan::Forwarded(target) => {
                 let pane_blocked_by_popup = matches!(&target, ClientInputTarget::Pane(_))
                     && (self.popup_pending || self.popup_terminal_id.is_some());
-                if !pane_blocked_by_popup {
+                if !pane_blocked_by_popup && !self.is_for_what_is_over(&target) {
                     self.push_pane_key(target, key, outcome);
                 }
             }
@@ -1355,7 +1357,8 @@ impl ClientShellState {
         {
             return None;
         }
-        if self.peeked().is_some() && (self.overlay.is_some() || self.peek_target().is_none()) {
+        let takes = self.overlay.is_none() && self.mode == ClientShellMode::Terminal;
+        if self.peeked().is_some() && (!takes || self.peek_target().is_none()) {
             return None;
         }
         if let Some(terminal_id) = self.popup_input_target().and_then(|target| match target {

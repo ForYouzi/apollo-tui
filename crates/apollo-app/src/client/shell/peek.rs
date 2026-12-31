@@ -16,6 +16,8 @@ use crate::protocol::{ClientPaneInputEvent, ClientShellPeek, PeekState};
 const LATE: Duration = Duration::from_secs(1);
 /// How much of its color a cell behind the card loses.
 const FADED: f32 = 0.62;
+/// The cells of the name before the icon gets any.
+const NAME_LEAST: u16 = 6;
 const CLOSE: &str = " ✕ ";
 
 #[derive(Default)]
@@ -122,11 +124,20 @@ impl Bar<'_> {
         let kind = self.peek.agent.as_deref();
         let kind = kind.and_then(crate::detect::parse_agent_label);
         let (icon, _) = notebook::cli_icon(kind, &config.tab_look);
-        let mark = if icon.is_empty() { " ".to_owned() } else { format!(" {icon} ") };
         let cap = config.tab_look.caps.as_ref().map_or("", |[_, cap]| cap.as_str());
-        let around = display_width(&mark) + 1 + tab_look::cell_width(cap);
-        let room = sign.x.saturating_sub(outer.x + around);
-        let own = crate::ui::truncate_end(&self.peek.name, usize::from(room));
+        let room = |mark: &str, cap: &str| {
+            let around = tab_look::cell_width(mark) + 1 + tab_look::cell_width(cap);
+            sign.x.saturating_sub(outer.x.saturating_add(around))
+        };
+        // The name says more than the icon and the end of its shape.
+        let least = display_width(&self.peek.name).min(NAME_LEAST);
+        let with_icon = format!(" {icon} ");
+        let forms = [(with_icon.as_str(), cap), (" ", cap), ("", "")];
+        let fits = |(mark, cap): &(&str, &str)| {
+            (*mark != with_icon || !icon.is_empty()) && room(mark, cap) >= least
+        };
+        let (mark, cap) = forms.into_iter().find(fits).unwrap_or_default();
+        let own = crate::ui::truncate_end(&self.peek.name, usize::from(room(mark, cap)));
         let x = put_cells(buffer, outer.x, y, sign.x, &format!("{mark}{own} "), name);
         let x = put_cells(buffer, x, y, sign.x, cap, bar.fg(fill));
 
@@ -234,6 +245,12 @@ impl ClientShellState {
         }
     }
 
+    /// Whether this is for the card of a program that gets nothing any more.
+    pub(super) fn is_for_what_is_over(&self, target: &ClientInputTarget) -> bool {
+        let ClientInputTarget::Popup(id) = target else { return false };
+        self.peeked_id().as_ref() == Some(id) && self.peek_target().is_none()
+    }
+
     /// Closes the card. Its agent goes on.
     pub(super) fn close_peek(&mut self, out: &mut ClientShellInput) {
         self.push_endpoint_method(Method::PopupClose(Default::default()), out);
@@ -259,6 +276,10 @@ impl ClientShellState {
         };
         let on = |rect: Rect| super::contains(rect, point);
         let is_left = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        // A message is in front of the card.
+        if is_left && on(self.hits.notification_toast) {
+            return false;
+        }
         if is_left && on(self.hits.peek_close) {
             self.close_peek(out);
             return true;
@@ -271,7 +292,9 @@ impl ClientShellState {
             return true;
         }
         if on(hit.rect) {
-            self.popup_mouse(hit, mouse, out);
+            if self.peek_target().is_some() {
+                self.popup_mouse(hit, mouse, out);
+            }
             return true;
         }
         let behind = size.is_some_and(|(cols, rows)| on(self.layout(cols, rows).pane_surface));
