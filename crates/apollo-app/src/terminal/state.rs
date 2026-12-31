@@ -155,7 +155,6 @@ pub struct TerminalState {
     native_session_name_seq: Option<u64>,
     pub(crate) command: crate::terminal::command::CommandState,
     managed_agent: Option<ManagedAgent>,
-    codex_prompt_ready: bool,
     managed_agent_launch_session: Option<crate::agent_resume::PersistedAgentSession>,
     hook_report_sequences: HashMap<String, u64>,
     suppressed_full_lifecycle_hook_reports: HashMap<String, SuppressedFullLifecycleHookReport>,
@@ -210,7 +209,6 @@ impl TerminalState {
             taken_back: None,
             command: crate::terminal::command::CommandState::default(),
             managed_agent: None,
-            codex_prompt_ready: false,
             managed_agent_launch_session: None,
             hook_report_sequences: HashMap::new(),
             suppressed_full_lifecycle_hook_reports: HashMap::new(),
@@ -259,7 +257,6 @@ impl TerminalState {
             now,
         );
         if starts_acquisition {
-            self.codex_prompt_ready = false;
             self.agent_process_acquisition_pending = true;
         }
         mutation
@@ -639,9 +636,6 @@ impl TerminalState {
                     .is_some_and(|o| crate::detect::parse_agent_label(&o.agent_label) == agent))
         {
             self.retire_live_identity();
-        }
-        if process_exited || agent != Some(Agent::Codex) || fallback_state == AgentState::Blocked {
-            self.codex_prompt_ready = false;
         }
         if !newer_custom_authority {
             if let Some(agent) = agent {
@@ -2471,7 +2465,6 @@ impl TerminalState {
         settle_delay: Duration,
         timeout: Duration,
     ) {
-        self.codex_prompt_ready = false;
         self.set_agent_name(name);
         self.agent_process_acquisition_pending = true;
         self.agent_name_owner = Some(AgentNameOwner {
@@ -2500,20 +2493,6 @@ impl TerminalState {
     pub fn managed_agent_interactive_ready(&self) -> bool {
         self.managed_agent
             .is_some_and(|managed| matches!(managed.phase, ManagedAgentPhase::Active))
-    }
-
-    pub fn observe_codex_prompt_ready(&mut self, ready: bool) -> Option<TerminalStateMutation> {
-        if self.detected_agent != Some(Agent::Codex)
-            || self.recent_agent_process_exit.is_some()
-            || !self.managed_agent.is_some_and(|managed| {
-                managed.kind == Agent::Codex && managed.phase != ManagedAgentPhase::Active
-            })
-            || self.codex_prompt_ready == ready
-        {
-            return None;
-        }
-        self.codex_prompt_ready = ready;
-        Some(TerminalStateMutation::default())
     }
 
     pub fn managed_agent_kind(&self) -> Option<Agent> {
@@ -2554,10 +2533,7 @@ impl TerminalState {
         }
         if managed.phase == ManagedAgentPhase::Blocked {
             if known_agent == Some(managed.kind)
-                && (self.state == AgentState::Idle
-                    || managed.kind == Agent::Codex
-                        && self.state == AgentState::Unknown
-                        && self.codex_prompt_ready)
+                && self.state == AgentState::Idle
             {
                 self.managed_agent = Some(ManagedAgent {
                     kind: managed.kind,
@@ -2587,10 +2563,7 @@ impl TerminalState {
             }
             if ready_after.is_none_or(|ready_after| now >= ready_after) {
                 if known_agent == Some(managed.kind)
-                    && (self.state == AgentState::Idle
-                        || managed.kind == Agent::Codex
-                            && self.state == AgentState::Unknown
-                            && self.codex_prompt_ready)
+                    && self.state == AgentState::Idle
                 {
                     self.managed_agent = Some(ManagedAgent {
                         kind: managed.kind,
@@ -2627,7 +2600,6 @@ impl TerminalState {
     }
 
     pub fn clear_agent_name(&mut self) {
-        self.codex_prompt_ready = false;
         if self
             .managed_agent_launch_session
             .take()
@@ -2801,14 +2773,9 @@ impl TerminalState {
     }
 }
 
-pub(crate) fn stabilize_agent_detection(detection: crate::detect::AgentDetection) -> AgentState {
-    detection.state
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detect::AgentDetection;
 
     fn test_terminal() -> TerminalState {
         TerminalState::new(TerminalId::alloc(), "/tmp".into())
@@ -3335,52 +3302,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_managed_readiness_requires_current_prompt_without_idle() {
-        let now = Instant::now();
-        let mut terminal = test_terminal();
-        terminal.begin_managed_agent(
-            "reviewer".into(),
-            Agent::Codex,
-            now,
-            Duration::from_millis(100),
-            Duration::from_secs(1),
-        );
-        terminal.set_detected_state(Some(Agent::Codex), AgentState::Unknown);
-        terminal.observe_codex_prompt_ready(true);
-        terminal.reconcile_managed_agent_at(now, false);
-        assert!(!terminal.managed_agent_interactive_ready());
-        terminal.observe_codex_prompt_ready(false);
-        assert!(terminal.reconcile_managed_agent_at(now + Duration::from_millis(100), false));
-        assert!(!terminal.managed_agent_interactive_ready());
-
-        terminal.observe_codex_prompt_ready(true);
-        assert!(terminal.reconcile_managed_agent_at(now + Duration::from_millis(101), false));
-        assert!(terminal.managed_agent_interactive_ready());
-        assert_eq!(terminal.state, AgentState::Unknown);
-        terminal.observe_codex_prompt_ready(false);
-        assert!(terminal.managed_agent_interactive_ready());
-
-        terminal.begin_managed_agent(
-            "next".into(),
-            Agent::Codex,
-            now,
-            Duration::ZERO,
-            Duration::from_secs(1),
-        );
-        terminal.reconcile_managed_agent_at(now, false);
-        assert!(!terminal.managed_agent_interactive_ready());
-
-        terminal.set_detected_state(Some(Agent::Codex), AgentState::Blocked);
-        assert!(terminal.reconcile_managed_agent_at(now, false));
-        terminal.observe_codex_prompt_ready(false);
-        terminal.set_detected_state(Some(Agent::Codex), AgentState::Unknown);
-        assert!(!terminal.reconcile_managed_agent_at(now, false));
-        terminal.observe_codex_prompt_ready(true);
-        assert!(terminal.reconcile_managed_agent_at(now, false));
-        assert!(terminal.managed_agent_interactive_ready());
-    }
-
-    #[test]
     fn managed_agent_mismatch_and_timeout_release_name() {
         let now = Instant::now();
         let mut mismatch = test_terminal();
@@ -3413,19 +3334,6 @@ mod tests {
         assert_eq!(timed_out.agent_name, None);
         assert_eq!(timed_out.managed_agent_kind(), None);
         assert!(timed_out.persisted_agent_session.is_none());
-    }
-
-    #[test]
-    fn stabilization_uses_raw_policy_state() {
-        let detection = AgentDetection {
-            state: AgentState::Idle,
-            skip_state_update: false,
-            visible_idle: false,
-            visible_blocker: false,
-            visible_working: false,
-        };
-
-        assert_eq!(stabilize_agent_detection(detection), AgentState::Idle);
     }
 
     #[test]

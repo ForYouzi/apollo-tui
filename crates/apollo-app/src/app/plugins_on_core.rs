@@ -1,7 +1,6 @@
 //! Plugins when several processes run on one core. The script of `apollo_hooks` runs the hooks for all
 //! of them. This tells it which hooks there are, and what this process did.
 
-use std::time::{Duration, Instant};
 
 use apollo_hooks::{Event, Table};
 use serde_json::json;
@@ -12,19 +11,12 @@ use crate::api::schema::EventEnvelope;
 use crate::engine::Role;
 use crate::plugin_hooks::Plugins;
 
-/// How often a process that goes on looks whether the script has the hooks of the plugins as they
-/// are. A person can change a manifest, and another session can change the plugins.
-const LOOK_EVERY: Duration = Duration::from_secs(60);
-
 /// What this process has to do with the hooks of plugins.
 pub(super) struct PluginHooks {
-    look_at: Instant,
     /// The plugins of another machine did not change since they were read.
     known: bool,
     /// What the script has, or gets now.
     table: Option<Table>,
-    /// Changes of the layout that are not written, though core still has their hooks.
-    forget: Vec<String>,
     /// Not in a process that answers one command: that waits for all it does.
     beside: Option<Beside>,
 }
@@ -52,10 +44,8 @@ pub(super) enum Fate {
 impl PluginHooks {
     pub(super) fn new() -> Self {
         Self {
-            look_at: Instant::now() + LOOK_EVERY,
             known: false,
             table: None,
-            forget: Vec::new(),
             beside: None,
         }
     }
@@ -144,7 +134,7 @@ impl App {
         }
     }
 
-    /// The script did not get its hooks. The next change or look tries it again.
+    /// The script did not get its hooks. The next change tries it again.
     pub(super) fn hooks_not_set(&mut self) {
         let sets = self.beside().is_some_and(Beside::sets);
         if let Some(on) = self.on_core.as_mut().filter(|_| !sets) {
@@ -254,10 +244,9 @@ impl App {
                     crate::plugin_hooks::known(&error)
                 );
             }
-        } else if plugins.hooks().forget(ids).is_err() {
-            if let Some(on) = &mut self.on_core {
-                on.hooks.forget.extend_from_slice(ids);
-            }
+        } else {
+            // Else the script finds that out from the layout too.
+            let _ = plugins.hooks().forget(ids);
         }
     }
 
@@ -291,27 +280,5 @@ impl App {
                 let _ = hooks_beside::show(&script, &me, terminal.as_str(), &shown, &event);
             }
         }
-    }
-
-    /// From time to time, in a process that goes on.
-    pub(super) fn look_after_hooks(&mut self) {
-        let now = Instant::now();
-        match &mut self.on_core {
-            Some(on) if now >= on.hooks.look_at => on.hooks.look_at = now + LOOK_EVERY,
-            _ => return,
-        }
-        if crate::engine::role() != Some(Role::Helper) {
-            return;
-        }
-        let forget = self.on_core.as_mut().map(|on| std::mem::take(&mut on.hooks.forget));
-        self.settle_noted(&forget.unwrap_or_default(), false);
-        // Only the file has what another session on that machine changed.
-        if crate::core::machines::elsewhere().is_some() {
-            if crate::persist::plugin_registry::try_load_anew().is_err() {
-                return;
-            }
-            self.knows_plugins(false);
-        }
-        self.set_plugin_hooks();
     }
 }

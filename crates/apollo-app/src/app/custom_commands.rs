@@ -602,7 +602,7 @@ impl App {
     }
 }
 
-/// A popup or an overlay is on the screen of one window. A command and the helper have none.
+/// A popup or an overlay is on the screen of one window. A command has none.
 pub(super) fn needs_open_window() -> io::Result<()> {
     if crate::engine::role().is_some() && !crate::engine::has_window() {
         return Err(io::Error::other("no apollo window is open"));

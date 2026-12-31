@@ -1,4 +1,4 @@
-//! `apollo.log`: what windows, commands and the helper write there, with the real program on a
+//! `apollo.log`: what windows and commands write there, with the real program on a
 //! real core. `support/world.rs` says how a test gets one.
 #![cfg(unix)]
 
@@ -108,7 +108,7 @@ fn entry(line: &str) -> Entry {
         let pid = pid.parse().ok()?;
         let good = shape == "0000-00-00T00:00:00.000Z "
             && ["error ", "info  ", "debug "].contains(&level)
-            && ["tui", "cmd", "helper"].contains(&who)
+            && ["tui", "cmd"].contains(&who)
             && !text.is_empty()
             && !text.contains(char::is_control);
         good.then(|| Entry {

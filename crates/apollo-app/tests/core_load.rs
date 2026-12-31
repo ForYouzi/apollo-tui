@@ -1,4 +1,4 @@
-//! What busy panes cost: the window, core with its holders, and the helper, added up.
+//! What busy panes cost: the window, and core with its holders, added up.
 //!
 //! `APOLLO_TEST_CORE` is a folder with `apollo-core`. `just bench-panes` runs it.
 #![cfg(unix)]
@@ -32,7 +32,6 @@ impl Process {
         let mut words = self.command.split_whitespace();
         let program = words.next()?.rsplit('/').next()?;
         match (program, words.next()) {
-            ("apollo", Some("helper")) => Some("helper"),
             ("apollo", _) => Some("window"),
             ("apollo-core", _) => Some("core"),
             _ => None,

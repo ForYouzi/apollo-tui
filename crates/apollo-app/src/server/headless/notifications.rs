@@ -447,6 +447,7 @@ impl HeadlessServer {
             (original, proxy_rx)
         });
         match &ev {
+            #[cfg(test)]
             AppEvent::StateChanged { pane_id, agent, .. } => {
                 // Capture toast before handling.
                 let toast_before = self.app.state.toast.clone();

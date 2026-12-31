@@ -27,7 +27,7 @@ const TRIES: usize = 8;
 /// Core's limits for a report, in bytes.
 const APP_MAX: usize = 32;
 const MESSAGE_MAX: usize = 2048;
-/// How long the process that reads the screens needs for a new agent.
+/// How long core needs to read the screen of an agent.
 const READS_IN_MS: u64 = 1500;
 
 /// What this process knows about the agents.
@@ -57,11 +57,6 @@ impl Agents {
         let (agent, _) = self.documents.get(terminal)?;
         let kind = agent.kind.as_deref().and_then(parse_agent_label)?;
         Some((kind, agent.owner.unwrap_or(Owner { pid: 0, started_ms: 0, group: None })))
-    }
-
-    /// Whether the agent said which conversation it has open.
-    pub(super) fn has_conversation(&self, terminal: &str) -> bool {
-        self.document(terminal).session.is_some()
     }
 
     fn is_working(&self, terminal: &str) -> bool {
@@ -203,8 +198,8 @@ impl App {
             self.hear_plugins();
         } else if name == super::api::AGENT_VIEW {
             self.follow_agent_view();
-        } else if name == lease::document(super::agent_watch::LEASE) {
-            self.ask_about_lease();
+        } else if name == lease::document(super::leading::LEASE) {
+            self.look_at_lease();
         } else if name.starts_with(agents::PREFIX) {
             if let Some(terminal) = self.read_agent(name) {
                 let id = TerminalId::of_core(&terminal);
@@ -254,8 +249,8 @@ impl App {
             self.follow_children();
         }
         self.follow_agent(&id);
-        if matches!(kind, "status" | "suspended") {
-            self.aim_screen(&id);
+        if matches!(kind, "agent" | "foreground" | "suspended" | "created" | "restarted") {
+            self.keep_agent(&id);
         }
         if matches!(kind, "status" | "turn") && !counts_on {
             self.tell_seen(&id);
@@ -270,6 +265,11 @@ impl App {
         if matches!(kind, "created" | "labels") {
             self.give_place(terminal, &data["labels"]);
         }
+    }
+
+    /// What core says about a terminal.
+    pub(super) fn record(&self, id: &TerminalId) -> Option<&Record> {
+        self.on_core.as_ref()?.agents.record(id.as_str())
     }
 
     /// Core, and the process that is in front in a terminal.
@@ -327,6 +327,7 @@ impl App {
                 .filter(|(terminal, (agent, _))| {
                     agents.record(terminal).is_some_and(|record| {
                         agent.kind.is_some()
+                            && record.agent.is_some()
                             && record.status.is_none()
                             && !record.suspended
                             && !record.shell_in_front()
@@ -586,17 +587,18 @@ impl App {
             return;
         }
         let Some(core) = self.core() else { return };
-        if let Some(list) = super::agent_watch::processes(&core, id.as_str()) {
+        if let Some(list) = super::idle_shell::processes(&core, id.as_str()) {
             self.recognize_agent_in(id, &list);
         }
     }
 
-    pub(super) fn recognize_agent_in(&mut self, id: &TerminalId, list: &Processes) {
+    pub(super) fn recognize_agent_in(&mut self, id: &TerminalId, list: &Processes) -> Sight {
         let known = self
             .on_core
             .as_ref()
             .and_then(|on| on.agents.owner(id.as_str()));
-        match list.look_for(known, &crate::detect::Here) {
+        let sight = list.look_for(known, &crate::detect::Here);
+        match sight {
             Sight::InFront(agent, owner) if known != Some((agent, owner)) => {
                 self.agent_appeared(id, agent, owner);
             }
@@ -607,6 +609,7 @@ impl App {
             }
             _ => {}
         }
+        sight
     }
 
     /// Whether a terminal that is about to end has to go on because an agent runs in it. What
@@ -620,7 +623,7 @@ impl App {
             return is_agent(self);
         };
         let patience = until.saturating_duration_since(Instant::now());
-        let list = super::agent_watch::processes_within(&core, id.as_str(), patience);
+        let list = super::idle_shell::processes_within(&core, id.as_str(), patience);
         let Some(list) = list.filter(|_| !patience.is_zero()) else {
             return true;
         };

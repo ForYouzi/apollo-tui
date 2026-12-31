@@ -4,15 +4,18 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
-use crate::detect::AgentState;
+use super::agents::Owner;
+use crate::detect::{Agent, AgentState};
 
 /// What the log says once when the computer ends all programs.
 const COMPUTER: &str = "the computer shuts down and stops the session";
 
 /// The `status_by` of a status that the program printed itself.
 pub(crate) const BY_PROGRAM: &str = "terminal";
-/// The source of a status that was read off the screen.
-pub(crate) const BY_SCREEN: &str = "apollo.screen";
+/// The source of a status that core read off the screen.
+pub(crate) const BY_SCREEN: &str = "apollo.core-screen";
+/// The same as Apollo until 1.0.2 read it.
+pub(crate) const BY_OLD_SCREEN: &str = "apollo.screen";
 
 /// The leader of what is in front in a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,8 +23,6 @@ pub(crate) struct Front {
     pub pid: u32,
     pub name: String,
     pub cwd: String,
-    /// It is a shell that takes commands, and runs no script and no command of its own.
-    pub prompts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +62,8 @@ fn names(value: &Value) -> Option<Names> {
 pub(crate) struct Record {
     pub pid: Option<u32>,
     pub front: Option<Front>,
+    /// The agent that runs there and its process. The outer `None` is of a core that can't say it.
+    pub agent: Option<Option<(Agent, Owner)>>,
     pub status: Option<Status>,
     pub status_by: Option<String>,
     /// When the status last changed.
@@ -74,8 +77,6 @@ pub(crate) struct Record {
     /// `None` with a core that does not tell them.
     pub names: Option<Names>,
     pub title: String,
-    /// What the program sent as progress, after `9;`.
-    pub progress: String,
     pub labels: BTreeMap<String, String>,
     /// The terminal that started it, and whether it ends with that one.
     pub parent: Option<String>,
@@ -94,15 +95,17 @@ fn number(value: &Value) -> Option<u32> {
 }
 
 fn front(value: &Value) -> Option<Front> {
-    let name = value["name"].as_str().unwrap_or_default();
-    let mut words = value["argv"].as_array().into_iter().flatten().skip(1);
     Some(Front {
         pid: number(&value["pid"])?,
-        name: name.to_owned(),
+        name: value["name"].as_str().unwrap_or_default().to_owned(),
         cwd: value["cwd"].as_str().unwrap_or_default().to_owned(),
-        prompts: crate::platform::is_pane_shell_process_name(name)
-            && words.all(|word| word.as_str().is_some_and(|word| word.starts_with('-'))),
     })
+}
+
+/// One of a kind that only a newer Apollo knows counts as none.
+fn agent(value: &Value) -> Option<(Agent, Owner)> {
+    let kind = Agent::from_label(value["kind"].as_str()?)?;
+    Some((kind, serde_json::from_value(value.clone()).ok()?))
 }
 
 /// The words of a report as the screens know them. After an error, a person has to look.
@@ -122,15 +125,12 @@ impl Record {
             pid: number(&value["pid"])
                 .filter(|_| value["state"].as_str().is_none_or(|state| state == "live")),
             front: front(&value["foreground"]),
+            agent: value.get("agent").map(agent),
             suspended: value["suspended"] == true,
             turn: value["turn"].as_u64().unwrap_or(0),
             name: text(&value["name"]),
             names: names(&value["names"]),
             title: value["title"].as_str().unwrap_or_default().to_owned(),
-            progress: value["progress"]["raw"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
             labels: serde_json::from_value(value["labels"].clone()).unwrap_or_default(),
             parent: address(&value["parent"]),
             ends_with_parent: value["die_with_parent"] == true,
@@ -163,13 +163,11 @@ impl Record {
             "turn" => self.turn = data["turn"].as_u64().unwrap_or(self.turn),
             "title" => self.title = data["title"].as_str().unwrap_or_default().to_owned(),
             "names" => self.names = names(data),
-            "progress" => {
-                self.progress = data["raw"].as_str().unwrap_or_default().to_owned();
-            }
             "labels" => {
                 self.labels = serde_json::from_value(data["labels"].clone()).unwrap_or_default();
             }
             "foreground" => self.front = front(data),
+            "agent" => self.agent = Some(agent(data)),
             "keep" => self.ends_with_parent = data["die_with_parent"] == true,
             "lost" | "finished" => {
                 if data["reason"] == "host_shutdown" && crate::logging::began(COMPUTER) {
@@ -177,6 +175,7 @@ impl Record {
                 }
                 self.pid = None;
                 self.front = None;
+                self.agent = self.agent.map(|_| None);
             }
             _ => return false,
         }
@@ -186,12 +185,6 @@ impl Record {
     /// Whether the terminal's own program, its shell, is in front.
     pub(crate) fn shell_in_front(&self) -> bool {
         self.front.as_ref().map(|front| front.pid) == self.pid
-    }
-
-    /// Whether a shell waits there. The terminal's own program can be an agent too, or a script
-    /// that starts one.
-    pub(crate) fn shell_waits(&self) -> bool {
-        self.shell_in_front() && self.front.as_ref().is_some_and(|front| front.prompts)
     }
 
     pub(crate) fn label(&self, name: &str) -> Option<&str> {
@@ -291,18 +284,23 @@ mod tests {
     }
 
     #[test]
-    fn only_a_shell_without_a_script_waits_for_commands() {
-        let waits = |pid: u32, name: &str, argv: &[&str]| {
-            let front = serde_json::json!({"pid": pid, "name": name, "argv": argv, "cwd": "/"});
-            Record::read(&serde_json::json!({"pid": 7, "foreground": front})).shell_waits()
-        };
-        assert!(waits(7, "zsh", &["-zsh"]));
-        assert!(waits(7, "bash", &["/bin/bash", "-l", "-i"]));
-        assert!(waits(7, "sh", &[]), "its words can't be read");
-        assert!(!waits(8, "zsh", &["zsh"]), "another program is in front");
-        assert!(!waits(7, "claude", &["claude"]));
-        assert!(!waits(7, "sh", &["/bin/sh", "/usr/local/bin/codex"]));
-        assert!(!waits(7, "sh", &["sh", "-c", "sleep 1; exec codex"]));
+    fn a_core_that_cannot_say_which_agent_runs_is_not_one_without_agents() {
+        let mut records = Records::default();
+        let agent = |records: &Records| records.get("t1").unwrap().agent;
+        let claude = serde_json::json!({"kind": "claude", "pid": 20, "started_ms": 5, "group": 20,
+            "conversation": "claude/s1"});
+        let owner = Owner { pid: 20, started_ms: 5, group: Some(20) };
+        records.put(&serde_json::json!({"address": "t1"}));
+        assert_eq!(agent(&records), None);
+        records.put(&serde_json::json!({"address": "t1", "agent": null}));
+        assert_eq!(agent(&records), Some(None));
+        assert!(records.apply("t1", "agent", &claude));
+        assert_eq!(agent(&records), Some(Some((Agent::Claude, owner))));
+        records.apply("t1", "agent", &serde_json::json!({"kind": "of-tomorrow", "pid": 20}));
+        assert_eq!(agent(&records), Some(None));
+        records.apply("t1", "agent", &claude);
+        records.apply("t1", "lost", &serde_json::json!({}));
+        assert_eq!(agent(&records), Some(None), "its program is gone");
     }
 
     #[test]

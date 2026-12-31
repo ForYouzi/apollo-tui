@@ -1,13 +1,7 @@
-//! Agent state detection via terminal tail pattern matching.
-//!
-//! Each pane's live bottom-of-buffer text is read periodically and matched
-//! against known agent output patterns to determine state.
-
-pub mod manifest;
-pub mod manifest_update;
+//! Which agents there are, and how to tell from processes which one runs. Core does that for its
+//! terminals and reads their screens.
 
 pub(crate) use apollo_agents::processes;
-pub use apollo_agents::rules::AgentDetection;
 pub use apollo_agents::{Agent, AgentState};
 use apollo_agents::{ForegroundJob, System};
 
@@ -50,33 +44,6 @@ pub struct ProgramStatus {
     pub agent: Option<Agent>,
 }
 
-/// Detect the state of an agent from the live terminal tail snapshot.
-/// If `agent` is `None`, returns `Unknown`.
-#[cfg(test)]
-pub fn detect_state(agent: Option<Agent>, screen_content: &str) -> AgentState {
-    detect_agent_with_osc(agent, screen_content, "", "").state
-}
-
-/// Detect state using screen content plus OSC title/progress strings.
-pub fn detect_agent_with_osc(
-    agent: Option<Agent>,
-    screen_content: &str,
-    osc_title: &str,
-    osc_progress: &str,
-) -> AgentDetection {
-    let Some(agent) = agent else {
-        return AgentDetection::UNKNOWN;
-    };
-    manifest::detect_with_osc(
-        agent,
-        manifest::DetectionInput {
-            screen: screen_content,
-            osc_title,
-            osc_progress,
-        },
-    )
-}
-
 /// Whether this is the hook of an agent that tells its state too.
 pub(crate) fn full_lifecycle_hook_authority(source: &str, agent_label: &str) -> bool {
     parse_canonical_agent_label(agent_label).is_some_and(apollo_agents::hooks::tells_state)
@@ -110,37 +77,20 @@ pub fn foreground_job(child_pid: u32) -> Option<crate::platform::ForegroundJob> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apollo_agents::rules::Rules;
-
-    #[test]
-    fn mastracode_is_hook_authority_without_screen_manifest() {
-        assert!(full_lifecycle_hook_authority(
-            "apollo:mastracode",
-            "mastracode"
-        ));
-        assert!(Rules::built_in(Agent::Mastracode).is_none());
-    }
 
     #[test]
     fn session_identity_integrations_leave_state_to_screen_detection() {
-        for (source, label, agent) in [
-            ("apollo:hermes", "hermes", Agent::Hermes),
-            ("apollo:qwen", "qwen", Agent::Qwen),
-            ("apollo:letta", "letta", Agent::Letta),
-            ("apollo:antigravity_cli", "agy", Agent::Antigravity),
+        for (source, label) in [
+            ("apollo:hermes", "hermes"),
+            ("apollo:qwen", "qwen"),
+            ("apollo:letta", "letta"),
+            ("apollo:antigravity_cli", "agy"),
         ] {
             assert!(!full_lifecycle_hook_authority(source, label));
             assert!(session_identity_only_integration(source, label));
-            assert!(Rules::built_in(agent).is_some());
         }
     }
 
-    // ---- Screen detection routing ----
-
-    #[test]
-    fn no_agent_returns_unknown() {
-        assert_eq!(detect_state(None, "anything"), AgentState::Unknown);
-    }
 
     // ---- Process identification (real PTY) ----
 

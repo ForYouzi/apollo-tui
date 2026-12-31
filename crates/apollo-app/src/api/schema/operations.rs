@@ -151,7 +151,6 @@ mod tests {
     fn operation_ui_impact_preserves_existing_classification() {
         let expected = [
             "server.reload_config",
-            "server.reload_agent_manifests",
             "notification.show",
             "command.invoke",
             "workspace.create",

@@ -1425,46 +1425,12 @@ impl AppState {
                 Vec::new()
             }
             AppEvent::WorktreeRuntimeRestoreFailed { .. } => Vec::new(),
-            AppEvent::AgentDetectionManifestsUpdated {
-                updated, status, ..
-            } => {
-                self.agent_manifest_update_status = status;
-                self.refresh_agent_manifest_summaries();
-                if !updated.is_empty()
-                    && matches!(
-                        self.toast_config.delivery,
-                        crate::config::ToastDelivery::Apollo
-                    )
-                {
-                    let agent_list = updated
-                        .iter()
-                        .map(|item| {
-                            format!(
-                                "{} {}",
-                                crate::detect::agent_label(item.agent),
-                                item.version
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    self.toast = Some(ToastNotification {
-                        kind: ToastKind::UpdateInstalled,
-                        title: "Agent detection rules updated".to_string(),
-                        context: agent_list,
-                        position: None,
-                        target: None,
-                    });
-                }
-                Vec::new()
-            }
-            AppEvent::CodexPromptObserved { pane_id, ready } => self
-                .update_terminal_state(pane_id, |terminal| {
-                    terminal.observe_codex_prompt_ready(ready)
-                })
+            #[cfg(test)]
+            event @ AppEvent::StateChanged { pane_id, .. } => self
+                .update_terminal_state(pane_id, |terminal| terminal.hear(event))
                 .into_iter()
                 .collect(),
-            event @ (AppEvent::StateChanged { pane_id, .. }
-            | AppEvent::HookStateReported { pane_id, .. }
+            event @ (AppEvent::HookStateReported { pane_id, .. }
             | AppEvent::AgentResumeReported { pane_id, .. }
             | AppEvent::AgentSessionReported { pane_id, .. }
             | AppEvent::HookAuthorityCleared { pane_id, .. }
@@ -3257,42 +3223,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_prompt_observation_changes_readiness_without_completing_a_turn() {
-        let mut app = app_with_workspaces(&["active", "background"]);
-        let pane_id = app.workspaces[1].tabs[0].root_pane;
-        let terminal_id = app.workspaces[1].panes[&pane_id]
-            .attached_terminal_id
-            .clone();
-        app.terminals
-            .get_mut(&terminal_id)
-            .unwrap()
-            .begin_managed_agent(
-                "reviewer".into(),
-                Agent::Codex,
-                Instant::now(),
-                std::time::Duration::ZERO,
-                std::time::Duration::from_secs(60),
-            );
-        app.handle_app_event(AppEvent::StateChanged {
-            pane_id,
-            agent: Some(Agent::Codex),
-            state: AgentState::Unknown,
-            visible_blocker: false,
-            visible_working: false,
-            process_exited: false,
-            observed_at: Instant::now(),
-        });
-        app.handle_app_event(AppEvent::CodexPromptObserved {
-            pane_id,
-            ready: true,
-        });
-        let terminal = &app.terminals[&terminal_id];
-        assert!(terminal.managed_agent_interactive_ready());
-        assert_eq!(terminal.state, AgentState::Unknown);
-        assert!(terminal.last_agent_completion_seq.is_none());
-    }
-
-    #[test]
     fn completion_guard_same_state_agent_replacement_clears_old_work() {
         let mut app = app_with_workspaces(&["active", "background"]);
         app.active = Some(0);
@@ -4276,35 +4206,6 @@ mod tests {
         assert!(active_tab_suppresses_notifications(true, Some(true)));
         assert!(!active_tab_suppresses_notifications(true, Some(false)));
         assert!(!active_tab_suppresses_notifications(false, None));
-    }
-
-    #[test]
-    fn agent_detection_manifest_update_event_updates_status_and_toast() {
-        let mut state = AppState::test_new();
-        state.toast_config.delivery = crate::config::ToastDelivery::Apollo;
-        let status = crate::detect::manifest_update::ManifestUpdateStatus {
-            last_result: Some("checked".to_string()),
-            ..Default::default()
-        };
-
-        let updates = state.handle_app_event(AppEvent::AgentDetectionManifestsUpdated {
-            updated: vec![crate::detect::manifest_update::ManifestUpdateCommit {
-                agent: Agent::Codex,
-                version: apollo_agents::rules::ManifestVersion::parse("2026.06.10.1").unwrap(),
-            }],
-            activated: Vec::new(),
-            status,
-        });
-
-        assert!(updates.is_empty());
-        assert_eq!(
-            state.agent_manifest_update_status.last_result.as_deref(),
-            Some("checked")
-        );
-        let toast = state.toast.as_ref().expect("manifest update toast");
-        assert_eq!(toast.kind, ToastKind::UpdateInstalled);
-        assert_eq!(toast.title, "Agent detection rules updated");
-        assert_eq!(toast.context, "codex 2026.06.10.1");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::time::Instant;
 use std::time::Duration;
 
 use super::{
-    background_update_check_enabled, App, AUTO_UPDATE_CHECK_INTERVAL, MIN_RENDER_INTERVAL,
+    App, MIN_RENDER_INTERVAL,
 };
 fn retain_detached_process_after_wait(
     pid: u32,
@@ -174,29 +174,6 @@ impl App {
         }
     }
 
-    pub(crate) fn run_agent_manifest_update_check(&mut self) {
-        if !background_update_check_enabled(
-            self.policy.background_updates,
-            self.update_manifest_check_enabled,
-        ) || !crate::detect::manifest_update::catalog_configured()
-        {
-            self.next_agent_manifest_update_check = None;
-            return;
-        }
-
-        self.next_agent_manifest_update_check = Some(Instant::now() + AUTO_UPDATE_CHECK_INTERVAL);
-
-        let manifest_update_tx = self.event_tx.clone();
-        if let Err(err) = crate::thread_spawn::spawn_named("apollo-manifest-check", move || {
-            crate::detect::manifest_update::auto_update(manifest_update_tx)
-        }) {
-            tracing::error!(
-                "cannot look for newer rules that find agents: {}",
-                crate::logging::known(&err)
-            );
-        }
-    }
-
     pub(crate) fn next_headless_loop_deadline_with_git_refresh(
         &self,
         now: Instant,
@@ -218,7 +195,6 @@ impl App {
             include_git_refresh
                 .then(|| self.git_refresh_deadline())
                 .flatten(),
-            self.next_agent_manifest_update_check,
             self.agent_metadata_deadline,
             self.pending_host_appearance_deadline,
             self.next_tab_bar_status_deadline(),

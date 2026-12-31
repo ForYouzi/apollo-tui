@@ -118,11 +118,11 @@ fn start(world: &World, args: &[&str]) -> Child {
     command.spawn().unwrap()
 }
 
-/// The terminals of core that run, without that of the helper.
+/// The terminals of core that run.
 fn running(world: &World) -> Vec<String> {
     let list = world.call("terminal.list", json!({"all": true}));
     let live = list["terminals"].as_array().unwrap().iter();
-    live.filter(|one| one["state"] == "live" && one["labels"]["tui.helper"].is_null())
+    live.filter(|one| one["state"] == "live")
         .map(|one| text(&one["address"]).to_owned())
         .collect()
 }

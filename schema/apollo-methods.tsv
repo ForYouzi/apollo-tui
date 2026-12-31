@@ -4,8 +4,6 @@ method	command	v1.0.0	test
 ping	-	inner: the import asks the server of v0.5.8	tests/core_import.rs::a_window_says_once_what_runs_in_the_old_server
 server.stop	server stop	stays	tests/core_commands.rs::server_stop_ends_what_apollo_runs_and_leaves_the_rest
 server.reload_config	server reload-config	stays	tests/core_commands.rs::a_window_reads_the_settings_again_and_leaves_a_session_that_stops
-server.agent_manifests	server agent-manifests	stays	src/app/api.rs::server_agent_manifests_reports_status_without_resetting_runtimes
-server.reload_agent_manifests	server reload-agent-manifests	stays	tests/cli/api.rs::server_reload_agent_manifests_reports_runtime_override
 notification.show	notification show	stays	src/app/mod.rs::notification_show_api_creates_apollo_toast_with_position
 command.invoke	api call	stays	tests/core_own_window.rs::a_command_of_a_key_runs_once_when_the_layout_changes_meanwhile
 client.window_title.set	terminal title set	stays	tests/core_own_window.rs::a_title_reaches_every_window_also_a_later_one
@@ -36,7 +34,7 @@ tab.detach_close	tab close	stays	tests/core_agents.rs::closing_a_tab_keeps_an_ag
 agent.list	agent list	stays	tests/core_agents.rs::of_two_agents_that_get_one_name_at_once_one_has_it
 agent.get	agent get	stays	tests/core_agents.rs::a_name_is_back_with_its_agent
 agent.read	agent read	stays	tests/cli/api.rs::agent_methods_round_trip_over_socket
-agent.explain	agent explain	stays	src/app/api.rs::agent_explain_evaluates_with_server_manifest_cache
+agent.explain	agent explain	stays	tests/core_agents.rs::a_person_can_ask_who_says_how_an_agent_is
 agent.send_keys	agent send-keys	stays	tests/cli/api.rs::agent_methods_round_trip_over_socket
 agent.rename	agent rename	stays	tests/core_agents.rs::a_name_is_back_with_its_agent
 agent.view.set	api call	stays	tests/core_windows.rs::a_view_of_the_agents_reaches_an_open_window_and_goes_again

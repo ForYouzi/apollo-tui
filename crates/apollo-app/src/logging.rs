@@ -74,7 +74,7 @@ pub(crate) fn is_level(name: &str) -> bool {
 }
 
 struct Own {
-    /// What this process is: `tui`, `cmd` or `helper`.
+    /// What this process is: `tui` or `cmd`.
     who: &'static str,
     /// `APOLLO_LOG` decides, and not the setting.
     fixed: bool,
@@ -84,7 +84,7 @@ static OWN: OnceLock<Own> = OnceLock::new();
 /// The most this process writes.
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 
-/// What a process with these arguments is: a window, the helper or a command.
+/// What a process with these arguments is: a window or a command.
 fn who(args: &[String]) -> &'static str {
     let mut words = args.iter().skip(1).map(String::as_str);
     while let Some(word) = words.next() {
@@ -98,7 +98,6 @@ fn who(args: &[String]) -> &'static str {
             // The window can be on another computer.
             "client" | "remote-client-bridge" => "tui",
             "session" if words.next() == Some("attach") => "tui",
-            "helper" => "helper",
             _ => "cmd",
         };
     }
@@ -467,7 +466,6 @@ pub(crate) mod tests {
             ("--session work pane list", "cmd"),
             ("--machine box pane list", "cmd"),
             ("server", "cmd"),
-            ("helper", "helper"),
         ] {
             assert_eq!(who(&args(words)), is, "{words}");
         }

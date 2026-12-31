@@ -160,6 +160,8 @@ fn an_agent_that_ended_just_before_its_shell_goes_on_and_one_that_ended_before_d
     world.agent("echo \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile read -r word; do :; done\n");
     let left = world.workspace("one");
     let cut = world.split(&left, "two");
+    let window = world.window();
+    window.wait_for("$");
     let document = |pane: &str| {
         let name = format!("tui.agent.{}", world.terminal(pane));
         world.call("doc.get", json!({"name": name}))["value"].take()
@@ -186,6 +188,7 @@ fn an_agent_that_ended_just_before_its_shell_goes_on_and_one_that_ended_before_d
     ends(&cut);
     std::thread::sleep(Duration::from_millis(500));
     world.stop();
+    drop(window);
 
     let _window = world.window();
     world.all_run(2);
@@ -259,6 +262,8 @@ fn an_agent_comes_back_in_its_own_folder_after_a_stop() {
     world.agent("echo \"$* in $(pwd -P)\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n");
     let pane = world.workspace("one");
     let _other = world.start_other();
+    let window = world.window();
+    window.wait_for("$");
     world.types(&pane, &format!("(cd {} && claude)", world.folder("two")));
     world.until("the agent is known", || {
         world.run(&["agent", "get", &pane]).status.success()
@@ -278,6 +283,7 @@ fn an_agent_comes_back_in_its_own_folder_after_a_stop() {
     assert_ne!(known.as_deref(), Some(&*folder), "that of its shell");
 
     assert!(world.run(&["server", "stop"]).status.success());
+    drop(window);
     let terminal = world.terminal(&pane);
     assert_eq!(world.record(&terminal)["waiting"], true, "core runs on");
     let _window = world.window();
@@ -294,23 +300,12 @@ fn an_agent_that_was_closed_while_nobody_looked_stays_away() {
         return;
     };
     let pane = world.workspace("one");
-    let terminal = world.terminal(&pane);
     // The agent of the labels ran before core started the program that the terminal has now, and
     // core forgot its command.
     world.told(&pane, "closed", &json!(1), 1000);
     // The next one that looks at the agents starts now.
-    let all = world.call("terminal.list", json!({}))["terminals"].take();
-    let helper = all
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|one| one["address"] != *terminal);
-    signal_kill(&helper.unwrap()["pid"]);
-    world.until("another one looks", || {
-        let all = world.call("terminal.list", json!({}))["terminals"].take();
-        let mut all = all.as_array().unwrap().iter();
-        all.any(|one| one["address"] != *terminal && one["pid"].is_u64())
-    });
+    let window = world.window();
+    window.wait_for("$");
     std::thread::sleep(Duration::from_secs(5));
     world.crash();
     world.all_run(1);
@@ -429,10 +424,12 @@ fn the_agent_runs_in(shell: &str) {
     ));
     let agent = world.workspace("one");
     let plain = world.split(&agent, "two");
+    let window = desk::world::Window::open_known(&world);
     world.conversation(&agent, "mine", 1000);
     // What the hook gives core knows no shell of the config. So core gets it once more.
     std::thread::sleep(Duration::from_secs(5));
     world.crash();
+    drop(window);
     let _window = world.window();
     world.all_run(2);
     world.until("the agent runs", || !world.starts().is_empty());
@@ -496,7 +493,7 @@ impl Desk {
     }
 }
 
-/// The helper starts with one setting, then the file has the other one, and `told` says so.
+/// A window starts with one setting, then the file has the other one, and `told` says so.
 fn agents_go_by_the_setting_of_now<T>(name: &str, told: impl Fn(&Desk) -> T) {
     for returns in [false, true] {
         let Some(world) = Desk::new(&format!("{name}-{returns}")) else {
@@ -504,6 +501,8 @@ fn agents_go_by_the_setting_of_now<T>(name: &str, told: impl Fn(&Desk) -> T) {
         };
         world.agents_return(!returns);
         let pane = world.workspace("one");
+        let first = world.window();
+        first.wait_for("$");
         world.conversation(&pane, "mine", 1000);
         world.comes_back(&pane, !returns, "");
         let log = world.log();
@@ -523,7 +522,7 @@ fn agents_go_by_the_setting_of_now<T>(name: &str, told: impl Fn(&Desk) -> T) {
 }
 
 #[test]
-fn a_helper_and_a_window_go_by_the_setting_of_now() {
+fn two_windows_go_by_the_setting_of_now() {
     agents_go_by_the_setting_of_now("window", |world| {
         let window = world.window();
         window.wait_for("$");
@@ -532,12 +531,12 @@ fn a_helper_and_a_window_go_by_the_setting_of_now() {
 }
 
 #[test]
-fn a_helper_goes_by_the_setting_that_is_read_again() {
+fn a_window_goes_by_the_setting_that_is_read_again() {
     agents_go_by_the_setting_of_now("reload", Desk::reload);
 }
 
 #[test]
-fn a_helper_goes_by_a_changed_setting_though_nobody_says_so() {
+fn a_window_goes_by_a_changed_setting_though_nobody_says_so() {
     agents_go_by_the_setting_of_now("alone", |_| ());
 }
 
@@ -549,6 +548,8 @@ fn a_running_agent_says_whether_it_comes_back() {
     world.agent("echo \"$*\" >>\"$HOME/starts\"\nwhile :; do sleep 1; done\n");
     world.agents_return(true);
     let pane = world.workspace("one");
+    let window = world.window();
+    window.wait_for("$");
     world.types(&pane, "claude --verbose");
     world.until("the agent is known", || {
         world.run(&["agent", "get", &pane]).status.success()
@@ -691,7 +692,7 @@ fn the_layout_follows_what_happened_behind_its_back() {
         json!({"argv": ["/bin/sh"], "keep": true, "recovery": "manual", "no_parent": true,
                "labels": {"apollo.pane": "w1:p9", "apollo.op": "op-late"}}),
     );
-    // The helper can take the pane of the killed program away at any moment.
+    // A window can take the pane of the killed program away at any moment.
     world.change("apollo.layout", |layout| {
         layout["workspaces"]
             .as_array_mut()

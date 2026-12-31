@@ -149,13 +149,43 @@ fn the_progress_that_an_agent_told_before_counts() {
     wait_until("core knows it", || {
         world.terminal(&terminal)["progress"]["raw"] == "4;1;-1"
     });
-    let output = world.run(&["agent", "explain", &pane, "--json"]);
-    let said = String::from_utf8(output.stdout).unwrap();
-    let why: Value = serde_json::from_str(&said).unwrap();
-    let rule = why["matched_rule"].to_string();
-    assert!(rule.contains("osc_progress_working"), "{why:#}");
-    // The helper reads it too.
     wait_for_status(&world, &pane, "working");
+}
+
+/// Core reads the screen of one that tells nothing. No process of Apollo has to run for that.
+#[test]
+fn a_person_can_ask_who_says_how_an_agent_is() {
+    let Some(world) = world("explain") else {
+        return;
+    };
+    let (first, terminal) = pane(&world);
+    let (second, _) = pane(&world);
+    run(&world, &first, "gemini");
+    types(&world, &first, "blocked");
+    wait_until("core reads its screen", || {
+        world.terminal(&terminal)["status"]["state"] == "blocked"
+    });
+    let programs = world.programs(&world.session);
+    assert_eq!(programs.len(), 2, "only the two shells run: {programs:?}");
+    let explain = |pane: &str| world.json(&["agent", "explain", pane, "--json"]);
+    let why = explain(&first);
+    assert_eq!(
+        (&why["agent"], &why["state"], &why["state_by"]),
+        (&json!("gemini"), &json!("blocked"), &json!("screen"))
+    );
+    assert!(
+        why["since_ms"].as_u64() > Some(0) && why["pid"].is_u64(),
+        "{why}"
+    );
+    let said = world.says(&["agent", "explain", &first]);
+    assert_eq!(
+        said,
+        "agent: gemini\nstate: blocked\ntold by: apollo-core, which reads its screen\n"
+    );
+
+    run(&world, &second, "claude");
+    wait_for_status(&world, &second, "idle");
+    assert_eq!(explain(&second)["state_by"], "agent");
 }
 
 #[test]
@@ -262,10 +292,11 @@ fn a_name_without_its_label_gets_it() {
         json!({"name": "apollo.names", "version": names["version"],
                "value": {"live": {"reviewer": {"terminal": terminal, "kind": "claude"}}}}),
     );
-    wait_until("the label", || {
-        world.terminal(&terminal)["labels"]["apollo.name"] == "reviewer"
-    });
     assert_eq!(agent(&world, "reviewer")["pane_id"], pane.as_str());
+    assert_eq!(
+        world.terminal(&terminal)["labels"]["apollo.name"],
+        "reviewer"
+    );
 }
 
 #[test]
@@ -282,9 +313,13 @@ fn a_wrapped_and_a_suspended_agent_stay_the_same() {
     });
 
     run(&world, &pane, "claude");
-    let owner = document(&world, &terminal)["owner"]["pid"]
-        .as_u64()
-        .unwrap();
+    let owner = || {
+        // Without a window, the next command writes down what core says.
+        agent(&world, &pane);
+        document(&world, &terminal)["owner"]["pid"].as_u64()
+    };
+    wait_until("its process is known", || owner().is_some());
+    let owner = owner().unwrap();
     works(&world, &["pane", "send-keys", &pane, "ctrl+z"]);
     wait_until("it is suspended", || {
         world.terminal(&terminal)["suspended"] == true
@@ -385,13 +420,14 @@ fn way_back(world: &World, terminal: &str) -> Value {
     serde_json::from_str(label).unwrap()
 }
 
-/// Nobody has to open a window for it, and no hook has to be there.
+/// A window writes it, and no hook has to be there.
 #[test]
 fn a_terminal_says_how_its_agent_starts_again() {
     let Some(world) = world("back") else { return };
     let hook = hook_of(&world, "claude", ".claude/settings.json");
     with_hook(&world, "claude", &hook);
     let (first, terminal) = pane(&world);
+    let window = Window::open_known(&world);
     run(&world, &first, "claude --model opus --permission-mode plan");
     // Its hook tells the folder of its settings: not every process shows it.
     types(&world, &first, "session one");
@@ -426,8 +462,10 @@ fn a_terminal_says_how_its_agent_starts_again() {
 
     // A person who wants a shell gets one, also from core alone.
     world.configure("onboarding = false\n[session]\nresume_agents_on_restore = false\n");
+    drop(window);
     works(&world, &["server", "stop"]);
     let (second, terminal) = pane(&world);
+    let _window = Window::open_known(&world);
     run(&world, &second, "claude --model opus");
     wait_until("it says that it does not come back", || {
         way_back(&world, &terminal)["argv"] == json!([])
@@ -853,7 +891,7 @@ fn an_identity_ends_with_the_process_of_the_agent() {
 }
 
 #[test]
-fn of_two_windows_one_watches_and_one_rings() {
+fn of_two_windows_one_leads_and_one_rings() {
     let Some(world) = world("two") else { return };
     let (pane, terminal) = pane(&world);
     let windows = [Window::open(&world, &[]), Window::open(&world, &[])];
@@ -875,19 +913,18 @@ fn of_two_windows_one_watches_and_one_rings() {
     };
     assert_eq!([copies(0), copies(1)], [0, 1]);
 
-    // One process reads the screens. When it is gone, another one does.
-    run(&world, &pane, "gemini");
+    // One window keeps what is known about the agents. When it is gone, the other one does.
     let lease =
-        || world.call("doc.get", json!({"name": "tui.lease.detect"}))["value"]["holder"].take();
+        || world.call("doc.get", json!({"name": "tui.lease.windows"}))["value"]["holder"].take();
+    wait_until("one leads", || lease().is_string());
     let holder = lease();
     let pid = holder.as_str().unwrap().split_once('-').unwrap().0;
-    // SAFETY: a window or the helper of this test.
+    // SAFETY: a window of this test.
     unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
-    wait_until("another one watches", || lease() != holder);
-    types(&world, &pane, "blocked");
-    wait_until("it says that", || {
-        let record = world.terminal(&terminal);
-        record["status"]["state"] == "blocked" && record["status_by"] == "apollo.screen"
+    wait_until("the other one leads", || lease() != holder);
+    types(&world, &pane, "gemini");
+    wait_until("it writes down the agent", || {
+        document(&world, &terminal)["kind"] == "gemini"
     });
 }
 
@@ -1018,8 +1055,8 @@ fn closing_a_tab_keeps_an_agent_that_nobody_has_seen_yet() {
     let (first, terminal) = pane(&world);
     pane(&world);
     let tab = world.result(&["pane", "get", &first])["pane"]["tab_id"].take();
-    // Somebody holds the lease and looks at nothing.
-    let lease = "tui.lease.detect";
+    // Somebody leads and does nothing.
+    let lease = "tui.lease.windows";
     let version = || world.call("doc.get", json!({"name": lease}))["version"].clone();
     wait_until("nobody else has the lease", || {
         let far = std::time::SystemTime::UNIX_EPOCH
@@ -1028,7 +1065,6 @@ fn closing_a_tab_keeps_an_agent_that_nobody_has_seen_yet() {
             .as_millis() as u64
             + 60_000;
         let value = json!({"holder": "somebody", "epoch": 99, "expires_ms": far});
-        // The helper may write between the look and this: then it is tried again.
         let _ = world.try_call(
             "doc.set",
             json!({"name": lease, "version": version(), "value": value, "ephemeral": true}),
@@ -1116,6 +1152,8 @@ fn a_reported_agent_stays_in_a_plain_shell_and_goes_with_its_process() {
     run(&world, &pane, "pi working");
     wait_for_status(&world, &pane, "working");
     wait_until("its process is known", || {
+        // Without a window, the next command writes down what core says.
+        agent(&world, &pane);
         document(&world, &terminal)["owner"]["pid"].is_u64()
     });
     let pid = document(&world, &terminal)["owner"]["pid"]

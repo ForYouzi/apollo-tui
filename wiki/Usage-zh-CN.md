@@ -26,7 +26,7 @@
 - `apollo server stop` 结束 Apollo 在 core 中运行的程序，不会询问。打开的窗口会关闭。布局中的窗格会在下次启动时回来，在原来的目录中使用新的 shell。
 - core 也会停止，除非其他程序（例如 Apollo 桌面应用）在其中还有终端。这时 core 继续运行，命令会说明这一点。
 - `apollo server stop --all` 停止 core 以及其中的一切。它会先列出其他程序的终端。在终端中运行时，它会先询问再结束它们；在脚本中不询问。
-- `apollo server reload-config` 让每个打开的窗口和[辅助进程](#没有窗口时的智能体)重新读取 `config.toml`。文件改变时，辅助进程也会自行重新读取。该命令会显示文件中的错误；有错误的部分保留原来的设置。
+- `apollo server reload-config` 让每个打开的窗口重新读取 `config.toml`。该命令会显示文件中的错误；有错误的部分保留原来的设置。
 - `apollo status` 显示本程序和 core 的状态，不会启动 core。`apollo status --json` 为脚本打印同样的内容：`protocol` 是 core 的协议代数，`server_binary_stale` 表示磁盘上的 core 已更新，而旧的仍在运行。0.5.8 的字段 `detached_server_daemon`、`surface_interest` 和 `capabilities.live_handoff` 已移除。
 
 core 重启或更新时，程序会继续运行。
@@ -91,7 +91,7 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 
 插件在安装它的机器上工作。在命令前加上 `--machine <name>`：`apollo --machine office plugin install OWNER/REPO`、`plugin link /full/path`、`plugin list`、`plugin log list`。文件、列表和运行记录都在那台机器上，插件的命令和窗格也在那里运行。从 GitHub 安装时，那里需要有 Git。
 
-连接结束后，操作和钩子会继续运行。那里的钩子由同一个脚本运行，因此没有电脑连接时也会运行。它只需要 `apollo-core`。自身不报告状态的智能体则不同：只有窗口或辅助进程能看到它在做什么，因此只有其中之一已连接时，它的钩子才会运行。它需要的内容都在那里状态文件夹的 `apollo.hooks` 文件夹中。较新的 Apollo 会把较新的脚本放到那里，较旧的 Apollo 不会改动它。
+连接结束后，操作和钩子会继续运行。那里的钩子由同一个脚本运行，因此没有电脑连接时也会运行。它只需要 `apollo-core`。那里的 core 也能看到自身不报告状态的智能体在做什么，因此它的钩子也会运行。它需要的内容都在那里状态文件夹的 `apollo.hooks` 文件夹中。较新的 Apollo 会把较新的脚本放到那里，较旧的 Apollo 不会改动它。
 
 那台机器上没有 `apollo`，因此那里的插件使用 `apc`。其他程序也可能叫这个名字，因此使用 `apollo-core` 更可靠：它是同一个程序。`APC_TERMINAL_ID` 是该窗格的终端。`APOLLO_BIN_PATH` 指向一个只会说明这一点并以代码 127 结束的程序。
 
@@ -272,7 +272,17 @@ apollo agent stop <target>
 
 没有窗口打开时，智能体继续运行，相关命令也能使用。apollo-core 的[智能体](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents-zh-CN)页面列出了 Apollo 认识的智能体。`apollo agent list`、`get`、`read`、`prompt`、`wait`、`start`、`rename`、`detach`、`reattach` 和 `stop` 不需要窗口，钩子的报告也不需要。没有窗口时，`apollo agent focus` 会改变下一个窗口打开的位置，该智能体也算作已看过。
 
-第一个窗口或命令会启动辅助进程：在 core 中名为 `tui-helper` 的终端里运行 `apollo helper`。它找出正在运行的智能体，并读取不报告状态的智能体的屏幕。同一时间只有一个进程这样做。它结束后，会有一个窗口在 15 秒内接手，或由下一条命令重新启动它。辅助进程不会出现在任何窗格列表中，`apc ls` 会显示它。
+core 0.1.4 或更新版本会找出正在运行的智能体，并读取不报告状态的智能体的屏幕。为此不需要运行任何 Apollo 程序。这台电脑上较旧的 core 必须先更新：Apollo 会说明这一点并给出命令。core 配置中的 `agents = false` 会关闭此功能；该文件旁边的 `agents/<agent>.toml` 可更改某个智能体的屏幕规则。见[智能体](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents-zh-CN)。
+
+`apollo agent explain <agent>` 说明智能体的状态以及由谁报告：智能体自己、它的钩子，或读取其屏幕的 core。
+
+在 1.0.2 及之前，由一个没有窗口的程序完成这项工作：终端 `tui-helper` 中的 `apollo helper`。打开窗口，或运行涉及窗格或智能体的命令时，Apollo 会结束仍在运行的这种程序。
+
+有些工作要等窗口打开。打开多个窗口时，由其中一个替所有窗口完成：
+
+- 没有窗口时程序结束的窗格，会在下一个窗口打开时关闭。它的窗格关闭钩子也在那时运行。
+- 没有窗口时启动者已结束的智能体，会在下一个窗口打开时出现在 `BACKGROUND` 中。如果 core 或电脑在此之前重启，它不会恢复。
+- 没有窗口时启动的智能体，在 core 或电脑重启后恢复为 shell。只要它运行期间打开过窗口，它就会带着对话恢复。
 
 智能体完成了工作，但还没有人在任何窗口中看过时，状态是 `done`。只要有一个拥有焦点的窗口显示了它的标签页，状态就变为 `idle`。没有窗口打开时，下一个窗口打开后会显示的标签页视为已看过。所有窗口、命令和桌面应用的结论都一致。报告错误的智能体状态是 `blocked`，因为它需要你处理，但仍可以向它发送提示。
 
@@ -355,7 +365,7 @@ Apollo 在窗格区域的左上角显示简短消息。每条消息是一个带�
 2026-12-29T18:02:51.734Z info  tui[4242]: ended: the session was stopped
 ```
 
-每个事件占一行：UTC 时间、级别、写入者及其进程号，以及发生了什么。窗口以 `tui` 写入，命令以 `cmd` 写入，辅助进程以 `helper` 写入。
+每个事件占一行：UTC 时间、级别、写入者及其进程号，以及发生了什么。窗口以 `tui` 写入，命令以 `cmd` 写入。
 
 | 级别 | 用途 |
 | --- | --- |

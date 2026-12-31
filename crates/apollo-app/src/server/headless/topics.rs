@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::api::schema::{EmptyParams, Method, Request};
-use crate::app::on_core::{CONFIG_TOPIC, MANIFESTS_TOPIC, NOTIFY_TOPIC};
+use crate::app::on_core::{CONFIG_TOPIC, NOTIFY_TOPIC};
 use crate::app::window_title::TITLE;
 use crate::core::sessions::STOP_TOPIC;
 
@@ -14,7 +14,6 @@ pub(super) fn of(request: &Request) -> Option<&'static str> {
     match request.method {
         _ if request.id == TOLD => None,
         Method::ServerReloadConfig(_) => Some(CONFIG_TOPIC),
-        Method::ServerReloadAgentManifests(_) => Some(MANIFESTS_TOPIC),
         _ => None,
     }
 }
@@ -24,7 +23,7 @@ pub(super) fn of(request: &Request) -> Option<&'static str> {
 fn process(name: &str) -> Option<String> {
     let (who, number) = name.strip_suffix(']')?.split_once('[')?;
     let number: u32 = number.parse().ok()?;
-    ["tui", "cmd", "helper"]
+    ["tui", "cmd"]
         .contains(&who)
         .then(|| format!("{who}[{number}]"))
 }
@@ -32,7 +31,6 @@ fn process(name: &str) -> Option<String> {
 fn request(topic: &str) -> Option<Request> {
     let method = match topic {
         CONFIG_TOPIC => Method::ServerReloadConfig(EmptyParams::default()),
-        MANIFESTS_TOPIC => Method::ServerReloadAgentManifests(EmptyParams::default()),
         _ => return None,
     };
     Some(Request {
@@ -47,7 +45,7 @@ impl HeadlessServer {
         self.api_window_title = self.app.told_title();
     }
 
-    /// Reads the settings or rules again, takes a new title, or leaves a session that ends.
+    /// Reads the settings again, takes a new title, or leaves a session that ends.
     pub(super) fn do_as_told(&mut self, topic: &str, data: &serde_json::Value) -> bool {
         if topic == STOP_TOPIC {
             self.app.leave_core();
@@ -88,12 +86,10 @@ mod tests {
 
     #[test]
     fn a_topic_brings_the_request_that_made_it_and_is_not_told_again() {
-        for topic in [CONFIG_TOPIC, MANIFESTS_TOPIC] {
-            let mut told = request(topic).unwrap();
-            assert_eq!(of(&told), None);
-            told.id = "cli:request".into();
-            assert_eq!(of(&told), Some(topic));
-        }
+        let mut told = request(CONFIG_TOPIC).unwrap();
+        assert_eq!(of(&told), None);
+        told.id = "cli:request".into();
+        assert_eq!(of(&told), Some(CONFIG_TOPIC));
         assert_eq!(request("tui.focus"), None);
     }
 

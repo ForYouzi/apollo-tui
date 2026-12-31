@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::agent_watch::AgentWatch;
 use super::followed_agents::Agents;
 use super::followed_seen::Seen;
+use super::leading::Leading;
 use super::news_in_order::NewsInOrder;
 use super::plugins_on_core::PluginHooks;
 use super::recovery::Recovery;
@@ -44,8 +44,6 @@ use crate::terminal::TerminalId;
 pub(crate) const CONFIG_TOPIC: &str = "tui.config";
 /// A message that somebody wants on every screen.
 pub(crate) const NOTIFY_TOPIC: &str = "tui.notify";
-/// The rules that find agents on a screen changed.
-pub(crate) const MANIFESTS_TOPIC: &str = "tui.manifests";
 
 /// How long a command waits for programs that it ended.
 const ENDING: std::time::Duration = std::time::Duration::from_secs(2);
@@ -65,7 +63,7 @@ pub(crate) struct OnCore {
     windows: Windows,
     pub(super) news: NewsInOrder,
     pub(super) agents: Agents,
-    pub(super) watch: AgentWatch,
+    pub(super) leading: Leading,
     pub(super) seen: Seen,
     pub(super) hooks: PluginHooks,
     pub(super) store: Arc<dyn Store>,
@@ -73,8 +71,6 @@ pub(crate) struct OnCore {
     pub(super) settings: Option<super::settings_watch::Asks>,
     /// What happens now is told by every process itself.
     only_here: bool,
-    /// When the helper brings the layout and the terminals together again.
-    repair_at: Instant,
     /// What the first repair needs, asked before.
     look: Option<Look>,
     /// No other repair before this.
@@ -100,9 +96,6 @@ impl OnCore {
         &self.events
     }
 }
-
-/// How often the helper looks for what others left unfinished.
-const REPAIR_EVERY: Duration = Duration::from_secs(30);
 
 /// How often a border that a person drags is written.
 const DRAG_EVERY: Duration = Duration::from_millis(100);
@@ -343,7 +336,7 @@ fn about_documents() -> Value {
         super::api::AGENT_VIEW.to_owned(),
         format!("{}*", agents::PREFIX),
         format!("{}*", metadata::PREFIX),
-        lease::document(super::agent_watch::LEASE),
+        lease::document(super::leading::LEASE),
         format!("{}*", super::held_terminal::LEASE),
         apollo_hooks::DOCUMENT.to_owned(),
         TITLE.to_owned(),
@@ -354,7 +347,7 @@ fn about_documents() -> Value {
     json!({
         "docs": docs,
         "topics": [
-            EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, MANIFESTS_TOPIC, STOP_TOPIC,
+            EVENT_TOPIC, ASK_TOPIC, REPLY_TOPIC, CONFIG_TOPIC, STOP_TOPIC,
             NOTIFY_TOPIC, TITLE,
         ],
     })
@@ -381,7 +374,7 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
         list(WINDOW),
         list(super::held_terminal::LEASE),
         get(TITLE),
-        get(&lease::document(super::agent_watch::LEASE)),
+        get(&lease::document(super::leading::LEASE)),
         get(apollo_hooks::DOCUMENT),
     ]);
     core.open_ahead("events.subscribe", about_documents());
@@ -422,14 +415,13 @@ impl App {
             look_for_orphans: true,
             homes: HashMap::new(),
             agents: Agents::default(),
-            watch: AgentWatch::new(&me, resumes_agents),
+            leading: Leading::new(resumes_agents),
             seen: Seen::default(),
             hooks: PluginHooks::new(),
             background: Default::default(),
             settings: None,
             store,
             only_here: false,
-            repair_at: Instant::now() + REPAIR_EVERY,
         });
         let window = crate::engine::role() == Some(Role::Window);
         let events = self.event_tx.clone();
@@ -463,9 +455,7 @@ impl App {
         core.heard_versions(&heard["docs"]);
         if core.has_ahead("doc.get", &json!({"name": DOCUMENT})) {
             // Only now: a terminal that starts between the two would look gone.
-            if crate::engine::role() != Some(Role::Helper) {
-                core.send_ahead([("terminal.list", json!({}))]);
-            }
+            core.send_ahead([("terminal.list", json!({}))]);
             let look = Look::ask(core)?;
             if let Some(on) = &mut self.on_core {
                 on.look = Some(look);
@@ -478,8 +468,15 @@ impl App {
         self.follow_folders();
         self.follow_conversations(core)?;
         self.watch_settings()?;
+        self.follow_lease()?;
         self.find_place();
         if window {
+            crate::thread_spawn::spawn_named("apollo-old-helpers", || {
+                if let Ok(home) = crate::core::machines::home() {
+                    super::end_old_helpers(&home);
+                }
+            })?;
+            super::leading::tell_core_without_agents(core.clone(), self.event_tx.clone())?;
             self.ask_others_about_settings();
             self.find_other_windows();
             self.find_leases();
@@ -790,12 +787,7 @@ impl App {
         self.tell_window(changed);
         self.tell_looked_at();
         self.expire_asks();
-        self.watch_agents();
-        if self.leads() {
-            self.tidy_names();
-        }
-        self.help();
-        self.look_after_hooks();
+        self.lead();
         self.repair_when_due();
         self.look_for_silent_writers();
     }
@@ -824,20 +816,6 @@ impl App {
                 );
             }
         }
-    }
-
-    /// What only the helper does, from time to time.
-    fn help(&mut self) {
-        if crate::engine::role() != Some(Role::Helper) {
-            return;
-        }
-        let now = Instant::now();
-        match &mut self.on_core {
-            Some(on) if now >= on.repair_at => on.repair_at = now + REPAIR_EVERY,
-            _ => return,
-        }
-        let _ = self.repair_layout();
-        self.forget_gone_agents();
     }
 
     /// Writes what changed in the state outside of [`Self::change_layout`], such as a folder.
@@ -1050,7 +1028,7 @@ impl App {
                 return self.ask_about_window(name);
             }
             CoreNews::Window(name, doc) => return self.hear_window(&name, *doc),
-            CoreNews::Lease(doc) => return self.hear_lease(*doc),
+            CoreNews::Leads(holds) => return self.hear_who_leads(holds),
             CoreNews::Document(name) if name.starts_with(super::held_terminal::LEASE) => {
                 if let Some(leases) = self.on_core.as_mut().and_then(|on| on.leases.as_mut()) {
                     leases.insert(name);
@@ -1149,10 +1127,6 @@ impl App {
 
     /// Shows the panes that have nothing to show, after news were missed.
     fn show_missing_terminals(&mut self) {
-        // The helper looks only at the panes that it has to read.
-        if crate::engine::role() == Some(Role::Helper) {
-            return;
-        }
         let missing: Vec<_> = self
             .state
             .terminals
@@ -1238,21 +1212,6 @@ impl App {
                 crate::shared::apply::pane_of_terminal(&self.state, terminal) == Some(pane_id)
             }
             _ => true,
-        }
-    }
-
-    /// Shows a terminal only to this process, which reads its screen.
-    pub(super) fn show_terminal_to_read(&mut self, terminal: &TerminalId) {
-        if let Some(pane_id) = super::children::pane_showing(&self.state, terminal) {
-            self.show_terminal(terminal, pane_id);
-        }
-        let runtime = self.terminal_runtimes.get(terminal);
-        if let Some(Err(error)) = runtime.map(|runtime| runtime.follow_later()) {
-            crate::logging::core_failed!(
-                error,
-                "cannot read {}",
-                crate::logging::terminal(terminal.as_str())
-            );
         }
     }
 
@@ -1510,9 +1469,6 @@ impl Host for App {
         self.seed_agents(&added);
         self.follow_workspaces();
         self.follow_children();
-        if crate::engine::role() == Some(Role::Helper) {
-            return;
-        }
         self.show_terminals(&applied.added);
     }
 

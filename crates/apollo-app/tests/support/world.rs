@@ -134,12 +134,10 @@ impl World {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
-    /// The terminals of a session, without that of Apollo's own helper.
+    /// The terminals of a session.
     pub fn programs(&self, session: &str) -> Vec<Value> {
         let mut list = self.core_in(session, &["ls", "--all"]);
-        let mut found: Vec<Value> = serde_json::from_value(list["terminals"].take()).unwrap();
-        found.retain(|one| one["name"] != "tui-helper");
-        found
+        serde_json::from_value(list["terminals"].take()).unwrap()
     }
 
     /// Calls a method of core.

@@ -13,25 +13,19 @@ use tokio::sync::watch;
 use tokio::sync::{mpsc, Notify};
 
 use crate::core::LaunchCommand;
-use crate::detect::{Agent, AgentState};
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::place::{place, Facts, Place};
 use crate::render_signal::RenderSignal;
 use crate::shared::sync::{Clock as _, SystemClock};
 
-mod agent_detection;
 mod cursor;
 mod input;
 mod osc;
-mod screen_watch;
 mod state;
 mod terminal;
 mod xtgettcap;
 
-use self::agent_detection::{
-    mark_detection_content_changed, observe_detection_content_change,
-};
 #[cfg(test)]
 pub(crate) use self::terminal::test_encode_key_for_app;
 use self::terminal::{GhosttyPaneTerminal, PaneTerminal};
@@ -43,8 +37,6 @@ pub use self::{
     state::PaneState,
     terminal::{ScrollMetrics, TerminalCursorState},
 };
-
-pub(crate) use self::screen_watch::Watched;
 
 pub(crate) struct TerminalDirtyPatchSnapshot {
     pub patch: TerminalDirtyPatchOutcome,
@@ -230,59 +222,41 @@ fn apply_pane_launch_env(cmd: &mut LaunchCommand, launch_env: &PaneLaunchEnv) {
     }
 }
 
+/// Where the program of a new pane belongs.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AgentDetection {
-    Enabled,
-    Disabled,
+pub(crate) enum Belongs {
+    ToLayout,
+    /// A popup or the like: it is gone with its window.
+    ToWindow,
 }
 
-async fn publish_state_changed_event(
-    state_events: mpsc::Sender<AppEvent>,
+/// How often a pane looks whether the program that set its colors is still there.
+const LOOK_AT_COLORS: std::time::Duration = std::time::Duration::from_millis(500);
+const LOOK_AT_FOREIGN_COLORS: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Gives a pane its own colors back when a program that changed them left without doing so.
+async fn give_colors_back(
     pane_id: PaneId,
-    agent: Option<Agent>,
-    state: AgentState,
-    visible_blocker: bool,
-    visible_working: bool,
-    process_exited: bool,
-    observed_at: std::time::Instant,
+    shell_pid: Arc<AtomicU32>,
+    terminal: Arc<PaneTerminal>,
+    render_notify: Arc<Notify>,
+    render_dirty: Arc<RenderSignal>,
 ) {
-    // This runs on the async detector task, not the PTY reader thread.
-    // Waiting for queue space here preserves correctness-critical state transitions
-    // without blocking pane I/O.
-    // Nobody reads the events any more when that fails.
-    let _ = state_events
-        .send(AppEvent::StateChanged {
-            pane_id,
-            agent,
-            state,
-            visible_blocker,
-            visible_working,
-            process_exited,
-            observed_at,
+    loop {
+        tokio::time::sleep(if terminal.has_transient_default_color_override() {
+            LOOK_AT_FOREIGN_COLORS
+        } else {
+            LOOK_AT_COLORS
         })
         .await;
-}
-
-async fn publish_codex_prompt_observation(
-    state_events: &mpsc::Sender<AppEvent>,
-    pane_id: PaneId,
-    agent: Option<Agent>,
-    content: &str,
-    detection: Option<&crate::detect::AgentDetection>,
-    process_exited: bool,
-    last_ready: &mut bool,
-) {
-    let ready = !process_exited
-        && detection.is_some_and(|detection| detection.state == AgentState::Unknown)
-        && agent.is_some_and(|agent| apollo_agents::rules::shows_first_prompt(agent, content));
-    if ready == *last_ready {
-        return;
+        let shell_pid = shell_pid.load(Ordering::Acquire);
+        if shell_pid > 0
+            && terminal.maybe_restore_host_terminal_theme(shell_pid)
+            && render_dirty.request_pty(pane_id)
+        {
+            render_notify.notify_one();
+        }
     }
-    *last_ready = ready;
-    // Nobody reads the events any more when that fails.
-    let _ = state_events
-        .send(AppEvent::CodexPromptObserved { pane_id, ready })
-        .await;
 }
 
 #[cfg(unix)]
@@ -532,12 +506,9 @@ pub struct PaneRuntime {
     told_folders: Mutex<ToldFolders>,
     content_seq: Arc<AtomicU64>,
     content_write_lock: Arc<Mutex<()>>,
-    detection_content_seq: Arc<AtomicU64>,
-    /// The agent whose screen this process reads.
-    watched: tokio::sync::watch::Sender<Option<Watched>>,
     // Task handles for deterministic shutdown
     compression: TerminalCompressionTask,
-    detect_handle: tokio::task::AbortHandle,
+    colors: tokio::task::AbortHandle,
     /// What a test without core would have started.
     #[cfg(test)]
     launched: Mutex<Option<LaunchCommand>>,
@@ -700,12 +671,11 @@ fn run_on_core(
     cmd: &LaunchCommand,
     line: Option<&str>,
     scrollback_bytes: usize,
-    agent_detection: AgentDetection,
+    belongs: Belongs,
     view: &crate::core::Attach,
 ) -> std::io::Result<serde_json::Value> {
     let unset = variables_of_core();
-    // A pane without agents is a popup or the like: it belongs to its window only.
-    let temporary = is_temporary(agent_detection);
+    let temporary = is_temporary(belongs);
     let launch = |labels: std::collections::BTreeMap<String, String>| crate::core::Launch {
         command: cmd,
         line,
@@ -765,8 +735,8 @@ fn run_on_core(
 }
 
 /// Whether a pane belongs to its window only and is gone with it.
-fn is_temporary(agent_detection: AgentDetection) -> bool {
-    agent_detection != AgentDetection::Enabled || crate::engine::is_private()
+fn is_temporary(belongs: Belongs) -> bool {
+    belongs != Belongs::ToLayout || crate::engine::is_private()
 }
 
 type OnRead = Box<dyn FnMut(&[u8]) -> Vec<Bytes> + Send>;
@@ -906,7 +876,7 @@ impl crate::core::Viewer for PaneViewer {
 impl Drop for PaneRuntime {
     fn drop(&mut self) {
         // The program runs on in core.
-        self.detect_handle.abort();
+        self.colors.abort();
         self.compression.abort();
     }
 }
@@ -1391,7 +1361,7 @@ impl PaneRuntime {
             PaneProgram::Start(cmd),
             "failed to spawn shell",
             windows_powershell_prompt_cwd_reporting,
-            AgentDetection::Enabled,
+            Belongs::ToLayout,
         )
     }
 
@@ -1422,7 +1392,7 @@ impl PaneRuntime {
             PaneProgram::Found(record),
             "failed to show a terminal of core",
             false,
-            AgentDetection::Enabled,
+            Belongs::ToLayout,
         )
     }
 
@@ -1435,7 +1405,7 @@ impl PaneRuntime {
         cwd: std::path::PathBuf,
         command: &str,
         launch_env: &PaneLaunchEnv,
-        agent_detection: AgentDetection,
+        belongs: Belongs,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -1464,7 +1434,7 @@ impl PaneRuntime {
             program,
             "failed to spawn command pane",
             false,
-            agent_detection,
+            belongs,
         )
     }
 
@@ -1477,7 +1447,7 @@ impl PaneRuntime {
         cwd: std::path::PathBuf,
         argv: &[String],
         launch_env: &PaneLaunchEnv,
-        agent_detection: AgentDetection,
+        belongs: Belongs,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -1509,7 +1479,7 @@ impl PaneRuntime {
             PaneProgram::Start(cmd),
             "failed to spawn argv command pane",
             false,
-            agent_detection,
+            belongs,
         )
     }
 
@@ -1528,7 +1498,7 @@ impl PaneRuntime {
         program: PaneProgram,
         spawn_error_message: &'static str,
         windows_powershell_prompt_cwd_reporting: bool,
-        agent_detection: AgentDetection,
+        belongs: Belongs,
     ) -> std::io::Result<Self> {
         let Some(core) = crate::core::active() else {
             #[cfg(test)]
@@ -1576,7 +1546,7 @@ impl PaneRuntime {
                 cmd,
                 line,
                 scrollback_limit_bytes,
-                agent_detection,
+                belongs,
                 &view,
             )
             .inspect_err(|err| {
@@ -1606,7 +1576,6 @@ impl PaneRuntime {
             front: folder(&record["foreground"]),
         };
         let content_seq = Arc::new(AtomicU64::new(0));
-        let detection_content_seq = Arc::new(AtomicU64::new(0));
 
         let pane_terminal = terminal.clone();
         let size_content_seq = content_seq.clone();
@@ -1622,7 +1591,6 @@ impl PaneRuntime {
             let render_dirty = render_dirty.clone();
             let content_seq = content_seq.clone();
             let content_write_lock = content_write_lock.clone();
-            let detection_content_seq = detection_content_seq.clone();
             let child_pid = child_pid.clone();
             let events = events.clone();
             let reported_cwd = reported_cwd.clone();
@@ -1641,9 +1609,6 @@ impl PaneRuntime {
                 drop(_content_write_guard);
                 compression_wake.wake();
                 // Core tells about bells and the clipboard once, and not again after a paint.
-                if agent_detection == AgentDetection::Enabled {
-                    observe_detection_content_change(bytes, &detection_content_seq);
-                }
                 let title_requested =
                     result.terminal_title_changed && render_dirty.request_terminal_title(pane_id);
                 let render_requested = result.request_render && render_dirty.request_pty(pane_id);
@@ -1666,7 +1631,7 @@ impl PaneRuntime {
                 result.terminal_responses
             });
             let id = record["address"].as_str().unwrap_or_default();
-            let temporary = is_temporary(agent_detection);
+            let temporary = is_temporary(belongs);
             let shows = crate::engine::has_window();
             let viewer = PaneViewer {
                 pane_id,
@@ -1711,20 +1676,14 @@ impl PaneRuntime {
             PaneRuntimeIo::Core(Box::new(shown))
         };
 
-        // Core tells about the processes, and one process of Apollo about the screens.
-        let watched = tokio::sync::watch::Sender::new(None);
-        let watch = screen_watch::ScreenWatch {
+        let colors = tokio::spawn(give_colors_back(
             pane_id,
-            shell_pid: child_pid.clone(),
-            terminal: terminal.clone(),
-            content_seq: content_seq.clone(),
-            detection_content_seq: detection_content_seq.clone(),
-            events: events.clone(),
-            render_notify: render_notify.clone(),
-            render_dirty: render_dirty.clone(),
-            watched: watched.subscribe(),
-        };
-        let detect_handle = tokio::spawn(watch.run()).abort_handle();
+            child_pid.clone(),
+            terminal.clone(),
+            render_notify,
+            render_dirty,
+        ))
+        .abort_handle();
 
         Ok(Self {
             pane_id,
@@ -1736,29 +1695,11 @@ impl PaneRuntime {
             told_folders: Mutex::new(told_folders),
             content_seq,
             content_write_lock,
-            detection_content_seq,
-            watched,
             compression,
-            detect_handle,
+            colors,
             #[cfg(test)]
             launched: Mutex::new(None),
         })
-    }
-
-    pub fn reset_agent_detection(&self) {
-        self.watched.send_modify(|_| {});
-    }
-
-    /// Reads the screen for this agent from now on, or for none.
-    pub(crate) fn watch_screen(&self, watched: Option<Watched>) {
-        self.watched.send_if_modified(|now| {
-            let other = now.map(|now| now.agent) != watched.map(|watched| watched.agent)
-                || watched.is_some_and(|watched| watched.appeared.is_some() && Some(watched) != *now);
-            if other {
-                *now = watched;
-            }
-            other
-        });
     }
 
     /// The rows and columns that the terminal has, which can be those of another window.
@@ -1803,7 +1744,6 @@ impl PaneRuntime {
         self.content_seq.fetch_add(1, Ordering::Release);
         drop(_content_write_guard);
         self.compression.wake();
-        mark_detection_content_changed(&self.detection_content_seq);
         #[cfg(test)]
         if let PaneRuntimeIo::TestChannel { resize_tx, .. } = &self.io {
             let _ = resize_tx.send((rows, cols, cell_width_px, cell_height_px));
@@ -1839,7 +1779,6 @@ impl PaneRuntime {
         self.content_seq.fetch_add(1, Ordering::Release);
         drop(guard);
         self.compression.wake();
-        mark_detection_content_changed(&self.detection_content_seq);
         result
     }
 
@@ -1970,14 +1909,6 @@ impl PaneRuntime {
 
     pub fn terminal_title(&self) -> Option<String> {
         self.terminal.terminal_title()
-    }
-
-    pub fn agent_osc_title(&self) -> String {
-        self.terminal.agent_osc_title()
-    }
-
-    pub fn agent_osc_progress(&self) -> String {
-        self.terminal.agent_osc_progress()
     }
 
     pub(crate) fn recent_text_snapshot(&self, lines: usize) -> TerminalReadSnapshot {
@@ -2320,24 +2251,11 @@ impl PaneRuntime {
         drop(guard);
     }
 
-    /// Follows the terminal from now on. Its picture comes later.
-    pub(crate) fn follow_later(&self) -> std::io::Result<()> {
-        if let Some(terminal) = self.io.core() {
-            terminal.attach(true)?;
-        }
-        Ok(())
-    }
-
     /// Whether the screen of the terminal is here.
     pub(crate) fn has_screen(&self) -> bool {
         self.io
             .core()
             .is_none_or(crate::core::CoreTerminal::is_attached)
-    }
-
-    /// Whether this process reads the screen for its agent.
-    pub(crate) fn watches_screen(&self) -> bool {
-        self.watched.borrow().is_some()
     }
 
     /// Follows the terminal, if core runs it, and waits for its first picture.
@@ -2471,11 +2389,6 @@ impl PaneRuntime {
         Self::test_with_scrollback_bytes(cols, rows, 0, bytes)
     }
 
-    /// Hears when the screen is read anew.
-    pub(crate) fn test_watched_screen(&self) -> watch::Receiver<Option<Watched>> {
-        self.watched.subscribe()
-    }
-
     pub(crate) fn test_scroll_metrics_reads(&self) -> usize {
         self.terminal
             .ghostty
@@ -2593,10 +2506,8 @@ impl PaneRuntime {
                 told_folders: Mutex::default(),
                 content_seq: Arc::new(AtomicU64::new(0)),
                 content_write_lock: Arc::new(Mutex::new(())),
-                detection_content_seq: Arc::new(AtomicU64::new(0)),
-                watched: tokio::sync::watch::Sender::new(None),
                 compression,
-                detect_handle: tokio::spawn(async {}).abort_handle(),
+                colors: tokio::spawn(async {}).abort_handle(),
                 launched: Mutex::new(None),
             },
             rx,
@@ -2608,113 +2519,6 @@ impl PaneRuntime {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
-
-    #[tokio::test]
-    async fn unidentified_text_cache_tracks_runtime_mutations_not_viewport_scroll() {
-        let runtime = PaneRuntime::test_with_scrollback_bytes(
-            12,
-            3,
-            100_000,
-            b"old\r\nold\r\nabcdefghijklmnop\r\nprompt",
-        );
-        let mut cache = agent_detection::DetectionTextCache::default();
-        let reads = Cell::new(0);
-        let refresh = |cache: &mut agent_detection::DetectionTextCache| {
-            cache.refresh(&runtime.content_seq, || {
-                reads.set(reads.get() + 1);
-                runtime.terminal.detection_text_for_cache()
-            })
-        };
-        assert!(
-            refresh(&mut cache),
-            "seeded history must be read at revision zero"
-        );
-        assert_eq!(reads.get(), 1);
-        runtime.scroll_up(2);
-        assert!(!refresh(&mut cache));
-        assert_eq!(
-            reads.get(),
-            1,
-            "viewport scrolling must not rebuild bottom text"
-        );
-        assert_eq!(cache.text, runtime.detection_text());
-
-        // Control-only and fragmented output still invalidate the physical read,
-        // but do not manufacture a text change for acquisition scheduling.
-        runtime.test_process_pty_bytes(b"\x1b]0;title\x07\x1b[");
-        assert!(!refresh(&mut cache));
-        assert_eq!(reads.get(), 2);
-        runtime.test_process_pty_bytes(b"2J\x1b[Hupdated");
-        assert!(refresh(&mut cache));
-        assert_eq!(reads.get(), 3);
-        assert_eq!(cache.text, runtime.detection_text());
-
-        runtime.resize(4, 8, 0, 0);
-        refresh(&mut cache);
-        assert_eq!(reads.get(), 4);
-        assert_eq!(cache.text, runtime.detection_text());
-        runtime.clear_screen().unwrap();
-        refresh(&mut cache);
-        assert_eq!(reads.get(), 5);
-        assert_eq!(cache.text, runtime.detection_text());
-        runtime.test_process_pty_bytes(b"\x1b[?1049halt");
-        assert!(refresh(&mut cache));
-        assert_eq!(reads.get(), 6);
-        assert_eq!(cache.text, runtime.detection_text());
-        assert!(!refresh(&mut cache));
-        assert_eq!(reads.get(), 6);
-        runtime.test_process_pty_bytes(b"\x1b[?1049l");
-        assert!(refresh(&mut cache));
-        assert_eq!(reads.get(), 7);
-        assert_eq!(cache.text, runtime.detection_text());
-        assert!(!cache.text.contains("alt"));
-        assert!(!refresh(&mut cache));
-        assert_eq!(reads.get(), 7);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn new_rules_read_a_quiet_screen_again() {
-        let runtime = PaneRuntime::test_with_screen_bytes(20, 4, b"first runtime");
-        let (events, _heard) = mpsc::channel(8);
-        let watch = screen_watch::ScreenWatch {
-            pane_id: runtime.pane_id,
-            shell_pid: runtime.child_pid.clone(),
-            terminal: runtime.terminal.clone(),
-            content_seq: runtime.content_seq.clone(),
-            detection_content_seq: runtime.detection_content_seq.clone(),
-            events,
-            render_notify: Arc::new(Notify::new()),
-            render_dirty: Arc::new(RenderSignal::new()),
-            watched: runtime.watched.subscribe(),
-        };
-        let watch = tokio::spawn(watch.run());
-        let reads_reach = async |expected: usize| {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while runtime
-                    .terminal
-                    .ghostty
-                    .detection_text_reads
-                    .load(Ordering::Relaxed)
-                    < expected
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .expect("the screen is read")
-        };
-        let revision = runtime.content_seq();
-        runtime.watch_screen(Some(Watched {
-            agent: Agent::Pi,
-            appeared: None,
-        }));
-        reads_reach(1).await;
-        runtime.reset_agent_detection();
-        reads_reach(2).await;
-        assert_eq!(runtime.content_seq(), revision, "without new output");
-        watch.abort();
-    }
 
     #[tokio::test]
     async fn clear_pane_preserves_wrapped_input_and_unfinished_vt_sequence() {
@@ -3862,168 +3666,6 @@ mod tests {
                 .await
                 .is_err()
         );
-    }
-
-    #[tokio::test]
-    async fn state_changed_event_waits_for_queue_space_instead_of_dropping() {
-        let (tx, mut rx) = mpsc::channel(1);
-        let pane_id = PaneId::from_raw(42);
-
-        tx.try_send(AppEvent::GitStatusRefreshed {
-            results: Vec::new(),
-            cache_updates: Vec::new(),
-        })
-        .unwrap();
-
-        let publish = publish_state_changed_event(
-            tx.clone(),
-            pane_id,
-            Some(Agent::Pi),
-            AgentState::Idle,
-            false,
-            false,
-            false,
-            std::time::Instant::now(),
-        );
-        tokio::pin!(publish);
-
-        let blocked = tokio::time::timeout(std::time::Duration::from_millis(20), async {
-            (&mut publish).await;
-        })
-        .await;
-        assert!(
-            blocked.is_err(),
-            "publisher should wait for queue space instead of dropping StateChanged"
-        );
-
-        let first = tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv())
-            .await
-            .expect("queue should yield first event")
-            .expect("sender still alive");
-        assert!(matches!(first, AppEvent::GitStatusRefreshed { .. }));
-
-        tokio::time::timeout(std::time::Duration::from_millis(50), async {
-            (&mut publish).await;
-        })
-        .await
-        .expect("publisher should complete once queue space is available");
-
-        let second = tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv())
-            .await
-            .expect("queue should yield second event")
-            .expect("sender still alive");
-        assert!(matches!(
-            second,
-            AppEvent::StateChanged {
-                pane_id: delivered_pane,
-                agent: Some(Agent::Pi),
-                state: AgentState::Idle,
-                visible_blocker: false,
-                visible_working: false,
-                process_exited: false,
-                observed_at: _,
-            } if delivered_pane == pane_id
-        ));
-    }
-
-    #[tokio::test]
-    async fn codex_prompt_observation_revokes_on_working_or_skipped_screen() {
-        let (tx, mut rx) = mpsc::channel(4);
-        let pane_id = PaneId::from_raw(42);
-        let detection = crate::detect::AgentDetection {
-            state: AgentState::Unknown,
-            skip_state_update: false,
-            visible_idle: false,
-            visible_blocker: false,
-            visible_working: false,
-        };
-        let mut last_ready = false;
-        let prompt = "› Ask Codex to do anything";
-        publish_codex_prompt_observation(
-            &tx,
-            pane_id,
-            Some(Agent::Codex),
-            prompt,
-            Some(&detection),
-            false,
-            &mut last_ready,
-        )
-        .await;
-        assert!(matches!(
-            rx.recv().await,
-            Some(AppEvent::CodexPromptObserved { ready: true, .. })
-        ));
-        publish_codex_prompt_observation(
-            &tx,
-            pane_id,
-            Some(Agent::Codex),
-            prompt,
-            Some(&detection),
-            false,
-            &mut last_ready,
-        )
-        .await;
-        assert!(rx.try_recv().is_err());
-        let working = crate::detect::AgentDetection {
-            state: AgentState::Working,
-            ..detection
-        };
-        publish_codex_prompt_observation(
-            &tx,
-            pane_id,
-            Some(Agent::Codex),
-            prompt,
-            Some(&working),
-            false,
-            &mut last_ready,
-        )
-        .await;
-        assert!(matches!(
-            rx.recv().await,
-            Some(AppEvent::CodexPromptObserved { ready: false, .. })
-        ));
-        publish_codex_prompt_observation(
-            &tx,
-            pane_id,
-            Some(Agent::Codex),
-            prompt,
-            Some(&detection),
-            false,
-            &mut last_ready,
-        )
-        .await;
-        assert!(matches!(
-            rx.recv().await,
-            Some(AppEvent::CodexPromptObserved { ready: true, .. })
-        ));
-        publish_codex_prompt_observation(
-            &tx,
-            pane_id,
-            Some(Agent::Codex),
-            prompt,
-            None,
-            false,
-            &mut last_ready,
-        )
-        .await;
-        assert!(matches!(
-            rx.recv().await,
-            Some(AppEvent::CodexPromptObserved { ready: false, .. })
-        ));
-        publish_codex_prompt_observation(
-            &tx,
-            pane_id,
-            Some(Agent::Codex),
-            prompt,
-            Some(&detection),
-            false,
-            &mut last_ready,
-        )
-        .await;
-        assert!(matches!(
-            rx.recv().await,
-            Some(AppEvent::CodexPromptObserved { ready: true, .. })
-        ));
     }
 
     #[tokio::test]

@@ -2,7 +2,6 @@
 //! late holder can still do must be harmless.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::layout::Extra;
 use super::names::part;
@@ -68,18 +67,6 @@ impl Holder {
     pub(crate) fn look_again(&mut self) {
         self.look_at_ms = 0;
         self.changed = true;
-    }
-
-    /// Somebody read the document after it changed: nothing waits for that here.
-    pub(crate) fn hear(&mut self, value: Value, version: u64, clock: &dyn Clock) {
-        if self.held.as_ref().is_some_and(|(_, held)| *held == version) {
-            return;
-        }
-        self.held = None;
-        let lease: Lease = serde_json::from_value(value).unwrap_or_default();
-        if self.is_free(&lease, version, clock.now_ms()) {
-            self.look_at_ms = 0;
-        }
     }
 
     /// Whether this process can take a lease that it sees now. If not, it knows when to look again.

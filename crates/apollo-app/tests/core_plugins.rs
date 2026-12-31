@@ -1003,6 +1003,7 @@ fn an_update_leaves_the_files_of_a_hook_that_runs() {
     works(&world, &["plugin", "update", "--yes"]);
     assert!(!old.exists() && new.exists());
     world.json(&["workspace", "list"]);
+    let _window = Window::open_known(&world);
     wait_until("the files that nothing uses go", || !new.exists());
     assert!(root().exists());
 }
@@ -1014,7 +1015,7 @@ fn events_of(logs: &[Value]) -> Vec<&str> {
 }
 
 #[test]
-fn a_hook_runs_although_the_script_and_the_helper_died() {
+fn a_hook_runs_although_the_script_died() {
     let Some(world) = World::new("died") else {
         return;
     };
@@ -1030,11 +1031,8 @@ fn a_hook_runs_although_the_script_and_the_helper_died() {
     // Core puts a shell in the place of a program that dies again and again.
     for number in 2..5 {
         let pid = script(&world).unwrap()["pid"].as_i64().unwrap() as i32;
-        // SAFETY: programs of this test's own core.
-        unsafe {
-            libc::kill(helper(&world), libc::SIGKILL);
-            libc::kill(pid, libc::SIGKILL);
-        }
+        // SAFETY: a program of this test's own core.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
         create();
         wait_until("the hook runs", || count("workspace.created") >= number);
         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -1080,48 +1078,8 @@ fn start_hooks_run_when_a_session_begins_and_not_when_core_restarts() {
     assert_eq!(starts(), 2);
 }
 
-/// Waits until the helper runs, and gives its process.
-fn helper(world: &World) -> i32 {
-    let mut found = 0;
-    wait_until("the helper runs", || {
-        let terminals = world.call("terminal.list", json!({}));
-        let terminals = terminals["terminals"].as_array().unwrap();
-        let mut terminals = terminals.iter();
-        let helper = terminals.find(|one| one["labels"]["tui.helper"] == "1");
-        found = helper.map_or(0, |helper| {
-            helper["pid"].as_i64().unwrap_or_default() as i32
-        });
-        found != 0
-    });
-    found
-}
-
 #[test]
-fn a_helper_that_died_twice_is_replaced() {
-    let Some(world) = World::new("twice") else {
-        return;
-    };
-    let _window = Window::open_known(&world);
-    let mut helpers = vec![helper(&world)];
-    for _ in 0..2 {
-        // Core starts the first one again. The next one ends too early for that.
-        // SAFETY: the helper of this test's own core.
-        unsafe { libc::kill(helpers[helpers.len() - 1], libc::SIGKILL) };
-        wait_until("the dead one is gone", || {
-            let terminals = world.call("terminal.list", json!({}));
-            let terminals = terminals["terminals"].as_array().unwrap();
-            let mut pids = terminals.iter().map(|one| one["pid"].as_i64());
-            pids.all(|pid| pid != Some(helpers[helpers.len() - 1].into()))
-        });
-        helpers.push(helper(&world));
-    }
-    helpers.sort_unstable();
-    helpers.dedup();
-    assert_eq!(helpers.len(), 3);
-}
-
-#[test]
-fn hooks_hear_what_an_agent_does_without_a_helper() {
+fn hooks_hear_what_an_agent_does_after_the_window_closed() {
     let Some(world) = World::new("gap") else {
         return;
     };
@@ -1157,20 +1115,17 @@ command = ["sh", "-c", "echo found"]
             .collect()
     };
     let mut window = Window::open_known(&world);
-    let helper = helper(&world);
     report("pi");
     wait_until("the agent is known", || {
         world.run(&["agent", "get", &pane]).status.success()
     });
     report("working");
     wait_until("the hook runs", || heard() == ["working"]);
-    // SAFETY: the helper of this test's own core.
-    unsafe { libc::kill(helper, libc::SIGKILL) };
-    report("blocked");
-    wait_until("the hook runs again", || heard().len() >= 2);
     // Without this, the end of the terminal around it types Ctrl-D for the agent.
     window.child.kill().unwrap();
     window.child.wait().unwrap();
+    report("blocked");
+    wait_until("the hook runs again", || heard().len() >= 2);
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert_eq!(heard(), ["working", "blocked"]);
     let logs = logs(&world);

@@ -690,11 +690,12 @@ fn unknown_config_key_diagnostics(
         .collect()
 }
 
-/// Settings that are gone and never did anything. Nobody has to change a config for them.
-const WITHOUT_EFFECT: [&str; 3] = [
+/// Settings that are gone and do nothing any more. Nobody has to change a config for them.
+const WITHOUT_EFFECT: [&str; 4] = [
     "ui.prompt_new_workspace_name",
     "update.channel",
     "update.version_check",
+    "update.manifest_check",
 ];
 
 /// What replaced a setting that v0.5.8 had.
@@ -1239,7 +1240,6 @@ mod tests {
         for loaded in [super::load_from_str(content), live] {
             assert_eq!(loaded.diagnostics, [] as [String; 0]);
             assert_eq!(loaded.invalid_sections, [] as [String; 0]);
-            assert!(!loaded.config.update.manifest_check);
         }
         let other = super::load_from_str("[update]\nchannels = 1\n");
         assert_eq!(

@@ -132,7 +132,7 @@ pub(crate) fn stop_there() -> Result<(), CoreError> {
     let core = super::connect()?;
     core.call("events.emit", json!({"topic": STOP_TOPIC}))?;
     std::thread::sleep(LEAVE_TIME);
-    crate::helper::end()?;
+    crate::app::end_old_helpers(&*super::machines::home()?);
     park_ours(&core)
 }
 
@@ -239,7 +239,8 @@ fn in_words(terminal: &Value) -> String {
 
 /// Ends terminals. Those that core keeps wait to come back.
 fn end(core: &Core, terminals: &[Value]) -> Result<(), CoreError> {
-    // The helper and the script for hooks don't come back by themselves: whoever needs one starts it.
+    // The script for hooks doesn't come back by itself: whoever needs it starts it. Nobody needs the
+    // helper of an older Apollo.
     let (parked, killed): (Vec<_>, Vec<_>) = terminals.iter().partition(|terminal| {
         let starts_anew = has_label(terminal, HELPER_LABEL) || hooks_of_others(terminal).is_some();
         terminal["keep"] == true && !starts_anew

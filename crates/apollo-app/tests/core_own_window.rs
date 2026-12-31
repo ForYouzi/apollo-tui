@@ -57,9 +57,7 @@ fn error(world: &World, args: &[&str]) -> Value {
 /// What runs in panes, popups and overlays, of every window.
 fn terminals(world: &World) -> Vec<Value> {
     let list = world.call("terminal.list", json!({"all": true}));
-    let mut terminals = list["terminals"].as_array().unwrap().clone();
-    terminals.retain(|terminal| terminal["labels"]["tui.helper"].is_null());
-    terminals
+    list["terminals"].as_array().unwrap().clone()
 }
 
 /// Popups and overlays, of every window.

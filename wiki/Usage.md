@@ -26,7 +26,7 @@ Use `--json` on any of these lists for the full response. Piping or redirecting 
 - `apollo server stop` ends what Apollo runs in core, without a question. Open windows close. Panes that belong to the layout come back at the next start, with new shells in the same folders.
 - Core stops too, unless other programs have terminals in it, such as the Apollo desktop app. Then it goes on, and the command says so.
 - `apollo server stop --all` stops core with everything in it. It lists the terminals of other programs first. In a terminal it asks before it ends them. In a script it doesn't ask.
-- `apollo server reload-config` reads `config.toml` again in every open window and in the [helper](#agents-without-a-window). The helper also does so by itself when the file changes. The command prints the mistakes in the file; a part with a mistake keeps its old settings.
+- `apollo server reload-config` reads `config.toml` again in every open window. The command prints the mistakes in the file; a part with a mistake keeps its old settings.
 - `apollo status` shows this program and core. It does not start core. `apollo status --json` prints the same for scripts: `protocol` is the protocol generation of core, and `server_binary_stale` means that core was updated on disk and the old one still runs. The fields `detached_server_daemon`, `surface_interest` and `capabilities.live_handoff` of 0.5.8 are gone.
 
 Programs keep running while core restarts or updates.
@@ -91,7 +91,7 @@ A command of a plugin runs in the plugin's folder and gets these variables:
 
 A plugin works on the machine where it is installed. Put `--machine <name>` before the command: `apollo --machine office plugin install OWNER/REPO`, `plugin link /full/path`, `plugin list`, `plugin log list`. The files, the list and the runs are on that machine, and commands and panes of the plugin run there. Git has to be there to install from GitHub. 
 
-Actions and hooks go on when the connection ends. The same script runs the hooks there, so they also run while no computer is connected. It needs only `apollo-core`. An agent that reports nothing itself is different: only a window or the helper sees what it does, so its hooks run only while one is connected. What it needs is in the folder `apollo.hooks` in the state folder there. A newer Apollo puts its newer script there, and an older one leaves that alone.
+Actions and hooks go on when the connection ends. The same script runs the hooks there, so they also run while no computer is connected. It needs only `apollo-core`. The core there also sees what an agent does that reports nothing itself, so its hooks run too. What it needs is in the folder `apollo.hooks` in the state folder there. A newer Apollo puts its newer script there, and an older one leaves that alone.
 
 `apollo` is not on that machine, so plugins there use `apc`. Another program can have that name too, so `apollo-core` is safer: it is the same program. `APC_TERMINAL_ID` names the terminal of the pane. `APOLLO_BIN_PATH` leads to a program that only says this and ends with code 127.
 
@@ -272,7 +272,17 @@ When you close the agent that started them, the agents below it end as well, unl
 
 Agents run on, and commands about them work, when no window is open. The page [Agents](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents) of apollo-core lists the agents that Apollo knows. `apollo agent list`, `get`, `read`, `prompt`, `wait`, `start`, `rename`, `detach`, `reattach` and `stop` need no window, and neither do the reports of hooks. Without a window, `apollo agent focus` changes where the next window opens, and the agent counts as seen.
 
-The first window or command starts a helper: `apollo helper` in a terminal of core named `tui-helper`. It finds out which agents run, and reads the screen of those that do not report their state. Only one process does that at a time. When it ends, a window takes over within 15 seconds, or the next command starts the helper again. The helper is in no list of panes, and `apc ls` shows it.
+Core 0.1.4 or newer finds out which agents run, and reads the screen of those that do not report their state. Nothing of Apollo has to run for that. An older core on this computer has to be updated first: Apollo says so and names the command. `agents = false` in the config of core turns it off, and `agents/<agent>.toml` beside that file changes the rules for the screen of an agent. See [Agents](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents).
+
+`apollo agent explain <agent>` says how an agent is and who says so: the agent itself, its hook, or core, which reads its screen.
+
+Until 1.0.2 a program without a window, `apollo helper` in the terminal `tui-helper`, did this work. Apollo ends one that still runs when a window opens or a command about panes or agents runs.
+
+Some work waits for a window. When several are open, one of them does it for all:
+
+- A pane whose program ended while no window was open closes when the next one opens. Its hooks for the closed pane run then.
+- An agent whose starter ended while no window was open gets its place in `BACKGROUND` when the next one opens. If core or the computer restarts before that, it does not come back.
+- An agent that starts while no window is open comes back as a shell after a restart of core or the computer. Once a window opened while it runs, it comes back with its conversation.
 
 An agent is `done` when it finished work that nobody saw yet, in any window. It is `idle` as soon as one window with the focus shows its tab. While no window is open, the tab that the next one opens with counts as seen. All windows, commands and the desktop app agree on that. An agent that reports an error is `blocked`, as it needs you, but it still takes a prompt.
 
@@ -355,7 +365,7 @@ When something goes wrong, look into `apollo.log` in the state folder, `~/.local
 2026-12-29T18:02:51.734Z info  tui[4242]: ended: the session was stopped
 ```
 
-Each event is one line: the time in UTC, the level, who wrote it with its process ID, and what happened. A window writes as `tui`, a command as `cmd`, and the helper as `helper`.
+Each event is one line: the time in UTC, the level, who wrote it with its process ID, and what happened. A window writes as `tui` and a command as `cmd`.
 
 | Level | What it is for |
 | --- | --- |

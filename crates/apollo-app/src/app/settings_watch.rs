@@ -1,5 +1,4 @@
-//! Settings that change while this process runs. The helper lives long and nobody sees it, so it
-//! reads them again whenever their file changed. A window keeps its own until somebody reloads
+//! Settings that change while this process runs. A window keeps its own until somebody reloads
 //! them, but what it does for all others, it does as the file says now.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -31,15 +30,13 @@ pub(super) enum Look {
 
 impl App {
     pub(super) fn watch_settings(&mut self) -> std::io::Result<()> {
-        let is_helper = match crate::engine::role() {
-            Some(Role::Helper) => true,
-            Some(Role::Window) => false,
-            _ => return Ok(()),
-        };
+        if crate::engine::role() != Some(Role::Window) {
+            return Ok(());
+        }
         let (ask, asked) = std::sync::mpsc::channel();
         let events = self.event_tx.clone();
         crate::thread_spawn::spawn_named("apollo-settings", move || {
-            follow(&asked, is_helper, |returns| {
+            follow(&asked, |returns| {
                 let news = CoreNews::Settings(returns);
                 events.blocking_send(AppEvent::Core(news)).is_ok()
             });
@@ -81,12 +78,12 @@ impl App {
 }
 
 /// Says `changed` when the text of the settings is another one, until that finds nobody.
-fn follow(asked: &Receiver<Look>, is_helper: bool, changed: impl Fn(Option<bool>) -> bool) {
+fn follow(asked: &Receiver<Look>, changed: impl Fn(Option<bool>) -> bool) {
     let every = match machines::elsewhere() {
         Some(_) => LOOK_THERE_EVERY,
         None => LOOK_EVERY,
     };
-    let mut leads = is_helper;
+    let mut leads = false;
     let mut known = None;
     loop {
         let heard = if leads {
@@ -95,7 +92,7 @@ fn follow(asked: &Receiver<Look>, is_helper: bool, changed: impl Fn(Option<bool>
             asked.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         match heard {
-            Ok(Look::Leads(now)) => leads = is_helper || now,
+            Ok(Look::Leads(now)) => leads = now,
             Ok(Look::Anew) => known = None,
             Ok(Look::Now) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,

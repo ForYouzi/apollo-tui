@@ -821,7 +821,7 @@ impl ClientShellState {
         self.sync_sidebar_memory_for_endpoint(index);
         if let Some(notice) = notice {
             let code = format!("own-{}", notice.number);
-            let kind = ClientEndpointNoticeKind::Rejected;
+            let kind = ClientEndpointNoticeKind::Failed;
             self.push_endpoint_notice(kind, code, notice.title, notice.why);
         }
     }

@@ -19,7 +19,7 @@ use crate::shared::clock;
 use crate::shared::given_names::Names;
 use crate::shared::metadata::Metadata;
 use crate::shared::names::part;
-use crate::shared::records::{Record, BY_PROGRAM, BY_SCREEN};
+use crate::shared::records::{Record, BY_PROGRAM, BY_SCREEN, BY_OLD_SCREEN};
 
 /// How old core's word about what is in front can be.
 const CORE_LOOKS_WITHIN_MS: u64 = 1_000;
@@ -103,7 +103,7 @@ impl Facts<'_> {
             Some((hook.source.clone(), hook.agent.clone(), hook.state?))
         };
         let (source, agent, state) = match (by, hook) {
-            (Some(BY_PROGRAM | BY_SCREEN), _) => return None,
+            (Some(BY_PROGRAM | BY_SCREEN | BY_OLD_SCREEN), _) => return None,
             (None, _) => kept()?,
             (Some(by), Some(hook)) if part(&hook.source) == by => {
                 (hook.source.clone(), hook.agent.clone(), status?.state)
@@ -159,6 +159,7 @@ impl TerminalState {
     /// Takes over what was observed or reported about the agent. None when it doesn't count.
     pub(crate) fn hear(&mut self, event: AppEvent) -> Option<TerminalStateMutation> {
         match event {
+            #[cfg(test)]
             AppEvent::StateChanged {
                 agent,
                 state,
@@ -319,7 +320,7 @@ impl TerminalState {
             self.program_status.and(doc.kind.clone());
         self.fallback_visible_blocker = false;
         self.fallback_state = status
-            .filter(|_| by == Some(BY_SCREEN) && self.detected_agent.is_some())
+            .filter(|_| matches!(by, Some(BY_SCREEN | BY_OLD_SCREEN)) && self.detected_agent.is_some())
             .map_or(AgentState::Unknown, |status| status.state);
 
         let mut hook = facts.hook();
@@ -345,7 +346,6 @@ impl TerminalState {
         self.managed_agent_launch_session = launch
             .and_then(|(launch, _)| launch.session.as_ref())
             .map(persisted);
-        self.codex_prompt_ready = doc.ready && self.detected_agent.is_some();
         self.agent_incarnation = doc.incarnation;
         self.live_name_owner = session
             .filter(|session| {
@@ -472,10 +472,6 @@ impl TerminalState {
         self.managed_agent.is_none()
     }
 
-    pub(crate) fn prompt_ready(&mut self, ready: bool) {
-        self.codex_prompt_ready = ready;
-    }
-
     /// The order of the last report of a hook that counted.
     pub(crate) fn report_order(&self, source: &str) -> Option<u64> {
         self.hook_report_sequences.get(source).copied()
@@ -550,7 +546,6 @@ impl TerminalState {
             .unclear_agent
             .clone()
             .filter(|_| self.effective_agent_label().is_none());
-        next.ready = self.codex_prompt_ready;
         next.incarnation = self.agent_incarnation;
         next.session = self.current_session_identity_for_persistence().map(
             |(source, agent, kind, value)| Session {
@@ -703,7 +698,7 @@ mod tests {
 
     #[test]
     fn every_way_to_tell_a_state_gives_the_same_state() {
-        for by in [BY_PROGRAM, BY_SCREEN, "someone"] {
+        for by in [BY_PROGRAM, BY_SCREEN, BY_OLD_SCREEN, "someone"] {
             let mut world = World::with("claude");
             assert_eq!(world.shown(), (Some("claude"), AgentState::Unknown));
             for (word, state) in [

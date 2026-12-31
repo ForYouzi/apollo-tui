@@ -2404,7 +2404,7 @@ impl HeadlessServer {
         if runtime.alternate_screen_rows()? >= requested.min(1000) as usize {
             return None;
         }
-        let status = crate::detect::manifest::agent_state_label(terminal.state);
+        let status = terminal.state.label();
         Some(api::schema::ErrorBody {
             code: "agent_not_idle".into(),
             message: format!(
@@ -2870,14 +2870,6 @@ impl HeadlessServer {
 
         if self.git_refresh_scheduled() {
             self.app.start_git_status_refresh_if_due(now);
-        }
-
-        if self
-            .app
-            .next_agent_manifest_update_check
-            .is_some_and(|deadline| now >= deadline)
-        {
-            self.app.run_agent_manifest_update_check();
         }
 
         if let Some(deadline) = self

@@ -29,7 +29,6 @@ mod engine;
 mod events;
 mod git_process;
 use ghostty_vt as ghostty;
-mod helper;
 mod import;
 mod input;
 mod integration;
@@ -143,11 +142,6 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 
 # Render pane images in Kitty graphics-compatible outer terminals.
 # kitty_graphics = true
-
-[update]
-# Check a named agent-detection catalog (APOLLO_AGENT_DETECTION_MANIFEST_CATALOG_URL)
-# in the background. Apollo ships its manifests with each release.
-# manifest_check = true
 
 [keys]
 # Prefix key to enter prefix mode (default: "ctrl+q")
@@ -657,11 +651,6 @@ fn main() -> io::Result<()> {
             std::process::exit(1);
         }
         return Ok(());
-    }
-
-    // Started by a window or a command, in a terminal of core.
-    if args.get(1).map(|s| s.as_str()) == Some(helper::COMMAND) {
-        return helper::run(&args[2..]);
     }
 
     // Hidden client mode: connect to an existing server's client socket.

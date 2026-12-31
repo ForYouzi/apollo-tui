@@ -227,21 +227,15 @@ fn agent_projection_rename_and_local_adapters() {
     assert!(params.takeover);
     let Operation::Explain(params) = parse(&[
         "explain",
-        "--file",
-        "file",
-        "--agent",
-        "codex",
+        "opaque",
         "--json",
         "--format=text",
-        "-v",
     ])
     .unwrap() else {
         panic!("explain")
     };
-    assert_eq!(params.file.as_deref(), Some("file"));
-    assert_eq!(params.agent.as_deref(), Some("codex"));
+    assert_eq!(params.target, "opaque");
     assert!(!params.json);
-    assert!(params.verbose);
 }
 
 #[test]
@@ -256,8 +250,8 @@ fn agent_projection_clap_relations_and_help_before_transport() {
         vec!["wait", "opaque", "--timeout=bad"],
         vec!["wait", "opaque", "--until=invalid"],
         vec!["start", "name", "--kind=codex"],
-        vec!["explain", "--file=file"],
-        vec!["explain", "opaque", "--agent=codex"],
+        vec!["explain"],
+        vec!["explain", "opaque", "--file=file"],
     ] {
         assert!(
             matches!(parse(&args), Err(ParseError::Clap(error)) if error.exit_code() == 2),

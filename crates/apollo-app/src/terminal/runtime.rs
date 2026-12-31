@@ -63,7 +63,7 @@ impl TerminalRuntime {
         cwd: std::path::PathBuf,
         command: &str,
         launch_env: &crate::pane::PaneLaunchEnv,
-        agent_detection: crate::pane::AgentDetection,
+        belongs: crate::pane::Belongs,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -78,7 +78,7 @@ impl TerminalRuntime {
             cwd,
             command,
             launch_env,
-            agent_detection,
+            belongs,
             scrollback_limit_bytes,
             host_terminal_theme,
             host_terminal_appearance,
@@ -98,7 +98,7 @@ impl TerminalRuntime {
         cwd: std::path::PathBuf,
         argv: &[String],
         launch_env: &crate::pane::PaneLaunchEnv,
-        agent_detection: crate::pane::AgentDetection,
+        belongs: crate::pane::Belongs,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -113,7 +113,7 @@ impl TerminalRuntime {
             cwd,
             argv,
             launch_env,
-            agent_detection,
+            belongs,
             scrollback_limit_bytes,
             host_terminal_theme,
             host_terminal_appearance,
@@ -133,10 +133,6 @@ impl TerminalRuntime {
         appearance: Option<crate::terminal_theme::HostAppearance>,
     ) {
         self.0.apply_host_terminal_appearance(appearance);
-    }
-
-    pub fn reset_agent_detection(&self) {
-        self.0.reset_agent_detection();
     }
 
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
@@ -255,14 +251,6 @@ impl TerminalRuntime {
 
     pub fn terminal_title(&self) -> Option<String> {
         self.0.terminal_title()
-    }
-
-    pub fn agent_osc_title(&self) -> String {
-        self.0.agent_osc_title()
-    }
-
-    pub fn agent_osc_progress(&self) -> String {
-        self.0.agent_osc_progress()
     }
 
     pub(crate) fn recent_text_snapshot(&self, lines: usize) -> crate::pane::TerminalReadSnapshot {
@@ -476,10 +464,6 @@ impl TerminalRuntime {
         self.0.follow()
     }
 
-    pub(crate) fn follow_later(&self) -> std::io::Result<()> {
-        self.0.follow_later()
-    }
-
     pub(crate) fn shared_terminal(&self) -> Option<&crate::core::CoreTerminal> {
         self.0.shared_terminal()
     }
@@ -508,14 +492,6 @@ impl TerminalRuntime {
         self.0.use_alone()
     }
 
-    pub(crate) fn watch_screen(&self, watched: Option<crate::pane::Watched>) {
-        self.0.watch_screen(watched);
-    }
-
-    pub(crate) fn watches_screen(&self) -> bool {
-        self.0.watches_screen()
-    }
-
     pub fn child_pid(&self) -> Option<u32> {
         self.0.child_pid()
     }
@@ -533,12 +509,6 @@ impl TerminalRuntime {
 impl TerminalRuntime {
     pub(crate) fn test_run_program(&self) -> Option<std::process::Output> {
         self.0.test_run_program()
-    }
-
-    pub(crate) fn test_watched_screen(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Option<crate::pane::Watched>> {
-        self.0.test_watched_screen()
     }
 
     pub(crate) fn test_scroll_metrics_reads(&self) -> usize {
