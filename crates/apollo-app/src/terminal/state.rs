@@ -2726,8 +2726,7 @@ impl TerminalState {
         })
     }
 
-    /// Whether core still tells a given name that is gone: a person took it back, or another agent
-    /// has it now.
+    /// Whether core still tells a given name that a person took back.
     fn has_lost(&self, name: &str) -> bool {
         self.taken_back.as_deref() == Some(name)
     }

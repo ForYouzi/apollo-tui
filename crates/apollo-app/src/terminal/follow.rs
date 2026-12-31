@@ -396,11 +396,10 @@ impl TerminalState {
         });
 
         self.names.clone_from(&facts.record.names);
-        // Taken back here, asleep because another agent has it, or cleared by anybody.
-        let id = self.id.as_str();
-        let sleeps = facts.names.dormant.get(id).map(|dormant| dormant.name.clone());
-        let cleared = facts.names.cleared.get(id).cloned();
-        let hidden = sleeps.into_iter().chain(cleared).filter(|_| self.agent_name.is_none());
+        // Taken back in this process, or by another one. A name that two agents have is shown on
+        // both, as core tells it.
+        let cleared = facts.names.cleared.get(self.id.as_str()).cloned();
+        let hidden = cleared.into_iter().filter(|_| self.agent_name.is_none());
         let told = self.names.as_ref().filter(|names| names.given);
         let mut gone = hidden.chain(self.taken_back.take());
         self.taken_back = gone.find(|gone| told.is_some_and(|names| names.agent == *gone));
@@ -928,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_another_agent_took_or_a_person_took_back_is_gone_at_once() {
+    fn a_name_that_a_person_took_back_is_gone_at_once_and_one_that_two_have_stays() {
         let mut world = World::with("claude");
         let claude = |terminal| Running { terminal, kind: Some("claude"), session: None, label: None };
         let told = |agent: &str, given| {
@@ -945,10 +944,12 @@ mod tests {
         world.record.names = told("reviewer", true);
         world.follow();
         assert_eq!(shown(&world).as_deref(), Some("reviewer"));
-        // It has the label still, and core reads that.
+        // It has the label still: here is what core says, as in its own list.
         world.names.give("reviewer", claude("t2"), None);
         world.follow();
-        assert_eq!((shown(&world), world.terminal.shown_tab()), (None, None));
+        assert_eq!(world.terminal.agent_name, None);
+        assert_eq!(shown(&world).as_deref(), Some("reviewer"));
+        assert_eq!(world.terminal.shown_tab(), Some("reviewer"));
         world.names.give("tester", claude("t1"), None);
         world.record.names = told("tester", true);
         world.follow();
@@ -956,6 +957,7 @@ mod tests {
 
         world.terminal.clear_agent_name();
         assert_eq!(shown(&world), None, "before core knows");
+        assert_eq!(world.terminal.shown_tab(), None);
         world.names.clear("t1", Some("tester"));
         world.follow();
         assert_eq!(shown(&world), None);
