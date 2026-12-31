@@ -58,9 +58,14 @@ def references(body):
     return {int(a or b) for match in REFS.finditer(body or '') for a,b in re.findall(LOCAL, match[1], re.I)}
 
 
+# GitHub makes links of these by itself: @name, #12, GH-12, a URL and www.
+LINKS = re.compile(r'(?i)(@|#|\bGH-)(?=\w)|(:)(?=//)|(\bwww)(?=\.)')
+
+
 def plain(text):
-    text = html.escape(' '.join(text.split()), quote=False)
-    return re.sub(r'([\\`*_\[\]~])', r'\\\1', text).replace('@', '&#64;')
+    # An invisible sign that breaks no line keeps the text as it reads, without a link.
+    text = LINKS.sub('\\g<0>\u2060', ' '.join(text.split()))
+    return re.sub(r'([\\`*_\[\]~])', r'\\\1', html.escape(text, quote=False))
 
 
 def item(row, kind):
@@ -75,7 +80,8 @@ def news(tag, milestones):
     if len(found) != 1:
         raise ValueError(f'{len(found)} milestones are called {tag}')
     text = (found[0]['description'] or '').replace('\r\n', '\n').strip()
-    if re.search(r'(?m)^ {0,3}#{1,2}(?:\s|$)', text):
+    # With `#`, with a line below it, or as HTML.
+    if re.search(r'(?mi)^ {0,3}#{1,2}(?:\s|$)|^.*\S.*\n {0,3}(?:=+|-+)[ \t]*$|<h[12]\b', text):
         raise ValueError('the description of the milestone has a heading of its own')
     return text
 
@@ -97,8 +103,8 @@ def change(subject):
 
 def verification(sha):
     return f'''- The lints and the test suite passed on Linux for commit `{sha[:12]}`, with a real apollo-core.
-- GitHub built every program from this commit. Each printed its version and commit on its own system before it was packed.
-- Each archive was checked again before the release: its files, its architecture, the oldest system it runs on, and the commit inside the program. `SHA256SUMS` comes from these files.'''
+- GitHub built every program from this commit. Each printed its version and commit on its own system before it was uploaded.
+- Each archive was checked again before the release: its files, its architecture and the commit inside the program, and for macOS and Linux the oldest system it runs on. `SHA256SUMS` comes from these files.'''
 
 
 def generate(sha, tag, cutoff, get_pages=pages, get_closing=closing):

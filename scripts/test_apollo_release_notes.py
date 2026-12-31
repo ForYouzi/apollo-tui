@@ -79,10 +79,15 @@ class NotesTest(unittest.TestCase):
             self.assertTrue(self.collect().startswith('## Downloads\n\n'))
 
     def test_a_missing_milestone_and_one_with_headings_stop_the_release(self):
-        for milestones in ([], self.milestones * 2, [dict(title='v0.2.0', description='## Downloads')]):
+        for milestones in ([], self.milestones * 2, [dict(title='v0.2.0', description='## Downloads')],
+                           [dict(title='v0.2.0', description='Title\n---\ntext')],
+                           [dict(title='v0.2.0', description='text\n\nTitle\n===')],
+                           [dict(title='v0.2.0', description='<h2>Title</h2>')]):
             self.milestones = milestones
             with self.assertRaises(ValueError):
                 self.collect()
+        self.milestones = [dict(title='v0.2.0', description='text\n\n---\n\n### Part\n\n- one')]
+        self.assertIn('### Part', self.collect())
 
     def test_every_commit_on_master_has_a_line_with_its_pull_request(self):
         sha = self.commit('feat: a [link](https://example.invalid) <x> @somebody (#12)')
@@ -91,6 +96,14 @@ class NotesTest(unittest.TestCase):
         self.assertEqual(changes[1:], ['- b', '- a'])
         self.assertIn(f'([#12](https://github.com/{notes.REPO}/pull/12))', changes[0])
         self.assertIn(r'a \[link\]', changes[0]); self.assertNotIn('<x>', body); self.assertNotIn('@somebody', body)
+
+    def test_a_title_makes_no_link_of_its_own(self):
+        title = 'see https://example.invalid, www.example.invalid, @some-body, me@example.invalid, other/repo#7, GH-8 & C#'
+        for line in (notes.change(title), notes.item(dict(number=1, title=title), 'issues')):
+            for link in ('://', 'www.', '@some', '@example', '#7', 'GH-8'):
+                self.assertNotIn(link, line.replace(f'https://github.com/{notes.REPO}', ''))
+            self.assertIn('C#', line)
+            self.assertEqual(line.replace('\u2060', '').split('see ')[1], title.split('see ')[1].replace('&', '&amp;'))
 
     def test_historical_and_new_stable_boundaries(self):
         for previous in ('apollo-v0.1.1', 'apollo-v0.1.3', 'v0.1.4'):
