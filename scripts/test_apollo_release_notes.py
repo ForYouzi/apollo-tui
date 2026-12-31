@@ -98,7 +98,7 @@ class NotesTest(unittest.TestCase):
         self.assertIn(r'a \[link\]', changes[0]); self.assertNotIn('<x>', body); self.assertNotIn('@somebody', body)
 
     def test_a_title_makes_no_link_of_its_own(self):
-        title = 'see https://example.invalid, www.example.invalid, @some-body, me@example.invalid, other/repo#7, GH-8 & C#'
+        title = 'see https://example.invalid, www.example.invalid, @some-body, me@example.invalid, other/repo#7, GH-8, _www.example.invalid & C#'
         for line in (notes.change(title), notes.item(dict(number=1, title=title), 'issues')):
             for link in ('://', 'www.', '@some', '@example', '#7', 'GH-8'):
                 self.assertNotIn(link, line.replace(f'https://github.com/{notes.REPO}', ''))

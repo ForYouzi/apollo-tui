@@ -59,7 +59,7 @@ def references(body):
 
 
 # GitHub makes links of these by itself: @name, #12, GH-12, a URL and www.
-LINKS = re.compile(r'(?i)(@|#|\bGH-)(?=\w)|(:)(?=//)|(\bwww)(?=\.)')
+LINKS = re.compile(r'(?i)(@|#|\bGH-)(?=\w)|(:)(?=//)|(www)(?=\.)')
 
 
 def plain(text):
