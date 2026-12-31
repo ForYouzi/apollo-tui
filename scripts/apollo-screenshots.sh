@@ -635,6 +635,14 @@ wait_agent_row ui "$OTHER_EDGE ↳" tests Working 10 || scene_failed ui "tests i
 hcli tab rename "$T2" changes >/dev/null || die "could not name changes tab"
 
 hcli pane wait-output "$P2" --match 'demo@apollo' --timeout 10000 >/dev/null
+# Apollo sees only commands that run for a moment: one that is over, and one that goes on.
+hcli pane run "$P2" "less README.md" >/dev/null
+wait_for ui 'Running: less' 15 || scene_failed ui "the first terminal does not say what runs in it"
+hcli pane send-keys "$P2" q >/dev/null || die "could not end less"
+wait_for ui 'Last: less' 15 || scene_failed ui "the first terminal does not say what ran in it"
+hcli pane run "$P2" clear >/dev/null
+hcli pane run "$P3" "tail -f notes.txt" >/dev/null
+wait_for ui 'Running: tail' 15 || scene_failed ui "the second terminal does not say what runs in it"
 hcli pane run "$P2" "echo 'Docs: https://github.com/apollo-dev-tools/apollo-tui'" >/dev/null
 sleep 0.3
 hcli pane run "$P2" ls >/dev/null
@@ -792,6 +800,8 @@ hcli tab focus "$T3" >/dev/null
 sleep 1
 prefix ui '|'
 typing ui
+hcli pane send-keys "$P3" ctrl+c >/dev/null || die "could not end tail"
+hcli pane run "$P3" clear >/dev/null
 hcli pane run "$P3" "git log --oneline; git diff --stat" >/dev/null
 sleep 0.5
 tm send-keys -t "$SESSION:ui" 'cat src/lib.rs' Enter
