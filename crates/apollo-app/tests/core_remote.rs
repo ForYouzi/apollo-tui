@@ -374,7 +374,7 @@ fn a_window_can_use_the_keys_of_the_other_machine() {
     // Everybody reads the settings again, and the keys of there stay.
     world.add_machine();
     let mut window = world.remote_window(&["--remote-keybindings", "server"]);
-    window.see(" sh ");
+    window.see(" #1 ");
     world.says(&["--machine", "office", "server", "reload-config"]);
     std::thread::sleep(Duration::from_millis(500));
     window.press("\x07c");
@@ -941,12 +941,12 @@ fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo
     let made = world.json(&[&office[..], &["workspace", "create", "--label", "far"]].concat());
     let pane = made["result"]["root_pane"]["pane_id"].as_str().unwrap();
     let helps = |yes: bool| wait("the helper", || (has_helper(&world) == yes).then_some(()));
-    let with_a_window = || {
+    let with_a_window = |tab: &str| {
         let window = world.remote_window(&[]);
-        window.see(" sh ");
+        window.see(tab);
         helps(true);
     };
-    with_a_window();
+    with_a_window(" #1 ");
     // Nobody looks, and still the pane of a program that ends is closed.
     world.says(
         &[
@@ -965,7 +965,7 @@ fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo
     world.says(&["machine", "disable", &id]);
     helps(false);
     world.says(&["machine", "enable", &id]);
-    with_a_window();
+    with_a_window(" #2 ");
     world.says(&[&office[..], &["server", "stop"]].concat());
     helps(false);
     assert!(world.runs("there"));

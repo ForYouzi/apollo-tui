@@ -35,14 +35,21 @@ fn world_with_an_agent(name: &str) -> Option<(World, Window, String, String)> {
     let text = |name: &str| pane[name].as_str().unwrap().to_owned();
     let (pane, terminal) = (text("pane_id"), text("terminal_id"));
     let agent = folder.join("claude");
-    window.types(&format!("cd {:?} && {agent:?}\r", world.root.join("h/storefront")));
-    wait_until("the agent is known", || world.run(&["agent", "get", &pane]).status.success());
+    window.types(&format!(
+        "cd {:?} && {agent:?}\r",
+        world.root.join("h/storefront")
+    ));
+    wait_until("the agent is known", || {
+        world.run(&["agent", "get", &pane]).status.success()
+    });
     Some((world, window, pane, terminal))
 }
 
 /// Every log below a folder.
 fn logs(folder: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
-    let entries = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    let entries = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
     let found = entries.flat_map(|path| match path {
         path if path.is_dir() => logs(&path),
         path if path.extension().is_some_and(|kind| kind == "log") => {
@@ -108,6 +115,9 @@ fn the_names_of_core_are_shown_from_the_start_and_after_every_change() {
     let logs = logs(&world.root.join("s"));
     assert!(!logs.is_empty());
     for (file, text) in logs {
-        assert!(!text.contains("Fix the login") && !text.contains("Measure it"), "{file:?}");
+        assert!(
+            !text.contains("Fix the login") && !text.contains("Measure it"),
+            "{file:?}"
+        );
     }
 }

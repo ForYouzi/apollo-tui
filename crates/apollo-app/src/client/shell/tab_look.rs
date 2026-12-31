@@ -160,7 +160,7 @@ impl TabLookStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PieceKind {
     Text,
-    /// The name; the only part a narrow tab shrinks.
+    /// The name behind the position; the only part a narrow tab shrinks.
     Name,
     /// The one-cell `{status}` mark.
     Status,
@@ -310,10 +310,15 @@ impl TabLook {
         };
         let number = tab.number.to_string();
         let cached = titles.and_then(|titles| titles.names.get(&tab.tab_id));
-        let title = match cached {
-            Some(title) => title.value.clone(),
+        let (position, title) = match cached {
+            Some(title) => (title.position, title.value.clone()),
             None if titles.is_none() => tab_title(tab, snapshot),
-            None => "Tab".into(),
+            None => (tab.number, "Tab".into()),
+        };
+        // `prefix+1` to `prefix+9` count positions. A template with a number of its own has that.
+        let position = match template.contains("{number}") {
+            true => String::new(),
+            false => format!("{position} "),
         };
         let tokens: [(&str, &[(&str, PieceKind)]); 5] = [
             ("{number}", &[(&number, PieceKind::Text)]),
@@ -321,7 +326,10 @@ impl TabLook {
                 "{icon}",
                 &[(self.icon(tab, snapshot, cached), PieceKind::Text)],
             ),
-            ("{name}", &[(&title, PieceKind::Name)]),
+            (
+                "{name}",
+                &[(&position, PieceKind::Text), (&title, PieceKind::Name)],
+            ),
             ("{zoom}", &[(zoom, PieceKind::Text)]),
             ("{status}", &[(status_mark(tab), PieceKind::Status)]),
         ];
@@ -333,7 +341,7 @@ impl TabLook {
     }
 
     /// The label shrunk to `max` cells: the name part loses cells and gains
-    /// `…`; `{zoom}` and the rest always stay. `None` when even an
+    /// `…`; the position, `{zoom}` and the rest always stay. `None` when even an
     /// empty name does not fit, or with no template (the stock label clips).
     pub(crate) fn fit_label(
         &self,
@@ -560,6 +568,8 @@ pub(super) struct TabTitles {
 struct TabTitle {
     icon_kind: Option<String>,
     value: String,
+    /// In its workspace.
+    position: usize,
 }
 
 impl TabTitles {
@@ -622,13 +632,14 @@ impl TabTitles {
                 t.label.clone()
             } else {
                 let agent = icon_agent.map(|agent| super::tree::agent_label(agent).to_owned());
-                agent.unwrap_or_else(|| format!("Tab {pos}"))
+                agent.unwrap_or_else(|| "Tab".into())
             };
             names.insert(
                 t.tab_id.clone(),
                 TabTitle {
                     icon_kind: icon_agent.and_then(|a| a.agent.clone()),
                     value,
+                    position: *pos,
                 },
             );
         }
@@ -639,11 +650,11 @@ impl TabTitles {
     }
 }
 
-/// The name of a tab in a snapshot that nobody projected.
-pub(crate) fn tab_title(tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> String {
+/// The position and name of a tab in a snapshot that nobody projected.
+pub(crate) fn tab_title(tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> (usize, String) {
     let mut titles = TabTitles::project(snapshot, None);
     let title = titles.names.remove(&tab.tab_id);
-    title.map_or_else(|| "Tab".into(), |title| title.value)
+    title.map_or_else(|| (tab.number, "Tab".into()), |title| (title.position, title.value))
 }
 
 /// Whether `path` is Windows-shaped: a drive letter (`C:`) or a UNC

@@ -1417,9 +1417,15 @@ fn a_person_is_told_about_what_has_no_pane() {
         world.call("terminal.send", params);
     };
     types("idle 0.5");
-    one_more("it is done", &["claude-code finished", "shop", "background"]);
+    one_more(
+        "it is done",
+        &["claude-code finished", "shop", "background"],
+    );
     types("blocked 0.5");
-    one_more("it asks", &["claude-code needs attention", "shop", "background"]);
+    one_more(
+        "it asks",
+        &["claude-code needs attention", "shop", "background"],
+    );
 
     // A program that ends with an error as soon as it was started, and one that works first.
     let start = |script: &str| {
