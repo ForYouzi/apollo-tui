@@ -130,6 +130,14 @@ pub(crate) struct SessionFacts {
     pub(crate) agent_details: std::collections::BTreeMap<String, crate::api::schema::AgentDetails>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
     pub(crate) terminal_commands: std::collections::BTreeMap<String, crate::api::schema::TerminalCommandInfo>,
+    /// What people read as the names of what runs in the panes, by pane. One without a pane has its
+    /// terminal there. The names of tabs and workspaces are their labels.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
+    pub(crate) names: std::collections::BTreeMap<String, crate::api::schema::ShownNames>,
+    /// For how many milliseconds each agent has its status, by its pane. One without a pane has its
+    /// terminal there. A window counts on from when it got them.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]
+    pub(crate) status_ages_ms: std::collections::BTreeMap<String, u64>,
     /// The agents without a pane that others started, by their terminals. Each is among the agents
     /// too, with its terminal in place of a pane.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "decode_optional_map")]

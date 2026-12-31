@@ -95,7 +95,7 @@ impl App {
             let notice = news(before, now).map(|(kind, label, agent)| Pending {
                 notice: BackgroundNotice {
                     kind,
-                    label,
+                    label: self.short_name_of(id).unwrap_or(label),
                     agent,
                     context: self.background_context(id),
                     child: None,
@@ -128,7 +128,7 @@ impl App {
         let notice = asks.and_then(|(kind, _, agent)| {
             Some(BackgroundNotice {
                 kind,
-                label: self.name_of(id)?,
+                label: self.short_name_of(id)?,
                 agent,
                 context: self.starter_context(id),
                 child: Some(id.to_string()),
@@ -165,8 +165,8 @@ impl App {
             let pane = crate::shared::apply::pane_of_terminal(&self.state, first)?;
             let (ws_idx, _) = self.find_pane(pane)?;
             let workspace = self.state.workspaces.get(ws_idx)?;
-            let name = workspace.display_name_from_terminals(&self.state.terminals);
-            Some(super::actions::notification_context(workspace, &name, ws_idx, pane))
+            let terminals = &self.state.terminals;
+            Some(super::actions::notification_context(workspace, terminals, ws_idx, pane))
         });
         place
             .or_else(|| first.map(|first| self.background_context(first)))
@@ -186,7 +186,7 @@ impl App {
         });
         match workspace {
             Some(workspace) => {
-                let name = workspace.display_name_from_terminals(&self.state.terminals);
+                let name = workspace.shown_name(&self.state.terminals);
                 format!("{name} · background")
             }
             None => "background".into(),

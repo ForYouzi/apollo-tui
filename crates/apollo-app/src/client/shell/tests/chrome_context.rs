@@ -66,7 +66,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
             tab_id: format!("tab_{}", index + 1),
             workspace_id: "ws_1".into(),
             number: index + 1,
-            label: (*label).into(),
+            label: format!("{label} #{}", index + 1),
             custom_label: index > 0,
             zoomed: false,
             focused: index == 7,

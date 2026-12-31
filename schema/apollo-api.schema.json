@@ -7190,6 +7190,16 @@
                 "null"
               ]
             },
+            "names": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/ShownNames"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "native_session_name": {
               "type": [
                 "string",
@@ -7440,6 +7450,16 @@
               "type": [
                 "string",
                 "null"
+              ]
+            },
+            "names": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/ShownNames"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "native_session_name": {
@@ -11421,6 +11441,29 @@
             "panes",
             "layouts",
             "agents"
+          ],
+          "type": "object"
+        },
+        "ShownNames": {
+          "description": "What people read as the name of a terminal, the same in core, the Apollo app and here. Commands\ntake only a name that a person gave.",
+          "properties": {
+            "agent": {
+              "description": "The full name, with the workspace where nobody gave one.",
+              "type": "string"
+            },
+            "given": {
+              "default": false,
+              "description": "Whether a person gave it.",
+              "type": "boolean"
+            },
+            "short": {
+              "description": "The same without the workspace, for where that is on the screen already.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent",
+            "short"
           ],
           "type": "object"
         },

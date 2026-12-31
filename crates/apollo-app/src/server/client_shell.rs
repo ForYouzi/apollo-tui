@@ -46,6 +46,8 @@ pub(super) fn same_metadata_except_running_elapsed(
                 detached_agents,
                 agent_details,
                 terminal_commands,
+                names,
+                status_ages_ms,
                 children,
                 going_on,
                 kept,
@@ -56,6 +58,9 @@ pub(super) fn same_metadata_except_running_elapsed(
                 && tab_focus == &candidate.tab_focus
                 && detached_agents == &candidate.detached_agents
                 && agent_details == &candidate.agent_details
+                && names == &candidate.names
+                // A new status is in the snapshot itself; the ages only go on.
+                && status_ages_ms.keys().eq(candidate.status_ages_ms.keys())
                 && children == &candidate.children
                 && going_on == &candidate.going_on
                 && kept == &candidate.kept
@@ -104,6 +109,7 @@ pub(super) fn snapshot_with_completions(
     let snapshot = app.session_metadata_snapshot();
     let command_sample_at = std::time::Instant::now();
     let children = app.child_agents();
+    let detached_agents = app.collect_detached_agent_infos_for_snapshot();
     let session_facts = Some(protocol::endpoint::SessionFacts {
         hostname: protocol::endpoint::panes_hostname().map(str::to_owned),
         tab_focus: snapshot
@@ -111,7 +117,6 @@ pub(super) fn snapshot_with_completions(
             .into_iter()
             .map(|layout| (layout.tab_id, layout.focused_pane_id))
             .collect(),
-        detached_agents: app.collect_detached_agent_infos_for_snapshot(),
         agent_details: snapshot
             .agents
             .iter()
@@ -138,6 +143,24 @@ pub(super) fn snapshot_with_completions(
                 })
             })
             .collect(),
+        names: snapshot
+            .panes
+            .iter()
+            .map(|pane| (&pane.pane_id, &pane.terminal_id))
+            .chain(children.iter().map(|child| (&child.info.pane_id, &child.info.terminal_id)))
+            .filter_map(|(key, terminal)| {
+                let terminal = app.state.terminals.get(terminal.as_str())?;
+                Some((key.clone(), terminal.shown_names()?))
+            })
+            .collect(),
+        status_ages_ms: snapshot
+            .agents
+            .iter()
+            .chain(children.iter().map(|child| &child.info))
+            .map(|agent| (&agent.pane_id, &agent.terminal_id))
+            .chain(detached_agents.iter().map(|agent| (&agent.terminal_id, &agent.terminal_id)))
+            .filter_map(|(key, terminal)| Some((key.clone(), app.status_age_ms(terminal)?)))
+            .collect(),
         children: children
             .iter()
             .map(|child| (child.info.pane_id.clone(), child.starter.clone()))
@@ -158,6 +181,7 @@ pub(super) fn snapshot_with_completions(
                 Some((agent.pane_id.clone(), kept))
             })
             .collect(),
+        detached_agents,
         installed_agents: app.installed_agents.clone(),
         notice: app.own_notice.clone(),
     });

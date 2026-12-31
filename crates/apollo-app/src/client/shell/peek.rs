@@ -590,6 +590,9 @@ impl ClientShellState {
         let agents = self.snapshot.as_deref().map(|snapshot| &snapshot.agents);
         let agent = agents.and_then(|agents| agents.iter().find(|agent| agent.pane_id == target));
         let Some(agent) = agent else { return };
+        let active = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
+        let facts = active.and_then(|endpoint| endpoint.facts.as_deref());
+        let name = tree::full_name(facts, agent);
         if !self.config.confirm_close {
             return self.request_stop_detached_agent(target, out);
         }
@@ -600,7 +603,7 @@ impl ClientShellState {
                 close_group: false,
                 tab_target: None,
                 detach_close_params: None,
-                title: format!("End {}?", tree::agent_label(agent)),
+                title: format!("End {}?", name),
                 detail: "Its program ends now.".into(),
                 ends_too: self.ends_with(vec![target.clone()]),
                 end_agent: Some(target),

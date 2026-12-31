@@ -625,6 +625,7 @@ fn attention(state: &mut ClientShellState) {
         let mut tab = projected.tabs[1].clone();
         tab.tab_id = format!("tab_{number}");
         tab.number = number;
+        tab.label = format!("storefront #{number}");
         tab.agent_status = status;
         projected.tabs.push(tab);
     }

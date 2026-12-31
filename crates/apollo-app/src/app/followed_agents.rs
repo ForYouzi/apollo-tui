@@ -278,6 +278,13 @@ impl App {
         }
     }
 
+    /// For how long an agent has its status, as core counts it.
+    pub(crate) fn status_age_ms(&self, terminal: &str) -> Option<u64> {
+        let record = self.on_core.as_ref()?.agents.record(terminal)?;
+        let since = record.status.as_ref().map(|_| record.status_ms).filter(|since| *since > 0)?;
+        Some(SystemClock.now_ms().saturating_sub(since))
+    }
+
     /// Whether the agent said that something failed.
     pub(super) fn has_failed(&self, id: &TerminalId) -> bool {
         let record = self.on_core.as_ref().and_then(|on| on.agents.record(id.as_str()));
@@ -424,6 +431,7 @@ impl App {
                 terminal.metadata_tokens.clone(),
                 terminal.managed_agent_launch_pending(),
                 terminal.managed_agent_interactive_ready(),
+                (terminal.shown_names(), terminal.names.clone()),
             ))
         };
         let quiet_before = quiet(&self.state);

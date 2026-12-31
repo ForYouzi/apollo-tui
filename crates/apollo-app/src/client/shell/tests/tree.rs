@@ -723,7 +723,7 @@ fn apollo_tree_clock_tracks_projected_transitions_and_only_ticks_visible_rows() 
     s.observe_tree_agents_at(&id, Some(1), &snap, now + dt + dt);
     assert_eq!(
         s.tree.age(&id, "alpha-child").unwrap().label(now + dt + dt),
-        "0m"
+        "<1m"
     );
     snap.boot_id = "next".into();
     s.observe_tree_agents_at(&id, Some(1), &snap, now + dt + dt);
@@ -1043,7 +1043,7 @@ fn apollo_tree_acknowledged_done_with_same_sequence_resets_elapsed_clock_on_real
             .age(&id, pane)
             .unwrap()
             .label(std::time::Instant::now()),
-        "0m"
+        "<1m"
     );
 }
 
@@ -3049,7 +3049,7 @@ fn test_detached_agent(
     origin_workspace_id: Option<&str>,
 ) -> crate::api::schema::DetachedAgentInfo {
     crate::api::schema::DetachedAgentInfo {
-        terminal_id: terminal_id.into(),
+        names: None, terminal_id: terminal_id.into(),
         name: Some(name.into()),
         native_session_name: None,
         agent: Some("codex".into()),

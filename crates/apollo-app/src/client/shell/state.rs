@@ -1681,7 +1681,6 @@ impl ClientShellState {
                 self.mode = ClientShellMode::Terminal;
             }
         }
-        self.config.tab_look.local = self.panes_are_local();
         let facts = self
             .endpoints
             .iter()
@@ -1705,9 +1704,9 @@ impl ClientShellState {
                     .any(|(left, right)| {
                         left.tab_id != right.tab_id
                             || left.workspace_id != right.workspace_id
-                            || left.label != right.label
+                            || (look.label.is_none() && left.label != right.label)
                             || left.zoomed != right.zoomed
-                            // A template name follows cwds; only a width
+                            // The title of a session is in a name; only a width
                             // change moves the tabs, so attention alone keeps
                             // a manual scroll.
                             || look.width_using(left, current, previous_titles.as_deref()) != look.width(right, &snapshot)

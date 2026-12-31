@@ -501,7 +501,8 @@ fn build_tab(
         render_notify: channels.render_notify.clone(),
         render_dirty: channels.render_dirty.clone(),
     });
-    tab.custom_name.clone_from(&entry.name);
+    // One that a client made up is no name that a person gave: core knows a better one.
+    tab.custom_name = entry.name.clone().filter(|_| !entry.automatic);
     tab.root_pane = root;
 
     let before = tab.layout.pane_ids();

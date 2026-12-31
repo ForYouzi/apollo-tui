@@ -395,6 +395,7 @@ impl TerminalState {
             }
         });
 
+        self.names.clone_from(&facts.record.names);
         self.follow_metadata(facts.metadata, now);
         let effective_state_change = self.recompute_effective_state(
             previous_label.clone(),

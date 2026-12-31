@@ -653,12 +653,7 @@ fn mobile_items(
                 .tabs
                 .iter()
                 .find(|tab| tab.tab_id == agent.tab_id);
-            let agent_label = agent
-                .display_agent
-                .as_deref()
-                .or(agent.name.as_deref())
-                .or(agent.agent.as_deref())
-                .unwrap_or("agent");
+            let agent_label = tree::short_name(endpoint.facts, agent);
             let primary = workspace
                 .map(|workspace| workspace.label.as_str())
                 .unwrap_or(agent_label);
@@ -669,7 +664,9 @@ fn mobile_items(
                 .iter()
                 .filter(|candidate| candidate.workspace_id == agent.workspace_id)
                 .count();
-            if let Some(tab) = tab.filter(|tab| tab.custom_label || workspace_tab_count > 1) {
+            if let Some(tab) = tab.filter(|tab| {
+                (tab.custom_label || workspace_tab_count > 1) && tab.label != agent_label
+            }) {
                 detail.push(tab.label.clone());
             }
             let status_key = status_text(agent.agent_status);
@@ -797,15 +794,7 @@ fn mobile_items(
             } else {
                 ""
             };
-            let name = if entry.indented && !workspace.custom_label {
-                workspace
-                    .branch
-                    .as_deref()
-                    .and_then(|branch| branch.strip_prefix("worktree/").or(Some(branch)))
-                    .unwrap_or(&workspace.label)
-            } else {
-                &workspace.label
-            };
+            let name = &workspace.label;
             let branch = workspace.branch.as_deref().unwrap_or("shell");
             let detail_prefix = if entry.indented {
                 if entry.last_child {
@@ -907,10 +896,11 @@ fn mobile_items(
             } else {
                 palette.panel_bg
             };
-            let label = if tab.custom_label {
-                format!("{} · {}", index + 1, tab.label)
+            let number = (index + 1).to_string();
+            let label = if tab.custom_label || tab.label != number {
+                format!("{number} · {}", tab.label)
             } else {
-                format!("tab {}", tab.label)
+                format!("tab {number}")
             };
             let label = format!(
                 "  {}",

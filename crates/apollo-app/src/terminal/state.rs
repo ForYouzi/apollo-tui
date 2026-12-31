@@ -164,6 +164,8 @@ pub struct TerminalState {
     metadata_report_agents: HashMap<String, Agent>,
     metadata_token_sequence_sources: std::collections::HashSet<String>,
     pub state: AgentState,
+    /// What core calls it, its tab and its workspace.
+    pub(crate) names: Option<crate::shared::records::Names>,
     pub last_agent_state_change_seq: Option<u64>,
     pub last_agent_completion_seq: Option<u64>,
     pub revision: u64,
@@ -202,6 +204,7 @@ impl TerminalState {
             agent_incarnation: 0,
             native_session_name: None,
             native_session_name_seq: None,
+            names: None,
             command: crate::terminal::command::CommandState::default(),
             managed_agent: None,
             codex_prompt_ready: false,
@@ -2695,7 +2698,32 @@ impl TerminalState {
         }
     }
 
+    /// What people read as the name of this terminal. A name that was given here is shown at once,
+    /// also before core tells it.
+    pub(crate) fn shown_names(&self) -> Option<crate::api::schema::ShownNames> {
+        let given = self.agent_name.as_ref().or(self.manual_label.as_ref());
+        if let Some(name) = given.filter(|name| !name.trim().is_empty()) {
+            return Some(crate::api::schema::ShownNames {
+                agent: name.clone(),
+                short: name.clone(),
+                given: true,
+            });
+        }
+        let names = self.names.as_ref().filter(|names| !names.agent.is_empty())?;
+        let short = if names.short.is_empty() { &names.agent } else { &names.short };
+        Some(crate::api::schema::ShownNames {
+            agent: names.agent.clone(),
+            short: short.clone(),
+            given: names.given,
+        })
+    }
+
     pub fn border_label(&self, show_agent_labels: bool) -> Option<String> {
+        if let Some(names) = self.names.as_ref().filter(|_| show_agent_labels) {
+            if let Some(shown) = self.shown_names().filter(|_| !names.agent.is_empty()) {
+                return Some(shown.agent);
+            }
+        }
         self.effective_title().or_else(|| {
             self.manual_label.clone().or_else(|| {
                 show_agent_labels

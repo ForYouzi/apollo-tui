@@ -104,6 +104,26 @@ fn a_layout_that_was_applied_is_captured_the_same() {
     assert_eq!(id, "wC");
 }
 
+/// Core names such a tab, and an agent that loses its pane there does not come back to a name that
+/// nobody gave.
+#[test]
+fn a_tab_name_that_a_client_made_up_stays_in_the_layout_and_is_no_name_here() {
+    let mut doc: Value = serde_json::from_str(EXAMPLE).unwrap();
+    doc["workspaces"][0]["tabs"][0]["name"] = json!("zsh");
+    doc["workspaces"][0]["tabs"][0]["automatic"] = json!(true);
+    let (mut process, before) = state_with(&doc);
+    process.check();
+    assert_eq!(process.app.state.workspaces[0].tabs[0].custom_name, None);
+    let tab = |process: &Process| {
+        let layout = capture(&process.app.state, &before, &HashSet::new(), 0);
+        let tab = &layout.workspaces[0].tabs[0];
+        (tab.name.clone(), tab.automatic)
+    };
+    assert_eq!(tab(&process), (Some("zsh".into()), true));
+    process.app.state.workspaces[0].tabs[0].custom_name = Some("zsh".into());
+    assert_eq!(tab(&process), (Some("zsh".into()), false), "now a person gave it");
+}
+
 #[test]
 fn applying_a_layout_twice_changes_nothing() {
     let (mut process, layout) = state_with(&rich());

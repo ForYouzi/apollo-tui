@@ -78,6 +78,7 @@ impl App {
         Some(crate::api::schema::DetachedAgentInfo {
             terminal_id: terminal.id.to_string(),
             name: self.shown_name(&terminal.id),
+            names: terminal.shown_names(),
             agent: terminal.effective_agent_label().map(str::to_string),
             display_agent: presentation.display_agent,
             title: presentation.title,
@@ -685,6 +686,7 @@ impl App {
         Some(crate::api::schema::AgentInfo {
             terminal_id: pane.terminal_id,
             name: self.shown_name(&terminal.id),
+            names: terminal.shown_names(),
             agent: pane.agent,
             title: pane.title,
             terminal_title: pane.terminal_title,
@@ -789,6 +791,7 @@ impl App {
         crate::api::schema::AgentInfo {
             terminal_id: term.id.to_string(),
             name: term.agent_name.clone(),
+            names: term.shown_names(),
             agent: term.effective_agent_label().map(str::to_string),
             title: presentation.title,
             terminal_title: term.terminal_title.clone(),

@@ -188,7 +188,7 @@ impl Roster {
                 }
                 let id = TreeId::pane(e, &p.pane_id, &p.workspace_id, &p.tab_id, true);
                 terminals.push(RosterEntry::Terminal(
-                    pane(e, id, ws, terminal_name(p), ink),
+                    pane(e, id, ws, terminal_name(e, p), ink),
                     TerminalDetail::from_endpoint(e, &p.pane_id),
                 ));
             }
@@ -207,7 +207,7 @@ impl Roster {
                 continue;
             };
             let detail = agent_detail(e, a);
-            let mut entry = pane(e, TreeId::agent(e, a), ws, agent_label(a).into(), ink);
+            let mut entry = pane(e, TreeId::agent(e, a), ws, short_name(e.facts.as_deref(), a).into(), ink);
             (entry.below, entry.urgency) = (row.depth, row.rank.0);
             out.rows.push(RosterEntry::Agent(
                 entry,
@@ -325,7 +325,7 @@ impl Roster {
                                     workspace_id: String::new(),
                                 },
                             ),
-                            label: agent_label(a).into(),
+                            label: full_name(Some(facts), a).into(),
                             workspace_label: String::new(),
                             ink: 0,
                         };

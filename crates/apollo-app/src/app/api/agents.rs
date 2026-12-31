@@ -945,6 +945,7 @@ impl App {
                 crate::api::schema::AgentInfo {
                     terminal_id: pane.terminal_id,
                     name: terminal.and_then(|t| t.agent_name.clone()),
+                    names: terminal.and_then(|t| t.shown_names()),
                     agent: pane.agent,
                     title: pane.title,
                     terminal_title: pane.terminal_title,

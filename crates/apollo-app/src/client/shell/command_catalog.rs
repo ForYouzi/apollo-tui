@@ -217,12 +217,7 @@ impl ClientShellState {
                     .filter(|a| !a.endpoint.stale())
                     .enumerate()
                     {
-                        let name = a
-                            .agent
-                            .name
-                            .as_deref()
-                            .or(a.agent.display_agent.as_deref())
-                            .unwrap_or(&a.agent.pane_id);
+                        let name = tree::full_name(a.endpoint.facts, a.agent);
                         let below = (a.depth > 0).then(|| format!("{} {name}", families::SIGN));
                         add(
                             index,

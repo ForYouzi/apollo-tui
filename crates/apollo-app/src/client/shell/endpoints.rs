@@ -726,6 +726,9 @@ impl ClientShellState {
             &snapshot,
             std::time::Instant::now(),
         );
+        if let (Some(ages), Some(facts)) = (self.tree.times.get_mut(endpoint_id), facts.as_ref()) {
+            ages.told(&facts.status_ages_ms, std::time::Instant::now());
+        }
         self.check_rename_snapshot(endpoint_id, &snapshot, facts.as_ref(), generation);
         let previous = self.endpoints[index].snapshot.as_deref();
         let facts_changed = self.endpoints[index].facts.as_deref() != facts.as_ref();

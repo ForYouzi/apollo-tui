@@ -11,17 +11,27 @@ pub(super) struct Age {
 }
 impl Age {
     pub(super) fn label(self, now: Instant) -> String {
-        format!(
-            "{}{}m",
-            if self.lower_bound { "≥" } else { "" },
-            now.saturating_duration_since(self.since).as_secs() / 60
-        )
+        let minutes = self.minutes(now);
+        let text = match minutes {
+            0 if !self.lower_bound => return "<1m".into(),
+            0..60 => format!("{minutes}m"),
+            60..1440 => format!("{}h", minutes / 60),
+            _ => format!("{}d", minutes / 1440),
+        };
+        if self.lower_bound { format!("≥{text}") } else { text }
     }
+    fn minutes(self, now: Instant) -> u64 {
+        now.saturating_duration_since(self.since).as_secs() / 60
+    }
+    /// When the label changes next.
     pub(super) fn next(self, now: Instant) -> Instant {
-        self.since
-            + Duration::from_secs(
-                (now.saturating_duration_since(self.since).as_secs() / 60 + 1) * 60,
-            )
+        let minutes = self.minutes(now);
+        let step = match minutes {
+            0..60 => 1,
+            60..1440 => 60,
+            _ => 1440,
+        };
+        self.since + Duration::from_secs((minutes / step + 1) * step * 60)
     }
 }
 #[derive(Default)]
@@ -74,6 +84,16 @@ impl Ages {
             self.agents.insert(a.pane_id.clone(), age);
         }
     }
+    /// Core knows since when: also from before this window was there.
+    pub(super) fn told(&mut self, ages_ms: &std::collections::BTreeMap<String, u64>, now: Instant) {
+        for (pane, ms) in ages_ms {
+            let since = now.checked_sub(Duration::from_millis(*ms));
+            if let (Some(age), Some(since)) = (self.agents.get_mut(pane), since) {
+                age.since = since;
+                age.lower_bound = false;
+            }
+        }
+    }
     pub(super) fn get(&self, pane: &str) -> Option<Age> {
         self.agents.get(pane).copied()
     }
@@ -83,6 +103,45 @@ impl Ages {
 mod tests {
     use super::*;
     use crate::protocol::endpoint::{KeptAgent, SessionFacts, Starter};
+
+    #[test]
+    fn a_label_is_as_short_as_in_the_app_and_says_when_it_changes() {
+        let since = Instant::now();
+        let age = |lower_bound| Age { status: AgentStatus::Working, since, lower_bound };
+        let minute = 60;
+        for (seconds, label, next) in [
+            (0, "<1m", minute),
+            (59, "<1m", minute),
+            (12 * minute + 5, "12m", 13 * minute),
+            (59 * minute, "59m", 60 * minute),
+            (3 * 60 * minute + 1, "3h", 4 * 60 * minute),
+            (47 * 60 * minute, "1d", 48 * 60 * minute),
+        ] {
+            let now = since + Duration::from_secs(seconds);
+            assert_eq!(age(false).label(now), label);
+            assert_eq!(age(false).next(now), since + Duration::from_secs(next), "{label}");
+        }
+        assert_eq!(age(true).label(since), "≥0m");
+        assert_eq!(age(true).label(since + Duration::from_secs(7200)), "≥2h");
+    }
+
+    #[test]
+    fn core_says_how_old_a_status_is_that_this_window_never_saw_begin() {
+        let mut shot = super::super::tests::snapshot();
+        let mut agent = super::super::tests::plain_agent();
+        agent.agent_status = AgentStatus::Working;
+        let pane = agent.pane_id.clone();
+        shot.agents = vec![agent];
+        let mut ages = Ages::default();
+        let now = Instant::now() + Duration::from_secs(3600);
+        ages.observe(None, &shot, now);
+        assert_eq!(ages.get(&pane).unwrap().label(now), "≥0m");
+        ages.told(&[(pane.clone(), 12 * 60_000), ("gone".to_owned(), 1)].into(), now);
+        assert_eq!(ages.get(&pane).unwrap().label(now), "12m");
+        ages.observe(None, &shot, now + Duration::from_secs(60));
+        assert_eq!(ages.get(&pane).unwrap().label(now + Duration::from_secs(60)), "13m");
+        assert!(ages.get("gone").is_none());
+    }
 
     #[test]
     fn an_agent_keeps_its_age_when_it_gets_a_tab_and_goes_back() {
