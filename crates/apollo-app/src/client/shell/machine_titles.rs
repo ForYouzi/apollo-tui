@@ -106,7 +106,7 @@ impl TreeView<'_> {
             let pill = icon.saturating_add(display_width(&endpoint.label)).saturating_add(4);
             let fits = |text: &str| pill.saturating_add(display_width(text)) < right - x;
             let (text, ink) = if row.folded == Some(true) && agents > 0 {
-                let long = format!("{agents}·{}", status_text(status));
+                let long = tree_render::notebook::folded_summary(agents, status);
                 let text = if fits(&long) {
                     long
                 } else if status == crate::api::schema::AgentStatus::Blocked {

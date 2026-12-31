@@ -27,6 +27,14 @@ pub(in crate::client::shell) fn status_word(status: AgentStatus) -> &'static str
     }
 }
 
+/// How many agents a folded heading hides, and the state that matters most.
+pub(in crate::client::shell) fn folded_summary(count: usize, status: AgentStatus) -> String {
+    match status_word(status) {
+        "" => count.to_string(),
+        word => format!("{count}·{word}"),
+    }
+}
+
 const BETWEEN: &str = " · ";
 /// The cells that a workspace keeps in front of a name that is too long.
 const PREFIX_LEAST: u16 = 4;

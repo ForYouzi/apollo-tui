@@ -670,11 +670,12 @@ impl TreeView<'_> {
                         .unwrap_or((*count, row.status));
                     let detail = (rect.x + 4).min(right);
                     if rect.height > 1 && row.folded == Some(true) {
-                        let summary = format!(
-                            "{count} agent{} · {}",
-                            if count == 1 { "" } else { "s" },
-                            status_text(status)
-                        );
+                        let mut summary =
+                            format!("{count} agent{}", if count == 1 { "" } else { "s" });
+                        let word = notebook::status_word(status);
+                        if !word.is_empty() {
+                            summary = format!("{summary} · {word}");
+                        }
                         let ink = secondary.fg(highlight.state_ink(status));
                         put_cells(buffer, detail, rect.y + 1, right, &summary, ink);
                     }
@@ -706,7 +707,7 @@ impl TreeView<'_> {
                         .filter(|_| index)
                         .unwrap_or((*count, row.status));
                     if row.folded == Some(true) && count > 0 {
-                        let summary = format!("{count}·{}", status_text(status));
+                        let summary = notebook::folded_summary(count, status);
                         let at = right - display_width(&summary).min(available);
                         put_cells(
                             buffer,

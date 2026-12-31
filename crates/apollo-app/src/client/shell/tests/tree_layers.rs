@@ -1095,7 +1095,7 @@ fn a_folded_machine_keeps_one_title_with_its_urgency() {
     let titles: Vec<_> = lines.iter().filter(|line| line.contains("build-host")).collect();
     let [title] = titles[..] else { panic!("one title: {titles:?}") };
     assert!(title.contains("Agents") && title.contains("▸ build-host"), "{title}");
-    assert!(title.ends_with("2·blocked"), "{title}");
+    assert!(title.ends_with("2·Needs you"), "{title}");
     shell.sidebar_width = 34;
     let lines = sidebar_lines(&mut shell, 60);
     let title = lines.iter().find(|line| line.contains("▸ build-host")).unwrap();
@@ -1278,7 +1278,7 @@ fn a_header_never_covers_its_branch_or_summary() {
                 let end = line.trim_end();
                 let context = format!("{width} caps={} {line:?}", caps.is_some());
                 if folded {
-                    let tail: String = "1·blocked".chars().rev().collect();
+                    let tail: String = "1·Needs you".chars().rev().collect();
                     let shown: String = end.chars().rev().collect();
                     assert!(shown.starts_with(&tail), "{context}");
                 }

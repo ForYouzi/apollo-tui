@@ -546,7 +546,7 @@ fn apollo_tree_rich_row_and_fold_keep_urgency_and_detail() {
     assert!(!folded.contains("alpha-agent"));
     assert!(folded
         .lines()
-        .any(|r| r.contains("alpha-space") && r.contains("1·blocked")));
+        .any(|r| r.contains("alpha-space") && r.contains("1·Needs you")));
     assert!(folded.contains("review-beta"));
     s.handle_input_bytes(b"\x1b[C");
     assert!(show_tree(&mut s, 120, 40).contains("Needs you"));
@@ -905,7 +905,7 @@ fn apollo_tree_palette_machine_fold_is_available_only_for_visible_online_machine
     assert!(s.collapsed_endpoints.contains(&ClientEndpointId::Local));
     assert!(!s.collapsed_endpoints.contains(&remote));
     let text = show_tree(&mut s, 120, 40);
-    assert!(text.contains("▸ Local") && text.contains("2·blocked"), "{text}");
+    assert!(text.contains("▸ Local") && text.contains("2·Needs you"), "{text}");
     assert!(!text.contains("alpha-agent"));
 }
 
@@ -1358,7 +1358,7 @@ fn tree_fix_collapsing_group_keeps_only_focused_child_workspace_with_parent_urge
     assert!(
         folded.contains("alpha-space")
             && folded.contains("beta-space")
-            && folded.contains("2·blocked")
+            && folded.contains("2·Needs you")
             && !folded.contains("2 blocked")
     );
     let folded = sidebar_only(&folded, s.layout(120, 40).sidebar);
@@ -1723,7 +1723,7 @@ fn folded_machine_status_has_the_header_background_on_both_lines() {
         let divider = shell.hits.sidebar_divider.x;
         assert_eq!(machine.height, 1);
         let row = &frame_rows(&frame)[machine.y as usize];
-        assert!(row.contains("Agents") && row.contains("▸ Local") && row.contains("2·blocked"));
+        assert!(row.contains("Agents") && row.contains("▸ Local") && row.contains("2·Needs you"));
         let buf = frame.to_ratatui_buffer().unwrap();
         for x in machine.x..machine.x + 8 {
             assert_eq!(buf[(x, machine.y)].bg, palette.sidebar_bg, "a title is not a second input target");
@@ -1742,7 +1742,7 @@ fn folded_machine_status_has_the_header_background_on_both_lines() {
         assert_eq!(machine.height, 2);
         let rows = frame_rows(&frame);
         assert!(rows[machine.y as usize].contains(">▸ Local"));
-        assert!(rows[machine.y as usize + 1].contains("2 agents · blocked"));
+        assert!(rows[machine.y as usize + 1].contains("2 agents · Needs you"));
         let buf = frame.to_ratatui_buffer().unwrap();
         for y in machine.y..machine.bottom() {
             // The pill with the machine name covers the start of the first line.
@@ -2239,7 +2239,7 @@ fn notebook_review_scoped_machine_keeps_unfold_and_disconnect_evidence() {
     s.tree.workspace_only = true;
     s.collapsed_endpoints.insert(ClientEndpointId::Local);
     let text = show_tree(&mut s, 120, 40);
-    assert!(text.contains("▸ Local") && text.contains("1·blocked"), "{text}");
+    assert!(text.contains("▸ Local") && text.contains("1·Needs you"), "{text}");
     let hit = s
         .hits
         .machines
@@ -2283,10 +2283,10 @@ fn notebook_review_scoped_folded_parent_reports_only_linked_workspace_agents() {
     let text = show_tree(&mut s, 120, 40);
     assert!(
         text.lines()
-            .any(|line| line.contains("alpha-space") && line.contains("1·working")),
+            .any(|line| line.contains("alpha-space") && line.contains("1·Working")),
         "{text}"
     );
-    assert!(!text.contains("2·blocked") && !text.contains("alpha-agent"));
+    assert!(!text.contains("2·Needs you") && !text.contains("alpha-agent"));
     assert!(s.hits.tree_toggles.iter().any(|(_,id)|matches!(&id.target,ClientNavigatorTarget::Workspace{workspace_id,..} if workspace_id=="ws_1")));
 }
 
