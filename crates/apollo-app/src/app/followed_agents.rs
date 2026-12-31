@@ -221,11 +221,18 @@ impl App {
             self.follow_program(&TerminalId::of_core(terminal), kind);
             return;
         }
+        let since = self.status_since(terminal);
         let Some(agents) = self.agents() else { return };
         let worked = agents.is_working(terminal);
         if !agents.records.apply(terminal, kind, data) {
             return;
         }
+        if self.status_since(terminal) != since {
+            // `idle` and `done` look the same here, but the time starts again.
+            self.render_dirty.request_generic();
+            self.render_notify.notify_one();
+        }
+        let Some(agents) = self.agents() else { return };
         // Core counts the turn after it told that the work ended.
         let mut counts_on = kind == "status" && worked && !agents.is_working(terminal);
         if counts_on && agents.record(terminal).is_some_and(|record| record.status.is_none()) {
