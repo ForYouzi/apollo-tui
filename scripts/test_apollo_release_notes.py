@@ -103,7 +103,7 @@ class NotesTest(unittest.TestCase):
             for link in ('://', 'www.', '@some', '@example', '#7', 'GH-8'):
                 self.assertNotIn(link, line.replace(f'https://github.com/{notes.REPO}', ''))
             self.assertIn('C#', line)
-            self.assertEqual(line.replace('\u2060', '').split('see ')[1], title.split('see ')[1].replace('&', '&amp;'))
+            self.assertEqual(line.replace('\u2060', '').split('see ')[1], title.split('see ')[1].replace('&', '&amp;').replace('_', r'\_'))
 
     def test_historical_and_new_stable_boundaries(self):
         for previous in ('apollo-v0.1.1', 'apollo-v0.1.3', 'v0.1.4'):
