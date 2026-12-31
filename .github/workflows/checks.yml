@@ -19,7 +19,7 @@ permissions:
 env:
   RUST_TOOLCHAIN_VERSION: 1.101.0
   # The apollo-core that the tests run on: v0.1.4.
-  APOLLO_CORE_COMMIT: 7f6968b84d6c95302557d0b68f8acabb458e5ebc
+  APOLLO_CORE_COMMIT: 81c36fe0e557ff1a511c19ab8d8fd5f928377f0a
   # Keep file/line backtraces without generating type and variable debug information.
   CARGO_PROFILE_DEV_DEBUG: "1"
   CARGO_PROFILE_TEST_DEBUG: "1"

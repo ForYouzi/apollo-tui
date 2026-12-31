@@ -14,6 +14,22 @@ LEGACY_STABLE = {'apollo-v0.1.1', 'apollo-v0.1.3'}
 PLATFORMS = ('macos-aarch64', 'linux-aarch64', 'linux-x86_64')
 LOCAL = rf'(?:#(\d+)|(?:{REPO}#|https://github\.com/{REPO}/issues/)(\d+))'
 REFS = re.compile(rf'(?im)^\s*(?:refs?|fix(?:es|ed)?|clos(?:e[sd]?)|resolv(?:e[sd]?))\s*:?\s+({LOCAL}(?:(?:\s*[,;]\s*|\s+and\s+|[ \t]+){LOCAL})*)(?![\w/])')
+# What people read about each file, in the order of the page.
+DOWNLOADS = (('macOS (Apple silicon)', 'macos-aarch64'), ('Linux (x86_64)', 'linux-x86_64'),
+             ('Linux (arm64)', 'linux-aarch64'), ('Windows (x86_64)', 'windows-x86_64'))
+INSTALL = f'''Install or update on macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/{REPO}/master/install.sh | sh
+```
+
+On Windows, in PowerShell or Command Prompt:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/{REPO}/master/install.ps1 | iex"
+```
+
+The programs have no signature of Apple or Microsoft, so the system can ask before it opens a file from the browser.'''
 CLOSING = '''query($number:Int!,$endCursor:String) { repository(owner:"apollo-dev-tools",name:"apollo-tui") {
   pullRequest(number:$number) { closingIssuesReferences(first:100,after:$endCursor) {
     nodes { number repository { nameWithOwner } } pageInfo { hasNextPage endCursor }
@@ -42,11 +58,47 @@ def references(body):
     return {int(a or b) for match in REFS.finditer(body or '') for a,b in re.findall(LOCAL, match[1], re.I)}
 
 
+def plain(text):
+    text = html.escape(' '.join(text.split()), quote=False)
+    return re.sub(r'([\\`*_\[\]~])', r'\\\1', text).replace('@', '&#64;')
+
+
 def item(row, kind):
-    title = html.escape(' '.join(row['title'].split()), quote=False)
-    title = re.sub(r'([\\`*_\[\]~])', r'\\\1', title).replace('@', '&#64;')
+    title = plain(row['title'])
     n = int(row['number'])
     return f'- [#{n}](https://github.com/{REPO}/{kind}/{n}) {title}'
+
+
+def news(tag, milestones):
+    """The description of the milestone, which is written for people."""
+    found = [row for row in milestones if row['title'] == tag]
+    if len(found) != 1:
+        raise ValueError(f'{len(found)} milestones are called {tag}')
+    text = (found[0]['description'] or '').replace('\r\n', '\n').strip()
+    if re.search(r'(?m)^ {0,3}#{1,2}(?:\s|$)', text):
+        raise ValueError('the description of the milestone has a heading of its own')
+    return text
+
+
+def downloads(tag):
+    base = f'https://github.com/{REPO}/releases/download/{tag}'
+    names = [(what, f'apollo-{tag[1:]}-{platform}.zip') for what, platform in DOWNLOADS]
+    names.append(('Checksums', 'SHA256SUMS'))
+    return '\n'.join(f'- {what}: [{name}]({base}/{name})' for what, name in names) + '\n\n' + INSTALL
+
+
+def change(subject):
+    """A squashed commit has the number of its pull request at the end."""
+    match = re.fullmatch(r'(.*\S)\s+\(#(\d+)\)', subject)
+    if not match:
+        return f'- {plain(subject)}'
+    return f'- {plain(match[1])} ([#{match[2]}](https://github.com/{REPO}/pull/{match[2]}))'
+
+
+def verification(sha):
+    return f'''- The lints and the test suite passed on Linux for commit `{sha[:12]}`, with a real apollo-core.
+- GitHub built every program from this commit. Each printed its version and commit on its own system before it was packed.
+- Each archive was checked again before the release: its files, its architecture, the oldest system it runs on, and the commit inside the program. `SHA256SUMS` comes from these files.'''
 
 
 def generate(sha, tag, cutoff, get_pages=pages, get_closing=closing):
@@ -72,11 +124,10 @@ def generate(sha, tag, cutoff, get_pages=pages, get_closing=closing):
             candidates.append((position[commit], -timestamp(release['published_at']).timestamp(), prev, release['published_at']))
     stop, _, previous, published = min(candidates) if candidates else (len(chain), 0, None, None)
     shipped = set(chain[:stop])
-    referenced, closed_by_pr, prs = set(), set(), []
+    referenced, closed_by_pr = set(), set()
     for pr in get_pages('pulls?state=closed&base=master&per_page=100'):
         if (pr['merged_at'] and pr['base']['ref']=='master' and pr['base']['repo']['full_name'].casefold()==REPO.casefold()
                 and pr['merge_commit_sha'] in shipped and timestamp(pr['merged_at']) <= cutoff):
-            prs.append(pr)
             referenced.update(references(pr['body']))
             closed_by_pr.update(get_closing(pr['number']))
     # A closing link or exact version milestone attributes the issue even if it
@@ -95,13 +146,17 @@ def generate(sha, tag, cutoff, get_pages=pages, get_closing=closing):
         belongs = n in closed_by_pr or (issue['milestone'] or {}).get('title') in milestones
         if belongs or (n in referenced and (not published or closed > timestamp(published))):
             issues.append(issue)
-    def section(title, rows, kind):
-        entries = [item(row, kind) for row in sorted(rows, key=lambda row: row['number'])]
-        return f'## {title}\n\n' + ('\n'.join(entries) if entries else 'None.')
-    sections = [section('Resolved issues', issues, 'issues'), section('Merged pull requests', prs, 'pull')]
+    resolved = '\n'.join(item(row, 'issues') for row in sorted(issues, key=lambda row: row['number']))
+    subjects = output('git', 'log', '--first-parent', '--format=%s', f'{previous}..{sha}' if previous else sha)
+    changes = '\n'.join(map(change, subjects.splitlines())) or 'None.'
     if previous:
-        sections.append(f'[Compare changes](https://github.com/{REPO}/compare/{previous}...{sha})')
-    return '\n\n'.join(sections)
+        changes += f'\n\n[Compare changes](https://github.com/{REPO}/compare/{previous}...{tag})'
+    sections = [("What's new", news(tag, get_pages('milestones?state=all&per_page=100'))),
+                ('Downloads', downloads(tag)),
+                ('Resolved issues', resolved or 'None.'),
+                (f'Changes since {previous}' if previous else 'Changes', changes),
+                ('Verification', verification(sha))]
+    return '\n\n'.join(f'## {title}\n\n{text}' for title, text in sections if text)
 
 
 def main():

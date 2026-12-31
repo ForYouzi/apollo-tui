@@ -39,6 +39,7 @@ class NotesTest(unittest.TestCase):
         self.releases=[release('v0.1.2',1),release('apollo-v0.1.3-preview.1',3,True), release('v99.0.0',4,apollo=False),release('v0.1.9',4)]
         self.prs=[self.pr(10,self.a,2), self.pr(11,self.b,4),self.pr(9,self.base,1),self.pr(16,self.foreign,3),self.pr(17,self.b,4,base='elsewhere')]
         self.issues=[issue(20),issue(21),issue(22,reason='not_planned'),issue(23,day=1),issue(24,day=6),issue(25,reason='duplicate'),issue(26,reason=None),dict(issue(27),state='open'), dict(issue(28),pull_request={}),issue(29),issue(30,day=1,milestone='apollo v0.2.0'),issue(31,day=1),issue(32,milestone='v0.1.3-preview.2')]
+        self.milestones=[dict(title='v0.2.0',description="The first words.\r\n\r\n- Needs apollo-core 0.1.4.")]
         self.seen=[]
 
     def git(self,*args):
@@ -52,18 +53,44 @@ class NotesTest(unittest.TestCase):
 
     def collect(self,tag='v0.2.0',sha=None):
         def api(path):
-            return {'releases':self.releases,'pulls':self.prs,'issues':self.issues}[path.split('?')[0]]
+            return {'releases':self.releases,'pulls':self.prs,'issues':self.issues,'milestones':self.milestones}[path.split('?')[0]]
         def closing(n):
             self.seen.append(n); return {21,31}
         return notes.generate(sha or self.b,tag,notes.timestamp(when(5)),api,closing)
 
     def test_stable_uses_published_stable_ancestor_and_exact_merged_prs(self):
-        self.prs[0]['title']='A [link](https://example.invalid) <x> @somebody\n next'
         body=self.collect(); self.assertEqual(self.seen,[10,11]); self.assertIn('compare/v0.1.2...',body)
         for n in (20,21,30,31): self.assertIn(f'/issues/{n})',body)
         for n in (22,23,24,25,26,27,28,29,32): self.assertNotIn(f'/issues/{n})',body)
-        for n in (9,16,17): self.assertNotIn(f'/pull/{n})',body)
-        self.assertIn(r'A \[link\]',body); self.assertNotIn('<x>',body); self.assertNotIn('@somebody',body)
+
+    def test_the_page_has_its_sections_in_this_order(self):
+        body = self.collect()
+        self.assertEqual([line for line in body.splitlines() if line.startswith('#')], [
+            "## What's new", '## Downloads', '## Resolved issues', '## Changes since v0.1.2', '## Verification'])
+        self.assertTrue(body.startswith("## What's new\n\nThe first words.\n\n- Needs apollo-core 0.1.4.\n\n## Downloads\n\n"))
+        base = f'https://github.com/{notes.REPO}/releases/download/v0.2.0/'
+        for name in ('macos-aarch64', 'linux-x86_64', 'linux-aarch64', 'windows-x86_64'):
+            self.assertIn(f'[apollo-0.2.0-{name}.zip]({base}apollo-0.2.0-{name}.zip)', body)
+        self.assertIn(f'[SHA256SUMS]({base}SHA256SUMS)', body)
+
+    def test_an_empty_description_leaves_only_its_section_out(self):
+        for description in (None, '', ' \n'):
+            self.milestones[0]['description'] = description
+            self.assertTrue(self.collect().startswith('## Downloads\n\n'))
+
+    def test_a_missing_milestone_and_one_with_headings_stop_the_release(self):
+        for milestones in ([], self.milestones * 2, [dict(title='v0.2.0', description='## Downloads')]):
+            self.milestones = milestones
+            with self.assertRaises(ValueError):
+                self.collect()
+
+    def test_every_commit_on_master_has_a_line_with_its_pull_request(self):
+        sha = self.commit('feat: a [link](https://example.invalid) <x> @somebody (#12)')
+        body = self.collect(sha=sha)
+        changes = body.split('## Changes since v0.1.2\n\n')[1].split('\n\n')[0].splitlines()
+        self.assertEqual(changes[1:], ['- b', '- a'])
+        self.assertIn(f'([#12](https://github.com/{notes.REPO}/pull/12))', changes[0])
+        self.assertIn(r'a \[link\]', changes[0]); self.assertNotIn('<x>', body); self.assertNotIn('@somebody', body)
 
     def test_historical_and_new_stable_boundaries(self):
         for previous in ('apollo-v0.1.1', 'apollo-v0.1.3', 'v0.1.4'):
@@ -82,8 +109,7 @@ class NotesTest(unittest.TestCase):
         self.releases.append(release(tag, 3, preview=True))
         body = self.collect()
         self.assertIn('compare/v0.1.2...', body)
-        self.assertIn('/pull/10)', body)
-        self.assertIn('/pull/11)', body)
+        self.assertEqual(self.seen, [10, 11])
 
     def test_ignores_foreign_assets_drafts_and_unpublished_tags_at_same_commit(self):
         for tag in ('v9.0.0', 'v9.0.1', 'v9.0.2', 'v9.0.3'):
@@ -99,8 +125,8 @@ class NotesTest(unittest.TestCase):
                 self.collect(tag)
 
     def test_same_sha_and_first_release_are_explicit(self):
-        self.assertIn('## Merged pull requests\n\nNone.',self.collect(sha=self.base)); self.assertEqual(self.seen,[])
-        self.releases=[]; body=self.collect(); self.assertIn('/pull/9)',body); self.assertNotIn('Compare changes',body)
+        self.assertIn('## Changes since v0.1.2\n\nNone.',self.collect(sha=self.base)); self.assertEqual(self.seen,[])
+        self.releases=[]; body=self.collect(); self.assertIn('## Changes\n\n- b\n- a\n- base\n\n## Verification',body); self.assertNotIn('Compare changes',body)
 
     def test_missing_tag_fails_instead_of_publishing_partial_notes(self):
         self.releases=[release('v0.1.7',2)]
@@ -115,7 +141,7 @@ class NotesTest(unittest.TestCase):
         fields = {'GITHUB_REPOSITORY': notes.REPO, 'GITHUB_SHA': self.b,
                   'GITHUB_RUN_ID': '1', 'TAG': 'v0.1.3', 'VERSION': '0.1.3',
                   'GITHUB_EVENT_NAME': 'push', 'GITHUB_OUTPUT': 'step-output'}
-        text = '## Merged pull requests\n\n- PR title: `$(example)`\nextra=value'
+        text = '## Changes\n\n- PR title: `$(example)`\nextra=value'
         run = {'head_sha': self.b, 'created_at': when(5)}
         with patch.dict(os.environ, fields), patch.object(notes, 'generate', return_value=text), patch.object(notes, 'output', return_value=json.dumps(run)):
             notes.main()

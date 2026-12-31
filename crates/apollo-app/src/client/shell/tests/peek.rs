@@ -299,13 +299,18 @@ fn a_message_stays_in_front_of_the_card() {
     assert!(shown.contains("Close it first"), "{shown}");
     let toast = window.shell.hits.notification_toast;
     let mut out = ClientShellInput::default();
-    let click = MouseEvent {
+    let click = |modifiers| MouseEvent {
         kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
         column: toast.x + 1,
         row: toast.y,
-        modifiers: crossterm::event::KeyModifiers::NONE,
+        modifiers,
     };
-    window.shell.handle_mouse(click, &mut out);
+    // The second plain click comes before the message is gone from the screen.
+    use crossterm::event::KeyModifiers;
+    for modifiers in [KeyModifiers::CONTROL, KeyModifiers::NONE, KeyModifiers::NONE] {
+        window.shell.handle_mouse(click(modifiers), &mut out);
+        assert!(out.requests.is_empty(), "nothing behind it gets the click");
+    }
     assert!(requests(out).is_empty(), "the card stays");
     assert!(!window.draw().contains("Not for the card"));
 }
