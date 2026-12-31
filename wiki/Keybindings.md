@@ -99,8 +99,8 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Agents | `previous_agent` | `prefix+up` |
 | Apollo (adjacent workspace group) | `workspace_earlier` | `prefix+shift+up` |
 | Apollo (adjacent workspace group) | `workspace_later` | `prefix+shift+down` |
-| Apollo (agent in the box over the tab) | `end_agent` | `prefix+shift+e` |
-| Apollo (agent in the box over the tab) | `keep_agent` | `prefix+t` |
+| Apollo (agent in the card over the tab) | `end_agent` | `prefix+shift+e` |
+| Apollo (agent in the card over the tab) | `keep_agent` | `prefix+t` |
 | Apollo (agents of this machine) | `start_agent` | `prefix+shift+c` |
 | Apollo (connected endpoint) | `global_menu` | `prefix+f10` |
 | Apollo (control mode) | `command_palette` | `prefix+p` |

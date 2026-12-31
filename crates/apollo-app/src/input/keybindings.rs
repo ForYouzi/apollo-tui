@@ -282,8 +282,8 @@ commands! {
     rename_agent, RenameAgent, "Agents", "Rename agent", "prefix+a", "focused agent";
     start_agent, StartAgent, "Agents", "Start an agent...", "prefix+shift+c", "agents of this machine";
     interrupt_agent, InterruptAgent, "Agents", "Interrupt agent", "prefix+shift+i", "working agent";
-    keep_agent, KeepAgent, "Agents", "Keep agent as a tab", "prefix+t", "agent in the box over the tab";
-    end_agent, EndAgent, "Agents", "End agent", "prefix+shift+e", "agent in the box over the tab";
+    keep_agent, KeepAgent, "Agents", "Keep agent as a tab", "prefix+t", "agent in the card over the tab";
+    end_agent, EndAgent, "Agents", "End agent", "prefix+shift+e", "agent in the card over the tab";
     inspect_sidebar, InspectSidebar, "Sidebar", "Inspect sidebar entry", "prefix+i", "selected or focused pane";
     workspace_menu, WorkspaceMenu, "Workspaces", "workspace menu", "prefix+f7", "focused workspace";
     tab_menu, TabMenu, "Tabs", "tab menu", "prefix+f8", "focused tab";

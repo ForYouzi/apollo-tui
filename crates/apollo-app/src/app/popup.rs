@@ -27,7 +27,7 @@ impl App {
             self.state.terminals.remove(&popup.terminal_id);
             self.shutdown_terminal_runtime(popup.terminal_id);
         } else if pane_showing(&self.state, &popup.terminal_id).is_none() {
-            // Its program ended, and only the box still showed it.
+            // Its program ended, and only the card still showed it.
             self.state.terminals.remove(&popup.terminal_id);
             self.terminal_runtimes.remove(&popup.terminal_id);
         }

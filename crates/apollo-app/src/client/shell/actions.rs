@@ -119,7 +119,7 @@ impl ClientShellState {
                 if action == crate::input::KeybindAction::ClosePane {
                     if self.peeked().is_some() {
                         // The box is in front, and its agent goes on.
-                        self.run_peek_command(peek::PeekCommand::Close, outcome);
+                        self.close_peek(outcome);
                         return;
                     }
                     if let Some(pane_id) = self
@@ -177,7 +177,7 @@ impl ClientShellState {
                     outcome.repaint |= self.push_endpoint_notice(
                         ClientEndpointNoticeKind::Unavailable,
                         "covered_pane",
-                        "Not for the box over the tab",
+                        "Not for the card over the tab",
                         "Close it first, or keep its agent as a tab.",
                     );
                     return;
@@ -765,12 +765,6 @@ impl ClientShellState {
             PendingEndpointKind::Generic => {}
             PendingEndpointKind::PlaceForAgent { kind } => {
                 return (false, self.launch_in(kind, result.ok()));
-            }
-            PendingEndpointKind::AgentMessage { to, text } => {
-                if result.is_err() {
-                    self.give_message_back(to, text);
-                    return (true, Vec::new());
-                }
             }
             PendingEndpointKind::PinWorkspace => {
                 if result.is_err()

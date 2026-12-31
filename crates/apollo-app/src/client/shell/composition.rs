@@ -631,6 +631,12 @@ impl ClientShellState {
                 }
             }
         }
+        if self.peeked().is_some() {
+            let cursor = frame.cursor.take();
+            let mut composed = frame.to_ratatui_buffer()?;
+            peek::dim(&mut composed, layout.pane_surface, &self.config.palette, &self.host_theme);
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
+        }
         // Everything covered from here on is chrome drawn over pane text.
         let link_chrome_mark = occlusion.mark();
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
@@ -693,7 +699,6 @@ impl ClientShellState {
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.hits.popup = None;
-        let mut peek_size = None;
         if let Some(popup) = surface.popup.as_deref() {
             let width = popup.width.map(client_popup_size);
             let height = popup.height.map(client_popup_size);
@@ -701,7 +706,7 @@ impl ClientShellState {
                 crate::popup_size::resolve_popup_geometry(width, height, layout.pane_surface)
             {
                 let geometry = match self.peeked() {
-                    Some(_) => geometry.with_field(),
+                    Some(_) => geometry.as_card(),
                     None => geometry,
                 };
                 occlusion.start_popup(geometry.outer);
@@ -724,23 +729,18 @@ impl ClientShellState {
                     &mut composed,
                 );
                 ratatui::widgets::Widget::render(block, geometry.outer, &mut composed);
-                let mut hits = std::mem::take(&mut self.hits);
-                let mut screen = geometry.inner;
-                let mut field = None;
-                if let Some(peek) = self.peek_view() {
-                    screen = peek.screen(geometry.outer, geometry.inner);
-                    field = peek.draw(&mut composed, geometry.outer, &self.config, &mut hits);
-                    peek_size = Some(geometry.outer);
+                if let Some(bar) = self.peek_bar() {
+                    let now = self.last_composed_at.unwrap_or_else(std::time::Instant::now);
+                    let (close, next) = bar.draw(&mut composed, geometry.outer, &self.config, now);
+                    self.hits.peek_close = close;
+                    let ticks = [self.hits.tree_age_deadline, next];
+                    self.hits.tree_age_deadline = ticks.into_iter().flatten().min();
                 }
-                self.hits = hits;
                 frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
-                blit_pane_surface(&mut frame, &popup.frame, screen);
-                if field.is_some() {
-                    frame.cursor = field;
-                }
+                blit_pane_surface(&mut frame, &popup.frame, geometry.inner);
                 self.hits.popup = Some(PaneHit {
                     rect: geometry.outer,
-                    inner_rect: screen,
+                    inner_rect: geometry.inner,
                     scrollbar_rect: None,
                     scroll: None,
                     pane_id: popup.terminal_id.clone(),
@@ -751,9 +751,6 @@ impl ClientShellState {
                     pixel_height: popup.pixel_height,
                 });
             }
-        }
-        if let Some(outer) = peek_size {
-            self.peek.note_size(outer);
         }
         if (temporary_tree || !layout.mobile_header.is_empty())
             && self.mode == ClientShellMode::Navigate

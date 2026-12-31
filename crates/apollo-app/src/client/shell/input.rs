@@ -317,7 +317,7 @@ impl ClientShellState {
                     } else if self.peeked().is_some() && self.overlay.is_none() {
                         if self.mode == ClientShellMode::Terminal {
                             let text = ClientPaneInputEvent::TextCommit(text);
-                            self.take_peek_text(text, &mut outcome);
+                            self.push_peek_text(text, &mut outcome);
                         }
                     } else if let Some(target) = self.popup_target() {
                         super::push_target_event(
@@ -354,7 +354,7 @@ impl ClientShellState {
                         outcome.repaint = true;
                     } else if self.peeked().is_some() && self.overlay.is_none() {
                         let text = ClientPaneInputEvent::Paste(text);
-                        self.take_peek_text(text, &mut outcome);
+                        self.push_peek_text(text, &mut outcome);
                     } else if let Some(target) = self.popup_target() {
                         super::push_target_event(
                             target,
@@ -658,8 +658,7 @@ impl ClientShellState {
         if let Some(ClientShellOverlay::Machine(view)) = self.overlay.as_ref() {
             return view.takes_text();
         }
-        if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) || self.types_into_peek()
-        {
+        if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) {
             return true;
         }
         if self.popup_pending
@@ -716,10 +715,6 @@ impl ClientShellState {
             return false;
         }
         if let Some(text) = read_clipboard_text() {
-            if self.types_into_peek() {
-                self.take_peek_text(ClientPaneInputEvent::Paste(text), outcome);
-                return true;
-            }
             let inserted = self.insert_copy_search_text(&text) || self.insert_overlay_text(&text);
             outcome.repaint |= inserted;
         }
@@ -865,7 +860,7 @@ impl ClientShellState {
             }
             self.mode = return_mode;
             if self.peeked().is_some() {
-                return self.popup_input_target().filter(|_| self.peek.direct);
+                return self.peek_target();
             }
             return self.focused_pane_id().map(ClientInputTarget::Pane);
         }
@@ -1360,7 +1355,7 @@ impl ClientShellState {
         {
             return None;
         }
-        if self.peeked().is_some() && (self.overlay.is_some() || !self.peek_is_direct()) {
+        if self.peeked().is_some() && (self.overlay.is_some() || self.peek_target().is_none()) {
             return None;
         }
         if let Some(terminal_id) = self.popup_input_target().and_then(|target| match target {

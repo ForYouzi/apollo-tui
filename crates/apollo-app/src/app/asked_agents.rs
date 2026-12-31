@@ -1,7 +1,6 @@
 //! What a window asks core to do with an agent: a text for it, its stop key, or its start. The
 //! window goes on meanwhile, and hears later when it did not work.
 
-use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,48 +14,10 @@ use crate::core::{Core, CoreError};
 use crate::engine::Role;
 use crate::events::AppEvent;
 use crate::protocol::endpoint::OwnNotice;
-use crate::protocol::PeekMessage;
 use crate::terminal::{TerminalId, TerminalState};
 
 /// Core waits at most a minute for a person who types in the same terminal.
 const ANSWERS: Duration = Duration::from_secs(90);
-
-/// How an agent got a text, or why it did not.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageAnswer {
-    pub(super) terminal: TerminalId,
-    pub(super) number: u64,
-    /// Why, and whether it is only that the agent asks something.
-    pub(super) failed: Option<(String, bool)>,
-}
-
-/// The texts on their way, and the last that failed for each agent.
-#[derive(Debug, Default)]
-pub(super) struct Messages {
-    list: HashMap<TerminalId, PeekMessage>,
-    last: u64,
-}
-
-impl Messages {
-    pub(super) fn of(&self, id: &TerminalId) -> Option<&PeekMessage> {
-        self.list.get(id)
-    }
-
-    fn is_on_its_way(&self, id: &TerminalId) -> bool {
-        self.of(id).is_some_and(|message| !message.failed)
-    }
-
-    fn put(&mut self, id: TerminalId, text: String) -> u64 {
-        self.last += 1;
-        let message = PeekMessage {
-            number: self.last,
-            text,
-            failed: false,
-        };
-        self.list.insert(id, message);
-        self.last
-    }
-}
 
 /// A command ends with its answer, so it waits for core. A window has other things to do.
 pub(super) fn goes_on() -> bool {
@@ -109,65 +70,17 @@ impl App {
             Ok(found) => found,
             Err(error) => return drop(respond_to.send(encode_error_body(request, error))),
         };
-        if self.messages.is_on_its_way(&id) {
-            let error = encode_error(request, "agent_busy", "another text is on its way");
-            return drop(respond_to.send(error));
-        }
         // Whatever comes in front until core types it is not whom the text is for.
         let front = self.core_and_front(&id).and_then(|(_, front)| front);
         let about = json!({"terminal": id.as_str(), "text": params.text, "if_front": front});
-        let events = self.event_tx.clone();
-        let window = goes_on().then(|| self.messages.put(id.clone(), params.text));
-        let failed = respond_to.clone();
-        let failed_request = request.clone();
-        let asked_terminal = id.clone();
-        let waiting = respond_to.clone();
-        let asked = request.clone();
+        let (asked, waiting) = (request.clone(), respond_to.clone());
         let started = crate::thread_spawn::spawn_named("apollo-core-ask", move || {
             let done = core.call_for("terminal.send", about, ANSWERS);
-            let Some(number) = window else {
-                return drop(waiting.send(answer(asked, done)));
-            };
-            let failed = done
-                .err()
-                .map(|error| (error.to_string(), error.kind == "blocked"));
-            let answer = MessageAnswer {
-                terminal: id,
-                number,
-                failed,
-            };
-            let _ = events.blocking_send(AppEvent::MessageAnswered(answer));
+            let _ = waiting.send(answer(asked, done));
         });
-        match started {
-            Ok(_) if window.is_some() => {
-                let _ = respond_to.send(encode_success(request, ResponseResult::Ok {}));
-            }
-            Ok(_) => {}
-            Err(error) => {
-                self.messages.list.remove(&asked_terminal);
-                let error = encode_error(failed_request, "agent_not_reached", error.to_string());
-                let _ = failed.send(error);
-            }
-        }
-    }
-
-    pub(super) fn message_answered(&mut self, answer: MessageAnswer) {
-        let Some(message) = self.messages.list.get_mut(&answer.terminal) else {
-            return;
-        };
-        if message.number != answer.number {
-            return;
-        }
-        let Some((why, asks)) = answer.failed else {
-            self.messages.list.remove(&answer.terminal);
-            return;
-        };
-        message.failed = true;
-        // The box says itself that a question comes first.
-        if !asks || self.peeked() != Some(&answer.terminal) {
-            let name = self.name_of(&answer.terminal);
-            let name = name.unwrap_or_else(|| "the agent".to_owned());
-            self.tell_own_person(format!("Message to {name} not sent"), why);
+        if let Err(error) = started {
+            let error = encode_error(request, "agent_not_reached", error.to_string());
+            let _ = respond_to.send(error);
         }
     }
 

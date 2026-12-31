@@ -67,7 +67,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/a
 - **关掉窗口，工作继续。** apollo-core 运行你的窗格和智能体。所有窗口关闭后它们继续运行，计算机重启后也会回来。
 - **看到什么就点什么。** URL、`ls` 列出的名字和 `git status` 里的路径都会变成链接，开着鼠标捕获也能用。
 - **任务笔记。** 侧栏先列出智能体，再列出普通终端。智能体分两行显示：名称，然后是状态和持续时间。左侧细边使用所属工作区的颜色，浅色调标出焦点条目。选择 `Focus workspace` 只筛选当前窗口，或按 `Ctrl+Q`，再按 `w` 打开完整工作区树。
-- **由智能体启动的智能体。** 它们列在启动它们的智能体下方。你可以在标签页上方的框中查看它、给它发消息或回答它，也可以把它保留为标签页。
+- **由智能体启动的智能体。** 它们列在启动它们的智能体下方。你可以在标签页上方的卡片中查看它、给它发消息或回答它，也可以把它保留为标签页。
 - **智能体标签页。** 每个标签页显示自己的位置和其中智能体的名称，例如 `2 Fix the login`。你起的名称优先。Apollo 应用和 `apc ls` 使用相同的名称。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，类似 vim 的控制模式，标签栏会变红，按 `Esc` 退出，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
@@ -82,10 +82,10 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/a
 <table>
   <tr>
     <td width="50%"><a href="assets/screenshots/agent-children.png"><img src="assets/screenshots/agent-children.png" alt="智能体 tests 和 docs 位于 builder 下方，向右缩进并带箭头；notes 是拥有自己标签页的智能体" width="100%"/></a><br/><sub><b>由智能体启动的智能体</b> — <code>builder</code> 启动了 <code>tests</code> 和 <code>docs</code>，因此它们带着 <code>↳</code> 列在其下方。它还启动了 <code>notes</code>，后者已保留为标签页。</sub></td>
-    <td width="50%"><a href="assets/screenshots/agent-message.png"><img src="assets/screenshots/agent-message.png" alt="标签页上方的框中是智能体 tests 的屏幕，下方是空的消息文本栏" width="100%"/></a><br/><sub><b>给它发消息</b> — 点击 <code>tests</code>，在标签页上方的框中打开它。输入消息后按 <code>Enter</code>。</sub></td>
+    <td width="50%"><a href="assets/screenshots/agent-card.png"><img src="assets/screenshots/agent-card.png" alt="变暗的标签页上方是显示智能体 tests 屏幕的卡片；横条显示其名称、状态和时间" width="100%"/></a><br/><sub><b>给它发消息</b> — 点击 <code>tests</code>，在标签页上方的卡片中打开它，直接在它自己的输入框中输入。</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/agent-keys.png"><img src="assets/screenshots/agent-keys.png" alt="智能体 tests 在运行命令前提问；框中的程序获得按键" width="100%"/></a><br/><sub><b>回答它的问题</b> — <code>Tab</code> 把按键交给框中的程序，再按 <code>Tab</code> 收回。</sub></td>
+    <td width="50%"><a href="assets/screenshots/agent-question.png"><img src="assets/screenshots/agent-question.png" alt="智能体 tests 在运行命令前提问，卡片的横条显示 Needs you" width="100%"/></a><br/><sub><b>回答它的问题</b> — 所有按键都交给程序，包括 <code>Esc</code>。按 <code>Ctrl+Q</code> 再按 <code>x</code>，或点击 ✕，可关闭卡片。</sub></td>
     <td width="50%"><a href="assets/screenshots/start-agent.png"><img src="assets/screenshots/start-agent.png" alt="列表中先是三个已安装的智能体，再以灰色显示其余的" width="100%"/></a><br/><sub><b>启动智能体</b> — 按 <code>Ctrl+Q</code>，再按 <code>C</code>，选择一个已安装的智能体。它会在新标签页或新工作区中启动。</sub></td>
   </tr>
   <tr>

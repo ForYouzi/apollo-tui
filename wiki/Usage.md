@@ -6,6 +6,8 @@
 
 Run `apollo` where your work lives. Your programs run in [apollo-core](https://github.com/apollo-dev-tools/apollo-core), a program that keeps terminals alive when every window closes. `apollo` looks for `apollo-core`, then for `apc`, in your `PATH` and in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\apollo-core`), and starts it when none runs. Another program that is called `apc` is never used. When core is missing or too old, Apollo says so in one line with the command that helps. For several separate sets of workspaces, see [Sessions](#sessions). The Apollo app shows the same workspaces and tabs; the page [Layout](https://github.com/apollo-dev-tools/apollo-core/wiki/Layout) of apollo-core says how they are kept.
 
+Apollo TUI does not open in a terminal of the Apollo app, because both would give the same panes different sizes. It prints `Can't open Apollo TUI in the Apollo app. Open it in another terminal.` and ends with exit code 1. Commands such as `apollo agent list` work there.
+
 ## About Apollo
 
 Press `prefix+p` and choose `About Apollo` for a snapshot of the active connection. Press `c` to copy the full report, including rows outside the window. Review it before sharing. `Copy sent` means Apollo sent the clipboard request. A terminal can block it. Press `Esc` to close.
@@ -246,22 +248,22 @@ An agent can start another one with `apc run`. That one has no pane. The sidebar
 
 ![The agents tests and docs below builder, which started them; notes is kept as a tab](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-children.png)
 
-Click it, press `Enter` on it or go to it with the keys for agents to look at it in a box over your tab. The box has a field for text:
+Click it, press `Enter` on it or go to it with the keys for agents to look at it in a card over your tab. The bar of the card shows its name, its state and for how long. The panes behind it are dimmed and keep their size.
 
-- `Enter` sends the text to the agent. `Shift+Enter`, `Alt+Enter` or `Ctrl+j` starts a new line, and pasted lines stay lines. The text stays in the field as `sending…` until the agent has it, for example while somebody types in its terminal. When it can't get there, it comes back into the field, and only this window says why.
-- `Tab` gives your keys and the mouse to the program in the box, and `Tab` again takes them back. When the agent asks something, the field says so and keeps your text: answer with keys first.
-- `Esc` closes the box while the field has your keys. The agent goes on, and the text in the field is still there the next time. `prefix+x` closes the box at any time. When the agent ends, the box says so and stays with your text until you close it.
-- Copy mode and resize mode are for panes. Close the box first, or keep the agent as a tab.
+- All your keys, pasted text and the mouse in the card go to the program, so you type into its own input. `Esc` and `Tab` go there too.
+- `prefix+x`, a click on `✕` or a click on the dimmed part closes the card. The agent goes on, and what you typed stays in its input.
+- When the agent ends, the card says so and stays until you close it. Then `Esc` closes it too.
+- Copy mode and resize mode are for panes. Close the card first, or keep the agent as a tab.
 
-![The box over the tab with the screen of the agent tests and an empty field for a message](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-message.png)
+![The card over the tab with the screen of the agent tests, its state in the bar, and its own input](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-card.png)
 
-![The agent asks something, and the program in the box has the keys to answer](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-keys.png)
+![The agent asks something, the bar says Needs you, and the keys go to the program](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/agent-question.png)
 
-Right-click the entry or the title of the box for more:
+Right-click the entry or the bar of the card for more:
 
-- `Keep as a tab` gives the agent its own tab in the workspace of the agent that started it. It then is an agent like any other, and lives on when that one ends. The key is `prefix+t` while the box is open. Right-click it and choose `Send back to ...` to undo this.
+- `Keep as a tab` gives the agent its own tab in the workspace of the agent that started it. It then is an agent like any other, and lives on when that one ends. The key is `prefix+t` while the card is open. Right-click it and choose `Send back to ...` to undo this.
 - `Interrupt` stops what it does now.
-- `End` ends the agent, after a question. The key is `prefix+shift+e` while the box is open.
+- `End` ends the agent, after a question. The key is `prefix+shift+e` while the card is open.
 - `Rename agent` changes its name.
 
 `apollo agent list` shows these agents in a `STARTED BY AGENTS` table with their terminal IDs and who started them (under `children` in JSON output). `apollo agent focus`, `rename`, `reattach` and `stop` take their ID or the name in the list.

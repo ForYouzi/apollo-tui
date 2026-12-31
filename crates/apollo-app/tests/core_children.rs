@@ -85,10 +85,10 @@ fn started(world: &World, starter: &str, words: &[&str]) -> String {
     })
 }
 
-/// Puts a child in the box over the tab.
+/// Puts a child in the card over the tab.
 fn look_at(world: &World, window: &Window, child: &str) {
     assert!(world.run(&["agent", "focus", child]).status.success());
-    window.wait_for("from ~ · ~ #1");
+    window.wait_for(" ✕ ");
 }
 
 /// What the `claude` of a listening desk got.
@@ -218,40 +218,33 @@ fn a_child_goes_on_in_the_background_when_it_outlives_its_starter() {
 }
 
 #[test]
-fn a_person_writes_to_a_child_without_leaving_the_tab() {
+fn a_person_types_to_a_child_without_leaving_the_tab() {
     let Some((world, window, _, terminal)) = desk("child-peek") else {
         return;
     };
     let child = starts(&world, &window, &terminal, "codex");
     window.wait_for("↳");
-    assert!(world.run(&["agent", "focus", &child]).status.success());
-    window.wait_for("Message to codex");
-    window.wait_for("codex · idle · from ~ · ~ #1");
-
+    look_at(&world, &window, &child);
+    window.wait_for("ctrl+q x close");
     window.types("run the tests\r");
     window.wait_for("got: run the tests");
-    window.types("\t");
-    window.wait_for("back to the text");
-    window.types("by keys\r");
-    window.wait_for("got: by keys");
-    window.types("\t");
-    window.wait_for("keys to the program");
 
-    // What was not sent stays, also when the box closes.
-    window.types("for later\x1b");
-    window.wait_without("from ~ · ~ #1");
-    assert!(world.run(&["agent", "focus", &child]).status.success());
+    // What is half written stays in the program, also while nobody looks.
+    window.types("for later");
     window.wait_for("for later");
-
-    // A question comes first: the text waits.
+    window.types(&format!("{PREFIX}x"));
+    window.wait_without("ctrl+q x close");
+    window.types("\x1b");
+    window.wait_without("Control Mode");
+    look_at(&world, &window, &child);
+    window.wait_for("for later");
     world.call(
         "terminal.report",
         json!({"terminal": child, "state": "blocked"}),
     );
-    window.wait_for("codex · blocked");
+    window.wait_for("Needs you · <1m");
     window.types("\r");
-    window.wait_for("to answer with keys");
-    window.wait_for("for later");
+    window.wait_for("got: for later");
 }
 
 /// Its own program is in front all the time, and is no agent at first. A report without a name is
@@ -264,12 +257,12 @@ fn a_child_that_becomes_an_agent_late_is_known_by_its_kind() {
     let child = started(&world, &terminal, &["sh", "-c", "sleep 3; exec codex"]);
     window.wait_for("↳");
     look_at(&world, &window, &child);
-    window.wait_for("codex · idle");
+    window.wait_for("Idle · ");
     world.call(
         "terminal.report",
         json!({"terminal": child, "state": "blocked"}),
     );
-    window.wait_for("codex · blocked");
+    window.wait_for("Needs you");
 }
 
 #[test]
@@ -280,7 +273,7 @@ fn a_child_can_be_kept_as_a_tab_and_sent_back() {
     let child = starts(&world, &window, &terminal, "codex");
     window.wait_for("↳");
     assert!(world.run(&["agent", "focus", &child]).status.success());
-    window.wait_for("Message to codex");
+    window.wait_for(" ✕ ");
     window.types(&format!("{PREFIX}t"));
     window.wait_without("↳");
     let record = || world.call("terminal.get", json!({"terminal": child}));
@@ -580,25 +573,21 @@ fn an_agent_starts_from_the_list_of_the_installed_ones() {
 }
 
 #[test]
-fn the_box_of_an_agent_that_ended_keeps_the_keys_and_the_text() {
+fn the_card_of_an_agent_that_ended_keeps_the_keys_until_it_closes() {
     let Some((world, window, _, terminal)) = listening_desk("child-box-ended") else {
         return;
     };
     let child = started(&world, &terminal, &["codex"]);
     window.wait_for("↳");
     look_at(&world, &window, &child);
-    window.types("half a ");
-    window.wait_for("half a");
     world.call("terminal.kill", json!({"terminal": child}));
     wait_until("it ended", || has_ended(&world, &child));
-    window.wait_without("↳  codex");
-    window.types("message\r");
-    window.wait_for("half a message");
-    window.wait_for("codex · ended");
+    window.wait_for("esc close");
+    window.types("a message\r");
 
     // A person presses the key twice, as nothing seems to happen.
     window.types("\x1b");
-    window.wait_without("from ~ · ~ #1");
+    window.wait_without("esc close");
     window.types("\x1b");
     std::thread::sleep(std::time::Duration::from_millis(1200));
     window.types("now claude");
@@ -606,29 +595,6 @@ fn the_box_of_an_agent_that_ended_keeps_the_keys_and_the_text() {
         heard(&world).contains("now claude")
     });
     assert_eq!(heard(&world), "now claude");
-}
-
-#[test]
-fn a_program_that_is_no_agent_any_more_gets_no_text_from_the_field() {
-    let Some((world, window, _, terminal)) = listening_desk("child-box-shell") else {
-        return;
-    };
-    let child = started(&world, &terminal, &["sh", "-c", "codex; exec sh"]);
-    window.wait_for("↳");
-    look_at(&world, &window, &child);
-    world.call("terminal.send", json!({"terminal": child, "text": "quit"}));
-    window.wait_without("codex · idle");
-    window.types("echo fell\r");
-    window.wait_for("echo fell");
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    let screen = world.call("terminal.read", json!({"terminal": child}));
-    assert!(
-        !screen["text"].as_str().unwrap().contains("echo fell"),
-        "{screen}"
-    );
-    window.types("\x1b");
-    window.wait_without("from ~ · ~ #1");
-    assert_eq!(heard(&world), "");
 }
 
 #[test]
@@ -641,51 +607,25 @@ fn a_message_goes_to_no_program_that_came_in_front_meanwhile() {
     look_at(&world, &window, &child);
     let of = |what: &str| world.call(what, json!({"terminal": child}));
     let agent = of("terminal.get")["foreground"]["pid"].to_string();
-    window.types("echo fell\r");
-    window.wait_for("sending");
-    let ended = std::process::Command::new("kill")
-        .args(["-9", &agent])
-        .status();
-    assert!(ended.unwrap().success());
-    window.wait_without("sending");
-    window.wait_for("echo fell");
-    window.wait_for("not sent");
-    let screen = of("terminal.read");
-    let screen = screen["text"].as_str().unwrap();
-    // What codex had not read yet stands on the line of the shell. Its Enter never comes there.
-    assert!(
-        !screen.lines().any(|line| line.trim() == "fell"),
-        "{screen}"
-    );
-}
-
-#[test]
-fn a_message_waits_in_the_field_until_it_is_there() {
-    let Some((world, window, _, terminal)) = desk("child-box-late") else {
-        return;
-    };
-    let child = started(&world, &terminal, &["codex"]);
-    window.wait_for("↳");
-    look_at(&world, &window, &child);
-    let other = Window::open_known(&world);
     // Core doesn't send while a person has something half written there.
-    window.types("\t");
-    window.wait_for("back to the text");
     window.types("a draft");
     window.wait_for("a draft");
-    window.types("\t");
-    window.wait_for("keys to the program");
-    window.types("the secret message\r");
-    window.wait_for("sending");
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    window.wait_for("the secret message");
-
-    world.call("terminal.kill", json!({"terminal": child}));
-    window.wait_for("codex · ended");
-    window.wait_for("the secret message");
-    window.wait_without("sending");
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert!(!other.screen().contains("secret"), "{}", other.screen());
+    let message = json!({"target": child, "text": "echo fell"}).to_string();
+    let sent = std::thread::scope(|scope| {
+        let sent = scope.spawn(|| world.run(&["api", "call", "agent.message", &message]));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let ended = std::process::Command::new("kill")
+            .args(["-9", &agent])
+            .status();
+        assert!(ended.unwrap().success());
+        sent.join().unwrap()
+    });
+    assert!(!sent.status.success(), "{sent:?}");
+    let screen = of("terminal.read");
+    assert!(
+        !screen["text"].as_str().unwrap().contains("fell"),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -780,7 +720,7 @@ fn a_child_is_found_by_the_name_that_its_starter_gave() {
         .status
         .success());
     assert!(world.run(&["agent", "focus", "tests"]).status.success());
-    window.wait_for("Message to tests");
+    window.wait_for(" ✕ ");
     // With a tab of its own it keeps the name.
     assert!(world.run(&["agent", "reattach", "tests"]).status.success());
     let kept = world.result(&["agent", "get", "tests"]);

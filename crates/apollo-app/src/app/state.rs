@@ -30,7 +30,7 @@ impl PopupPaneState {
         area: ratatui::layout::Rect,
     ) -> Option<crate::popup_size::PopupResolvedGeometry> {
         let geometry = crate::popup_size::resolve_popup_geometry(self.width, self.height, area)?;
-        Some(if self.peek.is_some() { geometry.with_field() } else { geometry })
+        Some(if self.peek.is_some() { geometry.as_card() } else { geometry })
     }
 }
 
