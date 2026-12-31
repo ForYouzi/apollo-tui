@@ -169,10 +169,12 @@ FONTS
 HOME_REAL=$TC/home
 DEMO=$AE_HOME/apollo-demo
 DEMO_REAL=$HOME_REAL/apollo-demo
+SHOP=$AE_HOME/storefront
+SHOP_REAL=$HOME_REAL/storefront
 RHOME=$T/rhome
 RHOME_REAL=$TC/rhome
 OUT=$T/out
-for d in "$DEMO/src" "$T/fakebin" "$T/rbin" "$T/work" "$OUT" \
+for d in "$DEMO/src" "$SHOP" "$T/fakebin" "$T/rbin" "$T/work" "$OUT" \
     "$RHOME/.config/apollo" "$RHOME/.local/state" "$RHOME/.local/share" \
     "$RHOME/.cache" "$RHOME/run" "$RHOME/tmp" "$RHOME/web-api/src"; do
     guard_dir "$d"
@@ -257,14 +259,18 @@ fn main() {
 EOF
 printf '# apollo-demo\n\nA tiny project for the Apollo TUI screenshots.\n' >"$DEMO/README.md"
 printf -- '- Cmd+click a path to open it\n- ctrl+q is the prefix\n' >"$DEMO/notes.txt"
+# demo_git FOLDER ARGS...
 demo_git() {
-    (cd "$DEMO" && /usr/bin/env -i HOME="$HOME_REAL" PATH=/usr/bin:/bin \
+    (cd "$1" && shift && /usr/bin/env -i HOME="$HOME_REAL" PATH=/usr/bin:/bin \
         GIT_CONFIG_NOSYSTEM=1 LANG=C \
         GIT_AUTHOR_DATE=2026-11-30T10:00:00Z GIT_COMMITTER_DATE=2026-11-30T10:00:00Z \
         git "$@")
 }
-{ demo_git init -q . && demo_git add -A && demo_git commit -q -m "Greet by name"; } ||
-    die "could not make the demo repo"
+printf '# storefront\n\nThe shop that the demo agents work on.\n' >"$SHOP/README.md"
+for repo in "$DEMO" "$SHOP"; do
+    { demo_git "$repo" init -q . && demo_git "$repo" add -A && demo_git "$repo" commit -q -m "Greet by name"; } ||
+        die "could not make the demo repo"
+done
 cat >"$DEMO/src/main.rs" <<'EOF'
 use apollo_demo::greet;
 
@@ -337,9 +343,9 @@ while :; do sleep 60; done
 EOF
 cat >"$T/bin/review-demo" <<'EOF'
 #!/bin/sh
-printf '\033]0;Review changes\007\033]7501;state=idle:app=pi\007Review is idle.\n'
+printf '\033]0;Fix the login\007\033]7501;state=idle:app=pi\007Waiting for a task.\n'
 IFS= read -r _ || exit 1
-printf '\033]7501;state=blocked:app=pi\007Review ready. Waiting for approval.\n'
+printf '\033]7501;state=blocked:app=pi\007The fix is ready. Waiting for approval.\n'
 exec sleep 600
 EOF
 ln -s review-demo "$T/bin/pi"
@@ -507,6 +513,21 @@ wait_absent() {
     done
     return 1
 }
+# wait_agent_row WINDOW MARK NAME WORD SECONDS: an agent in the sidebar, whose status is the line
+# below its name. MARK is the edge and the sign of the selection.
+HERE_EDGE='▌ '
+OTHER_EDGE='▎ '
+ANY_EDGE='(▌|▎)[ >]'
+SELECTED='(▌|▎)>'
+wait_agent_row() {
+    local deadline=$(($(date +%s) + $5))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        cap "$1" | awk 'NR > 1 { print last "\t" $0 } { last = $0 }' |
+            LC_ALL=C grep -Eq -- "│$2 [^ ]+ $3 *"$'\t'".*│(▌|▎) +$4( · [^ ]+)? *\$" && return 0
+        sleep 0.2
+    done
+    return 1
+}
 # Select a rendered tree row without assuming how many terminal siblings precede it.
 select_tree_row() {
     local step
@@ -596,8 +617,8 @@ hcli tab focus "$T1" >/dev/null || die "could not focus idle agent"
 prefix ui b
 typing ui
 wait_for ui '│  Agents .* Local .* 1 *$' 8 || scene_failed ui "agent section did not open"
-wait_for ui '│.* test +○ idle *()? *$' 8 || scene_failed ui "focused idle agent missing"
-wait_for ui '│ +Claude Code +[^ ]+ * *$' 5 || scene_failed ui "idle pane title missing"
+wait_agent_row ui "$HERE_EDGE" test Idle 8 || scene_failed ui "focused idle agent missing"
+wait_for ui ' 1 test ' 5 || scene_failed ui "the tab does not have the name of its agent"
 wait_for ui '│( |>) apollo-demo  +main *$' 5 || scene_failed ui "single agent workspace missing"
 shoot ui focus-single
 hcli pane send-keys "$P1" enter >/dev/null || die "could not start demo work"
@@ -605,13 +626,27 @@ hcli pane wait-output "$P1" --match '? for shortcuts' --timeout 10000 >/dev/null
     die "fake claude drew nothing"
 wait_agent "$P1" working || die "demo agent did not report working"
 hcli agent rename "$P1" builder >/dev/null || die "could not name builder"
-review=$(hcli workspace create --label release-review --cwd "$DEMO_REAL" --no-focus) || die "could not create review workspace"
+review=$(hcli workspace create --cwd "$SHOP_REAL" --no-focus) || die "could not create review workspace"
 REVIEW_WS=$(printf '%s' "$review" | jget result.workspace.workspace_id) || die "missing review workspace"
 review_pane=$(printf '%s' "$review" | jget result.root_pane.pane_id) || die "no review pane"
 hcli pane wait-output "$review_pane" --match 'demo@apollo' --timeout 10000 >/dev/null || die "review shell not ready"
 hcli pane run "$review_pane" review-demo >/dev/null || die "could not start review fixture"
 wait_agent "$review_pane" idle || die "review fixture did not report idle"
-hcli agent rename "$review_pane" reviewer >/dev/null || die "could not name reviewer"
+# Nobody names the other two: one has the title of its session, a new one the name of its pane.
+created=$(hcli tab create --workspace "$REVIEW_WS" --cwd "$SHOP_REAL" --no-focus) || die "no tab for a new agent"
+new_pane=$(printf '%s' "$created" | jget result.root_pane.pane_id)
+hcli pane wait-output "$new_pane" --match 'demo@apollo' --timeout 10000 >/dev/null || die "shell of the new agent not ready"
+hcli pane run "$new_pane" claude >/dev/null || die "could not start a new agent"
+wait_agent "$new_pane" idle || die "new agent did not report idle"
+# One that builder started.
+starter=$(hcli pane get "$P1" | jget result.pane.terminal_id) || die "builder has no terminal"
+# starts NAME PROGRAM: another agent, as builder would start it. Prints its terminal.
+starts() {
+    "$T/bin/isolated" "$CORE" --json run --bg --no-notify --parent "$starter" --name "$1" \
+        --cwd "$DEMO_REAL" "$2" </dev/null | jget address
+}
+tests=$(starts tests "$T/bin/codex") || die "could not start tests"
+wait_agent_row ui "$OTHER_EDGE ↳" tests Working 10 || scene_failed ui "tests is not below builder"
 hcli tab rename "$T2" changes >/dev/null || die "could not name changes tab"
 
 hcli pane wait-output "$P2" --match 'demo@apollo' --timeout 10000 >/dev/null
@@ -626,15 +661,16 @@ hcli pane wait-output "$P2" --match 'no changes added' --timeout 10000 >/dev/nul
 # --- 1 hero, 2 prefix -----------------------------------------------------------
 hcli tab focus "$T1" >/dev/null
 sleep 1.5
-wait_for ui 'builder #1' 10 || die "no focused agent name on tab 1"
-wait_for ui '│  Agents .* Local .* 2 *$' 5 || scene_failed ui "index count does not match"
-wait_for ui '│.* builder +● working *()? *$' 5 || scene_failed ui "working builder is not pinned"
-wait_for ui '│.* reviewer +○ idle *()? *$' 5 || scene_failed ui "idle reviewer missing"
+wait_for ui ' 1 builder ' 10 || die "no focused agent name on tab 1"
+wait_for ui '│  Agents .* Local .* 4 *$' 5 || scene_failed ui "index count does not match"
+wait_agent_row ui "$HERE_EDGE" builder Working 5 || scene_failed ui "working builder is not pinned"
+wait_agent_row ui "$OTHER_EDGE" 'Fix the login' Idle 5 || scene_failed ui "agent with a title missing"
+wait_agent_row ui "$OTHER_EDGE" 'storefront #2' Idle 5 || scene_failed ui "a new agent has no name of its pane"
 wait_for ui '│  Terminals .* Local .* 2 *$' 5 || scene_failed ui "mixed roster is missing its two ordinary terminals"
 shoot ui ledger-overview
 hcli pane send-keys "$review_pane" enter >/dev/null || die "could not advance reviewer"
 wait_agent "$review_pane" blocked || die "review fixture did not report blocked"
-wait_for ui '│.* reviewer +! blocked *()? *$' 5 || scene_failed ui "missing blocked reviewer"
+wait_agent_row ui "$OTHER_EDGE" 'Fix the login' 'Needs you' 5 || scene_failed ui "missing blocked reviewer"
 shoot ui hero
 "$PYTHON_BIN" -I - "$OUT/graphics/hero.json" <<'PYHERO' || die "hero shows no inline image from the agent pane"
 import json, sys
@@ -650,12 +686,12 @@ for scope in 'Focus workspace' 'All workspaces'; do
     tm send-keys -t "$SESSION:ui" Enter
     if [ "$scope" = 'Focus workspace' ]; then
         wait_for ui '│  Agents .*All workspaces *$' 5 || scene_failed ui "workspace was not pinned"
-        cap ui | grep -Eq '│.*reviewer +! blocked' && scene_failed ui "hidden reviewer still visible"
+        cap ui | grep -q 'Fix the login' && scene_failed ui "hidden reviewer still visible"
     else
-        wait_for ui '│  Agents .* Local .* 2 *$' 5 || scene_failed ui "all-workspaces scope not restored"
+        wait_for ui '│  Agents .* Local .* 4 *$' 5 || scene_failed ui "all-workspaces scope not restored"
     fi
     typing ui
-    wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "scope action redirected input"
+    wait_agent_row ui "$HERE_EDGE" builder Working 5 || scene_failed ui "scope action redirected input"
 done
 # Check the first-create prompt against the API, not just its pixels.
 workspace_ids() {
@@ -668,7 +704,7 @@ tm send-keys -t "$SESSION:ui" C-c Enter
 wait_for ui 'esc cancel' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "blank name created a workspace"
 tm send-keys -t "$SESSION:ui" Escape
 wait_absent ui 'esc cancel' 5 || die "cancel did not close new workspace prompt"
-wait_for ui '│    builder +● working * *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "cancel changed the original workspace"
+wait_agent_row ui "$HERE_EDGE" builder Working 5 && [ "$(workspace_ids)" = "$before_names" ] || die "cancel changed the original workspace"
 prefix ui N
 wait_for ui 'esc cancel' 5 || scene_failed ui "cannot enter a workspace name"
 tm send-keys -t "$SESSION:ui" -l 'named-demo'
@@ -677,17 +713,19 @@ wait_for ui '│( |>) named-demo ( +.*)?$' 8 || scene_failed ui "named 
 NAMED_WS=$(hcli workspace list | "$PYTHON_BIN" -I -c 'import json,sys; w, = [w for w in json.load(sys.stdin)["result"]["workspaces"] if w["label"]=="named-demo" and w["focused"]]; print(w["workspace_id"])') || die "expected exactly one named focused workspace"
 hcli workspace focus "$WS" >/dev/null || die "cannot refocus fixture workspace"
 hcli workspace close "$NAMED_WS" >/dev/null || die "cannot close named fixture workspace"
-wait_for ui '│    builder +● working * *$' 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
+wait_agent_row ui "$HERE_EDGE" builder Working 5 && [ "$(workspace_ids)" = "$before_names" ] || die "fixture workspaces did not round-trip"
 prefix ui M-Down
-wait_for ui '│ >  󰏿 reviewer +! blocked *$' 5 || scene_failed ui "reviewer not previewed in index"
-wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "preview moved input focus"
+wait_agent_row ui "$SELECTED ↳" tests Working 5 || scene_failed ui "tests not previewed in index"
+tm send-keys -t "$SESSION:ui" M-Down
+wait_agent_row ui "$SELECTED" 'Fix the login' 'Needs you' 5 || scene_failed ui "reviewer not previewed in index"
+wait_agent_row ui "$HERE_EDGE" builder Working 5 || scene_failed ui "preview moved input focus"
 shoot ui focus-preview
 typing ui
 hcli workspace focus "$REVIEW_WS" >/dev/null || die "cannot focus blocked reviewer"
-wait_for ui '│   󰏿 reviewer +! blocked * *$' 5 || scene_failed ui "blocked reviewer is not pinned"
+wait_agent_row ui "$HERE_EDGE" 'Fix the login' 'Needs you' 5 || scene_failed ui "blocked reviewer is not pinned"
 shoot ui focus-blocked
 hcli workspace focus "$WS" >/dev/null || die "could not return to builder"
-wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "builder not focused"
+wait_agent_row ui "$HERE_EDGE" builder Working 5 || scene_failed ui "builder not focused"
 # Only the real hostname pill turns into Control Mode, so this scene swaps it in
 # for the fixed label. The hostname is on screen only between captures.
 demo_label='type = "text", text = "apollo"'
@@ -697,14 +735,14 @@ prefix ui r
 typing ui
 sleep 5 # The reload notice clears.
 prefix ui
-wait_for ui 'Control Mode.*builder #1' 3 || scene_failed ui "the prefix drew no Control Mode label on the tab bar"
+wait_for ui 'Control Mode.* 1 builder ' 3 || scene_failed ui "the prefix drew no Control Mode label on the tab bar"
 shoot ui prefix
 typing ui
 sed "s/type = \"session\"/$demo_label/" "$AE_CONFIG" >"$T/prefix-config" && cat "$T/prefix-config" >"$AE_CONFIG" ||
     die "could not restore the demo label"
 prefix ui r
 typing ui
-wait_for ui ' apollo .*builder #1' 5 || scene_failed ui "the demo label did not return"
+wait_for ui ' apollo .* 1 builder ' 5 || scene_failed ui "the demo label did not return"
 sleep 5
 
 # --- 3 links ----------------------------------------------------------------------
@@ -716,26 +754,26 @@ note "links capture holds $links OSC 8 link(s)"
 [ "$links" -gt 0 ] || die "links capture holds no OSC 8 link"
 
 hcli tab focus "$T1" >/dev/null || die "could not focus builder before browsing"
-wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "builder is not the input pane"
+wait_agent_row ui "$HERE_EDGE" builder Working 5 || scene_failed ui "builder is not the input pane"
 prefix ui w
 wait_for ui '│> apollo-demo ( +.*)?$' 5 || scene_failed ui "workspace selection is not visible"
 tm send-keys -t "$SESSION:ui" Down
-wait_for ui '│ >   builder +● working *$' 5 || scene_failed ui "builder is not selected"
+wait_agent_row ui "$SELECTED" builder Working 5 || scene_failed ui "builder is not selected"
 shoot ui workspace-tree
-select_tree_row ui '│>(|) release-review ( +.*)?$' || scene_failed ui "review workspace not selected"
+select_tree_row ui '│>(|) storefront ( +.*)?$' || scene_failed ui "review workspace not selected"
 tm send-keys -t "$SESSION:ui" Left
-wait_for ui '│( |>) release-review  +1·blocked *$' 5 || scene_failed ui "folded review lost its urgency"
+wait_for ui '│( |>) storefront  +2·Needs you *$' 5 || scene_failed ui "folded review lost its urgency"
 prefix ui
-wait_for ui '│  Agents .* Local .* 2 *$' 5 || scene_failed ui "folded index lost a live agent"
-wait_for ui '│( |>) release-review  +1·blocked *$' 5 || scene_failed ui "folded index lost hidden urgency"
+wait_for ui '│  Agents .* Local .* 4 *$' 5 || scene_failed ui "folded index lost a live agent"
+wait_for ui '│( |>) storefront  +2·Needs you *$' 5 || scene_failed ui "folded index lost hidden urgency"
 shoot ui ledger-folded
 prefix ui w
 wait_for ui '│> apollo-demo ( +.*)?$' 5 || scene_failed ui "workspace picker did not return"
-select_tree_row ui '│>(|) release-review ( +.*)?$' || scene_failed ui "folded workspace not selected"
+select_tree_row ui '│>(|) storefront ( +.*)?$' || scene_failed ui "folded workspace not selected"
 tm send-keys -t "$SESSION:ui" Right
-wait_for ui '│ [ >]  󰏿 reviewer +! blocked *$' 5 || scene_failed ui "unfold did not restore the reviewer"
+wait_agent_row ui "$ANY_EDGE" 'Fix the login' 'Needs you' 5 || scene_failed ui "unfold did not restore the reviewer"
 prefix ui
-wait_for ui '│  Agents .* Local .* 2 *$' 5 || scene_failed ui "tree selection did not close"
+wait_for ui '│  Agents .* Local .* 4 *$' 5 || scene_failed ui "tree selection did not close"
 
 prefix ui p
 wait_for ui 'Command palette' 5 || scene_failed ui "command palette did not open"
@@ -783,7 +821,7 @@ shoot ui zoom
 
 # --- 6 agents that agents started, background, the list of agents -------------------
 hcli tab focus "$T1" >/dev/null || die "could not focus builder for its agents"
-wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "builder is not the pane of its agents"
+wait_agent_row ui "$HERE_EDGE" builder Working 5 || scene_failed ui "builder is not the pane of its agents"
 prefix ui C
 agents_list='Start an agent +3 installed'
 wait_for ui "$agents_list" 10 || scene_failed ui "the list of agents did not open with the three of the demo"
@@ -792,28 +830,20 @@ tm send-keys -t "$SESSION:ui" Escape
 wait_absent ui "$agents_list" 5 || scene_failed ui "the list of agents did not close"
 typing ui
 
-starter=$(hcli pane get "$P1" | jget result.pane.terminal_id) || die "builder has no terminal"
-# starts NAME PROGRAM: another agent, as builder would start it. Prints its terminal.
-starts() {
-    "$T/bin/isolated" "$CORE" --json run --bg --no-notify --parent "$starter" --name "$1" \
-        --cwd "$DEMO_REAL" "$2" </dev/null | jget address
-}
-tests=$(starts tests "$T/bin/codex") || die "could not start tests"
-wait_for ui '│ +↳ +[^ ]+ +tests +● working' 10 || scene_failed ui "tests is not below builder"
 docs=$(starts docs "$T/bin/docs-demo") || die "could not start docs"
-wait_for ui '│ +↳ +[^ ]+ +docs +○ idle' 10 || scene_failed ui "docs is not below builder"
+wait_agent_row ui "$OTHER_EDGE ↳" docs Idle 10 || scene_failed ui "docs is not below builder"
 notes=$(starts notes "$T/bin/notes-demo") || die "could not start notes"
-wait_for ui '│ +↳ +[^ ]+ +notes +○ idle' 10 || scene_failed ui "notes is not below builder"
+wait_agent_row ui "$OTHER_EDGE ↳" notes Idle 10 || scene_failed ui "notes is not below builder"
 hcli agent focus "$notes" >/dev/null || die "could not look at notes"
 wait_for ui 'notes · idle · from builder' 5 || scene_failed ui "no box for notes"
 prefix ui t
 typing ui
-wait_for ui ' notes #4 ' 8 || scene_failed ui "notes was not kept as a tab"
+wait_for ui ' 4 notes ' 8 || scene_failed ui "notes was not kept as a tab"
 wait_absent ui '↳ +[^ ]+ +notes' 5 || scene_failed ui "the kept agent is still below builder"
 : >"$T/kept"
 hcli tab focus "$T1" >/dev/null || die "could not go back to builder"
-wait_for ui '│ +[^ ]+ +notes +● working' 8 || scene_failed ui "the kept agent does not work"
-wait_for ui '│    builder +● working * *$' 5 || scene_failed ui "builder lost the focus"
+wait_agent_row ui "$OTHER_EDGE" notes Working 8 || scene_failed ui "the kept agent does not work"
+wait_agent_row ui "$HERE_EDGE" builder Working 5 || scene_failed ui "builder lost the focus"
 sleep 1
 shoot ui agent-children
 hcli agent focus "$tests" >/dev/null || die "could not look at tests"
@@ -844,9 +874,6 @@ hcli pane wait-output "$bench_pane" --match 'demo@apollo' --timeout 10000 >/dev/
 hcli pane run "$bench_pane" bench-demo >/dev/null || die "could not start the background agent"
 wait_agent "$bench_pane" working || die "background agent did not report working"
 hcli agent rename "$bench_pane" benchmark >/dev/null || die "could not name the background agent"
-# Without a pane, the list shows only the title that an integration reports.
-hcli pane report-metadata "$bench_pane" --source demo --agent codex --title 'Measure the start time' >/dev/null ||
-    die "could not report the title of the background agent"
 bench=$(hcli agent get "$bench_pane" | jget result.agent.terminal_id) || die "background agent has no terminal"
 hcli agent detach "$bench_pane" >/dev/null || die "could not detach the background agent"
 wait_for ui 'BACKGROUND' 8 || scene_failed ui "no background section"
@@ -865,9 +892,10 @@ sleep 2.5
 shoot remote remote
 
 hcli workspace rename "$WS" "Command line tooling / release validation workspace" >/dev/null || die "could not set long workspace name"
-hcli agent rename "$P1" integration-builder-release-abc >/dev/null || die "could not set long agent name"
+hcli agent rename "$P1" integration-builder-release-candidate >/dev/null || die "could not set long agent name"
 hcli tab focus "$T1" >/dev/null || die "could not focus long agent"
-wait_for ui '│    integration-.*… +● working * *$' 5 || scene_failed ui "long label did not preserve state"
+wait_agent_row ui "$HERE_EDGE" 'integration-.*…' Working 5 || scene_failed ui "long label did not preserve state"
+wait_for ui ' 1 integration-' 5 || scene_failed ui "the tab does not follow the name of its agent"
 shoot ui ledger-long-names
 hcli workspace rename "$WS" apollo-demo >/dev/null || die "could not restore workspace label"
 hcli agent rename "$P1" builder >/dev/null || die "could not restore builder name"
@@ -894,8 +922,10 @@ privacy_check "$OUT" || exit 1
 import pathlib, re, runpy, sys
 renderer = runpy.run_path(sys.argv[2])
 parse, width = renderer["parse_line"], renderer["char_width"]
-# The active entry leans like a tab; every other entry is plain text on its card.
-item = re.compile(r"^│ (?P<mark>[ >])  (?P<icon>|󰏿|>_) (?P<name>.+?) +[○●!▶·] (?P<status>idle|working|blocked|running|unknown|done)(?: *)?$")
+# An entry is an edge, the sign of the selection, an icon and a name. The status of an agent is
+# below its name, that of a terminal at the right.
+item = re.compile(r"^│(?P<edge>[▌▎])(?P<mark>[ >]) (?:↳ )?(?P<icon>\S+) (?P<name>\S.*?)(?: +[▶·○] (?P<runs>running|idle|unknown|done))? *$")
+second = re.compile(r"^│[▌▎] +(?P<status>Needs you|Working|Done|Idle)(?: · \S+)* *$")
 header = re.compile(r"^│[ >][\uf114] (?P<name>[^]+) ")
 
 # The SVG parser intentionally ignores SGR underline; inspect only this modifier
@@ -923,7 +953,7 @@ def sidebar_underlined(line):
             if cells:
                 column += cells[-1].col + width(cells[-1].char)
     return False
-for scene, marker, name, word in [("focus-single", "", "test", "idle"), ("ledger-overview", "", "builder", "working"), ("focus-preview", ">", "reviewer", "blocked"), ("focus-blocked", "", "reviewer", "blocked"), ("ledger-long-names", "", "integration-", "working"), ("workspace-tree", ">", "builder", "working")]:
+for scene, marker, name, word in [("focus-single", "", "test", "Idle"), ("ledger-overview", "", "builder", "Working"), ("focus-preview", ">", "Fix the login", "Needs you"), ("focus-blocked", "", "Fix the login", "Needs you"), ("ledger-long-names", "", "integration-", "Working"), ("workspace-tree", ">", "builder", "Working")]:
     lines = pathlib.Path(sys.argv[1], scene + ".ansi").read_text(encoding="utf-8").splitlines()
     rows = [[c for c in parse(line) if 120 <= c.col < 160] for line in lines]
     texts = ["".join(c.char for c in cells).rstrip() for cells in rows]
@@ -940,22 +970,24 @@ for scene, marker, name, word in [("focus-single", "", "test", "idle"), ("led
     active = 0
     for y, (cells, text) in enumerate(zip(rows, texts)):
         if re.search(r"^│.*[┃│]", text):
-            raise SystemExit(scene + ": the sidebar must not draw colored lines")
+            raise SystemExit(scene + ": the sidebar must have no lines between its entries")
         match = item.match(text)
-        if not match:
+        # The focused pane is also pinned above the tree, without a header.
+        if not match or texts[y - 1].startswith("│  Focused pane"):
             continue
-        expected = (match["name"].startswith(name) and match["status"] == word
-                    and match["mark"] == marker)
-        solid = match["mark"] == ""
-        active += solid
-        identity, state = cells[match.start("name")], cells[match.start("status")]
-        # On the solid block one ink marks everything; elsewhere the status has its own.
-        if not (identity.fg and state.fg and (identity.fg == state.fg) == solid
-                and all(c.bold and c.fg == identity.fg for c in cells[slice(*match.span("name"))])
-                and all(c.bold and c.fg == state.fg for c in cells[match.start("status") - 2:match.end("status")] if c.char.strip())):
-            raise SystemExit(scene + ": focus name or status styling missing")
-        if expected and match["icon"] != ("󰏿" if name == "reviewer" else ""):
-            raise SystemExit(scene + ": missing CLI icon or incorrect spacing")
+        below, status = rows[y + 1], second.match(texts[y + 1])
+        terminal = match["icon"] == ">_"
+        terminal_found |= terminal
+        if not terminal and not status:
+            raise SystemExit(scene + ": the status is not below the name of an agent")
+        identity, here = cells[match.start("name")], match["edge"] == "▌"
+        active += here
+        if not all(c.bold and c.fg == identity.fg for c in cells[slice(*match.span("name"))]):
+            raise SystemExit(scene + ": a name must be bold in one color")
+        if not identity.bg or any(c.bg != identity.bg for c in [*cells[1:], *below[1:]]):
+            raise SystemExit(scene + ": an entry must have one background on both lines")
+        if any((c.char, c.fg) != (match["edge"], cells[1].fg) for c in (cells[1], below[1])):
+            raise SystemExit(scene + ": an entry must have one edge on both lines")
         above = next((h for h in range(y - 1, -1, -1) if header.match(texts[h])), None)
         if above is None:
             raise SystemExit(scene + ": workspace header missing above item")
@@ -971,36 +1003,29 @@ for scene, marker, name, word in [("focus-single", "", "test", "idle"), ("led
         if not (pill[0].bg and all(c.bg == pill[0].bg for c in pill)
                 and all(c.fg == pill[0].bg and c.bg == strip for c in ends) and strip != pill[0].bg):
             raise SystemExit(scene + ": workspace name must be a pill on its header row")
-        expected_workspace = "release-review" if name == "reviewer" else "apollo-demo"
-        if scene == "ledger-long-names":
-            expected_workspace = "Command line tooling"
-        if expected and not title["name"].startswith(expected_workspace):
-            raise SystemExit(scene + ": workspace header identity does not match item")
-        below = rows[y + 1] if y + 1 < len(rows) else []
-        task = [c for c in below[2:] if c.char.strip() and c.char != ""]
-        if not task or task[0].col != identity.col:
-            raise SystemExit(scene + ": task does not align with name")
-        if not all(c.italic and c.dim != solid for c in task):
-            raise SystemExit(scene + ": task and age must be italic, and dim off the solid block")
-        if solid:
-            shape = [(c.char, c.fg) for c in (cells[2], cells[-1], below[1], below[-2])]
-            wanted = [("", identity.bg), ("", identity.bg)] * 2
-            block = [*cells[3:-1], *below[2:-2]]
-            if shape != wanted or any(c.bg != identity.bg for c in block) or strip == identity.bg:
-                raise SystemExit(scene + ": the active item must be one solid slanted block")
-        elif not identity.bg or any(c.bg != identity.bg for c in [*cells[1:], *below[1:]]):
-            raise SystemExit(scene + ": an item must have one background on both lines")
-        if y + 2 < len(rows):
-            if texts[y + 2] == "│" and y + 3 < len(rows) and item.match(texts[y + 3]):
-                raise SystemExit(scene + ": unexpected sibling gap")
-            if re.match(r"^│    ", texts[y + 2]) and not item.match(texts[y + 2]):
-                raise SystemExit(scene + ": grouped notes must have only two lines")
         if any(sidebar_underlined(lines[row]) for row in (above, y, y + 1)):
             raise SystemExit(scene + ": sidebar hover must not underline text")
-        terminal_found |= match["icon"] == ">_"
-        if expected:
-            print(f"{scene}: {name} {identity.fg}, {word} {state.fg}, background {state.bg}")
-            found = True
+        if y + 3 < len(rows) and texts[y + 2] == "│" and item.match(texts[y + 3]):
+            raise SystemExit(scene + ": unexpected sibling gap")
+        if terminal:
+            continue
+        state = below[status.start("status")]
+        if state.col != identity.col:
+            raise SystemExit(scene + ": the status does not align with the name")
+        if state.fg == identity.fg and status["status"] in ("Working", "Needs you"):
+            raise SystemExit(scene + ": a status that matters needs a color of its own")
+        if not (match["name"].startswith(name) and status["status"] == word
+                and here == (scene != "focus-preview") and (match["mark"] == ">") == (marker == ">")):
+            continue
+        if match["icon"] != ("󰏿" if name == "Fix the login" else ""):
+            raise SystemExit(scene + ": missing CLI icon or incorrect spacing")
+        expected_workspace = "storefront" if name == "Fix the login" else "apollo-demo"
+        if scene == "ledger-long-names":
+            expected_workspace = "Command line tooling"
+        if not title["name"].startswith(expected_workspace):
+            raise SystemExit(scene + ": workspace header identity does not match item")
+        print(f"{scene}: {name} {identity.fg}, {word} {state.fg}, background {state.bg}")
+        found = True
     if active > 1:
         raise SystemExit(scene + ": only one item can be active")
     if not found:

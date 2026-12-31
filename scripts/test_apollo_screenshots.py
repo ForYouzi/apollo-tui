@@ -184,31 +184,17 @@ guard_dir() { mkdir -p "$1"; }
             )
         }
         examples = {
-            "idle pane title missing": "│     Claude Code                 1s ",
             "single agent workspace missing": "│  apollo-demo              main",
-            "scope action redirected input": "│    builder               ● working ",
-            "cancel changed the original workspace": "│    builder               ● working ",
             "named workspace did not open": "│  named-demo ",
-            "fixture workspaces did not round-trip": "│    builder               ● working ",
-            "reviewer not previewed in index": "│ >  󰏿 reviewer              ! blocked",
-            "preview moved input focus": "│    builder               ● working ",
-            "blocked reviewer is not pinned": "│   󰏿 reviewer              ! blocked ",
-            "builder not focused": "│    builder               ● working ",
-            "builder is not the input pane": "│    builder               ● working ",
             "workspace selection is not visible": "│> apollo-demo              main",
-            "builder is not selected": "│ >   builder               ● working",
-            "review workspace not selected": "│> release-review           main",
-            "folded review lost its urgency": "│  release-review      1·blocked",
-            "folded index lost hidden urgency": "│  release-review      1·blocked",
+            "review workspace not selected": "│> storefront           main",
+            "folded review lost its urgency": "│  storefront      2·Needs you",
+            "folded index lost hidden urgency": "│  storefront      2·Needs you",
             "workspace picker did not return": "│> apollo-demo              main",
-            "folded workspace not selected": "│> release-review      1·blocked",
-            "unfold did not restore the reviewer": "│    󰏿 reviewer              ! blocked",
-            "long label did not preserve state": "│    integration-…         ● working ",
+            "folded workspace not selected": "│> storefront      2·Needs you",
         }
         for message, row in examples.items():
             variants = [row]
-            if message == "unfold did not restore the reviewer":
-                variants.append(row.replace("│   ", "│ > ", 1))
             if row.startswith(("│ ", "│ ")):
                 variants.append(row.replace("│ ", "│>", 1))
             for variant in variants:
@@ -218,6 +204,41 @@ guard_dir() { mkdir -p "$1"; }
             if re.match(r"│[ >][]", row):
                 result = self.grep_row(waits[message], row[:3] + " " + row[3:])
                 self.assertEqual(result.returncode, 1, "header has only one marker cell")
+
+    def test_agent_waits_match_the_name_and_the_status_below_it(self) -> None:
+        text = SHOTS.read_text(encoding="utf-8")
+        self.assertGreater(len(re.findall(r'wait_agent_row ui "\$[A-Z_]+_EDGE', text)), 15)
+        helper = re.search(r"(?ms)^HERE_EDGE=.*?^wait_agent_row\(\) \{\n.*?^\}", text).group()
+        with tempfile.TemporaryDirectory(prefix="apollo-capture-agents-") as root:
+            script = """cap() { cat screen.txt; }
+date() { echo 0; }
+sleep() { exit 1; }
+""" + helper + """
+sign=; [ "$2" = child ] && sign=' ↳'
+wait_agent_row ui "${!1}$sign" "$3" "$4" 0
+"""
+            Path(root, "wait.sh").write_bytes(script.encode("utf-8"))
+
+            def found(edge: str, name: str, status: str, *screen: str, place: str = "top") -> bool:
+                rows = [" " * 120 + row for row in ("│", *screen, "│")]
+                Path(root, "screen.txt").write_bytes("\n".join(rows).encode("utf-8"))
+                command = [BASH, "wait.sh", edge, place, name, status]
+                return subprocess.run(command, cwd=root, timeout=60).returncode == 0
+
+            here = ("│▌   builder", "│▌    Working · 12m")
+            self.assertTrue(found("HERE_EDGE", "builder", "Working", *here))
+            self.assertTrue(found("HERE_EDGE", "builder", "Working", here[0], "│▌    Working"))
+            self.assertFalse(found("OTHER_EDGE", "builder", "Working", *here), "it is focused")
+            self.assertFalse(found("SELECTED", "builder", "Working", *here), "it is not selected")
+            self.assertFalse(found("HERE_EDGE", "build", "Working", *here), "the whole name")
+            self.assertFalse(found("HERE_EDGE", "builder", "Idle", *here))
+            self.assertFalse(found("HERE_EDGE", "builder", "Working", here[0], "│", here[1]))
+            for edge in ("SELECTED", "ANY_EDGE"):
+                other = ("│▎> 󰏿 reviewer", "│▎    Needs you · <1m")
+                self.assertTrue(found(edge, "reviewer", "Needs you", *other))
+            child = ("│▎  ↳  tests", "│▎      Working · <1m")
+            self.assertTrue(found("OTHER_EDGE", "tests", "Working", *child, place="child"))
+            self.assertFalse(found("OTHER_EDGE", "tests", "Working", *child), "it is below its starter")
 
     def test_unicode_capture_waits_do_not_depend_on_windows_pipe_encoding(self) -> None:
         with mock.patch("subprocess._text_encoding", return_value="cp1252"):
@@ -281,14 +302,14 @@ cap() {
     case $row in
         0) echo ' >  builder' ;;
         1|2) echo ' >  terminal' ;;
-        3) echo '>folder release-review' ;;
+        3) echo '>folder storefront' ;;
         *) echo '> unknown' ;;
     esac
 }
 tm() { row=$((row + 1)); }
 wait_for() { cap "$1" | grep -Eq "$2"; }
 '''+ helper.group() + r'''
-select_tree_row ui 'release-review' || exit 10
+select_tree_row ui 'storefront' || exit 10
 [ "$row" = 3 ] || exit 11
 row=0
 select_tree_row ui 'MISSING-WORKSPACE' && exit 12
@@ -300,7 +321,7 @@ exit 0
         result = subprocess.run([BASH, "-c", script], capture_output=True, encoding="utf-8",
                                 timeout=60 if os.name == "nt" else 5)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(text.count("select_tree_row ui '│>(|) release-review"), 2)
+        self.assertEqual(text.count("select_tree_row ui '│>(|) storefront"), 2)
 
     def test_script_never_names_the_real_apollo_config(self) -> None:
         offenders = [
@@ -319,35 +340,30 @@ class CaptureStyleTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.out = Path(self.temp.name)
         for scene, marker, name, status in [
-            ("focus-single", "", "test", "idle"),
-            ("ledger-overview", "", "builder", "working"),
-            ("focus-preview", ">", "reviewer", "blocked"),
-            ("focus-blocked", "", "reviewer", "blocked"),
-            ("ledger-long-names", "", "integration-…", "working"),
-            ("workspace-tree", ">", "builder", "working"),
+            ("focus-single", " ", "test", "Idle"),
+            ("ledger-overview", " ", "builder", "Working"),
+            ("focus-preview", ">", "Fix the login", "Needs you"),
+            ("focus-blocked", " ", "Fix the login", "Needs you"),
+            ("ledger-long-names", " ", "integration-…", "Working"),
+            ("workspace-tree", ">", "builder", "Working"),
         ]:
-            workspace = "release-review" if name == "reviewer" else "apollo-demo"
+            workspace = "storefront" if name == "Fix the login" else "apollo-demo"
             if scene == "ledger-long-names":
                 workspace = "Command line tooling / relea…"
-            icon = "󰏿" if name == "reviewer" else ""
-            rows = [self.header(workspace), *self.item(marker, name, status, icon)]
+            icon = "󰏿" if name == "Fix the login" else ""
+            rows = [self.header(workspace), *self.agent(marker, name, status, icon, scene != "focus-preview")]
             if scene == "workspace-tree":
-                # The focused pinned card is deliberately still an ungrouped note.
-                rows[:0] = [
-                    "│  Focused pane",
-                    self.ink("   builder                 ● working", 111, "1"),
-                    "│    Checking CLI help",
-                    "│    apollo-demo",
-                    "│  workspaces",
-                ]
-                rows.extend(self.item(" ", "sh", "idle", ">_"))
+                # The focused agent is pinned above the tree too, without a header.
+                pinned = self.agent(" ", "builder", "Working", icon, True)
+                rows[:0] = ["│  Focused pane", *pinned, "│", "│  workspaces"]
+                rows.extend(self.terminal())
             (self.out / (scene + ".ansi")).write_text(
                 "\n".join(" " * 120 + row for row in rows) + "\n", encoding="utf-8"
             )
 
     TEXT = 250
 
-    STRIP, CARD, PICKED, ACCENT, PILL = 237, 235, 239, 214, 176
+    STRIP, CARD, PICKED, TINT, PILL = 237, 235, 239, 236, 176
 
     @staticmethod
     def ink(text: str, color: int, modifiers: str = "", bg: int = 235) -> str:
@@ -361,30 +377,25 @@ class CaptureStyleTest(unittest.TestCase):
             + self.ink(" main", self.TEXT, bg=self.STRIP)
         )
 
-    def item(self, marker: str, name: str, status: str, icon: str) -> list[str]:
-        """Two rows: a slanted solid block for the active item, else one card."""
-        glyph = {"idle": "○", "working": "●", "blocked": "!", "unknown": "·"}[status]
-        state = glyph + " " + status
-        indent = " " * (len(icon) + 1)
-        detail = "Checking CLI help        1s"
-        # The sidebar is 39 cells wide after its divider.
-        gap = " " * (32 - len(icon) - len(name) - len(state))
-        after = " " * (33 - len(indent) - len(detail))
-        if marker == "":
-            left, right = (self.ink(cap, self.ACCENT) for cap in "")
-            solid = lambda text, modifiers="": self.ink(text, 16, modifiers, bg=self.ACCENT)
-            return [
-                "│" + self.ink(" ", self.TEXT) + left + solid("  " + icon + " ") + solid(name, "1")
-                + solid(gap) + solid(state, "1") + solid(" ") + right,
-                "│" + left + solid("   " + indent) + solid(detail, "3") + solid(after) + right
-                + self.ink(" ", self.TEXT),
-            ]
-        bg = self.PICKED if marker == ">" else self.CARD
+    def agent(self, marker: str, name: str, status: str, icon: str, here: bool = False) -> list[str]:
+        """Two rows on one background, with an edge: the name, then the status below it."""
+        bg = self.PICKED if marker == ">" else self.TINT if here else self.CARD
+        edge = self.ink("▌" if here else "▎", self.PILL, bg=bg)
         plain = lambda text, modifiers="": self.ink(text, self.TEXT, modifiers, bg=bg)
+        color = {"Working": 220, "Needs you": 203}.get(status, 245)
+        # The sidebar is 39 cells wide after its divider.
         return [
-            "│" + plain(" " + marker + "  " + icon + " ") + plain(name, "1")
-            + plain(gap) + self.ink(state, 220, "1", bg=bg) + plain("  "),
-            "│" + plain("    " + indent) + plain(detail, "2;3") + plain(after + "  "),
+            "│" + edge + plain(marker + " " + icon + " ") + plain(name, "1") + plain(" " * (34 - len(name))),
+            "│" + edge + plain("    ") + self.ink(status, color, bg=bg)
+            + plain(" · 1m", "2") + plain(" " * (29 - len(status))),
+        ]
+
+    def terminal(self, state: str = "· unknown") -> list[str]:
+        plain = lambda text, modifiers="": self.ink(text, self.TEXT, modifiers)
+        edge = self.ink("▎", self.PILL)
+        return [
+            "│" + edge + plain("  >_ ") + plain("sh", "1") + plain(" " * 20) + self.ink(state, 245, "1") + plain("  "),
+            "│" + edge + plain("     ") + plain("Command unavailable", "2") + plain(" " * 14),
         ]
 
     def check_styles(self, legacy_encoding: bool = False) -> subprocess.CompletedProcess:
@@ -406,10 +417,10 @@ pathlib.Path.read_text = _legacy_read_text
         result = self.check_styles(legacy_encoding=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_grouped_two_line_notes_find_header_above_and_ignore_pinned_details(self) -> None:
+    def test_grouped_entries_of_two_lines_find_the_header_above_them(self) -> None:
         result = self.check_styles()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for scene, label in [("focus-single", "test"), ("focus-preview", "reviewer"), ("workspace-tree", "builder")]:
+        for scene, label in [("focus-single", "test"), ("focus-preview", "Fix the login"), ("workspace-tree", "builder")]:
             self.assertIn(f"{scene}: {label} ", result.stdout)
 
     def assert_rejected(self, scene: str, original: str, changed: str, message: str) -> None:
@@ -425,7 +436,7 @@ pathlib.Path.read_text = _legacy_read_text
             path.write_text(text, encoding="utf-8")
 
     def test_grouped_items_reject_a_blank_sibling_gap(self) -> None:
-        terminal = " " * 120 + self.item(" ", "sh", "idle", ">_")[0]
+        terminal = " " * 120 + self.terminal()[0]
         self.assert_rejected("workspace-tree", terminal, " " * 120 + "│\n" + terminal, "sibling gap")
 
     def test_terminals_heading_requires_exactly_one_plain_separator(self) -> None:
@@ -448,32 +459,31 @@ pathlib.Path.read_text = _legacy_read_text
                              blank + self.ink(" " * 39, 176) + "\n" + heading, "separator background")
         self.assert_rejected("ledger-overview", heading + "\n", heading + "\n" + blank + "\n", "blank below Terminals")
 
-    def test_grouped_notes_reject_repeated_workspace_third_line(self) -> None:
-        for scene in ["focus-single", "workspace-tree"]:
-            with self.subTest(scene=scene):
-                path = self.out / (scene + ".ansi")
-                last = path.read_text(encoding="utf-8").splitlines()[-1]
-                self.assert_rejected(scene, last, last + "\n" + " " * 120 + "│      apollo-demo", "two lines")
-
-    def test_the_active_item_is_one_solid_slanted_block(self) -> None:
-        row, task = self.item("", "test", "idle", "")
-        for original, changed in [
-            (row, row.replace("", " ")),
-            (task, task.replace("", " ")),
-            (task, task.replace("\x1b[0m" + self.ink(" ", self.TEXT), " \x1b[0m" + self.ink("", self.ACCENT))),
-            (row, row.replace("48;5;214;38;5;16m  ", "48;5;235;38;5;16m  ", 1)),
-            (task, task.replace(";3mChecking", ";3m\x1b[48;5;235mChecking")),
+    def test_an_entry_has_one_edge_and_one_background_and_no_lines_around_it(self) -> None:
+        name, status = self.agent(" ", "test", "Idle", "", True)
+        for original, changed, message in [
+            (status, status.replace("48;5;236", "48;5;237"), "one background"),
+            (status, status.replace("▌", "▎"), "one edge"),
+            (status, status.replace("38;5;176", "38;5;111"), "one edge"),
+            (name, name.replace("m  ", "m┃ "), "no lines"),
+            (name, name.replace("m  ", "m│ "), "no lines"),
         ]:
-            with self.subTest(changed=changed):
+            with self.subTest(message=message, changed=changed):
                 self.assertNotEqual(original, changed)
-                self.assert_rejected("focus-single", original, changed, "")
-        self.assert_rejected("focus-single", task, task.replace(";3mC", ";2;3mC"), "dim off the solid block")
+                self.assert_rejected("focus-single", original, changed, message)
 
-    def test_a_card_has_one_background_and_no_colored_lines(self) -> None:
-        row, task = self.item(" ", "sh", "idle", ">_")
-        self.assert_rejected("workspace-tree", task, task.replace("48;5;235", "48;5;236"), "one background")
-        self.assert_rejected("workspace-tree", row, row.replace("m    >_", "m┃   >_"), "colored lines")
-        self.assert_rejected("workspace-tree", row, row.replace("m    >_", "m  │ >_"), "colored lines")
+    def test_the_status_is_right_below_the_name_in_a_color_of_its_own(self) -> None:
+        name, status = self.agent(" ", "builder", "Working", "", True)
+        for original, changed, message in [
+            (status, "│", "not below the name"),
+            (status, status.replace("Working", "working"), "not below the name"),
+            (status, status.replace("m    ", "m     "), "does not align"),
+            (status, status.replace("38;5;220", "38;5;250"), "color of its own"),
+            (name, name.replace("", "x"), "missing CLI icon"),
+        ]:
+            with self.subTest(message=message, changed=changed):
+                self.assertNotEqual(original, changed)
+                self.assert_rejected("ledger-overview", original, changed, message)
 
     def test_a_workspace_name_is_a_pill_on_its_header_row(self) -> None:
         header = self.header("apollo-demo")
@@ -484,19 +494,9 @@ pathlib.Path.read_text = _legacy_read_text
             with self.subTest(changed=changed):
                 self.assert_rejected("focus-single", header, changed, "must be a pill")
 
-    def test_every_identity_and_status_cell_is_bold(self) -> None:
-        for word in ["test", "idle"]:
-            with self.subTest(word=word):
-                self.assert_rejected("focus-single", word, word[0] + "\x1b[22m" + word[1:], "name or status styling")
-
-    def test_status_gap_need_not_be_bold_when_glyph_and_word_are(self) -> None:
-        path = self.out / "ledger-overview.ansi"
-        path.write_text(
-            path.read_text(encoding="utf-8").replace("● working", "●\x1b[22m \x1b[1mworking"),
-            encoding="utf-8",
-        )
-        result = self.check_styles()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def test_every_cell_of_a_name_is_bold(self) -> None:
+        self.assert_rejected("focus-single", "test", "t\x1b[22mest", "bold in one color")
+        self.assert_rejected("workspace-tree", "1msh", "1ms\x1b[22mh", "bold in one color")
 
     def test_workspace_header_keeps_branch_metadata(self) -> None:
         for scene in ["focus-single", "ledger-overview"]:
@@ -522,29 +522,17 @@ pathlib.Path.read_text = _legacy_read_text
         result = self.check_styles()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_unavailable_terminal_status_is_still_validated(self) -> None:
+    def test_a_terminal_that_runs_something_is_an_entry_too(self) -> None:
         path = self.out / "workspace-tree.ansi"
-        idle, unknown = (self.item(" ", "sh", state, ">_")[0] for state in ("idle", "unknown"))
-        path.write_text(path.read_text(encoding="utf-8").replace(idle, unknown), encoding="utf-8")
-        self.assertEqual(self.check_styles().returncode, 0)
-        self.assert_rejected("workspace-tree", "unknown", "u\x1b[22mnknown", "name or status styling")
-
-    def test_all_grouped_terminal_notes_are_checked(self) -> None:
-        row, task = self.item(" ", "sh", "idle", ">_")
-        mutations = [
-            (row, row.replace(";250;1m", ";220;1m"), "name or status styling"),
-            (task, task.replace("m       \x1b", "m        \x1b"), "task does not align"),
-            (task, task.replace("2;3m", "3m"), "must be italic, and dim"),
-            (task, task.replace("2;3m", "2m"), "must be italic, and dim"),
-        ]
-        for original, changed, message in mutations:
-            with self.subTest(message=message):
-                self.assertNotEqual(original, changed)
-                self.assert_rejected("workspace-tree", original, changed, message)
+        text = path.read_text(encoding="utf-8")
+        runs = text.replace(self.terminal()[0], self.terminal("▶ running")[0])
+        self.assertNotEqual(text, runs)
+        path.write_text(runs, encoding="utf-8")
+        result = self.check_styles()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_workspace_scene_requires_a_grouped_terminal(self) -> None:
-        rows = self.item(" ", "sh", "idle", ">_")
-        note = "\n".join(" " * 120 + row for row in rows) + "\n"
+        note = "\n".join(" " * 120 + row for row in self.terminal()) + "\n"
         self.assert_rejected("workspace-tree", note, "", "grouped terminal missing")
 
     def test_header_identity_and_style_cover_the_whole_workspace_label(self) -> None:
@@ -560,7 +548,7 @@ pathlib.Path.read_text = _legacy_read_text
 
     def test_only_one_item_is_active(self) -> None:
         path = self.out / "focus-single.ansi"
-        second = [" " * 120 + row for row in self.item("", "sh", "idle", ">_")]
+        second = [" " * 120 + row for row in self.agent(" ", "other", "Idle", "", True)]
         path.write_text(path.read_text(encoding="utf-8") + "\n".join(second) + "\n", encoding="utf-8")
         result = self.check_styles()
         self.assertNotEqual(result.returncode, 0)
