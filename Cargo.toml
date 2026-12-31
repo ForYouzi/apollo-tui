@@ -4,7 +4,7 @@ members = ["crates/apollo-app", "crates/ghostty-vt"]
 default-members = ["crates/apollo-app", "crates/ghostty-vt"]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/apollo-dev-tools/apollo-tui"
