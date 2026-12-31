@@ -45,7 +45,13 @@ pub(crate) fn toast_message_from_state_change(
                     "{} {}: {}",
                     agent.as_deref().unwrap_or(agent_label),
                     toast_event_text(kind),
-                    app::actions::notification_context(ws, &state.terminals, ws_idx, pane_id)
+                    app::actions::notification_context(
+                        ws,
+                        &state.terminals,
+                        ws_idx,
+                        pane_id,
+                        agent.as_deref(),
+                    )
                 ))
             })
         })

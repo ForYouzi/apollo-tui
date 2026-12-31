@@ -166,7 +166,7 @@ impl App {
             let (ws_idx, _) = self.find_pane(pane)?;
             let workspace = self.state.workspaces.get(ws_idx)?;
             let terminals = &self.state.terminals;
-            Some(super::actions::notification_context(workspace, terminals, ws_idx, pane))
+            Some(super::actions::notification_context(workspace, terminals, ws_idx, pane, None))
         });
         place
             .or_else(|| first.map(|first| self.background_context(first)))

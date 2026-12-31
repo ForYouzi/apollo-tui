@@ -443,6 +443,28 @@ fn tree_layers_the_active_entry_has_a_tint_and_a_wide_edge_in_both_views() {
 }
 
 #[test]
+fn an_idle_agent_is_quiet_until_it_is_selected() {
+    let mut shell = populated_tree_shell();
+    let mut snap = shell.snapshot.clone().unwrap();
+    for agent in &mut snap.agents {
+        agent.agent_status = AgentStatus::Idle;
+    }
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, snap);
+    let look = |shell: &mut ClientShellState| {
+        let frame = shell.compose(120, 40).unwrap();
+        let row = item_row(shell, "alpha-child").unwrap();
+        let buf = frame.to_ratatui_buffer().unwrap();
+        ["alpha-agent", "Idle"].map(|text| buf[cell_symbol_position(&frame, row, text)].fg)
+    };
+    let palette = shell.config.palette.clone();
+    let [name, word] = look(&mut shell);
+    assert_ne!(name, palette.text);
+    assert_ne!(word, palette.green, "green is for what is done or works");
+    focus_pane(&mut shell, 1, "alpha-child");
+    assert_eq!(look(&mut shell)[0], palette.text);
+}
+
+#[test]
 fn times_draw_the_screen_again_at_most_twice_a_minute() {
     let mut shell = populated_tree_shell();
     // Their minutes are full 5 and 20 seconds from now.

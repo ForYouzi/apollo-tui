@@ -11,6 +11,8 @@ struct TreeHighlight {
     status: [Color; 5],
     identity: Color,
     workspace_inks: [Color; 4],
+    /// The name of an idle agent.
+    rest: Color,
 }
 
 #[derive(Default)]
@@ -151,6 +153,7 @@ impl TreeHighlights {
                 status,
                 identity: signal_color(p.blue, bg),
                 workspace_inks: workspaces.map(|c| signal_color(c, bg)),
+                rest: readable(p.text, bg, 4.5),
                 row: Style::default().fg(readable(p.text, bg, 4.5)).bg(bg),
             }
         };
@@ -158,6 +161,7 @@ impl TreeHighlights {
         self.normal.row.bg = None;
         self.strip = style(strip);
         self.card = style(card);
+        self.card.rest = signal_color(mix(self.card.rest, card, 0.25), card);
         self.selected = style(selected);
         self.hovered = style(hover);
         self.focused = style(p.active_row_bg);
@@ -898,7 +902,7 @@ mod highlight_tests {
                     .map(|cli| notebook::brand_color(cli).unwrap_or(palette.text));
                 let icons = brands.map(|brand| signal_color(brand, bg));
                 let inks = colors.workspace_inks.into_iter().chain(icons);
-                for ink in inks.chain(colors.status).chain(colors.row.fg) {
+                for ink in inks.chain(colors.status).chain([colors.rest]).chain(colors.row.fg) {
                     let ratio = contrast(ink, bg).unwrap();
                     assert!(ratio >= 4.5, "{name}/{state}: {ink:?} on {bg:?} is {ratio:.1}");
                 }

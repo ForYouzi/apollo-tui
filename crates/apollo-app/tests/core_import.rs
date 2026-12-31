@@ -501,9 +501,9 @@ fn a_window_says_once_what_runs_in_the_old_server() {
     }
     window.types("\r");
     window.wait_without("Press Enter");
-    window.wait_for("#1");
+    window.wait_for(" sh ");
     let second = world.window();
-    second.wait_for("#1");
+    second.wait_for(" sh ");
     assert!(!second.screen().contains("Press Enter"));
 }
 
@@ -517,7 +517,7 @@ fn a_start_that_ends_at_the_question_does_not_ask_again() {
     window.wait_for("Press Enter to open Apollo.");
     drop(window);
     let second = world.window();
-    second.wait_for("#1");
+    second.wait_for(" sh ");
     assert!(!second.screen().contains("Press Enter"));
 }
 
@@ -548,7 +548,7 @@ fn neither_a_command_nor_a_script_is_told_about_the_old_server() {
     let text = || world.text(terminal);
     world.until("the script opens a window or fails", || {
         let text = text();
-        text.contains("over") || text.contains("#1")
+        text.contains("over") || text.contains(" sh ")
     });
     assert!(!text().contains("Press Enter"), "{}", text());
     assert_eq!(notes(), Value::Null);

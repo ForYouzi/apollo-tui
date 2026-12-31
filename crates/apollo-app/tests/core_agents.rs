@@ -1227,7 +1227,7 @@ fn a_person_is_told_once_when_an_agent_asks_and_when_it_is_done() {
         let told = told();
         assert_eq!(told.len(), told_before + 1, "{told:#?}");
         let line = &told[told_before];
-        assert!(line.contains("claude") && line.contains("shop"), "{line}");
+        assert!(line.contains("#1") && line.contains("shop"), "{line}");
         told_before += 1;
         line.clone()
     };
@@ -1417,9 +1417,9 @@ fn a_person_is_told_about_what_has_no_pane() {
         world.call("terminal.send", params);
     };
     types("idle 0.5");
-    one_more("it is done", &["claude finished", "shop", "background"]);
+    one_more("it is done", &["claude-code finished", "shop", "background"]);
     types("blocked 0.5");
-    one_more("it asks", &["claude needs attention", "shop", "background"]);
+    one_more("it asks", &["claude-code needs attention", "shop", "background"]);
 
     // A program that ends with an error as soon as it was started, and one that works first.
     let start = |script: &str| {

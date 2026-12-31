@@ -16,7 +16,7 @@ unused_dependencies = "deny"
 # Of apollo-core: what Apollo TUI and the Apollo app share.
 apollo-agents = "0.0.1"
 apollo-hooks = "0.0.2"
-apollo-layout = "0.0.3"
+apollo-layout = "0.0.4"
 
 # Internal
 ghostty-vt = { path = "crates/ghostty-vt" }

@@ -2791,6 +2791,7 @@ impl HeadlessServer {
                             terminals,
                             *ws_idx,
                             *pane_id,
+                            shown.as_deref(),
                         );
                         self.send_notify_to_foreground_client(
                             toast_notify_kind(self.app.state.toast_config.delivery)

@@ -88,7 +88,7 @@ fn started(world: &World, starter: &str, words: &[&str]) -> String {
 /// Puts a child in the box over the tab.
 fn look_at(world: &World, window: &Window, child: &str) {
     assert!(world.run(&["agent", "focus", child]).status.success());
-    window.wait_for("from claude");
+    window.wait_for("from ~ · ~ #1");
 }
 
 /// What the `claude` of a listening desk got.
@@ -160,14 +160,15 @@ fn an_agent_that_an_agent_started_is_listed_below_it_and_ends_with_it() {
     wait_until("its row says how it is", || {
         let rows = list(&window);
         rows.iter()
-            .any(|row| row.contains('↳') && row.contains("idle"))
+            .zip(rows.iter().skip(1))
+            .any(|(row, below)| row.contains('↳') && below.contains("Idle"))
     });
     let rows = list(&window);
     let at = |text: &str| rows.iter().position(|row| row.contains(text));
-    let (starter, below) = (at("claude").unwrap(), at("↳").unwrap());
+    let (starter, below) = (at("~ #1").unwrap(), at("↳").unwrap());
     assert_eq!(below, starter + 2, "{rows:#?}");
     assert!(
-        rows[below].contains("codex") && rows[below].contains("idle"),
+        rows[below].contains("codex") && rows[below + 1].contains("Idle"),
         "{rows:#?}"
     );
     // A command over the tabs of one window of the app belongs to that window.
@@ -190,7 +191,7 @@ fn an_agent_that_an_agent_started_is_listed_below_it_and_ends_with_it() {
         "terminal.report",
         json!({"terminal": child, "state": "blocked"}),
     );
-    window.wait_for("! blocked");
+    window.wait_for("Needs you");
 
     assert!(world.run(&["pane", "close", &pane]).status.success());
     wait_until("the child ended too", || has_ended(&world, &child));
@@ -225,7 +226,7 @@ fn a_person_writes_to_a_child_without_leaving_the_tab() {
     window.wait_for("↳");
     assert!(world.run(&["agent", "focus", &child]).status.success());
     window.wait_for("Message to codex");
-    window.wait_for("codex · idle · from claude");
+    window.wait_for("codex · idle · from ~ · ~ #1");
 
     window.types("run the tests\r");
     window.wait_for("got: run the tests");
@@ -238,7 +239,7 @@ fn a_person_writes_to_a_child_without_leaving_the_tab() {
 
     // What was not sent stays, also when the box closes.
     window.types("for later\x1b");
-    window.wait_without("from claude");
+    window.wait_without("from ~ · ~ #1");
     assert!(world.run(&["agent", "focus", &child]).status.success());
     window.wait_for("for later");
 
@@ -452,9 +453,9 @@ fn only_a_person_is_asked_before_children_end() {
         json!({"terminal": child, "state": "working"}),
     );
     wait_until("it works", || {
-        list(&window)
-            .iter()
-            .any(|row| row.contains("↳") && row.contains("working"))
+        let rows = list(&window);
+        let mut pairs = rows.iter().zip(rows.iter().skip(1));
+        pairs.any(|(row, below)| row.contains("↳") && below.contains("Working"))
     });
     window.types(&format!("{PREFIX}x"));
     window.wait_for("1 agent started here is not done and ends too.");
@@ -597,7 +598,7 @@ fn the_box_of_an_agent_that_ended_keeps_the_keys_and_the_text() {
 
     // A person presses the key twice, as nothing seems to happen.
     window.types("\x1b");
-    window.wait_without("from claude");
+    window.wait_without("from ~ · ~ #1");
     window.types("\x1b");
     std::thread::sleep(std::time::Duration::from_millis(1200));
     window.types("now claude");
@@ -626,7 +627,7 @@ fn a_program_that_is_no_agent_any_more_gets_no_text_from_the_field() {
         "{screen}"
     );
     window.types("\x1b");
-    window.wait_without("from claude");
+    window.wait_without("from ~ · ~ #1");
     assert_eq!(heard(&world), "");
 }
 
@@ -728,7 +729,7 @@ fn a_child_of_an_agent_in_the_background_is_below_it_there() {
     window.types(&format!("{PREFIX}g"));
     window.wait_for("└─ ↳");
     window.types("\x1b[B");
-    window.wait_for("background / from claude");
+    window.wait_for("background / from claude-code");
 }
 
 #[test]
@@ -771,7 +772,7 @@ fn a_child_is_found_by_the_name_that_its_starter_gave() {
         .collect();
     assert_eq!(
         found,
-        [(&json!(child), &json!("tests"), &json!("claude"))],
+        [(&json!(child), &json!("tests"), &json!("~ · ~ #1"))],
         "{listed}"
     );
     assert!(!world

@@ -460,11 +460,14 @@ impl App {
             return;
         }
 
+        let terminals = &self.state.terminals;
+        let agent = crate::app::actions::agent_in_notice(ws, terminals, update.pane_id);
         let context = crate::app::actions::notification_context(
             ws,
-            &self.state.terminals,
+            terminals,
             update.ws_idx,
             update.pane_id,
+            agent.as_deref(),
         );
         if let Some(toast) = self.state.toast.as_mut() {
             toast.context = context;
@@ -737,11 +740,14 @@ impl App {
                 continue;
             };
             let ws = &self.state.workspaces[ws_idx];
+            let terminals = &self.state.terminals;
+            let agent = crate::app::actions::agent_in_notice(ws, terminals, delivery.pane_id);
             let context = crate::app::actions::notification_context(
                 ws,
-                &self.state.terminals,
+                terminals,
                 ws_idx,
                 delivery.pane_id,
+                agent.as_deref(),
             );
             if let Some(toast) = delivery.toast.as_mut() {
                 toast.context = context.clone();

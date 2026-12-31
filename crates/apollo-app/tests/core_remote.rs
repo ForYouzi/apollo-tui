@@ -374,7 +374,7 @@ fn a_window_can_use_the_keys_of_the_other_machine() {
     // Everybody reads the settings again, and the keys of there stay.
     world.add_machine();
     let mut window = world.remote_window(&["--remote-keybindings", "server"]);
-    window.see("#2");
+    window.see(" sh ");
     world.says(&["--machine", "office", "server", "reload-config"]);
     std::thread::sleep(Duration::from_millis(500));
     window.press("\x07c");
@@ -943,7 +943,7 @@ fn a_helper_here_stays_with_a_machine_until_that_is_off_or_somebody_stops_apollo
     let helps = |yes: bool| wait("the helper", || (has_helper(&world) == yes).then_some(()));
     let with_a_window = || {
         let window = world.remote_window(&[]);
-        window.see("#1");
+        window.see(" sh ");
         helps(true);
     };
     with_a_window();
@@ -2078,7 +2078,7 @@ fn an_agent_that_is_done_on_another_machine_stays_so_when_a_window_opens() {
         assert!(!far.there("terminal.report", report).is_null());
         std::thread::sleep(Duration::from_secs(1));
     }
-    before.sees("done");
+    before.sees("Done");
     drop(before);
     let is_done = || {
         let output = far.office(&["agent", "get", "w1:p1"]);
@@ -2089,10 +2089,10 @@ fn an_agent_that_is_done_on_another_machine_stays_so_when_a_window_opens() {
 
     let window = world.window(&[]);
     window.sees("nearby> ");
-    window.sees("claude");
+    window.sees("~ #1");
     std::thread::sleep(Duration::from_secs(3));
     assert!(is_done(), "{}\\n{}", agent()["labels"], window.shown());
-    assert!(window.shown().contains("done"), "{}", window.shown());
+    assert!(window.shown().contains("Done"), "{}", window.shown());
 }
 
 /// The window has the other machine open too, but shows this one. Nobody looks at the tab there.
@@ -2133,14 +2133,14 @@ fn an_agent_on_a_machine_that_is_not_in_front_is_done_and_rings() {
     std::thread::sleep(Duration::from_secs(2));
     assert!(window.shown().contains("nearby> "), "{}", window.shown());
     is("working");
-    window.sees("working");
+    window.sees("Working");
     let before = rang();
     is("idle");
-    window.sees("done");
+    window.sees("Done");
     wait("the notification", || (rang() > before).then_some(()));
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(rang(), before + 1);
-    assert!(window.shown().contains("done"), "{}", window.shown());
+    assert!(window.shown().contains("Done"), "{}", window.shown());
 
     // Another window has that machine in front. What rings there rings in it.
     world.select_machine();

@@ -135,19 +135,19 @@ fn sound_for_toast_kind(
     }
 }
 
-/// Where an agent is, below a title with its name. A tab that has the same name is left out.
+/// Where an agent is, below a title with the name `said`. A tab that has the same name is left out.
 pub fn notification_context(
     ws: &crate::workspace::Workspace,
     terminals: &std::collections::HashMap<crate::terminal::TerminalId, crate::terminal::TerminalState>,
     ws_idx: usize,
     pane_id: PaneId,
+    said: Option<&str>,
 ) -> String {
     let mut context = format!("{} · {}", ws.shown_name(terminals), ws_idx + 1);
     if ws.tabs.len() > 1 {
         if let Some(tab_idx) = ws.find_tab_index_for_pane(pane_id) {
             let label = ws.shown_tab_name(tab_idx, terminals);
-            let agent = agent_in_notice(ws, terminals, pane_id);
-            if let Some(label) = label.filter(|label| agent.as_ref() != Some(label)) {
+            if let Some(label) = label.filter(|label| said != Some(label.as_str())) {
                 context.push_str(&format!(" · {label}"));
             }
         }
@@ -1993,8 +1993,9 @@ impl AppState {
             .filter(|_| self.sound.allows(known_agent));
         let build_toast = || {
             let ws = &self.workspaces[ws_idx];
-            let context = notification_context(ws, &self.terminals, ws_idx, pane_id);
             let agent = agent_in_notice(ws, &self.terminals, pane_id);
+            let said = agent.as_deref();
+            let context = notification_context(ws, &self.terminals, ws_idx, pane_id, said);
             ToastNotification {
                 kind,
                 title: format!(
@@ -2234,8 +2235,9 @@ mod tests {
         state.terminals.get_mut(&terminal).unwrap().names = Some(names);
         let told = |state: &AppState| {
             let ws = &state.workspaces[0];
-            let context = notification_context(ws, &state.terminals, 0, root);
-            (agent_in_notice(ws, &state.terminals, root), context)
+            let agent = agent_in_notice(ws, &state.terminals, root);
+            let context = notification_context(ws, &state.terminals, 0, root, agent.as_deref());
+            (agent, context)
         };
         assert_eq!(told(&state), (Some("Fix the login".into()), "storefront · 1".into()));
         state.workspaces[0].tabs[0].custom_name = Some("Checkout".into());

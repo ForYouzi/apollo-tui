@@ -431,10 +431,14 @@ impl App {
                 terminal.metadata_tokens.clone(),
                 terminal.managed_agent_launch_pending(),
                 terminal.managed_agent_interactive_ready(),
-                (terminal.shown_names(), terminal.names.clone()),
             ))
         };
         let quiet_before = quiet(&self.state);
+        let names = |state: &AppState| {
+            let terminal = state.terminals.get(id)?;
+            Some((terminal.names.clone(), terminal.agent_name.clone()))
+        };
+        let names_before = names(&self.state);
         let mut steps = vec![background_agents::look(&self.state, id)];
         {
             let (Some(on), Some(terminal)) = (&self.on_core, self.state.terminals.get(id)) else {
@@ -487,6 +491,11 @@ impl App {
         let told = quiet(&self.state) != quiet_before;
         if let Some((ws_idx, _)) = told.then(|| self.find_pane(pane_id)).flatten() {
             self.telling_only_here(|app| app.emit_pane_updated(ws_idx, pane_id));
+            self.render_dirty.request_generic();
+            self.render_notify.notify_one();
+        }
+        if names(&self.state) != names_before {
+            // They are on the screen, and in no event.
             self.render_dirty.request_generic();
             self.render_notify.notify_one();
         }

@@ -114,15 +114,23 @@ impl Note<'_> {
             ledger_label(buffer, x, y, end, self.prefix, width, quiet);
             x = put_cells(buffer, end, y, right, BETWEEN, quiet);
         }
-        let name = colors.row.add_modifier(Modifier::BOLD);
+        let status = self.status.unwrap_or(AgentStatus::Unknown);
+        let mut name = colors.row.add_modifier(Modifier::BOLD);
+        if status == AgentStatus::Idle {
+            name = name.fg(colors.rest);
+        }
         ledger_label(buffer, x, y, right, self.name, display_width(self.name), name);
         if rect.height < 2 {
             return None;
         }
         let (mut x, y) = (start, rect.y + 1);
-        let status = self.status.unwrap_or(AgentStatus::Unknown);
         let word = status_word(status);
-        let ink = colors.row.fg(colors.state_ink(status));
+        // Nothing to look at: as quiet as in the app.
+        let ink = match status {
+            AgentStatus::Idle => colors.state_ink(AgentStatus::Unknown),
+            status => colors.state_ink(status),
+        };
+        let ink = colors.row.fg(ink);
         ledger_label(buffer, x, y, right, word, display_width(word), ink);
         x = x.saturating_add(display_width(word)).min(right);
         // The time stays whole, and the workspace gets what is left.

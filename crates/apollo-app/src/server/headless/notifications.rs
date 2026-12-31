@@ -98,9 +98,14 @@ impl HeadlessServer {
         let workspace_id = workspace.id.clone();
         let tab_id = crate::workspace::public_tab_id_for_number(&workspace_id, tab_number);
         let terminals = &self.app.state.terminals;
-        let context =
-            crate::app::actions::notification_context(workspace, terminals, ws_idx, pane_id);
         let shown = crate::app::actions::agent_in_notice(workspace, terminals, pane_id);
+        let context = crate::app::actions::notification_context(
+            workspace,
+            terminals,
+            ws_idx,
+            pane_id,
+            shown.as_deref(),
+        );
         let agent_label = shown.as_deref().unwrap_or(agent_label);
         let agent = known_agent
             .map(crate::detect::agent_label)
@@ -274,6 +279,7 @@ impl HeadlessServer {
             terminals,
             update.ws_idx,
             update.pane_id,
+            shown.as_deref(),
         );
         self.send_notify_to_foreground_client(
             toast_notify_kind(self.app.state.toast_config.delivery)

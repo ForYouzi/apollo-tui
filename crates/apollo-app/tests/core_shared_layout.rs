@@ -415,16 +415,16 @@ fn a_person_closes_one_client_and_goes_on_in_the_other() {
     for (terminal, _) in &after {
         let labels = &world.terminal(terminal)["labels"];
         assert!(
-            labels["apollo.pane"].is_string() && labels["where"].is_string(),
+            labels["apollo.pane"].is_string() && labels["apollo.order"].is_string(),
             "{labels}"
         );
     }
     assert_eq!(
-        world.terminal(&first)["labels"]["apollo.pane-name"],
+        world.terminal(&first)["labels"]["apollo.given-pane"],
         "server"
     );
     assert_eq!(
-        world.terminal(&second)["labels"]["apollo.space-name"],
+        world.terminal(&second)["labels"]["apollo.given-space"],
         "lab"
     );
 }
@@ -871,7 +871,7 @@ fn a_repair_gives_no_label_of_an_old_layout() {
     });
     std::thread::sleep(Duration::from_secs(6));
     let record = world.terminal(&terminal);
-    assert_eq!(record["labels"]["apollo.pane-name"], "later", "{record}");
+    assert_eq!(record["labels"]["apollo.given-pane"], "later", "{record}");
 }
 
 /// The helper starts while a pane is there whose program is over, and somebody opens another one.
