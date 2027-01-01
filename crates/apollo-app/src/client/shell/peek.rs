@@ -307,6 +307,7 @@ impl ClientShellState {
     }
 
     pub(super) fn keep_child(&mut self, target: String, out: &mut ClientShellInput) {
+        self.note_kept(&target);
         let method = self.reattach_method(target);
         self.push_endpoint_method(method, out);
     }
@@ -340,6 +341,7 @@ impl ClientShellState {
                 end_agent: Some(target),
             },
         ));
+        self.remember_named();
         out.repaint = true;
     }
 }

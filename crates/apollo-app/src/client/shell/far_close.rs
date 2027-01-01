@@ -15,12 +15,16 @@ use crate::api::schema::{Method, ResponseResult};
 pub(super) struct Approval {
     programs: HashSet<(ClientEndpointId, String)>,
     starts: HashSet<(ClientEndpointId, String)>,
+    /// Agents without a pane, which end with the one that started them.
+    pub(super) helpers: HashSet<(ClientEndpointId, String)>,
 }
 
 impl Approval {
     /// Whether nothing is there now that was not there when it was asked.
     pub(super) fn covers(&self, now: &Self) -> bool {
-        now.programs.is_subset(&self.programs) && now.starts.is_subset(&self.starts)
+        now.programs.is_subset(&self.programs)
+            && now.starts.is_subset(&self.starts)
+            && now.helpers.is_subset(&self.helpers)
     }
 
     fn named(&self, machine: &ClientEndpointId) -> Named {

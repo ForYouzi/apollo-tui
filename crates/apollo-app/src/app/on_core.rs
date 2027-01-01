@@ -1015,18 +1015,23 @@ impl App {
         };
         if let Some(id) = &adopted {
             // First, so that it never ends while it has a tab.
-            self.tie(id, false);
+            if !self.outlives(id, true) {
+                let text = "apollo-core did not say that it goes on without its starter, so it got no tab";
+                return super::api::responses::encode_error(request.id, "agent_not_kept", text);
+            }
         }
         let answer = self.answer_as_change(id, |app, _| {
             app.answer_close(closes.as_ref(), request.clone(), &mut answer)
         });
         if let Some(id) = adopted {
             if self.child(&id).is_none() {
+                self.say_untied(&id, true);
                 self.seed_agents(&[id]);
                 self.show_missing_terminals();
-            } else {
-                // It didn't get a place.
-                self.tie(&id, true);
+            } else if self.change_layout(|_| ()).is_ok() && self.child(&id).is_some() {
+                // It surely didn't get a place. While nobody knows, it goes on: that is better than
+                // one that ends by mistake.
+                self.outlives(&id, false);
             }
         }
         // It ends with its starter again, but only once it is back there.

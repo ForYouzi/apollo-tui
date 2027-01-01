@@ -686,10 +686,11 @@ impl App {
         params: AgentReattachParams,
     ) -> String {
         let Some(child) = self.child_target(&params.target) else {
-            return self.reattach_agent(id, params);
+            return self.reattach_agent(id, params, false);
         };
+        let is_from_far = self.is_from_far(&child);
         self.adopt_child(&child);
-        let answer = self.reattach_agent(id, params);
+        let answer = self.reattach_agent(id, params, is_from_far);
         // Refused: it goes back under its starter.
         let still = |entry: &crate::app::state::DetachedTerminalState| entry.terminal_id == child;
         match self.state.detached_terminals.iter().position(still) {
@@ -700,7 +701,8 @@ impl App {
         answer
     }
 
-    fn reattach_agent(&mut self, id: String, params: AgentReattachParams) -> String {
+    /// One that somebody on another machine started belongs to no workspace here by itself.
+    fn reattach_agent(&mut self, id: String, params: AgentReattachParams, is_from_far: bool) -> String {
         let detached_idx = match self.resolve_detached_agent_index(&params.target) {
             Ok(idx) => idx,
             Err(err) => return encode_error_body(id, err),
@@ -766,8 +768,9 @@ impl App {
                     self.state
                         .active
                         .filter(|&idx| idx < self.state.workspaces.len())
-                })
-                .or_else(|| (!self.state.workspaces.is_empty()).then_some(0));
+                        .or_else(|| (!self.state.workspaces.is_empty()).then_some(0))
+                        .filter(|_| !is_from_far)
+                });
             match target_ws_idx {
                 Some(ws_idx) => ReattachDestination::NewTab { ws_idx },
                 None => ReattachDestination::NewWorkspace,

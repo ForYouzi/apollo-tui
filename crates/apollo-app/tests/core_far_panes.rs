@@ -670,7 +670,9 @@ fn all_that_a_person_does_with_a_far_pane_reaches_its_machine() {
     std::thread::sleep(Duration::from_millis(300));
     let named = |computer: &str| {
         let layout = mixed.world.layout(computer).0;
-        let found = layout.panes().any(|(.., pane)| pane.label.as_deref() == Some("Store"));
+        let found = layout
+            .panes()
+            .any(|(.., pane)| pane.label.as_deref() == Some("Store"));
         found
     };
     assert!(named("there") && !named("here"));
@@ -685,14 +687,20 @@ fn all_that_a_person_does_with_a_far_pane_reaches_its_machine() {
     mixed.says("clear; stty size", "28 98");
 
     // A link opens here.
-    mixed.says("printf '\\nhttps://example.invalid/%s\\n' page", "https://example.invalid/page");
+    mixed.says(
+        "printf '\\nhttps://example.invalid/%s\\n' page",
+        "https://example.invalid/page",
+    );
     let (x_link, y) = mixed.at("https://example.invalid/page");
     assert_eq!(x_link, x);
     for end in ["M", "m"] {
         mixed.window.press(&format!("\x1b[<16;{};{y}{end}", x + 3));
     }
     let begun = Instant::now();
-    while !own_folders::asked_of_the_desktop().iter().any(|line| line.contains("example.invalid/page")) {
+    while !own_folders::asked_of_the_desktop()
+        .iter()
+        .any(|line| line.contains("example.invalid/page"))
+    {
         assert!(begun.elapsed() < SOON, "no browser: {}", mixed.shown());
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -837,7 +845,12 @@ fn a_tab_whose_machine_is_away_goes_on_with_the_others() {
     world.shows(("here", &near), ("there", beside(&far)));
     world.select("office");
     let window = world.window(&[]);
-    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    let mut mixed = Mixed {
+        world,
+        window,
+        size: (200, 30),
+        old: 0,
+    };
     mixed.sees("faraway>");
     mixed.sees("nearby>");
     mixed.goes_to("nearby>");

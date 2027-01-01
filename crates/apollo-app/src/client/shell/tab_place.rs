@@ -4,20 +4,34 @@
 use ratatui::layout::Direction;
 use ratatui::style::Color;
 
+use super::joining::Home;
+use super::layout_writes::{Failed, Then};
 use super::*;
+use crate::shared::sync::{Clock as _, SystemClock};
 use crate::api::schema::{
     Method, PaneDirection, PaneStepParams, PaneTarget, PaneZoomMode, PaneZoomParams, TabJoinParams, TabTarget,
 };
 
 /// A tab that is held this long over another one brings that to the front.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+/// So long a change to another machine can take.
+const ON_THE_WAY: std::time::Duration = std::time::Duration::from_secs(10);
 /// So many rows from the tab bar the field begins, so a shaky hand that sorts tabs joins nothing.
 const ROWS_FROM_BAR: u16 = 2;
 
+/// What moves, with the machine that has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Moved {
-    Tab(String),
-    Pane(String),
+    Tab(Home),
+    Pane(Home),
+}
+
+impl Moved {
+    fn home(&self) -> &Home {
+        match self {
+            Self::Tab(home) | Self::Pane(home) => home,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +46,7 @@ pub(super) enum Beside {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Place {
     pub(super) moved: Moved,
-    pub(super) into: String,
+    pub(super) into: Home,
     pub(super) beside: Beside,
     pub(super) side: PaneDirection,
 }
@@ -42,9 +56,11 @@ pub(super) struct Place {
 pub(super) struct PlaceOverlay {
     pub(super) place: Place,
     /// Where the focus was before the tab came to the front.
-    pub(super) back: Option<String>,
+    pub(super) back: Option<Home>,
     /// The field was on the screen.
     pub(super) shown: bool,
+    /// Since when the window goes to the machine of the tab.
+    pub(super) asked: std::time::Instant,
 }
 
 /// What the mouse moves, after the first cells.
@@ -52,7 +68,14 @@ pub(super) struct PlaceOverlay {
 pub(super) struct Dragged {
     pub(super) place: Option<Place>,
     /// The tab below the pointer, and since when.
-    pub(super) over: Option<(String, std::time::Instant)>,
+    pub(super) over: Option<(Home, std::time::Instant)>,
+}
+
+/// What moves while the window changes to another machine.
+pub(super) struct Moving {
+    overlay: Option<ClientShellOverlay>,
+    drag: Option<ClientChromeDrag>,
+    row: Option<ClientRowPress>,
 }
 
 /// What the field says.
@@ -100,7 +123,30 @@ fn half(area: Rect, side: PaneDirection) -> Rect {
 }
 
 impl ClientShellState {
+    fn is_here(&self, home: &Home) -> bool {
+        home.0 == self.active_endpoint_id
+    }
+
+    fn snapshot_of(&self, machine: &ClientEndpointId) -> Option<&ClientShellSnapshot> {
+        if *machine == self.active_endpoint_id {
+            return self.snapshot.as_deref();
+        }
+        self.endpoints.iter().find(|e| e.endpoint_id == *machine)?.snapshot.as_deref()
+    }
+
+    fn has_moved(&self, moved: &Moved) -> bool {
+        let snapshot = self.snapshot_of(&moved.home().0);
+        snapshot.is_some_and(|s| match moved {
+            Moved::Tab((_, id)) => s.tabs.iter().any(|tab| tab.tab_id == *id),
+            Moved::Pane((_, id)) => s.panes.iter().any(|pane| pane.pane_id == *id),
+        })
+    }
+
     fn can_move(&self, moved: &Moved) -> bool {
+        if !self.is_here(moved.home()) {
+            // Its own engine only writes the layout.
+            return true;
+        }
         self.supports_endpoint_method_name(match moved {
             Moved::Tab(_) => "tab.join",
             Moved::Pane(_) => "pane.step",
@@ -131,17 +177,78 @@ impl ClientShellState {
             .to_owned()
     }
 
+    fn name_of(&self, moved: &Moved) -> String {
+        let (machine, id) = moved.home();
+        if *machine == self.active_endpoint_id {
+            return match moved {
+                Moved::Tab(_) => self.tab_name(id),
+                Moved::Pane(_) => self.pane_name(id),
+            };
+        }
+        let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == *machine);
+        let Some((endpoint, snapshot)) = endpoint.and_then(|e| Some((e, e.snapshot.as_deref()?))) else {
+            return id.clone();
+        };
+        match moved {
+            Moved::Tab(_) => {
+                let tab = snapshot.tabs.iter().find(|tab| tab.tab_id == *id);
+                tab.map_or_else(|| "Tab".into(), |tab| tab_look::tab_title(tab, snapshot).1)
+            }
+            Moved::Pane(_) => {
+                let agent = snapshot.agents.iter().find(|agent| agent.pane_id == *id);
+                let facts = endpoint.facts.as_deref();
+                let agent = agent.map(|agent| tree::short_name(facts, agent).to_owned());
+                let pane = || snapshot.panes.iter().find(|pane| pane.pane_id == *id);
+                agent
+                    .or_else(|| pane().map(|pane| tree::terminal_name(endpoint, pane)))
+                    .unwrap_or_else(|| id.clone())
+            }
+        }
+    }
+
+    /// The tabs of other machines where it can go: which, their names, and where they are. Those of
+    /// the workspace in front come first.
+    pub(super) fn far_tabs_for(&self, moved: &Moved) -> Vec<(Home, String, String)> {
+        let front = self.snapshot.as_deref().and_then(|s| s.focused_workspace_id.clone());
+        let front = front.map(|id| (self.active_endpoint_id.clone(), id));
+        let front = front.and_then(|home| self.space_of(&home)).map(|space| space.key.clone());
+        let mut tabs = Vec::new();
+        for (at, endpoint) in self.endpoints.iter().enumerate() {
+            let is_reached = endpoint.reach() == ClientEndpointStatus::Online;
+            if endpoint.endpoint_id == self.active_endpoint_id || !is_reached {
+                continue;
+            }
+            let Some(snapshot) = endpoint.snapshot.as_deref() else { continue };
+            for tab in &snapshot.tabs {
+                let home = (endpoint.endpoint_id.clone(), tab.tab_id.clone());
+                if *moved == Moved::Tab(home.clone()) {
+                    continue;
+                }
+                let space = self.tree.spaces.of_part(at, &tab.workspace_id);
+                let is_front = space.is_some() && space.map(|space| &space.key) == front.as_ref();
+                let named = space.map_or("", |space| space.name.as_str());
+                let place = format!("{named} · {}", endpoint.label);
+                tabs.push((!is_front, home, tab_look::tab_title(tab, snapshot).1, place));
+            }
+        }
+        tabs.sort_by_key(|(is_other, ..)| *is_other);
+        tabs.into_iter().map(|(_, home, name, place)| (home, name, place)).collect()
+    }
+
     /// The tabs where it can go, those of its workspace first.
     pub(super) fn tabs_for(&self, moved: &Moved) -> Vec<(String, String)> {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return Vec::new();
         };
+        if !self.is_here(moved.home()) {
+            return Vec::new();
+        }
         let (own, workspace) = match moved {
-            Moved::Tab(id) => {
+            Moved::Tab((_, id)) => {
                 let tab = snapshot.tabs.iter().find(|tab| tab.tab_id == *id);
                 (None, tab.map(|tab| &tab.workspace_id))
             }
-            Moved::Pane(id) => {
+            Moved::Pane((_, id)) => {
                 let pane = snapshot.panes.iter().find(|pane| pane.pane_id == *id);
                 (pane.map(|pane| &pane.tab_id), pane.map(|pane| &pane.workspace_id))
             }
@@ -151,7 +258,7 @@ impl ClientShellState {
         };
         let mut tabs = snapshot.tabs.iter().collect::<Vec<_>>();
         tabs.retain(|tab| match moved {
-            Moved::Tab(id) => tab.tab_id != *id,
+            Moved::Tab((_, id)) => tab.tab_id != *id,
             Moved::Pane(_) => {
                 let panes = snapshot.panes.iter().filter(|pane| pane.tab_id == tab.tab_id);
                 own != Some(&tab.tab_id) || panes.count() > 1
@@ -173,7 +280,7 @@ impl ClientShellState {
             self.say_why_not("This machine has an older Apollo that can't do this");
             return;
         }
-        if self.tabs_for(&moved).is_empty() {
+        if self.tabs_for(&moved).is_empty() && self.far_tabs_for(&moved).is_empty() {
             self.say_why_not("There is no other tab");
             return;
         }
@@ -185,13 +292,23 @@ impl ClientShellState {
     }
 
     /// Shows the tab with the place marked at the right of its pane with the focus.
-    pub(super) fn open_place(&mut self, moved: Moved, into: String, outcome: &mut ClientShellInput) {
+    pub(super) fn open_place(&mut self, moved: Moved, into: Home, outcome: &mut ClientShellInput) {
         outcome.repaint = true;
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
+        if !self.is_here(&into) {
+            let back = snapshot.focused_pane_id.clone().map(|id| (self.active_endpoint_id.clone(), id));
+            let target = ClientEndpointFocusTarget::Tab(into.1.clone());
+            if self.focus_or_activate(into.0.clone(), target, outcome) {
+                self.mark_place(moved, into, back);
+            }
+            return;
+        }
+        let into = into.1;
         let changes = snapshot.focused_tab_id.as_deref() != Some(into.as_str());
         let back = snapshot.focused_pane_id.clone().filter(|_| changes);
+        let back = back.map(|id| (self.active_endpoint_id.clone(), id));
         let is_zoomed = snapshot.tabs.iter().any(|tab| tab.tab_id == into && tab.zoomed);
         let mut panes = snapshot.panes.iter().filter(|pane| is_zoomed && pane.tab_id == into);
         let zoomed = panes.next().map(|pane| pane.pane_id.clone());
@@ -204,8 +321,15 @@ impl ClientShellState {
             let zoom = PaneZoomParams { pane_id: Some(pane_id), mode: PaneZoomMode::Off };
             self.push_endpoint_method(Method::PaneZoom(zoom), outcome);
         }
+        let into = (self.active_endpoint_id.clone(), into);
+        self.mark_place(moved, into, back);
+    }
+
+    fn mark_place(&mut self, moved: Moved, into: Home, back: Option<Home>) {
         let place = Place { moved, into, beside: Beside::Focused, side: PaneDirection::Right };
-        self.overlay = Some(ClientShellOverlay::Place(PlaceOverlay { place, back, shown: false }));
+        let asked = std::time::Instant::now();
+        let overlay = PlaceOverlay { place, back, shown: false, asked };
+        self.overlay = Some(ClientShellOverlay::Place(overlay));
     }
 
     pub(super) fn say_why_not(&mut self, why: &str) {
@@ -217,22 +341,21 @@ impl ClientShellState {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return Vec::new();
         };
-        let panes = snapshot.panes.iter().filter(|pane| pane.tab_id == place.into);
-        let panes = panes.filter(|pane| !matches!(&place.moved, Moved::Pane(id) if *id == pane.pane_id));
+        let panes = snapshot.panes.iter().filter(|pane| pane.tab_id == place.into.1);
+        let here = &self.active_endpoint_id;
+        let panes = panes.filter(|pane| {
+            !matches!(&place.moved, Moved::Pane((of, id)) if of == here && *id == pane.pane_id)
+        });
         panes.map(|pane| pane.pane_id.clone()).collect()
     }
 
     /// The same place with the name of its pane, as soon as its tab is in front.
     fn settled(&self, place: &Place) -> Option<Place> {
         let snapshot = self.snapshot.as_deref()?;
-        if snapshot.focused_tab_id.as_ref() != Some(&place.into) {
+        if !self.is_here(&place.into) || snapshot.focused_tab_id.as_ref() != Some(&place.into.1) {
             return None;
         }
-        let gone = match &place.moved {
-            Moved::Tab(id) => !snapshot.tabs.iter().any(|tab| tab.tab_id == *id),
-            Moved::Pane(id) => !snapshot.panes.iter().any(|pane| pane.pane_id == *id),
-        };
-        if gone {
+        if !self.has_moved(&place.moved) {
             return None;
         }
         let panes = self.panes_for(place);
@@ -265,14 +388,18 @@ impl ClientShellState {
         let Some(ClientShellOverlay::Place(overlay)) = self.overlay.as_ref() else {
             return;
         };
-        let snapshot = self.snapshot.as_deref();
-        let has_tab = |id: &str| snapshot.is_some_and(|s| s.tabs.iter().any(|tab| tab.tab_id == id));
-        let has_pane = |id: &str| snapshot.is_some_and(|s| s.panes.iter().any(|p| p.pane_id == id));
-        let is_there = has_tab(&overlay.place.into)
-            && match &overlay.place.moved {
-                Moved::Tab(id) => has_tab(id),
-                Moved::Pane(id) => has_pane(id),
-            };
+        let is_on_the_way = !self.is_here(&overlay.place.into)
+            && !overlay.shown
+            && self.goes_elsewhere()
+            && overlay.asked.elapsed() < ON_THE_WAY;
+        // The change begins right after the choice.
+        if is_on_the_way || overlay.asked.elapsed() < HOLD && !self.is_here(&overlay.place.into) {
+            return;
+        }
+        let snapshot = self.snapshot.as_deref().filter(|_| self.is_here(&overlay.place.into));
+        let into = &overlay.place.into.1;
+        let has_tab = snapshot.is_some_and(|s| s.tabs.iter().any(|tab| tab.tab_id == *into));
+        let is_there = has_tab && self.has_moved(&overlay.place.moved);
         let is_marked = self.settled(&overlay.place).is_some();
         if !is_there || (overlay.shown && !is_marked) {
             self.overlay = None;
@@ -299,19 +426,18 @@ impl ClientShellState {
 
     fn words(&self, place: &Place) -> Option<Words> {
         let snapshot = self.snapshot.as_deref()?;
-        let name = match &place.moved {
-            Moved::Tab(id) => self.tab_name(id),
-            Moved::Pane(id) => self.pane_name(id),
-        };
+        let name = self.name_of(&place.moved);
         let beside = match &place.beside {
             Beside::Pane(id) => self.pane_name(id),
             _ => "all of this tab".into(),
         };
-        let goal = snapshot.tabs.iter().find(|tab| tab.tab_id == place.into)?;
+        let goal = snapshot.tabs.iter().find(|tab| tab.tab_id == place.into.1)?;
         let count = |id: &str| snapshot.tabs.iter().filter(|tab| tab.workspace_id == id).count();
+        // What is shown here keeps its own workspace on its machine.
         let space = match &place.moved {
-            Moved::Tab(id) => snapshot.tabs.iter().find(|tab| tab.tab_id == *id).map(|tab| &tab.workspace_id),
-            Moved::Pane(id) => {
+            moved if !self.is_here(moved.home()) => None,
+            Moved::Tab((_, id)) => snapshot.tabs.iter().find(|tab| tab.tab_id == *id).map(|tab| &tab.workspace_id),
+            Moved::Pane((_, id)) => {
                 let pane = snapshot.panes.iter().find(|pane| pane.pane_id == *id)?;
                 let alone = snapshot.panes.iter().filter(|other| other.tab_id == pane.tab_id).count() == 1;
                 alone.then_some(&pane.workspace_id)
@@ -332,8 +458,12 @@ impl ClientShellState {
         let rect = self.place_rect(&place)?.intersection(buffer.area);
         let words = self.words(&place)?;
         draw_field(buffer, rect, &words, by_keys, &self.config.palette);
-        if let Moved::Tab(id) = &place.moved {
-            if let Some((tab, _)) = self.hits.tabs.iter().find(|(_, tab)| tab == id) {
+        if let Moved::Tab((machine, id)) = &place.moved {
+            let mut own = self.hits.tabs.iter().filter(|_| *machine == self.active_endpoint_id);
+            let own = own.find(|(_, tab)| tab == id).map(|(rect, _)| rect);
+            let mut far = self.hits.far_tabs.iter();
+            let far = far.find(|(_, of, tab)| of == machine && tab == id).map(|(rect, ..)| rect);
+            if let Some(tab) = own.or(far) {
                 let style = Style::default().fg(self.config.palette.yellow);
                 buffer.set_style(tab.intersection(buffer.area), style.add_modifier(Modifier::BOLD));
             }
@@ -381,8 +511,12 @@ impl ClientShellState {
 
     fn leave_place(&mut self, outcome: &mut ClientShellInput) {
         if let Some(ClientShellOverlay::Place(overlay)) = self.overlay.take() {
-            if let Some(pane_id) = overlay.back {
-                self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id }), outcome);
+            if let Some((machine, pane)) = overlay.back {
+                if machine == self.active_endpoint_id {
+                    self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id: pane }), outcome);
+                } else {
+                    self.focus_or_activate(machine, ClientEndpointFocusTarget::Pane(pane), outcome);
+                }
             }
         }
     }
@@ -427,7 +561,8 @@ impl ClientShellState {
     pub(super) fn place_at(&self, moved: &Moved, point: (u16, u16)) -> Option<Place> {
         let snapshot = self.snapshot.as_deref()?;
         let into = snapshot.focused_tab_id.clone()?;
-        let goes_into_itself = matches!(moved, Moved::Tab(id) if *id == into);
+        let into = (self.active_endpoint_id.clone(), into);
+        let goes_into_itself = matches!(moved, Moved::Tab(home) if *home == into);
         if goes_into_itself || !self.can_move(moved) {
             return None;
         }
@@ -441,7 +576,7 @@ impl ClientShellState {
         }
         let mut panes = self.hits.panes.iter().filter(|hit| !hit.popup);
         let hit = panes.find(|hit| super::contains(hit.rect, point))?;
-        if matches!(moved, Moved::Pane(id) if *id == hit.pane_id) {
+        if matches!(moved, Moved::Pane((of, id)) if *of == into.0 && *id == hit.pane_id) {
             return None;
         }
         let side = nearest_side(hit.rect, point);
@@ -453,7 +588,9 @@ impl ClientShellState {
     pub(super) fn drag_over(&mut self, moved: &Moved, point: (u16, u16), now: std::time::Instant) -> bool {
         let place = self.place_at(moved, point);
         let tab = self.hits.tabs.iter().find(|(rect, _)| super::contains(*rect, point));
-        let tab = tab.map(|(_, id)| id.clone()).filter(|id| !matches!(moved, Moved::Tab(own) if own == id));
+        let tab = tab.map(|(_, id)| (self.active_endpoint_id.clone(), id.clone()));
+        let tab = tab.or_else(|| self.far_tab_at(point));
+        let tab = tab.filter(|home| !matches!(moved, Moved::Tab(own) if own == home));
         let Some(
             ClientChromeDrag::Tab { dragged, .. } | ClientChromeDrag::Pane { dragged, .. },
         ) = self.chrome_drag.as_mut()
@@ -479,9 +616,15 @@ impl ClientShellState {
         if dragged.over.as_ref().is_none_or(|(_, since)| now.duration_since(*since) < HOLD) {
             return;
         }
-        let Some((tab_id, _)) = dragged.over.take() else {
+        let Some((home, _)) = dragged.over.take() else {
             return;
         };
+        if !self.is_here(&home) {
+            // The drag goes on there.
+            self.focus_far_tab(home, outcome);
+            return;
+        }
+        let tab_id = home.1;
         let front = self.snapshot.as_deref().and_then(|snapshot| snapshot.focused_tab_id.as_deref());
         if front != Some(tab_id.as_str()) {
             self.push_endpoint_method(Method::TabFocus(TabTarget { tab_id }), outcome);
@@ -496,29 +639,32 @@ impl ClientShellState {
             return true;
         }
         let snapshot = self.snapshot.as_deref();
-        let own = matches!(moved, Moved::Tab(id)
-            if snapshot.and_then(|s| s.focused_tab_id.as_ref()) == Some(id));
+        let own = matches!(moved, Moved::Tab((machine, id)) if *machine == self.active_endpoint_id
+            && snapshot.and_then(|s| s.focused_tab_id.as_ref()) == Some(id));
         if own && self.hits.panes.iter().any(|hit| super::contains(hit.inner_rect, point)) {
             self.say_why_not("Hold it over another tab first: a tab can't go into itself");
         }
         false
     }
 
-    fn put(&mut self, place: Place, outcome: &mut ClientShellInput) {
-        let Place { moved, into, beside, side } = place;
+    pub(super) fn put(&mut self, place: Place, outcome: &mut ClientShellInput) {
+        if self.put_over_machines(&place, outcome) {
+            return;
+        }
+        let Place { moved, into: (_, into), beside, side } = place;
         let beside = match beside {
             Beside::Pane(id) => Some(id),
             _ => None,
         };
         let method = match moved {
-            Moved::Tab(tab_id) => Method::TabJoin(TabJoinParams {
+            Moved::Tab((_, tab_id)) => Method::TabJoin(TabJoinParams {
                 tab_id,
                 into_tab_id: into,
                 target_pane_id: beside,
                 side,
                 focus: true,
             }),
-            Moved::Pane(pane_id) => Method::PaneStep(PaneStepParams {
+            Moved::Pane((_, pane_id)) => Method::PaneStep(PaneStepParams {
                 pane_id: Some(pane_id),
                 direction: side,
                 beside_pane_id: beside,
@@ -526,6 +672,127 @@ impl ClientShellState {
             }),
         };
         self.push_endpoint_method(method, outcome);
+    }
+
+    /// A move that more than one layout says. Gives false for one that the engine in front does alone.
+    fn put_over_machines(&mut self, place: &Place, outcome: &mut ClientShellInput) -> bool {
+        use apollo_layout::{show, show_tab, shown_panes, unshow, Intent, Split, Spot, What};
+        let look = self.look_at_layouts();
+        let sources = look.sources();
+        let (Some(into), Some(from)) = (look.at(&place.into.0), look.at(&place.moved.home().0)) else {
+            return false;
+        };
+        if let Some(away) = [into, from].into_iter().find(|at| !sources[*at].fresh) {
+            let word = self.machine_word(look.machine(away));
+            self.say_not_done("Not moved", &format!("{word} is away."));
+            return true;
+        }
+        let split = match place.side {
+            PaneDirection::Left | PaneDirection::Right => Split::Right,
+            PaneDirection::Up | PaneDirection::Down => Split::Down,
+        };
+        let before = matches!(place.side, PaneDirection::Left | PaneDirection::Up);
+        let random = SystemClock.random();
+        let writes = match &place.moved {
+            Moved::Tab(_) if into == from => return false,
+            Moved::Tab((_, tab)) => {
+                let goal = match &place.beside {
+                    Beside::Pane(pane) => What::Pane(pane.clone()),
+                    _ => What::Tab(place.into.1.clone()),
+                };
+                show_tab(&sources, (from, tab), (into, goal), (split, 0.5, before), random)
+            }
+            Moved::Pane((_, pane)) => {
+                let Beside::Pane(beside) = &place.beside else { return false };
+                let seen = shown_panes(&sources);
+                let to = Spot::Beside { pane: beside.clone(), split, ratio: 0.5, before };
+                // One that shows a program moves as it is in the layout that has it.
+                let is_place = seen.iter().any(|(_, seen)| *seen == (from, pane.clone()));
+                let is_elsewhere = seen.iter().any(|(real, _)| *real == (from, pane.clone()));
+                match (into == from, is_elsewhere) {
+                    (true, false) => return false,
+                    // Back to its own machine: it is seen in its real pane again, and that one moves.
+                    (true, true) => unshow(&sources, (from, pane)).map(|mut writes| {
+                        writes.insert(1, (into, Intent::MovePane { pane: pane.clone(), to }));
+                        writes
+                    }),
+                    (false, _) => {
+                        let real = seen.iter().find(|(_, seen)| *seen == (from, pane.clone()));
+                        let (at, real) = match real.filter(|_| is_place) {
+                            Some((real, _)) => real.clone(),
+                            None => (from, pane.clone()),
+                        };
+                        if at == into {
+                            unshow(&sources, (at, &real)).map(|mut writes| {
+                                writes.insert(1, (into, Intent::MovePane { pane: real, to }));
+                                writes
+                            })
+                        } else {
+                            show(&sources, (at, &real), (into, to), random)
+                        }
+                    }
+                }
+            }
+        };
+        match writes {
+            Ok(writes) => {
+                // Those next to each other for one layout are one write; their order counts.
+                let mut parts: Vec<(ClientEndpointId, Vec<Intent>)> = Vec::new();
+                for (at, intent) in writes {
+                    let machine = look.machine(at);
+                    match parts.last_mut().filter(|(last, _)| last == machine) {
+                        Some((_, intents)) => intents.push(intent),
+                        None => parts.push((machine.clone(), vec![intent])),
+                    }
+                }
+                self.write_layouts(parts, Then::Moved(place.into.0.clone()));
+            }
+            Err(refused) => self.say_not_done("Not moved", &refused.to_string()),
+        }
+        outcome.repaint = true;
+        true
+    }
+
+    /// The focus goes along, or a line says why nothing moved.
+    pub(super) fn is_moved(
+        &mut self,
+        into: &ClientEndpointId,
+        result: Result<Option<String>, Failed>,
+    ) -> Vec<ClientShellAction> {
+        let mut outcome = ClientShellInput::default();
+        match result {
+            Ok(Some(pane_id)) if *into == self.active_endpoint_id => {
+                self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id }), &mut outcome);
+            }
+            Ok(_) => {}
+            // It is where it was. A place that nobody fills goes away by itself.
+            Err(failed) => self.say_not_done("Not moved", &failed.message),
+        }
+        outcome.actions
+    }
+
+    /// What a hand or a key moves goes along when another machine comes to the front.
+    pub(super) fn take_moving(&mut self) -> Moving {
+        let overlay = match &self.overlay {
+            Some(ClientShellOverlay::Place(_)) => self.overlay.take(),
+            _ => None,
+        };
+        let drag = self.chrome_drag.take_if(|drag| {
+            matches!(drag, ClientChromeDrag::Tab { .. } | ClientChromeDrag::Pane { .. })
+        });
+        Moving { overlay, drag, row: self.row_press.take() }
+    }
+
+    pub(super) fn moves_on(&mut self, moving: Moving) {
+        let Moving { overlay, mut drag, row } = moving;
+        if let Some(ClientChromeDrag::Tab { dragged, .. } | ClientChromeDrag::Pane { dragged, .. }) = &mut drag {
+            *dragged = Dragged::default();
+        }
+        if overlay.is_some() && self.overlay.is_none() {
+            self.overlay = overlay;
+        }
+        self.chrome_drag = drag;
+        self.row_press = row;
     }
 
     /// Text that comes at once, such as a paste, is for no program while a place is marked. It ends

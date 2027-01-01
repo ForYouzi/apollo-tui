@@ -236,7 +236,7 @@ impl ClientShellState {
         let Some(tab_id) = s.focused_tab_id.clone() else {
             return Vec::new();
         };
-        let tabs = self.tabs_for(&super::super::tab_place::Moved::Tab(tab_id.clone()));
+        let tabs = self.tabs_for(&super::super::tab_place::Moved::Tab((self.active_endpoint_id.clone(), tab_id.clone())));
         let row = |(into, workspace): (String, String)| {
             let same = s.workspaces.iter().any(|space| {
                 Some(&space.workspace_id) == s.focused_workspace_id.as_ref() && space.label == workspace
@@ -301,7 +301,10 @@ impl ClientShellState {
         }
         let mut place = self.line("move_pane_place", GROUP, "Move pane...", Err(NONE));
         if let Some(pane) = pane {
-            place.action = PaletteAction::Goals(super::super::tab_place::Moved::Pane(pane.pane_id.clone()));
+            place.action = PaletteAction::Goals(super::super::tab_place::Moved::Pane((
+                self.active_endpoint_id.clone(),
+                pane.pane_id.clone(),
+            )));
             let alone = s.tabs.len() == 1 && only_in_tab;
             place.disabled = if alone { Some("no other pane or tab") } else { None };
         }
@@ -463,7 +466,8 @@ impl ClientShellState {
             .pin
             .as_ref()
             .filter(|pin| pin.endpoint_id == self.active_endpoint_id)
-            .map(|pin| pin.workspace_id.clone());
+            .map(|pin| pin.workspace_id.clone())
+            .or_else(|| self.part_for_helper(&target).1);
         Method::AgentReattach(AgentReattachParams {
             target,
             workspace_id,

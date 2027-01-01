@@ -355,7 +355,7 @@ impl ClientShellState {
 
     /// The agents without a pane that end with these, and those that end with them: where each is,
     /// and the name of its starter.
-    fn helpers_of(&self, ending: &mut HashSet<(usize, String)>) -> Vec<(usize, String, String)> {
+    pub(super) fn helpers_of(&self, ending: &mut HashSet<(usize, String)>) -> Vec<(usize, String, String)> {
         let far = spaces::far_helpers(&self.endpoints);
         let mut found = Vec::new();
         loop {

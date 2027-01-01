@@ -590,11 +590,23 @@ pub(super) struct TabTitles {
 struct TabTitle {
     icon_kind: Option<String>,
     value: String,
+    /// Its own machine has no name for it.
+    is_nameless: bool,
     /// In its workspace.
     position: usize,
 }
 
 impl TabTitles {
+    /// A program of another machine has the focus in this tab. When all there are from other
+    /// machines, the tab has its name too.
+    pub(super) fn name_far(&mut self, tab: &str, name: Option<&str>, kind: Option<&str>) {
+        let Some(title) = self.names.get_mut(tab) else { return };
+        title.icon_kind = kind.map(str::to_owned);
+        if let Some(name) = name.filter(|_| title.is_nameless) {
+            name.clone_into(&mut title.value);
+        }
+    }
+
     pub(super) fn project(
         s: &ClientShellSnapshot,
         facts: Option<&crate::protocol::endpoint::SessionFacts>,
@@ -650,17 +662,15 @@ impl TabTitles {
                 active_agent
             };
             // Only a number: nobody gave it a name and core told none.
-            let value = if t.custom_label || t.label != pos.to_string() {
-                t.label.clone()
-            } else {
-                let agent = icon_agent.map(|agent| super::tree::agent_label(agent).to_owned());
-                agent.unwrap_or_else(|| "Tab".into())
-            };
+            let given = (t.custom_label || t.label != pos.to_string()).then(|| t.label.clone());
+            let agent = icon_agent.map(|agent| super::tree::agent_label(agent).to_owned());
+            let value = given.or(agent);
             names.insert(
                 t.tab_id.clone(),
                 TabTitle {
                     icon_kind: icon_agent.and_then(|a| a.agent.clone()),
-                    value,
+                    is_nameless: value.is_none(),
+                    value: value.unwrap_or_else(|| "Tab".into()),
                     position: *pos,
                 },
             );
