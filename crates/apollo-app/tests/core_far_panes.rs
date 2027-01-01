@@ -1109,8 +1109,9 @@ fn a_workspace_is_on_two_machines() {
     mixed.window.press("\r");
     mixed.has_spaces("there", &[("", 1)]);
     mixed.has_spaces("here", &[("Store", 1)]);
-    mixed.command("\x1b[A");
+    // The person stays in what is left of it.
     mixed.sees("nearby>");
+    mixed.types();
 
     // All of it.
     mixed.runs("New terminal on office");
