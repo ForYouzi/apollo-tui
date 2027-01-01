@@ -1002,7 +1002,7 @@ fn a_close_names_every_program_and_closes_each_part_on_its_machine() {
             "Fix the login Working · 12m",
             "Cart tests Idle · 4m",
             "Orders API Needs you · 3m devbox",
-            ">_ api logs Command unavailable devbox",
+            ">_ api logs devbox",
             "Rank products Working · 48m trainer",
             "Load test Working · 2m devbox",
             "↵ close esc cancel",
@@ -1122,7 +1122,7 @@ fn by_machine_only_what_runs_there_ends_and_a_mixed_tab_stays() {
     shell.request_space_close(scope(false, 1), &mut ClientShellInput::default());
     let shown = dialog(&mut shell);
     assert_eq!(shown[0], "Close on devbox? what runs there for Shop");
-    assert_eq!(shown[2..4], ["Orders API Needs you · 3m devbox", ">_ api logs Command unavailable devbox"]);
+    assert_eq!(shown[2..4], ["Orders API Needs you · 3m devbox", ">_ api logs devbox"]);
     assert!(!shown.iter().any(|line| line.starts_with("Fix the login")), "{shown:?}");
     assert!(shown.contains(&"The tab Fix the login stays, with what else is in it.".into()), "{shown:?}");
     shell.handle_input_bytes(b"\r");
@@ -1477,6 +1477,10 @@ fn a_tab_with_only_a_program_of_another_machine_has_its_name() {
     mixed(&mut shell, &machines, true);
     let shown = bar(&mut shell);
     assert!(shown.contains("Orders API") && !shown.contains("Tab"), "{shown}");
+    // Its own tab on devbox has nothing to see.
+    let goals = shell.far_tabs_for(&crate::client::shell::tab_place::Moved::Tab((id(0), "w1:t2".into())));
+    let goals: Vec<_> = goals.iter().map(|(home, ..)| home.clone()).collect();
+    assert_eq!(goals, [(id(1), "w1:t2".into()), (id(2), "w1:t1".into())]);
 }
 
 #[test]

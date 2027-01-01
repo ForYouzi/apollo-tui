@@ -553,7 +553,7 @@ fn a_window_does_not_open_in_a_terminal_of_the_apollo_app() {
     };
     let app = [
         ("TERM_PROGRAM", "kitty"),
-        ("TERM_PROGRAM_VERSION", "apollo 1.0.3"),
+        ("TERM_PROGRAM_VERSION", "apollo 1.1.0"),
         ("APC_TERMINAL_ID", "t1"),
     ];
     let run = |args: &[&str], variables: &[(&str, &str)]| {

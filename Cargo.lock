@@ -43,7 +43,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "apollo"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "apollo-agents",
  "apollo-hooks",
@@ -109,7 +109,8 @@ dependencies = [
 [[package]]
 name = "apollo-layout"
 version = "0.0.5"
-source = "git+https://github.com/apollo-dev-tools/apollo-core?rev=5c2142357fb8828bb223bc225d64f3e00ab6d08e#5c2142357fb8828bb223bc225d64f3e00ab6d08e"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a0c80fba34784ecf0bb51481a7eb0fd26d5f8728ca440fb1b2ff9cde2e2e5f2"
 dependencies = [
  "libc",
  "serde",
