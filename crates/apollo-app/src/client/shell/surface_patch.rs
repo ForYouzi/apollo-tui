@@ -62,7 +62,7 @@ fn fast_path_blocker(
         state.mode == ClientShellMode::Prefix && state.hits.control_mode_on_tab_row;
     if state.mode != ClientShellMode::Terminal && !control_mode_pill {
         Some("client_surface_patch.fallback.mode")
-    } else if state.overlay.is_some() {
+    } else if state.overlay.is_some() || state.hits.popup.is_some() {
         Some("client_surface_patch.fallback.overlay")
     } else if state.marked_place().is_some() {
         Some("client_surface_patch.fallback.marked_place")
@@ -122,7 +122,7 @@ impl ClientShellState {
             || patch.projection_revision != current.projection_revision
             || patch.base_surface_revision != current.surface_revision
             || patch.surface_revision != current.surface_revision.saturating_add(1)
-            || current.popup.is_some()
+            || self.tab_has_popup()
             || !current.graphics.placements.is_empty()
             || !current.graphics.retained_assets.is_empty()
         {

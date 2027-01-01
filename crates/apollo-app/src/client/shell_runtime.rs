@@ -19,8 +19,8 @@ pub(super) fn dispatch_client_shell_actions(
                 mut request,
             } => {
                 let far = shell.as_ref().and_then(|shell| shell.far_request(&mut request));
-                if let Some((machine, generation, boot_id)) = far {
-                    endpoint_commands.enqueue(machine, generation, boot_id, request, false);
+                if let Some(way) = far {
+                    endpoint_commands.enqueue(way.machine, way.generation, way.boot_id, request, false);
                     continue;
                 }
                 if let Some(connection) = endpoints.connection(&endpoint_id).filter(|connection| {
@@ -97,7 +97,7 @@ pub(super) fn dispatch_client_shell_actions(
         let active_endpoint = endpoints.active_id().clone();
         let mut cancelled =
             endpoint_commands.send_next(&active_endpoint, endpoints, shell.as_deref());
-        if let Some(far) = shell.as_ref().and_then(|shell| shell.far_endpoint()).cloned() {
+        for far in shell.as_ref().map(|shell| shell.far_machines()).unwrap_or_default() {
             cancelled.extend(endpoint_commands.send_next(&far, endpoints, shell.as_deref()));
         }
         if let Some(shell) = shell {
@@ -125,25 +125,121 @@ pub(super) fn client_shell_resize_message(
     }
 }
 
-/// Asks the other machine for its pane in the tab in front, when what it has to draw changed.
-pub(super) fn sync_far_pane(
+/// Asks the other machines for their panes in the tab in front, when what they have to draw
+/// changed, and gives the terminal the modes that all programs in the tab want.
+pub(super) fn sync_far_panes(
     state: &mut ClientState,
     endpoints: &mut endpoint::EndpointRegistry,
     handing_over: bool,
-) {
+    host_mouse_capture_active: &std::sync::atomic::AtomicBool,
+    host_sgr_pixels_active: &std::sync::atomic::AtomicBool,
+) -> Result<(), ClientError> {
     let (size, cell) = (state.reported_size, state.reported_cell_size);
     let pixel_mouse = state.pixel_mouse_available();
     let Some(shell) = state.shell.as_mut() else {
-        return;
+        return Ok(());
     };
-    let messages = shell.ask_for_far_pane(endpoints, handing_over, |shell| {
+    let (messages, redraw) = shell.ask_for_far_panes(endpoints, handing_over, |shell| {
         client_shell_resize_message(shell, size.0, size.1, cell.0, cell.1, pixel_mouse)
     });
-    for (index, (machine, message)) in messages.into_iter().enumerate() {
-        if index == 0 {
+    let modes = shell.far_modes();
+    let frame = redraw.then(|| shell.compose(size.0, size.1)).flatten();
+    for (machine, message) in messages {
+        // Its programs ask for the colors of this window.
+        if matches!(message, ClientMessage::ClientShellFocus { .. }) {
             state.replay_host_theme(endpoints, &machine);
         }
         endpoints.send_to(&machine, &message);
+    }
+    if let Some(frame) = frame {
+        state.present_frame(frame);
+    }
+    if modes != state.far_modes {
+        state.far_modes = modes;
+        apply_mouse_modes(state, host_mouse_capture_active, host_sgr_pixels_active)?;
+        sync_client_shell_keyboard_report_all(state)?;
+    }
+    Ok(())
+}
+
+pub(super) fn apply_mouse_modes(
+    state: &mut ClientState,
+    host_mouse_capture_active: &std::sync::atomic::AtomicBool,
+    host_sgr_pixels_active: &std::sync::atomic::AtomicBool,
+) -> Result<(), ClientError> {
+    use std::sync::atomic::Ordering;
+
+    let far = state.far_modes;
+    let enabled = super::effective_mouse_capture(
+        state.endpoint_mouse_capture_requested || far.mouse,
+        state.direct_mouse_capture_preference,
+    );
+    let sgr_pixels = super::effective_sgr_pixel_mouse(
+        enabled,
+        state.endpoint_sgr_pixels_requested || far.mouse_pixels,
+        state.pixel_mouse_available(),
+    );
+    if enabled != state.mouse_capture_active
+        || sgr_pixels != host_sgr_pixels_active.load(Ordering::Acquire)
+    {
+        super::set_mouse_capture(enabled, sgr_pixels).map_err(ClientError::ConnectionFailed)?;
+    }
+    state.mouse_capture_active = enabled;
+    host_mouse_capture_active.store(enabled, Ordering::Release);
+    host_sgr_pixels_active.store(sgr_pixels, Ordering::Release);
+    Ok(())
+}
+
+pub(super) fn is_about_far_panes(message: &crate::protocol::ServerMessage) -> bool {
+    use crate::protocol::ServerMessage;
+
+    matches!(
+        message,
+        ServerMessage::ClientShellKeyboardReportAll { .. }
+            | ServerMessage::MouseCapture { .. }
+            | ServerMessage::PaneSurface(_)
+            | ServerMessage::PaneSurfacePatch(_)
+    )
+}
+
+/// What the engine of another machine says about its panes in the tab in front. The modes count when
+/// the main loop comes round.
+pub(super) fn receive_about_far_panes(
+    state: &mut ClientState,
+    machine: &endpoint::ClientEndpointId,
+    message: crate::protocol::ServerMessage,
+) {
+    use crate::protocol::ServerMessage;
+
+    let Some(shell) = state.shell.as_mut() else {
+        return;
+    };
+    match message {
+        ServerMessage::ClientShellKeyboardReportAll { enabled } => {
+            shell.note_far_modes(machine, |modes| modes.all_keys = enabled);
+            return;
+        }
+        ServerMessage::MouseCapture { enabled, sgr_pixels } => {
+            shell.note_far_modes(machine, |modes| {
+                (modes.mouse, modes.mouse_pixels) = (enabled, sgr_pixels);
+            });
+            return;
+        }
+        _ => {}
+    }
+    let is_drawn = match shell.receive_far_picture(machine, message) {
+        Some(shell::ClientPaneSurfacePatchOutcome::Applied(Some(patch))) => {
+            state.present_surface_patch(patch).unwrap_or(false)
+        }
+        Some(shell::ClientPaneSurfacePatchOutcome::Applied(None)) => false,
+        Some(shell::ClientPaneSurfacePatchOutcome::Rejected) | None => true,
+    };
+    if !is_drawn {
+        let (cols, rows) = state.reported_size;
+        let frame = state.shell.as_mut().and_then(|shell| shell.compose(cols, rows));
+        if let Some(frame) = frame {
+            state.present_frame(frame);
+        }
     }
 }
 
@@ -153,7 +249,9 @@ pub(super) fn sync_client_shell_keyboard_report_all(
     let Some(shell) = state.shell.as_ref() else {
         return Ok(());
     };
-    let desired = state.pane_keyboard_report_all || state.far_keyboard_report_all || shell.host_keyboard_report_all_requested();
+    let desired = state.pane_keyboard_report_all
+        || state.far_modes.all_keys
+        || shell.host_keyboard_report_all_requested();
     if desired == state.keyboard_report_all_active {
         return Ok(());
     }
@@ -992,11 +1090,13 @@ pub(super) fn finish_client_shell_input(
         let now = std::time::Instant::now();
         let mut request = request;
         let far = state.shell.as_mut().and_then(|shell| shell.far_input(&mut request));
-        if let Some((machine, dropped_line)) = far {
-            let arrives = machine.is_some() && pending_activation.is_none();
+        if let Some(far) = far {
+            let Some((machine, dropped_line)) = far else { continue };
+            let arrives = pending_activation.is_none() && endpoints.connection(&machine).is_some();
             let request = without_dropped_line(dropped_line, request, arrives, now);
-            if let (Some(machine), Some(request)) = (machine, request) {
+            if let Some(request) = request {
                 endpoints.send_to(&machine, &request);
+                tell_tab_used(state, endpoints, &machine, now);
             }
             continue;
         }
@@ -1004,7 +1104,9 @@ pub(super) fn finish_client_shell_input(
         else {
             continue;
         };
+        let active = endpoints.active_id().clone();
         write_to_server(endpoints, &request).map_err(ClientError::ConnectionLost)?;
+        tell_tab_used(state, endpoints, &active, now);
     }
     if let Some(frame) = frame {
         if pending_activation.is_some() {
@@ -1014,6 +1116,19 @@ pub(super) fn finish_client_shell_input(
         }
     }
     Ok(false)
+}
+
+/// Whoever uses one part of a tab uses all of it: each of its programs gets its size here.
+fn tell_tab_used(
+    state: &mut ClientState,
+    endpoints: &mut endpoint::EndpointRegistry,
+    by: &endpoint::ClientEndpointId,
+    now: std::time::Instant,
+) {
+    let messages = state.shell.as_mut().map(|shell| shell.tell_tab_used(by, now));
+    for (machine, message) in messages.into_iter().flatten() {
+        endpoints.send_to(&machine, &message);
+    }
 }
 
 /// The request as it goes to the machine, if it `arrives` there. When typing was dropped, the rest

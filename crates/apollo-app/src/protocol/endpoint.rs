@@ -31,24 +31,45 @@ pub const AGENT_VIEW_PROJECTION_KIND: &str = "endpoint.agent-view.v1";
 pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
 pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
 
-/// The server draws single panes at places that the client names, instead of a whole tab.
+/// A window can show panes of several machines in one tab. Each engine then draws only its own ones,
+/// at their places in a picture that is as large as that of the tab. So both have the same cells.
 pub const SURFACE_PLACES_CAPABILITY: &str = "surface_places";
-/// What the client wants to see there from now on. Nothing at all gives the surface back.
+/// What the client wants to see there from now on, as [`EndpointSurfacePlaces`]. Without a place the
+/// connection shows nothing any more.
 pub const SURFACE_PLACES_KIND: &str = "endpoint.surface.places.v1";
+/// The panes that no tab of this server has room for, as [`EndpointPanes`]: the client shows them in
+/// a tab of another machine.
+pub const SEEN_ELSEWHERE_KIND: &str = "endpoint.panes.seen-elsewhere.v1";
+/// A person used the tab that this server draws a part of, in another part of it. Has no data.
+pub const SURFACE_USED_KIND: &str = "endpoint.surface.used.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointSurfacePlaces {
     pub boot_id: String,
+    /// Of the whole tab. It comes with the places, so that no program gets a size in between.
+    pub surface_size: ClientSurfaceSize,
+    #[serde(default)]
+    pub cell_width_px: u32,
+    #[serde(default)]
+    pub cell_height_px: u32,
+    #[serde(default)]
+    pub pixel_mouse: bool,
     pub places: Vec<EndpointSurfacePlace>,
 }
 
-/// The room of one pane inside its frame, in cells of the client's whole surface.
+/// The room of one pane inside its frame, in cells of the picture of the tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointSurfacePlace {
     pub pane_id: String,
     pub rect: super::SurfaceRect,
     #[serde(default)]
     pub focused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointPanes {
+    pub boot_id: String,
+    pub panes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

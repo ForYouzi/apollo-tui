@@ -15,6 +15,8 @@ pub(crate) struct TabSurfaceTarget {
 /// One pane alone, in the room that a window has for it in a tab of another machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PlacedPane {
+    pub(crate) asked: crate::layout::PaneId,
+    /// That one, or what is over it.
     pub(crate) pane: crate::layout::PaneId,
     pub(crate) rect: Rect,
     pub(crate) focused: bool,

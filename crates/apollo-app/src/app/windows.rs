@@ -683,8 +683,8 @@ impl App {
             .active
             .and_then(|at| self.state.workspaces.get(at)?.active_tab())
             .into_iter()
-            .flat_map(|tab| tab.panes.values())
-            .map(|pane| pane.attached_terminal_id.clone())
+            .flat_map(|tab| tab.panes.iter().filter(|(pane, _)| !tab.layout.is_left_out(**pane)))
+            .map(|(_, pane)| pane.attached_terminal_id.clone())
             .filter(|terminal| !terminal.is_showing())
             .chain(self.peeked().cloned())
             .collect()
@@ -703,7 +703,9 @@ impl App {
             .flat_map(|tab| {
                 let shown = tab.zoomed.then(|| tab.layout.focused());
                 let panes = tab.panes.iter();
-                panes.filter(move |(pane, _)| shown.is_none_or(|shown| shown == **pane))
+                panes.filter(move |(pane, _)| {
+                    shown.is_none_or(|shown| shown == **pane) && !tab.layout.is_left_out(**pane)
+                })
             })
             .map(|(_, pane)| pane.attached_terminal_id.clone())
             .filter(|terminal| !terminal.is_showing())

@@ -68,7 +68,6 @@ mod terminal_modes;
 mod terminal_notify;
 mod terminal_theme;
 mod thread_spawn;
-mod try_far;
 mod ui;
 mod version;
 mod workspace;

@@ -54,14 +54,12 @@ pub(super) fn server_reader_thread(
         stream: &mut stream,
         stopped: should_quit,
         deadline: None,
-        from_here: None,
     };
     loop {
         if should_quit.load(Ordering::Acquire) {
             break;
         }
 
-        stream.from_here = Some(endpoint_id.is_local());
         let message = protocol::read_message(&mut stream, max_frame_size).and_then(|message| {
             match &mut surface_decoder {
                 Some(decoder) => decoder.decode(message).map_err(|error| {
@@ -109,7 +107,6 @@ pub(super) struct EndpointReader<'a> {
     pub(super) stream: &'a mut LocalStream,
     pub(super) stopped: &'a AtomicBool,
     pub(super) deadline: Option<Instant>,
-    pub(super) from_here: Option<bool>,
 }
 
 impl io::Read for EndpointReader<'_> {
@@ -129,12 +126,7 @@ impl io::Read for EndpointReader<'_> {
                 None => Duration::from_millis(100),
             };
             match crate::ipc::poll_local_stream_read_count(self.stream, buffer)? {
-                crate::ipc::LocalStreamReadCount::Data(count) => {
-                    if let Some(from_here) = self.from_here {
-                        crate::try_far::count(from_here, count);
-                    }
-                    return Ok(count);
-                }
+                crate::ipc::LocalStreamReadCount::Data(count) => return Ok(count),
                 crate::ipc::LocalStreamReadCount::Closed => return Ok(0),
                 crate::ipc::LocalStreamReadCount::Pending => {
                     crate::platform::wait_client_stream_readable(self.stream, remaining)?;
@@ -248,7 +240,6 @@ mod tests {
             stream: &mut reader_stream,
             stopped: &stopped,
             deadline: None,
-            from_here: None,
         }
         .read_to_end(&mut output)
         .unwrap();

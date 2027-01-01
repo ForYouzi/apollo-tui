@@ -1084,7 +1084,7 @@ pub(crate) struct ClientShellState {
     /// A future projection surface waits here until its matching snapshot arrives. The visible
     /// pane surface always remains an exact snapshot pair.
     pub(super) pending_pane_surface: Option<PaneSurfaceFrame>,
-    pub(super) far: Option<super::far_pane::FarPane>,
+    pub(super) far: super::far_panes::FarPanes,
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
@@ -1266,7 +1266,7 @@ impl ClientShellState {
             pane_surface_generation: None,
             pane_surface: None,
             pending_pane_surface: None,
-            far: super::far_pane::FarPane::tried(),
+            far: super::far_panes::FarPanes::default(),
             graphics: crate::kitty_graphics::surface::ClientState::new(),
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
                 width_px: 1,
@@ -1896,7 +1896,7 @@ impl ClientShellState {
         self.install_pane_surface(surface, true, true);
     }
 
-    /// `is_new` is false when only the far pane in it changed.
+    /// `is_new` is false when only the far panes in it changed.
     pub(super) fn install_pane_surface(
         &mut self,
         mut surface: PaneSurfaceFrame,
@@ -1921,9 +1921,9 @@ impl ClientShellState {
         }
         let revision = snapshot.revision;
         if is_new {
-            self.note_far_room(&surface);
+            self.note_far_rooms(&surface);
         }
-        self.fill_far_room(&mut surface);
+        self.fill_far_rooms(&mut surface);
         // A retained future surface is not presentable yet. Clear hit targets immediately; the
         // exact-pair compose guard prevents it from replacing the visible frame.
         if surface.projection_revision != revision {

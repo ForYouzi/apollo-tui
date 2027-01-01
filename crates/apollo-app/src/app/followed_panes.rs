@@ -95,10 +95,8 @@ impl App {
         if crate::engine::role() != Some(Role::Window) {
             return;
         }
-        if crate::core::machines::elsewhere().is_none() {
-            let place = crate::try_far::shown().and_then(|shown| self.parse_pane_id(&shown.place));
-            self.state.left_empty = place.map(|(_, pane)| pane);
-        }
+        self.leave_out_panes();
+        self.show_overlays_in_places();
         let shown: HashSet<TerminalId> = self.terminals_in_front().into_iter().collect();
         let alone = self.is_only_window();
         let mut followed = std::mem::take(&mut self.followed);
@@ -161,6 +159,25 @@ impl App {
             terminal.wait_for_picture(end.saturating_duration_since(Instant::now()));
         }
         self.followed = followed;
+    }
+
+    /// Panes that the window shows in tabs of other machines have no room in their own ones. Whether
+    /// this is new for one of them.
+    pub(crate) fn leave_out_panes(&mut self) -> bool {
+        let seen = std::mem::take(&mut self.state.seen_elsewhere);
+        let tabs = self.state.workspaces.iter_mut().flat_map(|workspace| &mut workspace.tabs);
+        let changed = tabs.fold(false, |changed, tab| tab.layout.leave_out(&seen) | changed);
+        self.state.seen_elsewhere = seen;
+        changed
+    }
+
+    /// An overlay, such as the editor of a history, is over its pane, also in a place.
+    pub(crate) fn show_overlays_in_places(&mut self) {
+        let overlays = &self.overlay_panes;
+        for place in &mut self.state.places {
+            let over = overlays.iter().find(|(_, overlay)| overlay.previous_focus == place.asked);
+            place.pane = over.map_or(place.asked, |(pane, _)| *pane);
+        }
     }
 
     /// Another client just made this pane.

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 mod actions;
 mod agent_rename;
@@ -31,7 +32,9 @@ mod endpoint_notices;
 mod endpoint_sidebar;
 mod endpoints;
 mod families;
-mod far_pane;
+mod far_chrome;
+mod far_panes;
+pub(crate) use far_panes::Modes as FarModes;
 pub(super) use endpoints::*;
 mod global_menu;
 mod graphics;

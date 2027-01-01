@@ -16,7 +16,7 @@ pub(crate) fn collect_retained(
         .iter()
         .map(|pane| {
             let (workspace_index, id) = app.parse_pane_id(&pane.pane_id)?;
-            if workspace_index != target.workspace_index {
+            if workspace_index != target.workspace_index && app.state.places.is_empty() {
                 return None;
             }
             Some(crate::layout::PaneInfo {

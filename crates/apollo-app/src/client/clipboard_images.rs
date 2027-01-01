@@ -38,6 +38,34 @@ pub(super) fn client_remote_image_paste_key(
     config.remote_image_paste_key().ok().flatten()
 }
 
+/// Whether a program of this machine, which is seen in a tab of another one, needs a copy of what is
+/// on this computer.
+pub(super) fn takes_files(
+    endpoints: &super::endpoint::EndpointRegistry,
+    machine: &super::endpoint::ClientEndpointId,
+) -> bool {
+    !machine.is_local() && endpoints.connection(machine).is_some()
+}
+
+/// Sends what is pasted or dropped to the machine of the program that it is for.
+pub(super) struct ToTarget<'a>(
+    pub(super) Option<&'a mut super::shell::ClientShellState>,
+    pub(super) &'a mut super::endpoint::EndpointRegistry,
+);
+
+impl super::ClientMessageSink for ToTarget<'_> {
+    fn send_client_message(&mut self, message: &ClientMessage) -> std::io::Result<()> {
+        let mut message = message.clone();
+        let far = self.0.as_mut().and_then(|shell| shell.far_input(&mut message));
+        match far.map(|far| far.map(|(machine, _)| machine)) {
+            None => return self.1.send_client_message(&message),
+            Some(Some(machine)) => drop(self.1.send_to(&machine, &message)),
+            Some(None) => {}
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn endpoint_accepts_local_images(
     remote_client_process: bool,
     endpoint_id: &super::endpoint::ClientEndpointId,

@@ -81,9 +81,7 @@ impl ClientShellState {
             self.graphics_cell_size,
             occlusion,
         );
-        if let Some(far) = self.compose_far_graphics(visibility, origin, occlusion) {
-            output.extend(far);
-        }
+        self.compose_far_graphics(visibility, origin, popup_origin, occlusion, &mut output);
         output
     }
 }

@@ -102,11 +102,12 @@ pub(crate) fn new_pane_terminal_size(
             .and_then(|tab| {
                 if tab.zoomed && tab.layout.focused() == pane {
                     let multi_pane = tab.layout.pane_count() > 1;
-                    return Some(pane_inner_rect(area, zoomed_pane_borders(app, multi_pane)));
+                    let inner = pane_inner_rect(area, zoomed_pane_borders(app, multi_pane));
+                    return Some(below_header(tab, inner));
                 }
                 let panes = tab.layout.panes(area);
                 let index = panes.iter().position(|info| info.id == pane)?;
-                Some(laid_out(panes, index))
+                Some(below_header(tab, laid_out(panes, index)))
             })
             .unwrap_or_else(alone),
         NewPanePlacement::ZoomedOverlay => pane_inner_rect(area, zoomed_pane_borders(app, true)),
@@ -116,8 +117,10 @@ pub(crate) fn new_pane_terminal_size(
             direction,
             ratio,
         } => tab_for(ws_idx, target)
-            .and_then(|tab| tab.layout.panes_after_split(area, target, direction, ratio))
-            .map(|(panes, new_index)| laid_out(panes, new_index))
+            .and_then(|tab| {
+                let (panes, new) = tab.layout.panes_after_split(area, target, direction, ratio)?;
+                Some(below_header(tab, laid_out(panes, new)))
+            })
             .unwrap_or_else(alone),
     };
     new_terminal_size(app, pane_inner)
@@ -156,6 +159,16 @@ fn pane_inner_rect(area: Rect, borders: Borders) -> Rect {
     } else {
         Block::default().borders(borders).inner(area)
     }
+}
+
+/// The row at the top of a pane for its header, when its tab has them. Too small a pane has none.
+pub(crate) const HEADER_ROWS: u16 = 1;
+
+fn below_header(tab: &crate::workspace::Tab, inner: Rect) -> Rect {
+    if !tab.has_headers() || inner.height <= HEADER_ROWS {
+        return inner;
+    }
+    Rect { y: inner.y + HEADER_ROWS, height: inner.height - HEADER_ROWS, ..inner }
 }
 
 fn ranges_overlap(a_start: u16, a_len: u16, b_start: u16, b_len: u16) -> bool {
@@ -324,7 +337,7 @@ pub(super) fn resize_tab_panes(
         if let Some((terminal_id, rt)) =
             runtime_for_tab_pane(app, terminal_runtimes, workspace_index, tab, focused_id)
         {
-            let pane_inner = pane_inner_rect(area, zoomed_pane_borders(app, multi_pane));
+            let pane_inner = below_header(tab, pane_inner_rect(area, zoomed_pane_borders(app, multi_pane)));
             let inner_rect = terminal_inner_rect(rt, pane_inner, app.pane_scrollbars);
             if !app.direct_attach_resize_locks.contains(terminal_id) {
                 rt.resize(
@@ -344,7 +357,7 @@ pub(super) fn resize_tab_panes(
         app.pane_gaps,
         app.pane_outer_borders,
     ) {
-        let pane_inner = pane_inner_rect(info.rect, info.borders);
+        let pane_inner = below_header(tab, pane_inner_rect(info.rect, info.borders));
 
         if let Some((terminal_id, rt)) =
             runtime_for_tab_pane(app, terminal_runtimes, workspace_index, tab, info.id)
@@ -419,7 +432,7 @@ pub(super) fn compute_pane_infos_for_tab(
     if tab.zoomed {
         let focused_id = tab.layout.focused();
         let borders = zoomed_pane_borders(app, multi_pane);
-        let pane_inner = pane_inner_rect(area, borders);
+        let pane_inner = below_header(tab, pane_inner_rect(area, borders));
         let mut inner_rect = pane_inner;
         let mut scrollbar_rect = None;
         if let Some(rt) = app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, focused_id) {
@@ -456,14 +469,11 @@ pub(super) fn compute_pane_infos_for_tab(
     );
 
     for info in &mut pane_infos {
-        let pane_inner = pane_inner_rect(info.rect, info.borders);
+        let pane_inner = below_header(tab, pane_inner_rect(info.rect, info.borders));
 
         let mut inner_rect = pane_inner;
         let mut scrollbar_rect = None;
-        let runtime = (app.left_empty != Some(info.id))
-            .then(|| app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id))
-            .flatten();
-        if let Some(rt) = runtime {
+        if let Some(rt) = app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id) {
             (inner_rect, scrollbar_rect) =
                 stable_scrollbar_gutter(rt, pane_inner, app.pane_scrollbars);
             if resize_panes
@@ -533,9 +543,6 @@ pub(super) fn render_panes(
     };
 
     for info in pane_infos {
-        if app.left_empty == Some(info.id) {
-            continue;
-        }
         if let Some(rt) = app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id) {
             let show_cursor = info.is_focused
                 && !pane_is_scrolled_back(rt)

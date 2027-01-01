@@ -47,7 +47,8 @@ pub(super) struct ClientState {
     pub(super) shell_mouse_capture_preference: bool,
     pub(super) direct_keyboard_protocol: crate::terminal_modes::DirectHostKeyboardState,
     pub(super) pane_keyboard_report_all: bool,
-    pub(super) far_keyboard_report_all: bool,
+    /// What the programs of far panes want of the terminal, as it was applied last.
+    pub(super) far_modes: super::shell::FarModes,
     pub(super) keyboard_report_all_active: bool,
     pub(super) reported_size: (u16, u16),
     pub(super) reported_cell_size: (u32, u32),
@@ -138,7 +139,7 @@ impl ClientState {
             shell_mouse_capture_preference: false,
             direct_keyboard_protocol: Default::default(),
             pane_keyboard_report_all: false,
-            far_keyboard_report_all: false,
+            far_modes: Default::default(),
             keyboard_report_all_active: false,
             reported_size: (100, 30),
             reported_cell_size: (0, 0),

@@ -310,9 +310,6 @@ impl HeadlessServer {
 
         let mut collected = Vec::with_capacity(pty_sources.len());
         for source in pty_sources {
-            if self.app.state.left_empty == Some(*source) {
-                continue;
-            }
             let mut public_pane_id = None;
             let mut width = 0u16;
             let mut height = 0u16;

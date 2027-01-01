@@ -795,6 +795,8 @@ impl HeadlessServer {
                 && client.writer.is_some()
                 && client.direct_graphics
                 && client.pixel_mouse
+                // They are for the one whose tab is in front.
+                && self.app.state.places.is_empty()
         })
     }
 
@@ -1952,7 +1954,6 @@ impl HeadlessServer {
                     client.cell_size = observed;
                 }
                 client.pixel_mouse = pixel_mouse && observed.is_known();
-                // The client says next where its places are now.
                 if !client.shell_surface_active || !self.app.state.places.is_empty() {
                     return false;
                 }
@@ -2039,8 +2040,8 @@ impl HeadlessServer {
                 client.host_mouse_capture_active = None;
                 true
             }
-            ServerEvent::ClientShellPlaces { client_id, places } => {
-                self.set_client_shell_places(client_id, places)
+            ServerEvent::ClientShellTogether { client_id, what } => {
+                self.show_together(client_id, what)
             }
             ServerEvent::ClientShellPresentationSync { client_id, token } => {
                 let Some(client) = self.clients.get_mut(&client_id) else {
