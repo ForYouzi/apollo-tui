@@ -1532,7 +1532,9 @@ impl ClientShellState {
         self.popup_pending_deadline = None;
         self.pending_integration_installs = 0;
         self.endpoint_notice_seen.clear();
-        self.visible_endpoint_notice = None;
+        if !self.tells_about_keys() {
+            self.visible_endpoint_notice = None;
+        }
         self.endpoint_error = None;
         self.endpoint_error_deadline = None;
         self.navigate_workspace_id = None;

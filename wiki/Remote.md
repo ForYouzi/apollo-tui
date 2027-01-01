@@ -99,6 +99,7 @@ Workspaces, tabs and names of a machine are kept in its own core. Every window o
 When the connection is lost, or core there restarts, the window stays and connects again by itself. The programs there run on meanwhile.
 
 - What you type reaches them if the connection is back within 10 seconds after you typed it. A wait behind a [copy](#files-and-pictures) counts too. Otherwise it is dropped, up to the end of its line.
+- After you go to another machine you can type at once. What you type waits until that machine is in front, for 10 seconds at most. If it does not come, all of it is dropped up to the end of its line, and the window says so.
 - After those 10 seconds, a machine is shown as `reconnecting`.
 - A window started with `--remote` stays open as long as it takes. It ends only when the connection is lost and the machine asks for a login, or when someone stopped the session on your computer meanwhile.
 

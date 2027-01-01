@@ -244,6 +244,7 @@ impl ClientShellState {
             outcome.repaint = true;
         }
         for event in events {
+            self.note_machine_change(&outcome.actions);
             // A key earlier in this same batch can open what the next ones are for.
             let Some(event) = self.hold(event, std::time::Instant::now()) else {
                 continue;
@@ -432,6 +433,7 @@ impl ClientShellState {
             }
             self.reconcile_input_source();
         }
+        self.note_machine_change(&outcome.actions);
         if host_palette_changed {
             outcome.repaint |= self.refresh_host_palette();
         }
