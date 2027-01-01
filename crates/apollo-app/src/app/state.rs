@@ -1076,6 +1076,16 @@ impl AppState {
         self.terminals.keys().filter(|terminal| !terminal.is_showing())
     }
 
+    /// The pane that a person uses, and its workspace: in places the one with the focus there.
+    pub(crate) fn pane_in_use(&self) -> Option<(usize, PaneId)> {
+        if !self.places.is_empty() {
+            let pane = self.places.iter().find(|place| place.focused)?.pane;
+            return Some((self.workspace_of(pane)?, pane));
+        }
+        let at = self.active?;
+        Some((at, self.workspaces.get(at)?.focused_pane_id()?))
+    }
+
     pub(crate) fn workspace_of(&self, pane_id: PaneId) -> Option<usize> {
         let mut workspaces = self.workspaces.iter();
         workspaces.position(|workspace| workspace.terminal_id(pane_id).is_some())
@@ -1115,6 +1125,9 @@ impl AppState {
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
     ) -> bool {
+        if !self.places.is_empty() {
+            return self.places.iter().any(|place| place.pane == pane_id);
+        }
         if self.active != Some(ws_idx) {
             return false;
         }

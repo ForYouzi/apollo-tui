@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use apollo_layout::shown_panes;
 
 use super::*;
-use crate::api::schema::{Method, Request};
+use crate::api::schema::{Method, PaneInfo, Request, ResponseResult};
 use crate::client::endpoint::EndpointRegistry;
 use crate::kitty_graphics::surface::{ClientState as Graphics, Occlusion, Visibility};
 use crate::kitty_graphics::GraphicsOutput;
@@ -861,6 +861,24 @@ impl ClientShellState {
             ClientClipboardImageTarget::Pane(pane) => Some(self.far_target(pane)?.0),
             ClientClipboardImageTarget::Popup(terminal) => self.far.engine_of_popup(terminal).cloned(),
             ClientClipboardImageTarget::DirectTerminal => None,
+        }
+    }
+
+    /// The answer of another machine to a request for a pane of the tab. It names the pane as the tab
+    /// does.
+    pub(crate) fn name_place(&self, machine: &ClientEndpointId, answer: &mut ResponseResult) {
+        let (ResponseResult::PaneSelection { pane_id, .. }
+        | ResponseResult::PaneCopyMotion { pane_id, .. }
+        | ResponseResult::PaneCopySearch { pane_id, .. }
+        | ResponseResult::PaneInfo { pane: PaneInfo { pane_id, .. } }) = answer
+        else {
+            return;
+        };
+        let real = Content::Program { machine: machine.clone(), pane: pane_id.clone() };
+        let active = &self.active_endpoint_id;
+        let place = self.far.places.iter().find(|place| self.far.content(active, &place.id) == Some(&real));
+        if let Some(place) = place {
+            pane_id.clone_from(&place.id);
         }
     }
 

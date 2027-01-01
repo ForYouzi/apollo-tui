@@ -2191,11 +2191,11 @@ async fn run_client_loop(
                                     shell.draws_far_panes(&completed.endpoint_id, generation)
                                 }) {
                                     // Its request was made for a pane of the tab.
-                                    shell.handle_endpoint_result(
-                                        &tab,
-                                        &completed.request_id,
-                                        completed.result,
-                                    )
+                                    let mut result = completed.result;
+                                    if let Ok(answer) = &mut result {
+                                        shell.name_place(&completed.endpoint_id, answer);
+                                    }
+                                    shell.handle_endpoint_result(&tab, &completed.request_id, result)
                                 } else if completed.generation == generation
                                     && shell.endpoint_is_active(&completed.endpoint_id)
                                 {

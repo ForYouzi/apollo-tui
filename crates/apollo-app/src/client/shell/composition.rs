@@ -46,7 +46,12 @@ impl ClientShellState {
             .endpoints
             .iter()
             .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
-            .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online);
+            .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online)
+            // The panes say it themselves.
+            .filter(|endpoint| {
+                let has_panes = self.pane_surface.as_ref().is_some_and(|tab| !tab.panes.is_empty());
+                endpoint.away_since.is_none() || !has_panes
+            });
         if let Some(endpoint) = active_lifecycle {
             taken.push(endpoint_notices::render_lifecycle_banner(
                 buffer,
