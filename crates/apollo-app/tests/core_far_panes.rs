@@ -1032,15 +1032,25 @@ impl Mixed {
     fn spaces(&self, computer: &str) -> Vec<(String, usize)> {
         let layout = self.world.layout(computer).0;
         let spaces = layout.workspaces.iter();
-        spaces.map(|one| (one.name.clone().unwrap_or_default(), one.tabs.len())).collect()
+        spaces
+            .map(|one| (one.name.clone().unwrap_or_default(), one.tabs.len()))
+            .collect()
     }
 
     fn has_spaces(&self, computer: &str, wanted: &[(&str, usize)]) {
-        let wanted: Vec<_> = wanted.iter().map(|(name, tabs)| ((*name).to_owned(), *tabs)).collect();
+        let wanted: Vec<_> = wanted
+            .iter()
+            .map(|(name, tabs)| ((*name).to_owned(), *tabs))
+            .collect();
         let begun = Instant::now();
         while self.spaces(computer) != wanted {
             let late = begun.elapsed() > SOON;
-            assert!(!late, "{computer}: {:?} on:\n{}", self.spaces(computer), self.shown());
+            assert!(
+                !late,
+                "{computer}: {:?} on:\n{}",
+                self.spaces(computer),
+                self.shown()
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -1057,7 +1067,12 @@ fn a_workspace_is_on_two_machines() {
     world.says(&["--machine", "office", "workspace", "list"]);
     world.shell(&[], None, "nearby");
     let window = world.window(&[]);
-    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    let mut mixed = Mixed {
+        world,
+        window,
+        size: (200, 30),
+        old: 0,
+    };
     mixed.sees("nearby>");
     std::fs::create_dir_all(mixed.world.path("there/h/shop")).unwrap();
     mixed.command("b");
@@ -1137,7 +1152,12 @@ fn a_tab_of_another_machine_is_dragged_into_a_tab_here_and_back() {
     world.says(&["--machine", "office", "workspace", "list"]);
     world.shell(&[], None, "nearby");
     let window = world.window(&[]);
-    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    let mut mixed = Mixed {
+        world,
+        window,
+        size: (200, 30),
+        old: 0,
+    };
     mixed.sees("nearby>");
     mixed.command("b");
     mixed.command("m");
@@ -1153,9 +1173,13 @@ fn a_tab_of_another_machine_is_dragged_into_a_tab_here_and_back() {
     std::thread::sleep(Duration::from_secs(1));
     let (x, y) = mixed.at("2 ~ #1");
     let drag = |mixed: &mut Mixed, from: (u16, u16), to: (u16, u16)| {
-        mixed.window.press(&format!("\x1b[<0;{};{}M", from.0, from.1));
+        mixed
+            .window
+            .press(&format!("\x1b[<0;{};{}M", from.0, from.1));
         for step in 1..=10u16 {
-            let at = |a: u16, b: u16| (i32::from(a) + (i32::from(b) - i32::from(a)) * i32::from(step) / 10) as u16;
+            let at = |a: u16, b: u16| {
+                (i32::from(a) + (i32::from(b) - i32::from(a)) * i32::from(step) / 10) as u16
+            };
             let (x, y) = (at(from.0, to.0), at(from.1, to.1));
             mixed.window.press(&format!("\x1b[<32;{x};{y}M"));
             std::thread::sleep(Duration::from_millis(40));
@@ -1207,7 +1231,12 @@ fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
     world.says(&["--machine", "office", "workspace", "list"]);
     world.shell(&[], None, "nearby");
     let window = world.window(&[]);
-    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    let mut mixed = Mixed {
+        world,
+        window,
+        size: (200, 30),
+        old: 0,
+    };
     mixed.sees("nearby>");
     mixed.command("b");
     mixed.command("m");
@@ -1218,7 +1247,9 @@ fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
     let helpers = |mixed: &Mixed| {
         let all = mixed.world.ask("there", "terminal.list", json!({}));
         let all = all["terminals"].as_array().unwrap().clone();
-        let lives = |one: &&Value| one["state"] == "live" && one["parent"].as_str().is_some_and(|by| by.contains('/'));
+        let lives = |one: &&Value| {
+            one["state"] == "live" && one["parent"].as_str().is_some_and(|by| by.contains('/'))
+        };
         all.iter().filter(lives).count()
     };
     mixed.sees("Working");
@@ -1232,8 +1263,16 @@ fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
     mixed.window.press("\r");
     let begun = Instant::now();
     while helpers(&mixed) > 0 {
-        assert!(begun.elapsed() < SOON, "{} helpers run on:\n{}", helpers(&mixed), mixed.shown());
+        assert!(
+            begun.elapsed() < SOON,
+            "{} helpers run on:\n{}",
+            helpers(&mixed),
+            mixed.shown()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(mixed.spaces("here").iter().all(|(name, _)| name != "nearby"));
+    assert!(mixed
+        .spaces("here")
+        .iter()
+        .all(|(name, _)| name != "nearby"));
 }
