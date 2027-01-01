@@ -52,6 +52,7 @@ enum PaletteAction {
         other: super::joining::Home,
     },
     Separate(super::joining::Home),
+    CloseSpace(super::space_close::CloseScope),
     /// The box with the agents of another machine.
     StartOn(ClientEndpointId),
     TerminalOn(super::elsewhere::StartThere),
@@ -445,6 +446,10 @@ impl ClientShellState {
             }
             PaletteAction::Join { one, other } => self.join_spaces(one, other, outcome),
             PaletteAction::Separate(home) => self.separate(home.clone(), outcome),
+            PaletteAction::CloseSpace(scope) => {
+                self.request_space_close(scope.clone(), outcome);
+                return;
+            }
             PaletteAction::StartOn(machine) => {
                 self.open_start_agent_on(machine.clone(), None, outcome);
                 return;

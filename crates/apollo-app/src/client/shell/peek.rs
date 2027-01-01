@@ -334,6 +334,8 @@ impl ClientShellState {
                 detach_close_params: None,
                 title: format!("End {}?", name),
                 detail: "Its program ends now.".into(),
+                space: None,
+                named: Default::default(),
                 ends_too: self.ends_with(vec![target.clone()]),
                 end_agent: Some(target),
             },

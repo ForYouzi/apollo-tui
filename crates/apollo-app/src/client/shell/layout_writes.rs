@@ -63,6 +63,8 @@ pub(super) enum Then {
     Close(String),
     /// The workspace has its mark, so this starts as a part of it.
     AddPart(Box<super::elsewhere::StartThere>),
+    /// What a person closed of a workspace with parts on several machines.
+    SpaceClosed(super::space_close::CloseScope),
     /// A notice with this title says why it is not done.
     Say(&'static str),
 }
@@ -158,6 +160,13 @@ impl ClientShellState {
                 let actions = self.part_is_marked(*start, made);
                 self.layout_writes.actions.extend(actions);
                 true
+            }
+            Then::SpaceClosed(scope) => {
+                let is_failed = result.is_err();
+                if let Err(failed) = result {
+                    self.space_is_closed(scope, failed);
+                }
+                is_failed
             }
             Then::Say(title) => {
                 if let Err(failed) = &result {

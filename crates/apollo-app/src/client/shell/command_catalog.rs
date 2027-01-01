@@ -107,7 +107,7 @@ impl ClientShellState {
         rows[0].disabled = (self.endpoints.len() < 2).then_some("no other machine");
         let parts = self.other_parts(&home);
         if parts.is_empty() {
-            let action = PaletteAction::Separate(home);
+            let action = PaletteAction::Separate(home.clone());
             let mut row = line("separate_workspace", "Separate a machine again".into(), action);
             row.disabled = Some("on one machine only");
             rows.push(row);
@@ -116,6 +116,19 @@ impl ClientShellState {
             let action = PaletteAction::Separate(part);
             line("separate_workspace", format!("Separate {machine} again"), action)
         }));
+        let space = self.space_of(&home).filter(|space| space.parts.len() > 1);
+        let close = |id, label: String, scope| line(id, label, PaletteAction::CloseSpace(scope));
+        if let Some(space) = space {
+            use super::super::space_close::CloseScope;
+            let all = format!("Close {} on all machines...", space.name);
+            rows.push(close("close_workspace", all, CloseScope::Space(home.clone())));
+            rows.extend(space.parts.iter().map(|part| {
+                let machine = self.endpoints[part.endpoint].endpoint_id.clone();
+                let label = format!("Close on {}...", self.machine_word(&machine));
+                let scope = CloseScope::Machine((machine, part.workspace.clone()));
+                close("close_on_machine", label, scope)
+            }));
+        }
         rows
     }
 

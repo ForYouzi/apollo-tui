@@ -920,6 +920,17 @@ impl ClientShellState {
         close_group: Option<bool>,
         outcome: &mut ClientShellInput,
     ) {
+        let home = (self.active_endpoint_id.clone(), workspace_id.clone());
+        let is_joined = self.space_of(&home).is_some_and(|space| space.parts.len() > 1);
+        if is_joined && close_group != Some(true) {
+            // By machine the heading stands for what runs there.
+            let scope = match self.groups_by_workspace() {
+                true => space_close::CloseScope::Space(home),
+                false => space_close::CloseScope::Machine(home),
+            };
+            self.request_space_close(scope, outcome);
+            return;
+        }
         if self.config.confirm_close {
             self.open_close_confirmation(workspace_id, None, close_group);
             return;
@@ -1115,9 +1126,41 @@ impl ClientShellState {
                 detach_close_params: None,
                 end_agent: None,
                 ends_too,
+                space: None,
+                named: Default::default(),
             },
         ));
+        self.remember_named();
         true
+    }
+
+    /// The programs that this question is about, by their terminals.
+    fn named_now(&self, confirm: &ClientConfirmCloseOverlay) -> HashSet<String> {
+        let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
+        let shared = endpoint.and_then(|e| e.facts.as_deref()).and_then(|facts| facts.shared.as_ref());
+        let panes = shared.into_iter().flat_map(|shared| shared.layout.panes());
+        let target = confirm.tab_target.as_ref();
+        let is_named = |space: &str, tab: &str, pane: &str| match target {
+            Some(target) => match &target.pane_id {
+                Some(one) => one == pane,
+                None => target.tab_id == tab,
+            },
+            None => confirm.workspace_id == space,
+        };
+        panes
+            .filter(|(space, tab, pane, _)| is_named(&space.id, &tab.id, pane))
+            .filter_map(|(.., pane)| pane.terminal.clone())
+            .collect()
+    }
+
+    fn remember_named(&mut self) {
+        let named = match &self.overlay {
+            Some(ClientShellOverlay::ConfirmClose(confirm)) => self.named_now(confirm),
+            _ => return,
+        };
+        if let Some(ClientShellOverlay::ConfirmClose(confirm)) = &mut self.overlay {
+            confirm.named = Some(named);
+        }
     }
 
     pub(super) fn accept_close_confirmation(&mut self, outcome: &mut ClientShellInput) {
@@ -1127,6 +1170,17 @@ impl ClientShellState {
         outcome.repaint = true;
         if confirm.origin.as_ref().is_some_and(|r| !r.current(self)) {
             self.receive_endpoint_unavailable("Close target changed".into());
+            return;
+        }
+        if let Some(question) = confirm.space {
+            self.accept_space_close(*question);
+            return;
+        }
+        if confirm.named.as_ref().is_some_and(|named| !self.named_now(&confirm).is_subset(named)) {
+            // Something started there since. The person did not say yes to that.
+            self.overlay = Some(ClientShellOverlay::ConfirmClose(confirm));
+            self.remember_named();
+            self.say_not_done("Nothing was closed yet", "Something new runs there. Look again.");
             return;
         }
         let method = if let Some(target) = confirm.end_agent {
@@ -1214,6 +1268,8 @@ impl ClientShellState {
                 detach_close_params: Some(params),
                 end_agent: None,
                 ends_too: None,
+                space: None,
+                named: Default::default(),
                 title: "Close worktree group (keep agents)?".to_owned(),
                 detail,
             },
@@ -1307,6 +1363,9 @@ impl ClientShellState {
         if tab_id.is_some() && closes_group {
             return false;
         }
+        let home = (self.active_endpoint_id.clone(), workspace_id.clone());
+        let is_joined = tab_id.is_some()
+            && self.space_of(&home).is_some_and(|space| space.parts.len() > 1);
         let tab_target = if let Some(tab_id) = tab_id {
             let Some(workspace) = self.navigation_target(&self.active_endpoint_id, &workspace_id)
             else {
@@ -1329,14 +1388,20 @@ impl ClientShellState {
                 detach_close_params: None,
                 end_agent: None,
                 ends_too,
+                space: None,
+                named: Default::default(),
                 title: if closes_group {
                     "Close worktree group?".to_owned()
+                } else if is_joined {
+                    // Its workspace has more on other machines.
+                    "Close tab?".to_owned()
                 } else {
                     "Close workspace?".to_owned()
                 },
                 detail,
             },
         ));
+        self.remember_named();
         true
     }
 }

@@ -725,6 +725,8 @@ pub(super) enum ClientContextMenuTarget {
         can_join: bool,
         /// Its parts on other machines, when there is more than one part.
         parts: Vec<(super::joining::Home, String)>,
+        /// By machine a heading stands for what runs there.
+        close_on: Option<String>,
     },
     Tab {
         tab_id: String,
@@ -796,6 +798,10 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) ends_too: Option<String>,
     pub(super) title: String,
     pub(super) detail: String,
+    /// The question for parts on several machines, which names each program.
+    pub(super) space: Option<Box<super::space_close::CloseQuestion>>,
+    /// The programs that were there when it asked. None where that does not matter.
+    pub(super) named: Option<HashSet<String>>,
 }
 
 #[derive(Debug)]

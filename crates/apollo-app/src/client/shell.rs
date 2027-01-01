@@ -64,6 +64,7 @@ mod render;
 mod scroll;
 mod settings;
 mod sidebar_memory;
+mod space_close;
 mod space_tabs;
 mod spaces;
 mod start_agent;

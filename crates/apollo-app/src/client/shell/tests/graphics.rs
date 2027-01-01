@@ -245,6 +245,8 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             },
         }),
         ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+            space: None,
+            named: Default::default(),
             origin: None,
             workspace_id: "ws_1".into(),
             close_group: false,

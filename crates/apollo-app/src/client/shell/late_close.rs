@@ -19,6 +19,12 @@ pub(super) struct LateClose {
     left: Option<(Instant, Option<String>)>,
 }
 
+impl LateClose {
+    pub(super) fn asks_now(&mut self) {
+        self.asked = Some(Instant::now());
+    }
+}
+
 impl ClientShellState {
     pub(super) fn note_own_close(&mut self, method: &Method) {
         if matches!(

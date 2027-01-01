@@ -14,7 +14,8 @@ pub(super) use roster::{Chip, MachineTitle, Roster, RosterEntry, RosterPane};
 #[path = "pane_details.rs"]
 pub(super) mod pane_details;
 pub(super) use pane_details::TerminalDetail;
-use pane_details::{detached_workspace, terminal_name};
+use pane_details::detached_workspace;
+pub(in crate::client::shell) use pane_details::terminal_name;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TreeId {

@@ -176,9 +176,12 @@ impl ClientContextMenuOverlay {
                 items
             }
         };
-        if let ClientContextMenuTarget::Workspace { can_join, parts, .. } = &self.target {
+        if let ClientContextMenuTarget::Workspace { can_join, parts, close_on, .. } = &self.target {
             // Before the line that closes it.
             let close = items.iter().position(|item| item.action == Action::Close);
+            if let Some((machine, close)) = close_on.as_ref().zip(close) {
+                items[close].label = format!("Close on {machine}...").into();
+            }
             let mut more = Vec::new();
             if *can_join {
                 more.push(item("Join with another workspace...", Action::JoinWorkspace));
@@ -274,6 +277,7 @@ impl ClientShellState {
         let group = self.worktree_group(snapshot, workspace);
         let close_group = super::sidebar::workspace_close_is_group(snapshot, workspace);
         let home = (self.active_endpoint_id.clone(), workspace_id.clone());
+        let parts = self.other_parts(&home);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 pin_target: self.navigation_target(&self.active_endpoint_id, &workspace_id),
@@ -285,7 +289,9 @@ impl ClientShellState {
                 close_group,
                 collapsed: group.is_some_and(|(_, collapsed)| collapsed),
                 can_join: self.endpoints.len() > 1,
-                parts: self.other_parts(&home),
+                close_on: (!self.groups_by_workspace() && !parts.is_empty())
+                    .then(|| self.machine_word(&home.0)),
+                parts,
             },
             x,
             y,
@@ -861,6 +867,8 @@ impl ClientShellState {
             let detail = name.to_owned();
             self.overlay = Some(ClientShellOverlay::ConfirmClose(
                 ClientConfirmCloseOverlay {
+                    space: None,
+                    named: Default::default(),
                     origin: None,
                     workspace_id: String::new(),
                     close_group: false,
