@@ -1009,3 +1009,119 @@ fn a_far_program_and_its_place_go_together() {
     mixed.has_no_place();
     assert_eq!((mixed.programs("here"), mixed.programs("there")), (1, 1));
 }
+
+impl Mixed {
+    /// Runs a line of the command palette.
+    fn runs(&mut self, line: &str) {
+        for part in ["\x11", "p", line] {
+            self.window.press(part);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        self.sees(line);
+        self.window.press("\r");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    /// Back to typing.
+    fn types(&mut self) {
+        self.window.press("\x1b");
+        std::thread::sleep(Duration::from_millis(400));
+    }
+
+    /// The names of the workspaces of a computer, with the number of their tabs.
+    fn spaces(&self, computer: &str) -> Vec<(String, usize)> {
+        let layout = self.world.layout(computer).0;
+        let spaces = layout.workspaces.iter();
+        spaces.map(|one| (one.name.clone().unwrap_or_default(), one.tabs.len())).collect()
+    }
+
+    fn has_spaces(&self, computer: &str, wanted: &[(&str, usize)]) {
+        let wanted: Vec<_> = wanted.iter().map(|(name, tabs)| ((*name).to_owned(), *tabs)).collect();
+        let begun = Instant::now();
+        while self.spaces(computer) != wanted {
+            let late = begun.elapsed() > SOON;
+            assert!(!late, "{computer}: {:?} on:\n{}", self.spaces(computer), self.shown());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// A workspace gets a part on another machine, which leaves and comes back, has the same name, and
+/// closes alone or with the rest.
+#[test]
+fn a_workspace_is_on_two_machines() {
+    let Some(world) = World::new("wsp") else {
+        return;
+    };
+    world.add_machine();
+    world.says(&["--machine", "office", "workspace", "list"]);
+    world.shell(&[], None, "nearby");
+    let window = world.window(&[]);
+    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    mixed.sees("nearby>");
+    std::fs::create_dir_all(mixed.world.path("there/h/shop")).unwrap();
+    mixed.command("b");
+    mixed.command("m");
+
+    // The first start there asks for the folder, and again when it is not there.
+    mixed.runs("New terminal on office");
+    mixed.sees("Start a terminal on office in nearby");
+    mixed.window.press("\x15~/nowhere\r");
+    mixed.sees("There is no folder ~/nowhere");
+    mixed.has_spaces("there", &[("", 1)]);
+    mixed.window.press("\x15~/shop\r");
+    mixed.sees("2 shop #1");
+    mixed.types();
+    mixed.says("pwd", "there/h/shop");
+    mixed.has_spaces("there", &[("", 1), ("nearby", 1)]);
+
+    // The next one does not.
+    mixed.command("1");
+    mixed.sees("nearby>");
+    mixed.runs("New terminal on office");
+    mixed.sees("3 shop #2");
+    mixed.types();
+    mixed.says("echo $((40+2))", "42");
+
+    // One name for both.
+    mixed.window.press("\x11");
+    std::thread::sleep(Duration::from_millis(300));
+    mixed.window.press("$");
+    std::thread::sleep(Duration::from_millis(300));
+    mixed.window.press("\x15Store\r");
+    mixed.has_spaces("here", &[("Store", 1)]);
+    mixed.has_spaces("there", &[("", 1), ("Store", 2)]);
+    mixed.types();
+
+    mixed.runs("Separate office again");
+    mixed.misses("3 shop #2");
+    mixed.sees("2 shop #2");
+    mixed.types();
+    mixed.runs("Join with another workspace");
+    mixed.sees("Store · ");
+    mixed.window.press("\r");
+    mixed.sees("3 shop #2");
+    mixed.types();
+
+    // What runs there ends, and the rest stays.
+    mixed.runs("Close on office");
+    mixed.sees("Close on office?");
+    mixed.window.press("\r");
+    mixed.has_spaces("there", &[("", 1)]);
+    mixed.has_spaces("here", &[("Store", 1)]);
+    mixed.command("\x1b[A");
+    mixed.sees("nearby>");
+
+    // All of it.
+    mixed.runs("New terminal on office");
+    mixed.sees("Folder");
+    mixed.window.press("\x15~/shop\r");
+    mixed.sees("2 shop #1");
+    mixed.types();
+    mixed.runs("Close Store on all machines");
+    mixed.sees("Close workspace?");
+    mixed.window.press("\r");
+    mixed.has_spaces("there", &[("", 1)]);
+    mixed.has_spaces("here", &[]);
+    std::thread::sleep(Duration::from_secs(1));
+}
