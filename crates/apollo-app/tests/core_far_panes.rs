@@ -27,11 +27,19 @@ struct Mixed {
 }
 
 fn beside(pane: &str) -> Spot {
-    Spot::Beside { pane: pane.into(), split: Split::Right, ratio: 0.5, before: false }
+    Spot::Beside {
+        pane: pane.into(),
+        split: Split::Right,
+        ratio: 0.5,
+        before: false,
+    }
 }
 
 fn text(value: &Value) -> String {
-    value.as_str().unwrap_or_else(|| panic!("{value}")).to_owned()
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("{value}"))
+        .to_owned()
 }
 
 impl Mixed {
@@ -43,7 +51,12 @@ impl Mixed {
         let near = world.shell(&[], None, "nearby");
         world.shows(("there", &far), ("here", beside(&near)));
         let window = world.window(&[]);
-        let mixed = Self { world, window, size: (200, 30), old: 0 };
+        let mixed = Self {
+            world,
+            window,
+            size: (200, 30),
+            old: 0,
+        };
         mixed.sees("nearby>");
         mixed.sees("faraway>");
         Some(mixed)
@@ -63,7 +76,9 @@ impl Mixed {
         let begun = Instant::now();
         let has = || {
             let all = self.window.screen.lock().unwrap();
-            all[after..].windows(text.len()).any(|part| part == text.as_bytes())
+            all[after..]
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
         };
         while !has() {
             assert!(begun.elapsed() < SOON, "no {text:?} on:\n{}", self.shown());
@@ -83,7 +98,11 @@ impl Mixed {
     fn misses(&self, text: &str) {
         let begun = Instant::now();
         while self.shown().contains(text) {
-            assert!(begun.elapsed() < SOON, "still {text:?} on:\n{}", self.shown());
+            assert!(
+                begun.elapsed() < SOON,
+                "still {text:?} on:\n{}",
+                self.shown()
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -100,7 +119,8 @@ impl Mixed {
 
     fn goes_to(&mut self, text: &str) {
         let (x, y) = self.at(text);
-        self.window.press(&format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m"));
+        self.window
+            .press(&format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m"));
         // A click is for the pane that it is on. What follows belongs to the one that has the focus
         // in the answer of its engine.
         std::thread::sleep(Duration::from_millis(400));
@@ -125,7 +145,12 @@ impl Mixed {
         self.old = self.bytes();
         self.size = (cols, rows);
         // Cells of 10 by 20 pixels.
-        let size = PtySize { rows, cols, pixel_width: cols * 10, pixel_height: rows * 20 };
+        let size = PtySize {
+            rows,
+            cols,
+            pixel_width: cols * 10,
+            pixel_height: rows * 20,
+        };
         self.window._master.resize(size).unwrap();
     }
 
@@ -144,7 +169,8 @@ impl World {
     fn shell(&self, machine: &[&str], beside: Option<&str>, name: &str) -> String {
         let pane = match beside {
             None => {
-                let made = self.json(&[machine, &["workspace", "create", "--label", name]].concat());
+                let made =
+                    self.json(&[machine, &["workspace", "create", "--label", name]].concat());
                 text(&made["result"]["root_pane"]["pane_id"])
             }
             Some(pane) => {
@@ -160,12 +186,17 @@ impl World {
     /// Asks the core of a computer as a plain client.
     fn ask(&self, computer: &str, method: &str, params: Value) -> Value {
         let mut client = self.command(computer, "apollo-core");
-        client.arg("connect").stdin(Stdio::piped()).stdout(Stdio::piped());
+        client
+            .arg("connect")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         let mut client = client.spawn().unwrap();
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         writeln!(client.stdin.as_mut().unwrap(), "{call}").unwrap();
         let mut answer = String::new();
-        BufReader::new(client.stdout.take().unwrap()).read_line(&mut answer).unwrap();
+        BufReader::new(client.stdout.take().unwrap())
+            .read_line(&mut answer)
+            .unwrap();
         drop(client.stdin.take());
         client.wait().unwrap();
         let mut answer: Value = serde_json::from_str(&answer).unwrap();
@@ -179,14 +210,20 @@ impl World {
 
     fn layout(&self, computer: &str) -> (Layout, Value) {
         let mut doc = self.ask(computer, "doc.get", json!({"name": DOCUMENT}));
-        (Layout::read(doc["value"].take()).unwrap(), doc["version"].take())
+        (
+            Layout::read(doc["value"].take()).unwrap(),
+            doc["version"].take(),
+        )
     }
 
     /// Changes the shared layout of a computer, as another client does.
     fn intends(&self, computer: &str, intent: &Intent) {
         for _ in 0..20 {
             let (layout, version) = self.layout(computer);
-            let next = layout.apply(intent).unwrap_or_else(|error| panic!("{intent:?}: {error}")).layout;
+            let next = layout
+                .apply(intent)
+                .unwrap_or_else(|error| panic!("{intent:?}: {error}"))
+                .layout;
             let params = json!({"name": DOCUMENT, "value": next, "version": version});
             if self.tries(computer, "doc.set", params) {
                 return;
@@ -196,14 +233,23 @@ impl World {
     }
 
     fn tries(&self, computer: &str, method: &str, params: Value) -> bool {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.ask(computer, method, params))).is_ok()
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.ask(computer, method, params)
+        }))
+        .is_ok()
     }
 
     /// The pane on one computer that shows a program of the other one.
     fn place(&self, on: &str, of: &str) -> String {
         let (layout, core) = (self.layout(on).0, self.core_id(of));
-        let shows = |pane: &apollo_layout::Pane| pane.shows().is_some_and(|shows| shows.core == core);
-        let id = layout.panes().find(|(.., pane)| shows(pane)).unwrap().2.to_owned();
+        let shows =
+            |pane: &apollo_layout::Pane| pane.shows().is_some_and(|shows| shows.core == core);
+        let id = layout
+            .panes()
+            .find(|(.., pane)| shows(pane))
+            .unwrap()
+            .2
+            .to_owned();
         id
     }
 
@@ -221,7 +267,12 @@ impl World {
         };
         let sources: Vec<_> = known
             .iter()
-            .map(|(core, layout)| Source { core, layout, fresh: true, now_ms: now_ms() })
+            .map(|(core, layout)| Source {
+                core,
+                layout,
+                fresh: true,
+                now_ms: now_ms(),
+            })
             .collect();
         let at = |computer: &str| computers.iter().position(|one| *one == computer).unwrap();
         let writes = apollo_layout::show(&sources, (at(from), real), (at(into), to), now_ms());
@@ -265,7 +316,9 @@ fn a_tab_has_panes_of_two_machines_and_keys_reach_the_right_one() {
     std::thread::sleep(Duration::from_millis(500));
     let (left, _) = mixed.at("│");
     let (x, y) = (left + 10, 5);
-    mixed.window.press(&format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m"));
+    mixed
+        .window
+        .press(&format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m"));
     // In the cells of the pane: 10 from its left edge, and below its header.
     mixed.says("", "^[[<0;10;4M");
 }
@@ -304,7 +357,8 @@ impl Mixed {
         // The first row is the header.
         let rows = shown.lines().take(usize::from(self.size.1) - 1).skip(1);
         let whole = |line: &str| {
-            line.split_once('│').is_some_and(|(_, far)| far.starts_with('#') && far.ends_with('#'))
+            line.split_once('│')
+                .is_some_and(|(_, far)| far.starts_with('#') && far.ends_with('#'))
                 && line.chars().count() == usize::from(self.size.0)
         };
         shown.contains(&format!("#{size} ")) && rows.into_iter().all(whole)
@@ -314,7 +368,12 @@ impl Mixed {
         let begun = Instant::now();
         while !self.is_whole(size) {
             let late = begun.elapsed() >= SOON;
-            assert!(!late, "no whole {size:?}, core has {}, on:\n{}", self.far_size(), self.shown());
+            assert!(
+                !late,
+                "no whole {size:?}, core has {}, on:\n{}",
+                self.far_size(),
+                self.shown()
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         begun.elapsed()
@@ -331,7 +390,10 @@ fn a_program_there_gets_the_size_of_its_place() {
         mixed.resize(cols, rows);
         mixed.sees("nearby>");
         mixed.whole_after(&format!("{} {}", rows - 2, cols / 2 - 1));
-        assert_eq!(mixed.far_size(), format!("{} {} null", rows - 2, cols / 2 - 1));
+        assert_eq!(
+            mixed.far_size(),
+            format!("{} {} null", rows - 2, cols / 2 - 1)
+        );
     }
     let (border, _) = mixed.at("│");
     mixed.window.press(&format!("\x1b[<0;{border};9M"));
@@ -340,7 +402,9 @@ fn a_program_there_gets_the_size_of_its_place() {
         std::thread::sleep(Duration::from_millis(16));
     }
     let end = border - 40;
-    mixed.window.press(&format!("\x1b[<32;{end};9M\x1b[<0;{end};9m"));
+    mixed
+        .window
+        .press(&format!("\x1b[<32;{end};9M\x1b[<0;{end};9m"));
     mixed.whole_after("28 139");
 }
 
@@ -386,7 +450,12 @@ impl World {
     /// Lets the next window start with this machine in front.
     fn select(&self, label: &str) {
         let machines = self.json(&["machine", "list", "--json"]);
-        let found = machines.as_array().unwrap().iter().find(|one| one["label"] == label).unwrap();
+        let found = machines
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["label"] == label)
+            .unwrap();
         let choice = json!({"version": 1, "selected_profile": found["id"]});
         for app in ["apollo", "apollo-dev"] {
             let folder = self.path("here/s").join(app).join("client");
@@ -402,7 +471,9 @@ impl World {
             .output()
             .unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
-        text.split_whitespace().map(|pid| pid.parse().unwrap()).collect()
+        text.split_whitespace()
+            .map(|pid| pid.parse().unwrap())
+            .collect()
     }
 
     /// Cuts the line. With `locked` nobody gets another one.
@@ -516,7 +587,12 @@ impl Mixed {
     fn has_pictures(&self, wanted: &[(i32, i32, u32, u32)]) {
         let begun = Instant::now();
         while self.pictures() != wanted {
-            assert!(begun.elapsed() < SOON, "{:?}\n{}", self.pictures(), self.shown());
+            assert!(
+                begun.elapsed() < SOON,
+                "{:?}\n{}",
+                self.pictures(),
+                self.shown()
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -551,7 +627,10 @@ fn the_wheel_and_a_selection_are_for_the_far_pane() {
         return;
     };
     mixed.goes_to("faraway>");
-    mixed.says("for n in 1 2 3 4 5 6 7 8 9; do for m in 0 1 2 3 4 5 6 7 8 9; do echo row-$n$m; done; done", "row-99");
+    mixed.says(
+        "for n in 1 2 3 4 5 6 7 8 9; do for m in 0 1 2 3 4 5 6 7 8 9; do echo row-$n$m; done; done",
+        "row-99",
+    );
     std::thread::sleep(Duration::from_millis(300));
     let (x, y) = (130, 10);
     for _ in 0..10 {
@@ -564,7 +643,9 @@ fn the_wheel_and_a_selection_are_for_the_far_pane() {
     let after = mixed.bytes();
     mixed.window.press(&format!("\x1b[<0;{x};{y}M"));
     std::thread::sleep(Duration::from_millis(100));
-    mixed.window.press(&format!("\x1b[<32;{};{y}M\x1b[<0;{};{y}m", x + 5, x + 5));
+    mixed
+        .window
+        .press(&format!("\x1b[<32;{};{y}M\x1b[<0;{};{y}m", x + 5, x + 5));
     // `row-50`, for the clipboard.
     mixed.writes("cm93LTUw", after);
     // A key goes to the end again.
@@ -646,7 +727,11 @@ fn a_person_goes_to_the_other_machine_and_back() {
     mixed.draws_sizes();
     for app in ["apollo", "apollo-dev"] {
         let config = mixed.world.path("here/c").join(app).join("config.toml");
-        std::fs::write(config, "onboarding = false\n[ui]\nsidebar_start_collapsed = false\n").unwrap();
+        std::fs::write(
+            config,
+            "onboarding = false\n[ui]\nsidebar_start_collapsed = false\n",
+        )
+        .unwrap();
     }
     mixed.window = mixed.world.window(&[]);
     mixed.sees("nearby>");
@@ -668,20 +753,41 @@ fn a_tab_of_another_machine_has_panes_of_three() {
     };
     world.add_machine();
     world.add_third();
-    world.says(&["machine", "add", "crate", "--label", "barn", "--remote-session", &world.session]);
+    world.says(&[
+        "machine",
+        "add",
+        "crate",
+        "--label",
+        "barn",
+        "--remote-session",
+        &world.session,
+    ]);
     let (office, barn) = (["--machine", "office"], ["--machine", "barn"]);
     let tab = world.shell(&office, None, "faraway");
     let near = world.shell(&[], None, "nearby");
     let one = world.shell(&barn, None, "hay");
     let other = world.shell(&barn, None, "straw");
-    let below = |pane: &str| Spot::Beside { pane: pane.into(), split: Split::Down, ratio: 0.5, before: false };
+    let below = |pane: &str| Spot::Beside {
+        pane: pane.into(),
+        split: Split::Down,
+        ratio: 0.5,
+        before: false,
+    };
     world.shows(("here", &near), ("there", beside(&tab)));
     world.shows(("third", &one), ("there", below(&tab)));
     let hay = world.place("there", "third");
-    world.shows(("third", &other), ("there", below(&world.place("there", "here"))));
+    world.shows(
+        ("third", &other),
+        ("there", below(&world.place("there", "here"))),
+    );
     world.select("office");
     let window = world.window(&[]);
-    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    let mut mixed = Mixed {
+        world,
+        window,
+        size: (200, 30),
+        old: 0,
+    };
     for name in ["faraway>", "nearby>", "hay>", "straw>"] {
         mixed.sees(name);
     }
@@ -693,7 +799,10 @@ fn a_tab_of_another_machine_has_panes_of_three() {
     let (layout, _) = mixed.world.layout("third");
     let (_, _, real, pane) = layout.panes().find(|(_, _, id, _)| *id == one).unwrap();
     let view = pane.shown().unwrap().view;
-    let home = Intent::SeenHome { pane: real.into(), view: view.clone() };
+    let home = Intent::SeenHome {
+        pane: real.into(),
+        view: view.clone(),
+    };
     mixed.world.intends("third", &home);
     mixed.sees("Moved away");
     assert!(!mixed.shown().contains("in-hay"), "{}", mixed.shown());
@@ -703,7 +812,12 @@ fn a_tab_of_another_machine_has_panes_of_three() {
         assert!(begun.elapsed() < SOON, "{}", mixed.shown());
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(mixed.world.layout("there").0.panes().all(|(_, _, id, _)| id != hay));
+    assert!(mixed
+        .world
+        .layout("there")
+        .0
+        .panes()
+        .all(|(_, _, id, _)| id != hay));
     mixed.goes_to("straw>");
     mixed.says("echo still-$here", "still-straw");
 }
@@ -753,13 +867,33 @@ fn a_real_pane_that_is_seen_elsewhere_has_no_room_in_its_own_tab() {
     world.add_machine();
     let office = ["--machine", "office"];
     let far = world.shell(&office, None, "faraway");
-    let made = world.json(&["--machine", "office", "pane", "split", &far, "--direction", "right"]);
+    let made = world.json(&[
+        "--machine",
+        "office",
+        "pane",
+        "split",
+        &far,
+        "--direction",
+        "right",
+    ]);
     let other = text(&made["result"]["pane"]["pane_id"]);
-    world.says(&["--machine", "office", "pane", "run", &other, "PS1='other> '; here=other; clear"]);
+    world.says(&[
+        "--machine",
+        "office",
+        "pane",
+        "run",
+        &other,
+        "PS1='other> '; here=other; clear",
+    ]);
     let near = world.shell(&[], None, "nearby");
     world.select("office");
     let window = world.window(&[]);
-    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    let mut mixed = Mixed {
+        world,
+        window,
+        size: (200, 30),
+        old: 0,
+    };
     mixed.sees("faraway>");
     // The change to that machine takes no click before it is over.
     std::thread::sleep(Duration::from_secs(1));
@@ -772,21 +906,38 @@ fn a_real_pane_that_is_seen_elsewhere_has_no_room_in_its_own_tab() {
         std::thread::sleep(Duration::from_millis(20));
     }
     mixed.says("clear; stty size", "29 199");
-    mixed.world.says(&["--machine", "office", "pane", "zoom", &other, "--on"]);
+    mixed
+        .world
+        .says(&["--machine", "office", "pane", "zoom", &other, "--on"]);
     mixed.says("echo zoomed-$here", "zoomed-other");
 }
 
 impl Mixed {
     fn has_no_place(&self) {
         let begun = Instant::now();
-        while self.world.layout("here").0.panes().any(|(.., pane)| pane.shows().is_some()) {
-            assert!(begun.elapsed() < SOON, "a place is left on:\n{}", self.shown());
+        while self
+            .world
+            .layout("here")
+            .0
+            .panes()
+            .any(|(.., pane)| pane.shows().is_some())
+        {
+            assert!(
+                begun.elapsed() < SOON,
+                "a place is left on:\n{}",
+                self.shown()
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
     fn programs(&self, computer: &str) -> usize {
-        self.world.layout(computer).0.panes().filter(|(.., pane)| pane.terminal.is_some()).count()
+        self.world
+            .layout(computer)
+            .0
+            .panes()
+            .filter(|(.., pane)| pane.terminal.is_some())
+            .count()
     }
 }
 
@@ -796,7 +947,15 @@ fn a_far_program_and_its_place_go_together() {
         return;
     };
     let office = ["--machine", "office"];
-    let near = mixed.world.layout("here").0.panes().find(|(.., pane)| pane.terminal.is_some()).unwrap().2.to_owned();
+    let near = mixed
+        .world
+        .layout("here")
+        .0
+        .panes()
+        .find(|(.., pane)| pane.terminal.is_some())
+        .unwrap()
+        .2
+        .to_owned();
     let second = mixed.world.shell(&office, None, "second");
     let third = mixed.world.shell(&office, None, "third");
     mixed.world.shell(&office, None, "stays");
@@ -812,7 +971,9 @@ fn a_far_program_and_its_place_go_together() {
 
     // It ends by itself.
     mixed.old = mixed.bytes();
-    mixed.world.shows(("there", &second), ("here", beside(&near)));
+    mixed
+        .world
+        .shows(("there", &second), ("here", beside(&near)));
     mixed.sees("second>");
     std::thread::sleep(Duration::from_secs(10));
     mixed.goes_to("second>");
@@ -822,7 +983,9 @@ fn a_far_program_and_its_place_go_together() {
 
     // The whole tab.
     mixed.world.shell(&[], None, "other");
-    mixed.world.shows(("there", &third), ("here", beside(&near)));
+    mixed
+        .world
+        .shows(("there", &third), ("here", beside(&near)));
     mixed.sees("third>");
     mixed.goes_to("third>");
     mixed.window.press("\x11X");

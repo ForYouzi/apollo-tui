@@ -47,6 +47,22 @@ cli_params! {
     }
 }
 
+/// A workspace of another machine gets a part here, with a shell in its first tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceAddPartParams {
+    /// The mark that all parts have: `g-` and 16 hex digits.
+    pub group_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// When it got that name, in milliseconds.
+    #[serde(default)]
+    pub named_ms: u64,
+    /// A folder on this machine. `~` is the home folder here.
+    pub cwd: String,
+    #[serde(default)]
+    pub focus: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorkspaceMoveParams {
     pub workspace_id: String,

@@ -656,3 +656,487 @@ fn a_tab_with_a_program_of_another_machine_has_the_sign_and_an_empty_one_is_not_
     assert!(shown.contains("# 1 Fix the login 2 Cart tests # 3 Orders API # 4 api logs"), "{shown}");
     assert!(!shown.contains("5 Rank"), "{shown}");
 }
+
+#[test]
+fn by_machine_what_is_away_stays_below_its_machine() {
+    let mut shell = window("", &shop());
+    let before = words(&mut shell);
+    shell.set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
+    assert_eq!(words(&mut shell).len(), before.len(), "a short break moves nothing");
+    cut(&mut shell, 1, 5);
+    let shown = words(&mut shell);
+    assert_eq!(shown.len(), before.len());
+    for line in ["Agents devbox ◐ 2", "▎ Needed you · 5m Shop", "Terminals devbox ◐ 1", "▎ Away · 5m Shop"] {
+        assert!(shown.contains(&line.into()), "{line}: {shown:?}");
+    }
+    // A person who disconnects it doesn't want to see it.
+    shell.set_endpoint_status(&id(1), ClientEndpointStatus::Disabled);
+    assert!(words(&mut shell).last().unwrap().contains("devbox off"));
+}
+
+/// The layout of each machine after what the window wants to write, as the engines would do it.
+fn written(shell: &mut ClientShellState, machines: &[Machine]) -> Vec<apollo_layout::Layout> {
+    let mut layouts: Vec<_> = machines
+        .iter()
+        .map(|machine| (*machine.facts().session_facts.unwrap().shared.unwrap().layout).clone())
+        .collect();
+    for (machine, intents) in shell.layout_writes.take_waiting() {
+        let at = (0..machines.len()).find(|at| id(*at) == machine).unwrap();
+        for intent in &intents {
+            layouts[at] = layouts[at].apply(intent).unwrap().layout;
+        }
+    }
+    layouts
+}
+
+fn gives(shell: &mut ClientShellState, machines: &[Machine], layouts: Vec<apollo_layout::Layout>) {
+    for (at, (machine, layout)) in machines.iter().zip(layouts).enumerate() {
+        let mut facts = machine.facts();
+        facts.core.revision += 1;
+        facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap().layout = std::sync::Arc::new(layout);
+        let revision = facts.core.revision;
+        shell.install_endpoint_snapshot(&id(at), 1, facts, at == 0);
+        if at == 0 {
+            let mut surface = surface();
+            surface.projection_revision = revision;
+            shell.set_pane_surface(surface);
+        }
+    }
+}
+
+/// `Shop` here and `shop-api` on devbox, which nobody joined yet.
+fn apart() -> Vec<Machine> {
+    let mut machines = shop();
+    for machine in &mut machines {
+        for space in &mut machine.spaces {
+            space.1 = None;
+        }
+    }
+    machines[1].spaces[0].0 = "shop-api";
+    machines
+}
+
+#[test]
+fn two_workspaces_become_one_with_the_name_of_the_first_and_leave_again() {
+    let machines = apart();
+    let mut shell = by_workspace(&machines);
+    assert_eq!(words(&mut shell)[0], "Workspaces ▾ 4");
+    let mut out = ClientShellInput::default();
+    let (one, other) = ((id(0), "w1".to_owned()), (id(1), "w1".to_owned()));
+    shell.join_spaces(&one, &other, &mut out);
+    let layouts = written(&mut shell, &machines);
+    let groups: Vec<_> = layouts.iter().map(|layout| layout.workspaces[0].group()).collect();
+    assert!(groups[0].is_some() && groups[0].as_ref().map(|g| &g.id) == groups[1].as_ref().map(|g| &g.id));
+    assert!(groups[2].is_none(), "the same name joins nothing");
+    assert_eq!(layouts[1].workspaces[0].name.as_deref(), Some("Shop"));
+    gives(&mut shell, &machines, layouts.clone());
+    let shown = words(&mut shell);
+    assert_eq!(shown[0], "Workspaces ▾ 3", "{shown:?}");
+    assert!(!shown.iter().any(|line| line.contains("shop-api")));
+    assert!(shown.contains(&"▎ Orders API".into()));
+
+    // A machine has one part at most.
+    let why: Vec<_> = shell.joinable(&one).into_iter().map(|one| (one.name, one.why_not)).collect();
+    assert_eq!(why, [("Shop".into(), None), ("Docs".into(), Some("both are on this computer"))]);
+    assert_eq!(shell.other_parts(&one), [(other.clone(), "devbox".to_owned())]);
+    shell.separate(other, &mut out);
+    let parts = shell.layout_writes.take_waiting();
+    assert_eq!(parts, [(id(1), vec![apollo_layout::Intent::Group { workspace: "w1".into(), group: None }])]);
+}
+
+#[test]
+fn the_palette_and_the_menu_lead_to_a_join() {
+    let mut shell = by_workspace(&apart());
+    lines(&mut shell);
+    shell.open_join((id(0), "w1".into()), &mut ClientShellInput::default());
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    for line in ["Join this workspace with", "shop-api · devbox", "Shop · trainer", "both are on this computer"] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    let frame = shell.compose(120, 50).unwrap();
+    present_shell_test_frame(&mut shell, frame);
+    shell.handle_input_bytes(b"api");
+    let frame = shell.compose(120, 50).unwrap();
+    present_shell_test_frame(&mut shell, frame);
+    shell.handle_input_bytes(b"\r");
+    let parts = shell.layout_writes.take_waiting();
+    assert_eq!(parts.iter().map(|(machine, _)| machine.clone()).collect::<Vec<_>>(), [id(0), id(1)]);
+    shell.open_workspace_context_menu("w1".into(), 1, 1);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &shell.overlay else { panic!("no menu") };
+    let labels: Vec<_> = menu.items().iter().map(|item| item.label.to_string()).collect();
+    assert!(labels.contains(&"Join with another workspace...".to_owned()), "{labels:?}");
+}
+
+#[test]
+fn a_part_that_was_away_gets_the_newest_name_once() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    shell.layout_writes.take_waiting();
+    // Somebody renamed the part here while devbox was away.
+    let mut layouts = written(&mut shell, &machines);
+    let sources: Vec<_> = (0..3).map(|at| apollo_layout::Source {
+        core: machines[at].core,
+        layout: &layouts[at],
+        fresh: at != 1,
+        now_ms: 50,
+    }).collect();
+    let writes = apollo_layout::rename(&sources, GROUP, Some("Store"), 50);
+    for (at, intent) in writes {
+        layouts[at] = layouts[at].apply(&intent).unwrap().layout;
+    }
+    assert_eq!(layouts[1].workspaces[0].name.as_deref(), Some("Shop"));
+    gives(&mut shell, &machines, layouts.clone());
+    assert!(shell.layout_writes.has_news);
+    shell.keep_names_equal();
+    let parts = shell.layout_writes.take_waiting();
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    assert_eq!(parts[0].0, id(1));
+    for intent in &parts[0].1 {
+        layouts[1] = layouts[1].apply(intent).unwrap().layout;
+    }
+    assert_eq!(layouts[1].workspaces[0].name.as_deref(), Some("Store"));
+    gives(&mut shell, &machines, layouts);
+    shell.keep_names_equal();
+    assert!(shell.layout_writes.take_waiting().is_empty(), "it ends");
+}
+
+/// What goes to machines that are not in front, by the names of the methods.
+fn asks_elsewhere(out: &[ClientShellAction]) -> Vec<(ClientEndpointId, String, crate::api::schema::Method)> {
+    let request = |action: &ClientShellAction| match action {
+        ClientShellAction::Elsewhere { endpoint_id, request } => {
+            Some((endpoint_id.clone(), request.id.clone(), request.method.clone()))
+        }
+        _ => None,
+    };
+    out.iter().filter_map(request).collect()
+}
+
+fn made(tab: &str, pane: &str) -> crate::api::schema::ResponseResult {
+    serde_json::from_value(json!({
+        "type": "tab_created",
+        "tab": {"tab_id": tab, "workspace_id": "w1", "number": 9, "label": "9", "focused": false, "pane_count": 1, "agent_status": "unknown"},
+        "root_pane": {"pane_id": pane, "terminal_id": "t99", "workspace_id": "w1", "tab_id": tab, "focused": false, "agent_status": "unknown", "revision": 1},
+    }))
+    .unwrap()
+}
+
+fn start(machine: usize, home: &str) -> super::elsewhere::StartThere {
+    super::elsewhere::StartThere {
+        machine: id(machine),
+        home: Some((id(0), home.into())),
+        agent: Some(crate::detect::Agent::Claude),
+        folder: None,
+    }
+}
+
+#[test]
+fn a_start_on_a_machine_with_a_part_is_a_tab_there_and_gets_the_keys() {
+    use crate::api::schema::Method;
+    let mut shell = by_workspace(&shop());
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.start_there(start(1, "w1"), &mut out);
+    let asks = asks_elsewhere(&out.actions);
+    let [(machine, request, Method::TabCreate(tab))] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!((machine, tab.workspace_id.as_deref(), tab.focus), (&id(1), Some("w1"), false));
+    // Nothing that is typed now is for what is still in front.
+    assert!(shell.handle_input_bytes(b"hello\r").requests.is_empty());
+    let (_, actions) = shell.elsewhere_answered(request, Ok(made("w1:t9", "w1:p9")));
+    let asks = asks_elsewhere(&actions);
+    let [(_, _, Method::AgentLaunch(launch))] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!((launch.pane_id.as_str(), launch.kind.as_str()), ("w1:p9", "claude"));
+    let Some(ClientShellAction::ActivateEndpoint { endpoint_id, target, .. }) = actions.last() else {
+        panic!("{actions:?}")
+    };
+    assert_eq!((endpoint_id, target), (&id(1), &Some(ClientEndpointFocusTarget::Tab("w1:t9".into()))));
+    let now = std::time::Instant::now();
+    shell.goes_to_machine(&id(1), target.as_ref(), now);
+    assert!(shell.activate_endpoint_projection(&id(1)));
+    shell.machine_change(false, true, now);
+    assert_eq!(shell.typed_ahead(now).map(|keys| keys.len()), Some(6), "all of it waited");
+}
+
+#[test]
+fn the_first_start_on_a_machine_asks_for_the_folder_and_makes_the_part() {
+    use crate::api::schema::Method;
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.start_there(start(2, "w2"), &mut out);
+    assert!(out.actions.is_empty(), "nothing starts yet");
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    for line in ["Start Claude Code on trainer in Docs", "Folder  /repo", "Docs is then on trainer too."] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    shell.handle_input_bytes(b"/web\r");
+    assert!(shell.overlay.is_none());
+    // The workspace here gets its mark first, with the name that is shown.
+    let layouts = written(&mut shell, &machines);
+    let group = layouts[0].workspaces[1].group().unwrap();
+    assert_eq!(group.name.as_deref(), Some("Docs"));
+    let begun = super::elsewhere::StartThere { folder: Some("/repo/web".into()), ..start(2, "w2") };
+    let actions = shell.part_is_marked(begun, Ok(Some(group.clone())));
+    let asks = asks_elsewhere(&actions);
+    let [(machine, request, Method::WorkspaceAddPart(part))] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!(*machine, id(2));
+    assert_eq!((&part.group_id, part.name.as_deref(), part.cwd.as_str()), (&group.id, Some("Docs"), "/repo/web"));
+    // A folder that is not there: the question comes again and says so. Nothing else changed.
+    let refused = ClientShellEndpointError {
+        code: Some("folder_not_found".into()),
+        message: "There is no folder /repo/web".into(),
+    };
+    let (repaint, actions) = shell.elsewhere_answered(request, Err(refused));
+    assert!(repaint && actions.is_empty());
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    assert!(text.contains("There is no folder /repo/web") && text.contains("Folder  /repo/web"), "{text}");
+    shell.handle_input_bytes(b"\x1b");
+    assert!(shell.overlay.is_none());
+}
+
+#[test]
+fn a_start_that_loses_its_machine_says_so_and_drops_what_was_typed() {
+    let mut shell = by_workspace(&shop());
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.start_there(start(1, "w1"), &mut out);
+    shell.handle_input_bytes(b"rm x\r");
+    let request = asks_elsewhere(&out.actions)[0].1.clone();
+    assert!(shell.cancel_endpoint_request(&request));
+    let notice = shell.visible_endpoint_notice.as_ref().unwrap();
+    assert_eq!(notice.title, "Claude Code did not start on devbox");
+    assert_eq!(notice.body, "devbox went away meanwhile.");
+    assert!(shell.typed_ahead(std::time::Instant::now()).is_none());
+}
+
+#[test]
+fn the_box_chooses_the_machine_with_the_arrows_and_the_mouse() {
+    let mut shell = by_workspace(&shop());
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.open_start_agent(None, &mut out);
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    assert!(text.contains("on  Local   devbox   trainer"), "{text}");
+    let chosen = |shell: &ClientShellState| match &shell.overlay {
+        Some(ClientShellOverlay::StartAgent(view)) => view.machine.clone(),
+        _ => panic!("no box"),
+    };
+    let asks = shell.handle_input_bytes(b"\x1b[C");
+    assert_eq!(chosen(&shell), id(1));
+    assert_eq!(asks_elsewhere(&asks.actions)[0].0, id(1), "its agents are looked up");
+    shell.handle_input_bytes(b"\x1b[D\x1b[D");
+    assert_eq!(chosen(&shell), id(2), "round");
+    shell.compose(120, 50).unwrap();
+    let hit = |hit: &&(Rect, crate::client::shell::machine_box::BoxHit)| {
+        hit.1 == crate::client::shell::machine_box::BoxHit::Start(crate::client::shell::start_agent::StartHit::Machine(1))
+    };
+    let rect = shell.hits.machine_box.iter().find(hit).unwrap().0;
+    click(&mut shell, (rect.x + 1, rect.y));
+    assert_eq!(chosen(&shell), id(1));
+    // A machine that is away is not there to choose.
+    cut(&mut shell, 1, 1);
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    assert!(text.contains("on  Local   trainer"), "{text}");
+}
+
+/// The dialog in front, line by line, without icons and shapes.
+fn dialog(shell: &mut ClientShellState) -> Vec<String> {
+    let frame = shell.compose(120, 50).unwrap();
+    let text: Vec<Vec<String>> = {
+        let buf = frame.to_ratatui_buffer().unwrap();
+        (0..50).map(|y| (0..120).map(|x| buf[(x, y)].symbol().to_owned()).collect()).collect()
+    };
+    present_shell_test_frame(shell, frame);
+    let top = text.iter().position(|row| row.contains(&"┌".into())).expect("a dialog");
+    let at = |sign: &str| text[top].iter().position(|cell| cell == sign).unwrap();
+    let (left, right) = (at("┌"), at("┐"));
+    let is_sign = |c: &char| ('\u{e000}'..='\u{f8ff}').contains(c) || *c > '\u{f0000}';
+    let rows = text[top + 1..].iter().take_while(|row| row[left] == "│");
+    let clean = |row: &Vec<String>| {
+        let inside = row[left + 1..right].concat();
+        let text: String = inside.chars().map(|c| if is_sign(&c) { ' ' } else { c }).collect();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    rows.map(clean).filter(|line| !line.is_empty()).collect()
+}
+
+fn scope(whole: bool, machine: usize) -> super::space_close::CloseScope {
+    use super::space_close::CloseScope::{Machine, Space};
+    let home = (id(machine), "w1".to_owned());
+    if whole { Space(home) } else { Machine(home) }
+}
+
+#[test]
+fn a_close_names_every_program_and_closes_each_part_on_its_machine() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    shell.request_workspace_close("w1".into(), None, &mut ClientShellInput::default());
+    assert_eq!(
+        dialog(&mut shell),
+        [
+            "Close workspace? Shop, on 3 machines",
+            "Ends now",
+            "Fix the login Working · 12m",
+            "Cart tests Idle · 4m",
+            "Orders API Needs you · 3m devbox",
+            ">_ api logs Command unavailable devbox",
+            "Rank products Working · 48m trainer",
+            "Load test Working · 2m devbox",
+            "↵ close esc cancel",
+        ]
+    );
+    shell.handle_input_bytes(b"\r");
+    assert!(shell.overlay.is_none());
+    let layouts = written(&mut shell, &machines);
+    let left: Vec<Vec<_>> = layouts.iter().map(|one| one.workspaces.iter().map(|space| &space.id[..]).collect()).collect();
+    assert_eq!(left, [vec!["w2"], vec![], vec![]]);
+    assert_eq!(layouts[0].closing.len(), 2, "both programs here end");
+}
+
+#[test]
+fn what_is_away_runs_on_and_a_helper_there_ends_later() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    cut(&mut shell, 1, 5);
+    lines(&mut shell);
+    shell.request_workspace_close("w1".into(), None, &mut ClientShellInput::default());
+    assert_eq!(
+        dialog(&mut shell),
+        [
+            "Close workspace? Shop, on 3 machines",
+            "Ends now",
+            "Fix the login Working · 12m",
+            "Cart tests Idle · 4m",
+            "Rank products Working · 48m trainer",
+            "Ends when devbox is back",
+            "Load test started by Fix the login devbox ◐",
+            "Runs on",
+            "Orders API Needed you devbox ◐",
+            ">_ api logs Away devbox ◐",
+            "↵ close on this computer and trainer esc cancel",
+        ]
+    );
+    shell.handle_input_bytes(b"\r");
+    let parts = shell.layout_writes.take_waiting();
+    let machines: Vec<_> = parts.iter().map(|(machine, _)| machine.clone()).collect();
+    assert_eq!(machines, [id(0), id(2)], "nothing is written for later");
+}
+
+#[test]
+fn something_new_since_the_question_is_asked_about_again() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    shell.request_space_close(scope(true, 0), &mut ClientShellInput::default());
+    let mut more = shop();
+    more[1].spaces[0].2.push(runs("Deploy", "claude", AgentStatus::Working, 0));
+    give(&mut shell, &more);
+    shell.set_pane_surface(surface());
+    lines(&mut shell);
+    shell.handle_input_bytes(b"\r");
+    assert!(shell.layout_writes.take_waiting().is_empty(), "nothing closes");
+    let shown = dialog(&mut shell);
+    assert_eq!(shown[1], "Something new runs there. Nothing was closed yet.");
+    assert!(shown.iter().any(|line| line.starts_with("Deploy")), "{shown:?}");
+    shell.handle_input_bytes(b"\r");
+    assert_eq!(shell.layout_writes.take_waiting().len(), 3);
+
+    // Faster than the window could see: the engine of devbox refuses, and the question comes again.
+    let mut shell = by_workspace(&more);
+    lines(&mut shell);
+    let failed = super::layout_writes::Failed {
+        machine: id(1),
+        written: 0,
+        is_unknown: false,
+        refused: Some(apollo_layout::Refused::Changed),
+        message: String::new(),
+    };
+    shell.space_is_closed(scope(true, 0), failed);
+    assert_eq!(dialog(&mut shell)[1], "Something new runs there. Nothing was closed yet.");
+}
+
+#[test]
+fn what_was_named_and_what_is_there_by_then_must_be_the_same_for_the_engine_too() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    shell.config.confirm_close = false;
+    shell.request_space_close(scope(true, 0), &mut ClientShellInput::default());
+    assert!(shell.overlay.is_none(), "nobody wants questions");
+    let parts = shell.layout_writes.take_waiting();
+    let mut more = shop();
+    more[1].spaces[0].2.push(terminal("new"));
+    let layout = more[1].facts().session_facts.unwrap().shared.unwrap().layout;
+    let (_, intents) = parts.iter().find(|(machine, _)| *machine == id(1)).unwrap();
+    assert_eq!(layout.apply(&intents[0]).unwrap_err(), apollo_layout::Refused::Changed);
+}
+
+#[test]
+fn by_machine_only_what_runs_there_ends_and_a_mixed_tab_stays() {
+    let machines = shop();
+    let mut shell = window("", &machines);
+    let view = |core: &str| json!({"core": core, "view": "0000000000000001", "since_ms": 1});
+    // `Orders API` is shown beside `Fix the login`, in a tab of this computer.
+    let changed = |at: usize, change: &dyn Fn(&mut serde_json::Value)| {
+        let shared = machines[at].facts().session_facts.unwrap().shared.unwrap();
+        let mut value = serde_json::to_value(&*shared.layout).unwrap();
+        change(&mut value["workspaces"][0]["tabs"][0]);
+        apollo_layout::Layout::read(value).unwrap()
+    };
+    let here = changed(0, &|tab| {
+        tab["panes"]["w1:p8"] = json!({"app": {"shows": view("core-dev")}});
+        tab["layout"] = json!({"split": "right", "ratio": 0.5, "first": {"pane": "w1:p1"}, "second": {"pane": "w1:p8"}});
+    });
+    let there = changed(1, &|tab| {
+        let mut shown = view("core-here");
+        shown["space"] = json!("w1");
+        tab["panes"]["w1:p1"]["shown"] = shown;
+    });
+    let third = changed(2, &|_| {});
+    gives(&mut shell, &machines, vec![here.clone(), there.clone(), third]);
+    lines(&mut shell);
+    shell.request_space_close(scope(false, 1), &mut ClientShellInput::default());
+    let shown = dialog(&mut shell);
+    assert_eq!(shown[0], "Close on devbox? what runs there for Shop");
+    assert_eq!(shown[2..4], ["Orders API Needs you · 3m devbox", ">_ api logs Command unavailable devbox"]);
+    assert!(!shown.iter().any(|line| line.starts_with("Fix the login")), "{shown:?}");
+    assert!(shown.contains(&"The tab Fix the login stays, with what else is in it.".into()), "{shown:?}");
+    shell.handle_input_bytes(b"\r");
+    let parts = shell.layout_writes.take_waiting();
+    let [(first, closes), (second, hides)] = &parts[..] else { panic!("{parts:?}") };
+    assert_eq!((first, second), (&id(1), &id(0)), "the programs first, then their places");
+    let mut after = there;
+    for intent in closes {
+        after = after.apply(intent).unwrap().layout;
+    }
+    assert!(after.workspaces.is_empty() && after.closing.len() == 2);
+    let after = here.apply(&hides[0]).unwrap().layout;
+    assert_eq!(after.workspaces[0].tabs[0].layout.panes(), ["w1:p1"]);
+
+    // The heading of a joined workspace stands for its machine in this list.
+    shell.open_workspace_context_menu("w1".into(), 1, 1);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &shell.overlay else { panic!("no menu") };
+    let labels: Vec<_> = menu.items().iter().map(|item| item.label.to_string()).collect();
+    assert!(labels.contains(&"Close on this computer...".to_owned()), "{labels:?}");
+}
+
+#[test]
+fn a_workspace_on_one_machine_asks_again_too_when_something_started_meanwhile() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let close = |out: &ClientShellInput| out.actions.iter().any(|action| matches!(action, ClientShellAction::Endpoint { request, .. }
+        if matches!(request.method, crate::api::schema::Method::WorkspaceClose(_))));
+    shell.request_workspace_close("w2".into(), None, &mut ClientShellInput::default());
+    let mut more = shop();
+    more[0].spaces[1].2.push(runs("Deploy", "claude", AgentStatus::Working, 0));
+    give(&mut shell, &more);
+    shell.set_pane_surface(surface());
+    lines(&mut shell);
+    assert!(!close(&shell.handle_input_bytes(b"\r")));
+    assert!(matches!(shell.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
+    assert_eq!(shell.visible_endpoint_notice.as_ref().unwrap().title, "Nothing was closed yet");
+    assert!(close(&shell.handle_input_bytes(b"\r")));
+}

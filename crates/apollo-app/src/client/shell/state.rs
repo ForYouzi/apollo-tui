@@ -306,6 +306,11 @@ pub(crate) enum ClientShellAction {
         endpoint_id: ClientEndpointId,
         target: Option<ClientEndpointFocusTarget>,
     },
+    /// For a machine that is not in front.
+    Elsewhere {
+        endpoint_id: ClientEndpointId,
+        request: Box<crate::api::schema::Request>,
+    },
     ReplayMouse(Vec<crossterm::event::MouseEvent>),
     Keybind(crate::input::KeybindAction),
 }
@@ -694,6 +699,9 @@ pub(super) enum ClientContextMenuAction {
     CloseKeepAgents,
     /// A line over the next ones, which does nothing.
     Heading,
+    JoinWorkspace,
+    /// One of its parts, by the place in the menu's list of them.
+    Separate(usize),
     GroupByMachine,
     GroupByWorkspace,
     SortInOrder,
@@ -713,6 +721,12 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        /// There are other machines.
+        can_join: bool,
+        /// Its parts on other machines, when there is more than one part.
+        parts: Vec<(super::joining::Home, String)>,
+        /// By machine a heading stands for what runs there.
+        close_on: Option<String>,
     },
     Tab {
         tab_id: String,
@@ -784,6 +798,10 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) ends_too: Option<String>,
     pub(super) title: String,
     pub(super) detail: String,
+    /// The question for parts on several machines, which names each program.
+    pub(super) space: Option<Box<super::space_close::CloseQuestion>>,
+    /// The programs that were there when it asked. None where that does not matter.
+    pub(super) named: Option<HashSet<String>>,
 }
 
 #[derive(Debug)]
@@ -1200,6 +1218,7 @@ pub(crate) struct ClientShellState {
     pub(super) input_leases: ClientInputLeases,
     pub(super) ahead: super::typing_ahead::TypingAhead,
     pub(super) tab_bar: super::space_tabs::TabBar,
+    pub(super) elsewhere: super::elsewhere::Elsewhere,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
     // A prepared palette dialog is offered only until the next deliberate input.
@@ -1316,6 +1335,7 @@ impl ClientShellState {
             sidebar_group_by_manual: preferences.sidebar_group_by.is_some(),
             other_scroll: 0,
             tab_bar: Default::default(),
+            elsewhere: Default::default(),
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,

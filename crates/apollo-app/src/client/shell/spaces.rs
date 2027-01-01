@@ -8,6 +8,13 @@ use apollo_layout::Source;
 /// A machine whose line is lost for less than this only gets another sign: nothing else moves.
 pub(super) const BLINK: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Whether its programs are in the list. Those of another machine that is out of reach stay, and say so.
+pub(super) fn is_listed(endpoint: &ClientShellEndpoint) -> bool {
+    let may_be_away = !endpoint.endpoint_id.is_local()
+        && !matches!(endpoint.status, ClientEndpointStatus::Disabled | ClientEndpointStatus::Online);
+    endpoint.snapshot.is_some() && (endpoint.status == ClientEndpointStatus::Online || may_be_away)
+}
+
 /// Since when the programs of a machine are out of reach, when that is no short break.
 pub(super) fn away(endpoint: &ClientShellEndpoint, now: std::time::Instant) -> Option<std::time::Instant> {
     let since = endpoint.away_since.filter(|_| endpoint.reach() != ClientEndpointStatus::Online)?;
@@ -109,8 +116,7 @@ impl Spaces {
         workspace: &str,
     ) -> Option<&Space> {
         let space = self.of_part(endpoint, workspace)?;
-        let is_listed = |part: &&Part| endpoints[part.endpoint].status == ClientEndpointStatus::Online;
-        let first = space.parts.iter().find(is_listed)?;
+        let first = space.parts.iter().find(|part| is_listed(&endpoints[part.endpoint]))?;
         (first.endpoint != endpoint).then_some(space)
     }
 

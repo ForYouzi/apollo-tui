@@ -15,8 +15,17 @@ pub(super) struct CommandPalette {
     pub anchor: Option<Box<PaletteRow>>,
     pub query: TextEditor,
     pub notice: Option<&'static str>,
-    /// The list has only the tabs where this can go.
-    pub goal: Option<super::tab_place::Moved>,
+    /// The list has only what this can go to.
+    pub goal: Option<Goal>,
+}
+
+/// What a person looks for a place for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Goal {
+    /// A tab for it.
+    Move(super::tab_place::Moved),
+    /// Another workspace, to make both one.
+    Join(super::joining::Home),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +45,17 @@ enum PaletteAction {
     GroupBy(crate::config::SidebarGroupByConfig),
     /// The list of tabs for it.
     Goals(super::tab_place::Moved),
+    /// The list of workspaces that it can be joined with.
+    Joinable(super::joining::Home),
+    Join {
+        one: super::joining::Home,
+        other: super::joining::Home,
+    },
+    Separate(super::joining::Home),
+    CloseSpace(super::space_close::CloseScope),
+    /// The box with the agents of another machine.
+    StartOn(ClientEndpointId),
+    TerminalOn(super::elsewhere::StartThere),
     /// Marks the place in that tab.
     Place {
         moved: super::tab_place::Moved,
@@ -418,6 +438,24 @@ impl ClientShellState {
             }
             PaletteAction::Place { moved, into } => {
                 self.open_place(moved.clone(), into.clone(), outcome);
+                return;
+            }
+            PaletteAction::Joinable(home) => {
+                self.open_join(home.clone(), outcome);
+                return;
+            }
+            PaletteAction::Join { one, other } => self.join_spaces(one, other, outcome),
+            PaletteAction::Separate(home) => self.separate(home.clone(), outcome),
+            PaletteAction::CloseSpace(scope) => {
+                self.request_space_close(scope.clone(), outcome);
+                return;
+            }
+            PaletteAction::StartOn(machine) => {
+                self.open_start_agent_on(machine.clone(), None, outcome);
+                return;
+            }
+            PaletteAction::TerminalOn(start) => {
+                self.start_there(start.clone(), outcome);
                 return;
             }
             PaletteAction::GroupBy(by) => self.set_group_by(*by, outcome),

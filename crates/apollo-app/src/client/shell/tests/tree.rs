@@ -290,7 +290,7 @@ fn focus_index_light_and_dark_pins_and_previews_keep_readable_status_ink() {
 }
 
 #[test]
-fn focus_index_counts_remote_namesakes_but_drops_a_disconnected_endpoint() {
+fn focus_index_counts_remote_namesakes_and_keeps_those_of_a_lost_endpoint_without_their_need() {
     let mut shell = populated_tree_shell();
     let profile = remote_profile();
     let remote = ClientEndpointId::Ssh(profile.id.clone());
@@ -321,10 +321,14 @@ fn focus_index_counts_remote_namesakes_but_drops_a_disconnected_endpoint() {
     cell_symbol_position(&frame, row, "Needs you");
     shell.mark_endpoint_disconnected(&remote);
     let text = show_tree(&mut shell, 120, 30);
-    assert_eq!(shell.tree.roster.agents, 1);
-    assert!(text.contains("reconnecting") && !text.contains("Needs you"));
-    let frame = shell.compose(120, 30).unwrap();
-    cell_symbol_position(&frame, shell.hits.workspace_body, "Build ◐ reconnecting");
+    assert_eq!(shell.tree.roster.agents, 2);
+    assert!(text.contains("Build ◐") && text.contains("Needs you"), "a short break: {text}");
+    let index = shell.endpoints.iter().position(|e| e.endpoint_id == remote).unwrap();
+    let since = std::time::Instant::now() - std::time::Duration::from_secs(4);
+    shell.endpoints[index].away_since = Some(since);
+    shell.tree.dirty = true;
+    let text = show_tree(&mut shell, 120, 30);
+    assert!(text.contains("Needed you") && !text.contains("Needs you"), "{text}");
 }
 
 #[test]
@@ -1979,7 +1983,12 @@ fn highlighted_machine_keeps_semantic_badges_and_disabled_label_colors() {
                     (badge.x..badge.right())
                         .map(|x| buf[(x, badge.y)].symbol())
                         .collect::<String>(),
-                    text
+                    // Its title has only the sign; the row of a machine has the word too.
+                    match status {
+                        ClientEndpointStatus::Disabled => text,
+                        _ if state == "selected" => text,
+                        _ => text.split(' ').next().unwrap(),
+                    }
                 );
                 for x in badge.x..badge.right() {
                     let cell = &buf[(x, badge.y)];

@@ -1,0 +1,249 @@
+//! Starts something on a machine that is not in front, and goes there once it runs. So a folder that
+//! is not there is refused before anything changes on the screen.
+
+use apollo_layout::{Group, Intent};
+
+use super::joining::Home;
+use super::layout_writes::{Failed, Then};
+use super::*;
+use crate::api::schema::{
+    AgentLaunchParams, Method, Request, ResponseResult, TabCreateParams, WorkspaceAddPartParams,
+    WorkspaceCreateParams,
+};
+use crate::detect::{agent_label, Agent};
+use crate::shared::sync::{Clock as _, SystemClock};
+
+/// A program that starts on another machine.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct StartThere {
+    pub(super) machine: ClientEndpointId,
+    /// For this workspace. Without one it gets a new workspace.
+    pub(super) home: Option<Home>,
+    /// None for a terminal.
+    pub(super) agent: Option<Agent>,
+    /// For the first program of the workspace on that machine.
+    pub(super) folder: Option<String>,
+}
+
+enum Step {
+    /// The tab or workspace for it.
+    Place(StartThere),
+    /// The agent in it.
+    Launch(Agent),
+    Nothing,
+}
+
+struct Asked {
+    machine: ClientEndpointId,
+    step: Step,
+}
+
+/// Requests to machines that are not in front, by their ids.
+#[derive(Default)]
+pub(super) struct Elsewhere {
+    last: u64,
+    asked: HashMap<String, Asked>,
+}
+
+impl ClientShellState {
+    pub(super) fn machine_word(&self, machine: &ClientEndpointId) -> String {
+        match machine.is_local() {
+            true => "this computer".into(),
+            false => self.endpoint_label(machine).to_owned(),
+        }
+    }
+
+    fn methods_of(&self, machine: &ClientEndpointId, method: &str) -> bool {
+        let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == *machine);
+        let methods = endpoint.and_then(|endpoint| endpoint.methods.as_ref());
+        methods.is_none_or(|methods| methods.contains(method))
+    }
+
+    /// The part of this workspace that the machine has.
+    pub(super) fn part_on(&self, home: &Home, machine: &ClientEndpointId) -> Option<String> {
+        let mut parts = self.space_of(home)?.parts.iter();
+        let part = parts.find(|part| self.endpoints[part.endpoint].endpoint_id == *machine)?;
+        Some(part.workspace.clone())
+    }
+
+    /// Goes on with a start once all is known that it needs. Without a folder that it needs the
+    /// person is asked.
+    pub(super) fn start_there(&mut self, start: StartThere, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        self.overlay = None;
+        let Some(home) = start.home.clone() else {
+            let method = Method::WorkspaceCreate(WorkspaceCreateParams {
+                cwd: None,
+                source_workspace_id: None,
+                focus: false,
+                label: None,
+                env: Default::default(),
+            });
+            return self.ask_for_place(start, method, outcome);
+        };
+        if let Some(part) = self.part_on(&home, &start.machine) {
+            let method = Method::TabCreate(TabCreateParams {
+                workspace_id: Some(part),
+                cwd: None,
+                focus: false,
+                label: None,
+                env: Default::default(),
+            });
+            return self.ask_for_place(start, method, outcome);
+        }
+        if start.folder.is_none() {
+            return self.ask_for_folder(start, None, outcome);
+        }
+        if !self.methods_of(&start.machine, "workspace.add_part") {
+            let word = self.machine_word(&start.machine);
+            return self.start_failed(&start, &format!("{word} has an older Apollo that can't do this."));
+        }
+        let look = self.look_at_layouts();
+        let sources = look.sources();
+        let space = look.at(&home.0).and_then(|at| sources[at].layout.space(&home.1));
+        let Some(space) = space else {
+            return self.start_failed(&start, "The workspace is not there any more.");
+        };
+        if let Some(group) = space.group() {
+            return self.add_part(start, group, outcome);
+        }
+        // What is shown becomes the name that all parts have.
+        let shown = self.space_of(&home).map(|space| space.name.clone());
+        let group = Group {
+            id: format!("g-{:016x}", SystemClock.random()),
+            name: space.name.clone().or(shown),
+            named_ms: look.now_ms(),
+            extra: Default::default(),
+        };
+        let intent = Intent::Mark { workspace: home.1, group };
+        self.waits_elsewhere(&start.machine);
+        self.write_layouts(vec![(home.0, vec![intent])], Then::AddPart(Box::new(start)));
+    }
+
+    fn add_part(&mut self, start: StartThere, group: Group, outcome: &mut ClientShellInput) {
+        let method = Method::WorkspaceAddPart(WorkspaceAddPartParams {
+            group_id: group.id,
+            name: group.name,
+            named_ms: group.named_ms,
+            cwd: start.folder.clone().unwrap_or_else(|| "~".into()),
+            focus: false,
+        });
+        self.ask_for_place(start, method, outcome);
+    }
+
+    /// The workspace has its mark now, or it can't get one.
+    pub(super) fn part_is_marked(
+        &mut self,
+        start: StartThere,
+        made: Result<Option<Group>, Failed>,
+    ) -> Vec<ClientShellAction> {
+        let mut outcome = ClientShellInput::default();
+        match made {
+            Ok(Some(group)) => self.add_part(start, group, &mut outcome),
+            Ok(None) => self.start_failed(&start, "The workspace is not there any more."),
+            Err(failed) => self.start_failed(&start, &failed.message),
+        }
+        outcome.actions
+    }
+
+    fn ask_for_place(&mut self, start: StartThere, method: Method, outcome: &mut ClientShellInput) {
+        self.waits_elsewhere(&start.machine);
+        let machine = start.machine.clone();
+        self.ask_elsewhere(machine, method, Step::Place(start), outcome);
+    }
+
+    /// Looks again which agents are installed there.
+    pub(super) fn find_agents_on(&mut self, machine: &ClientEndpointId, outcome: &mut ClientShellInput) {
+        let method = Method::AgentFindInstalled(Default::default());
+        if *machine == self.active_endpoint_id {
+            self.push_endpoint_method(method, outcome);
+        } else {
+            self.ask_elsewhere(machine.clone(), method, Step::Nothing, outcome);
+        }
+    }
+
+    fn ask_elsewhere(
+        &mut self,
+        machine: ClientEndpointId,
+        method: Method,
+        step: Step,
+        outcome: &mut ClientShellInput,
+    ) {
+        self.elsewhere.last += 1;
+        let id = format!("client-shell-elsewhere:{}", self.elsewhere.last);
+        self.elsewhere.asked.insert(id.clone(), Asked { machine: machine.clone(), step });
+        let request = Box::new(Request { id, method });
+        outcome.actions.push(ClientShellAction::Elsewhere { endpoint_id: machine, request });
+    }
+
+    pub(crate) fn is_elsewhere(&self, request: &str) -> bool {
+        self.elsewhere.asked.contains_key(request)
+    }
+
+    pub(crate) fn elsewhere_answered(
+        &mut self,
+        request: &str,
+        result: Result<ResponseResult, ClientShellEndpointError>,
+    ) -> (bool, Vec<ClientShellAction>) {
+        let Some(Asked { machine, step }) = self.elsewhere.asked.remove(request) else {
+            return (false, Vec::new());
+        };
+        let mut outcome = ClientShellInput::default();
+        match (step, result) {
+            (Step::Nothing, _) | (Step::Launch(_), Ok(_)) => return (false, Vec::new()),
+            (Step::Launch(agent), Err(error)) => {
+                let title = format!("{} did not start on {}", agent.name(), self.machine_word(&machine));
+                self.say_not_done(&title, &error.message);
+            }
+            (
+                Step::Place(start),
+                Ok(
+                    ResponseResult::TabCreated { tab, root_pane }
+                    | ResponseResult::WorkspaceCreated { tab, root_pane, .. },
+                ),
+            ) => {
+                if let Some(agent) = start.agent {
+                    let launch = AgentLaunchParams {
+                        pane_id: root_pane.pane_id,
+                        kind: agent_label(agent).to_owned(),
+                    };
+                    let step = Step::Launch(agent);
+                    self.ask_elsewhere(machine.clone(), Method::AgentLaunch(launch), step, &mut outcome);
+                }
+                let target = Some(ClientEndpointFocusTarget::Tab(tab.tab_id));
+                outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                    expected: None,
+                    endpoint_id: machine,
+                    target,
+                });
+            }
+            (Step::Place(start), Ok(_)) => self.start_failed(&start, "It did not say where it is."),
+            (Step::Place(start), Err(error)) => {
+                let is_folder = error.code.as_deref() == Some("folder_not_found");
+                if is_folder && self.overlay.is_none() {
+                    self.elsewhere_refused();
+                    self.ask_for_folder(start, Some(error.message), &mut outcome);
+                } else {
+                    self.start_failed(&start, &error.message);
+                }
+            }
+        }
+        (true, outcome.actions)
+    }
+
+    /// Its machine went away, or it took too long.
+    pub(super) fn elsewhere_lost(&mut self, request: &str) -> bool {
+        let machine = self.elsewhere.asked.get(request).map(|asked| asked.machine.clone());
+        let Some(machine) = machine else { return false };
+        let message = format!("{} went away meanwhile.", self.machine_word(&machine));
+        let error = ClientShellEndpointError { code: None, message };
+        self.elsewhere_answered(request, Err(error)).0
+    }
+
+    fn start_failed(&mut self, start: &StartThere, why: &str) {
+        self.elsewhere_refused();
+        let what = start.agent.map_or("The terminal", |agent| agent.name());
+        let title = format!("{what} did not start on {}", self.machine_word(&start.machine));
+        self.say_not_done(&title, why);
+    }
+}

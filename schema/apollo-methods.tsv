@@ -14,6 +14,7 @@ workspace.create	workspace create	stays	tests/cli/api.rs::workspace_list_and_cre
 workspace.list	workspace list	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 workspace.get	workspace get	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 workspace.focus	workspace focus	stays	src/server/headless/tests/mod.rs::public_workspace_focus_preserves_each_clients_remembered_tabs
+workspace.add_part	api call	stays	tests/core_parts.rs::a_part_has_its_mark_with_its_first_program
 workspace.rename	workspace rename	stays	tests/core_events.rs::a_command_without_a_window_tells_every_process_once
 workspace.move	api call	stays	src/app/api/workspaces.rs::api_workspace_move_reorders_workspaces
 workspace.move_block	api call	stays	src/app/api/workspaces.rs::api_workspace_move_block_reorders_atomically

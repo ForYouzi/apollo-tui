@@ -10,11 +10,11 @@ fn signal(
     diagnostics: &machine_diagnostics::MachineDiagnostics,
     palette: &Palette,
 ) -> (&'static str, &'static str, Color) {
-    let (glyph, word, color) = endpoints::endpoint_status_presentation(endpoint.status, palette);
+    let (glyph, word, color) = endpoints::endpoint_status_presentation(endpoint.reach(), palette);
     if diagnostics.required_for(endpoint) {
         return ("!", "auth", color);
     }
-    match endpoint.status {
+    match endpoint.reach() {
         ClientEndpointStatus::Attention => ("!", "error", color),
         ClientEndpointStatus::Online if endpoint.endpoint_id.is_local() => ("", "", color),
         ClientEndpointStatus::Online => (glyph, "", color),
@@ -30,7 +30,7 @@ fn joined(glyph: &str, word: &str) -> String {
 
 impl TreeView<'_> {
     /// A machine name in a pill that starts at `x`: its icon, or the way to unfold it.
-    /// Returns the pill and the cells that fold the machine.
+    /// Returns the pill, the cells that fold the machine, and those with the sign of a lost line.
     fn draw_machine_pill(
         &self,
         buffer: &mut Buffer,
@@ -39,13 +39,16 @@ impl TreeView<'_> {
         (behind, hover): (Color, bool),
         config: &ClientShellConfig,
         caps: Option<&[String; 2]>,
-    ) -> (Rect, Rect) {
+        says_lost: bool,
+    ) -> [Rect; 3] {
         let highlights = &self.tree.highlights;
         let local = endpoint.endpoint_id.is_local();
         // Where a person is stands out, as the heading of that workspace does.
         let active = self.endpoints.len() > 1
             && self.tree.focus.as_ref().is_some_and(|focus| focus.id.target.endpoint() == &endpoint.endpoint_id);
-        let (fill, ink) = if endpoint.status == ClientEndpointStatus::Disabled {
+        let sign = if says_lost { mark::lost_sign(endpoint.reach()) } else { "" };
+        let is_off = endpoint.status == ClientEndpointStatus::Disabled;
+        let (fill, ink) = if !sign.is_empty() || is_off {
             highlights.disabled_pill
         } else if hover {
             let hovered = highlights.hovered.row;
@@ -67,17 +70,27 @@ impl TreeView<'_> {
         } else {
             icon_x
         };
-        // One blank cell and one end after the name.
-        let limit = right.saturating_sub(2).max(name_x);
+        // One blank cell and one end after the name, and the sign of a lost line before them.
+        let behind_name = if sign.is_empty() { 0 } else { display_width(sign) + 1 };
+        let limit = right.saturating_sub(2 + behind_name).max(name_x);
         let name = endpoint.label.as_str();
         let width = display_width(name);
         ledger_label(buffer, name_x, y, limit, name, width, style.add_modifier(Modifier::BOLD));
-        let end = (name_x.saturating_add(width).min(limit) + 2).min(right.max(x));
+        let name_end = name_x.saturating_add(width).min(limit);
+        let end = (name_end + behind_name + 2).min(right.max(x));
         let pill = Rect::new(x, y, end - x, 1);
         buffer.set_style(pill, style);
+        let mut badge = Rect::default();
+        if behind_name > 0 && name_end + behind_name < end {
+            let (_, _, color) = signal(endpoint, self.diagnostics, &config.palette);
+            let bold = style.fg(signal_color(color, fill)).add_modifier(Modifier::BOLD);
+            let bold = self.diagnostics.badge_style(endpoint, &config.palette, bold);
+            badge = Rect::new(name_end + 1, y, behind_name - 1, 1);
+            put_cells(buffer, badge.x, y, badge.right(), sign, bold);
+        }
         shape_ends(buffer, pill, fill, behind, caps);
         let toggle = if folded.is_some() { toggle } else { Rect::default() };
-        (pill, toggle)
+        [pill, toggle, badge]
     }
 
     /// `Agents` or `Terminals`, the machine, and how many entries it has there.
@@ -138,18 +151,19 @@ impl TreeView<'_> {
             }
         }
         let hover = config.mouse_capture && self.tree.hover.as_ref() == Some(&row.id);
-        let (pill, toggle) = self.draw_machine_pill(
+        let [pill, toggle, badge] = self.draw_machine_pill(
             buffer,
             (x, rect.y, right),
             (endpoint, row.folded),
             (palette.sidebar_bg, hover),
             config,
             row_caps(config, rect.width),
+            true,
         );
         let rect = Rect::new(rect.x, rect.y, pill.right() - rect.x, 1);
         hits.machines.push(MachineHit {
             rect,
-            status_badge: Rect::default(),
+            status_badge: badge,
             collapse_toggle: toggle,
             endpoint_id: endpoint.endpoint_id.clone(),
         });
@@ -181,13 +195,14 @@ impl TreeView<'_> {
         let style = self.diagnostics.badge_style(endpoint, palette, style);
         put_cells(buffer, badge.x, rect.y, right, &text, style);
         let limit = if width == 0 { right } else { badge.x.saturating_sub(1).max(rect.x) };
-        let (_, toggle) = self.draw_machine_pill(
+        let [_, toggle, _] = self.draw_machine_pill(
             buffer,
             (rect.x, rect.y, limit),
             (endpoint, folded),
             (behind, false),
             config,
             row_caps(config, rect.width),
+            false,
         );
         if marker && rect.width > 1 {
             buffer[(rect.x + 1, rect.y)].set_symbol(">");
@@ -230,7 +245,7 @@ impl TreeView<'_> {
                 let mut state = signal(endpoint, self.diagnostics, palette);
                 if self.tree.roster.spaces.is_some() {
                     // All machines are here then, and only what is not as usual needs a sign.
-                    match endpoint.status {
+                    match endpoint.reach() {
                         ClientEndpointStatus::Online => (state.0, state.1) = ("", ""),
                         ClientEndpointStatus::Reconnecting => state.1 = "away",
                         _ => {}

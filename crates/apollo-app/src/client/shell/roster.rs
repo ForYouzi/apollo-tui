@@ -131,11 +131,10 @@ pub(in crate::client::shell) struct Roster {
 pub(super) fn workspace_inks<'a>(
     endpoints: &'a [ClientShellEndpoint],
     memory: &super::sidebar_memory::SidebarMemory,
-    also_away: bool,
 ) -> HashMap<(usize, &'a str), usize> {
     let mut inks = HashMap::new();
     for (index, endpoint) in endpoints.iter().enumerate() {
-        if endpoint.status != ClientEndpointStatus::Online && !also_away {
+        if !spaces::is_listed(endpoint) {
             continue;
         }
         let storage_key = endpoint.endpoint_id.storage_key();
@@ -175,7 +174,7 @@ impl Roster {
         in_scope: impl Fn(&ClientEndpointId, &str) -> bool,
         active: &ClientEndpointId,
         scoped: bool,
-        (spaces, helpers): (&Spaces, &[FarHelper<'_>]),
+        (spaces, helpers, now): (&Spaces, &[FarHelper<'_>], Instant),
     ) -> Self {
         // Scan snapshots only when metadata changes. Filtered-out agent panes are NOT terminals.
         let mut workspaces = HashMap::new();
@@ -205,7 +204,7 @@ impl Roster {
             place: String::new(),
             chip: None,
             from: String::new(),
-            away: None,
+            away: spaces::away(e, now),
         };
         // A workspace with parts on several machines has one heading. Its programs on the others
         // say with a chip where they belong.
@@ -215,11 +214,7 @@ impl Roster {
         };
         let mut online = false;
         for (i, e) in endpoints.iter().enumerate() {
-            let Some(s) = e
-                .snapshot
-                .as_deref()
-                .filter(|_| e.status == ClientEndpointStatus::Online)
-            else {
+            let Some(s) = e.snapshot.as_deref().filter(|_| spaces::is_listed(e)) else {
                 continue;
             };
             for ws in &s.workspaces {
@@ -271,7 +266,7 @@ impl Roster {
             let i = row.endpoint.endpoint_index;
             let a = row.agent;
             let e = &endpoints[i];
-            if row.endpoint.stale()
+            if !spaces::is_listed(e)
                 || !in_scope(&e.endpoint_id, &a.workspace_id)
                 || families::is_in_background(row.endpoint.facts, a)
             {
@@ -281,7 +276,9 @@ impl Roster {
                 continue;
             };
             let mut entry = pane(e, TreeId::agent(e, a), ws, short_name(e.facts.as_deref(), a).into(), ink);
-            (entry.below, entry.urgency) = (row.depth, row.rank.0);
+            // What is out of reach can't be answered, so it is not urgent.
+            let urgency = if entry.away.is_some() { 0 } else { row.rank.0 };
+            (entry.below, entry.urgency) = (row.depth, urgency);
             if flat {
                 let starter = families::starter_of(row.endpoint.facts, a);
                 let agents = e.snapshot.iter().flat_map(|snapshot| &snapshot.agents);
@@ -305,8 +302,8 @@ impl Roster {
         }
         for (at, helper) in helpers.iter().enumerate() {
             let e = &endpoints[helper.endpoint];
-            let is_shown = e.status == ClientEndpointStatus::Online && !scoped;
-            if let Some(entry) = is_shown.then(|| out.far_helper(endpoints, (spaces, inks), helpers, at, tree, focus)) {
+            let is_shown = spaces::is_listed(e) && !scoped;
+            if let Some(entry) = is_shown.then(|| out.far_helper(endpoints, (spaces, inks), (helpers, at), (tree, now), focus)) {
                 out.rows.extend(entry);
                 out.agents += 1;
             }
@@ -461,9 +458,8 @@ impl Roster {
         &self,
         endpoints: &[ClientShellEndpoint],
         (spaces, inks): (&Spaces, &HashMap<(usize, &str), usize>),
-        helpers: &[FarHelper<'_>],
-        at: usize,
-        tree: &Tree,
+        (helpers, at): (&[FarHelper<'_>], usize),
+        (tree, now): (&Tree, Instant),
         focus: Option<&FocusPane>,
     ) -> Option<RosterEntry> {
         let helper = &helpers[at];
@@ -495,7 +491,7 @@ impl Roster {
             ink,
             chip: space.map(|space| Chip::Space { name: space.name.clone(), ink }),
             from: starter.map_or_else(|| "starter closed".into(), |name| format!("from {name}")),
-            away: None,
+            away: spaces::away(e, now),
         };
         Some(RosterEntry::Agent(entry, cli_kind(a), a.agent_status, tree.age(&e.endpoint_id, &a.pane_id)))
     }

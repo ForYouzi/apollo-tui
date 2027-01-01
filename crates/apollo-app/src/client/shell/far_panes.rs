@@ -332,7 +332,7 @@ fn about(method: &mut Method) -> About<'_> {
         | Method::TabClose(_)
         | Method::TabJoin(_)
         | Method::TabDetachClose(_)
-        | Method::WorkspaceCreate(_)
+        | Method::WorkspaceAddPart(_) | Method::WorkspaceCreate(_)
         | Method::WorkspaceList(_)
         | Method::WorkspaceGet(_)
         | Method::WorkspaceFocus(_)

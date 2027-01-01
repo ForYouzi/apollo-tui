@@ -54,7 +54,7 @@ pub(crate) fn render_machine_overlay(
 pub(crate) fn render_start_agent_overlay(
     b: &mut Buffer,
     view: &super::super::start_agent::StartAgent,
-    programs: super::super::start_agent::Programs,
+    programs: (super::super::start_agent::Programs, &[(String, bool)]),
     p: &Palette,
 ) -> Option<OverlayRender> {
     dim_behind(b);
@@ -81,7 +81,10 @@ pub(crate) fn render_client_overlay(
     match o {
         ClientShellOverlay::Onboarding => render_onboarding_overlay(b, k, p),
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
-        ClientShellOverlay::ConfirmClose(v) => render_confirm_close_overlay(b, v, p),
+        ClientShellOverlay::ConfirmClose(v) => match &v.space {
+            Some(question) => render_space_close(b, question, endpoints, config),
+            None => render_confirm_close_overlay(b, v, p),
+        },
         ClientShellOverlay::Help(v) => render_help_overlay(b, v, config, p),
         ClientShellOverlay::Inspection(v) if v.about => render_about(b, v, p),
         ClientShellOverlay::Inspection(v) => {
@@ -1178,6 +1181,119 @@ fn render_help_overlay(
         ..OverlayRender::default()
     })
 }
+/// Names each program that a close is about, with its machine at the right.
+fn render_space_close(
+    b: &mut Buffer,
+    question: &super::super::space_close::CloseQuestion,
+    endpoints: &[ClientShellEndpoint],
+    config: &ClientShellConfig,
+) -> Option<OverlayRender> {
+    use super::super::space_close::Ends;
+    use crate::api::schema::AgentStatus;
+    use super::super::tree_render::{notebook::cli_icon, signal_color, TreeHighlights};
+    enum Line<'a> {
+        Gap,
+        Title(String, bool),
+        Program(&'a Ends),
+        Note(String),
+    }
+    let p = &config.palette;
+    let mut sections = vec![("Ends now".to_owned(), true, &question.now)];
+    let later = question.later.iter();
+    sections.extend(later.map(|(machine, programs)| (format!("Ends when {machine} is back"), false, programs)));
+    sections.push(("Runs on".to_owned(), false, &question.stays));
+    let mut lines = Vec::new();
+    for (title, is_now, programs) in sections.into_iter().filter(|(.., programs)| !programs.is_empty()) {
+        lines.push(Line::Gap);
+        lines.push(Line::Title(title, is_now));
+        lines.extend(programs.iter().map(Line::Program));
+    }
+    if let Some(note) = &question.note {
+        lines.push(Line::Gap);
+        lines.push(Line::Note(note.clone()));
+    }
+    let again = "Something new runs there. Nothing was closed yet.";
+    let head = if question.again { 2 } else { 1 };
+    // The frame, the title, a gap, and the buttons.
+    let height = u16::try_from(lines.len() + head + 4).unwrap_or(u16::MAX);
+    let area = popup(b.area, 72, height)?;
+    let inner = panel(b, area, p.red, p.panel_bg)?;
+    let base = Style::default().fg(p.text).bg(p.panel_bg);
+    let red = base.fg(signal_color(p.red, p.panel_bg)).add_modifier(Modifier::BOLD);
+    let (x, right) = (inner.x + 1, inner.right().saturating_sub(1));
+    let end = put_cells(b, x, inner.y, right, &question.title, red);
+    put_cells(b, end, inner.y, right, &format!("  {}", question.about), base);
+    if question.again {
+        put_cells(b, x, inner.y + 1, right, again, base.fg(signal_color(p.yellow, p.panel_bg)));
+    }
+    let mut y = inner.y + head as u16;
+    let bottom = inner.bottom().saturating_sub(2);
+    let room = usize::from(bottom.saturating_sub(y));
+    if lines.len() > room {
+        // In a low window the blank lines go first, then it says how many more there are.
+        lines.retain(|line| !matches!(line, Line::Gap));
+    }
+    let hidden = lines.len().saturating_sub(room);
+    if hidden > 0 {
+        let shown = room.saturating_sub(1);
+        let more = lines[shown..].iter().filter(|line| matches!(line, Line::Program(_))).count();
+        lines.truncate(shown);
+        lines.push(Line::Note(format!("… and {more} more")));
+    }
+    let mut looks = TreeHighlights::default();
+    looks.refresh(p);
+    let quiet = base.fg(p.subtext0);
+    for line in lines {
+        match line {
+            Line::Gap => {}
+            Line::Title(text, is_now) => {
+                let ink = if is_now { p.text } else { signal_color(p.yellow, p.panel_bg) };
+                put_cells(b, x, y, right, &text, base.fg(ink).add_modifier(Modifier::BOLD));
+            }
+            Line::Note(text) => {
+                put_cells(b, x, y, right, &text, quiet);
+            }
+            Line::Program(program) => {
+                let endpoint = program.machine.as_ref().and_then(|machine| {
+                    endpoints.iter().find(|endpoint| endpoint.endpoint_id == *machine)
+                });
+                let free = (right - x) / 3;
+                let end = endpoint.map_or(right, |endpoint| {
+                    let mark = looks.machine_mark(endpoint, &config.sidebar_icons);
+                    mark.draw(b, (right, y), free, p.panel_bg, config).saturating_sub(1)
+                });
+                let (icon, color) = match program.cli {
+                    Some(cli) => cli_icon(Some(cli), &config.tab_look),
+                    None => (config.sidebar_icons.terminal.clone(), None),
+                };
+                let ink = color.map_or(quiet, |color| base.fg(signal_color(color, p.panel_bg)));
+                put_cells(b, x + 1, y, end, &icon, ink);
+                let middle = (x + 4 + free).min(end);
+                let name = crate::ui::truncate_end(&program.name, usize::from(free.saturating_sub(1)));
+                put_cells(b, x + 4, y, middle, &name, base.add_modifier(Modifier::BOLD));
+                let says = crate::ui::truncate_end(&program.says, usize::from(end - middle));
+                let ink = match program.status {
+                    AgentStatus::Blocked => base.fg(signal_color(p.red, p.panel_bg)),
+                    AgentStatus::Working => base.fg(signal_color(p.yellow, p.panel_bg)),
+                    _ => quiet,
+                };
+                put_cells(b, middle, y, end, &says, ink);
+            }
+        }
+        y += 1;
+    }
+    let ok = format!(" ↵ {} ", question.button);
+    let widths = [display_width(&ok), 12];
+    let buttons = row(inner, &widths, 2, inner.height.saturating_sub(1));
+    let [yes, cancel] = buttons.as_slice() else {
+        return None;
+    };
+    let bold = |fg, bg| Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
+    button(b, *yes, &ok, bold(p.fill_foreground(), p.red));
+    button(b, *cancel, " esc cancel ", bold(p.text, p.surface0));
+    Some(OverlayRender { area, primary: *yes, cancel: *cancel, ..OverlayRender::default() })
+}
+
 fn render_confirm_close_overlay(
     b: &mut Buffer,
     c: &ClientConfirmCloseOverlay,
@@ -1270,8 +1386,9 @@ pub(crate) fn render_command_palette(
         inner.width,
         match palette.goal {
             None => "Command palette",
-            Some(super::super::tab_place::Moved::Tab(_)) => "Move this tab into",
-            Some(super::super::tab_place::Moved::Pane(_)) => "Move this pane into",
+            Some(command_palette::Goal::Move(super::super::tab_place::Moved::Tab(_))) => "Move this tab into",
+            Some(command_palette::Goal::Move(super::super::tab_place::Moved::Pane(_))) => "Move this pane into",
+            Some(command_palette::Goal::Join(_)) => "Join this workspace with",
         },
         base.add_modifier(Modifier::BOLD),
     );
@@ -1414,7 +1531,11 @@ pub(crate) fn render_command_palette(
             .unwrap_or(if selected.is_none() && palette.anchor.is_some() {
                 "Target changed; use arrows or search again"
             } else {
-                if palette.goal.is_some() { "Enter show the place" } else { "Enter run" }
+                match palette.goal {
+                    Some(command_palette::Goal::Move(_)) => "Enter show the place",
+                    Some(command_palette::Goal::Join(_)) => "Enter join, programs run on",
+                    None => "Enter run",
+                }
             });
         let available = control.x.saturating_sub(inner.x).saturating_sub(1);
         put_text(

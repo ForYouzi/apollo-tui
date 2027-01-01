@@ -761,6 +761,7 @@ impl ClientShellState {
         self.check_rename_snapshot(endpoint_id, &snapshot, facts.as_ref(), generation);
         let previous = self.endpoints[index].snapshot.as_deref();
         let facts_changed = self.endpoints[index].facts.as_deref() != facts.as_ref();
+        self.layout_writes.has_news |= facts_changed;
         let last = self.endpoints[index].facts.as_ref().and_then(|facts| facts.notice.as_ref());
         let notice = facts.as_ref().and_then(|facts| facts.notice.clone());
         let notice = notice.filter(|notice| last != Some(notice));

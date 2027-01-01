@@ -29,6 +29,8 @@ struct Row {
     mark: Option<u16>,
     cursor: Option<u16>,
     hit: Option<BoxHit>,
+    /// More places to click, by their column and width.
+    hits: Vec<(u16, u16, BoxHit)>,
 }
 
 impl Row {
@@ -128,8 +130,8 @@ fn list_row(row: &ListRow, name_width: u16, width: u16, selected: bool, looks: &
         right: Some((row.state.clone(), state)),
         fill: selected.then_some((0, width)),
         mark: selected.then_some(0),
-        cursor: None,
         hit: Some(BoxHit::Row(row.choice.clone())),
+        ..Row::default()
     }
 }
 
@@ -424,17 +426,75 @@ fn search_row(query: &TextEditor, hint: &str, width: u16, looks: &Looks) -> Row 
     }
 }
 
+/// The column of the folder in its question.
+const FOLDER_AT: u16 = 8;
+
+/// The machines where it can start, with the chosen one marked.
+fn machines_row(machines: &[(String, bool)], width: u16, looks: &Looks, p: &Palette) -> Row {
+    let mut row = Row::text("on", looks.quiet);
+    let chosen = machines.iter().position(|(_, on)| *on).unwrap_or(0);
+    let cells = |at: usize| display_width(&machines[at].0) + 3;
+    // The chosen one always shows.
+    let mut first = 0;
+    while first < chosen && 3 + (first..=chosen).map(cells).sum::<u16>() > width {
+        first += 1;
+    }
+    let mut x = 3;
+    for (at, (name, on)) in machines.iter().enumerate().skip(first) {
+        if x + cells(at) > width + 1 {
+            break;
+        }
+        let style = match on {
+            true => looks.bold.fg(p.accent_foreground()).bg(p.accent),
+            false => looks.bold,
+        };
+        row.texts.push((x, format!(" {name} "), style));
+        row.hits.push((x, cells(at) - 1, BoxHit::Start(StartHit::Machine(at))));
+        x += cells(at);
+    }
+    let hint = "← → other machine";
+    if x + 1 + display_width(hint) <= width {
+        row.right = Some((hint.into(), looks.faint));
+    }
+    row
+}
+
 /// Draws the list of the agents that can be started.
 pub(super) fn render_start_agent(
     b: &mut Buffer,
     view: &StartAgent,
-    programs: Programs,
+    (programs, machines): (Programs, &[(String, bool)]),
     p: &Palette,
 ) -> Option<OverlayRender> {
     let looks = Looks::new(p);
     let (_, width) = columns(b);
+    if let Some(folder) = &view.folder {
+        let title = truncate_end(&folder.title, usize::from(width));
+        let (text, cursor) = folder.text.viewport(width.saturating_sub(FOLDER_AT + 1));
+        let input = Row {
+            texts: vec![(0, "Folder".into(), looks.quiet), (FOLDER_AT, text.to_owned(), looks.base)],
+            fill: Some((FOLDER_AT, width.saturating_sub(FOLDER_AT))),
+            cursor: Some(FOLDER_AT + cursor),
+            ..Row::default()
+        };
+        let mut body = vec![input];
+        let (note, style) = match &folder.error {
+            Some(error) => (error, looks.red),
+            None => (&folder.note, looks.quiet),
+        };
+        body.extend(wrap(note, width).into_iter().map(|line| Row::text(line, style)));
+        let keys = vec![
+            (BoxHit::Start(StartHit::NewTab), "↵", "start"),
+            (BoxHit::Start(StartHit::Close), "esc", "cancel"),
+        ];
+        let head = vec![Row::text(title, looks.bold)];
+        return draw_box(b, BoxText { head, body, focus: 0, is_list: false, keys }, &looks, p);
+    }
     let title = truncate_end("Start an agent", usize::from(width));
     let mut head = vec![Row::text(title, looks.bold)];
+    if machines.len() > 1 {
+        head.push(machines_row(machines, width, &looks, p));
+    }
     head.push(search_row(&view.query, "search", width, &looks));
     let mut body = Vec::new();
     let mut focus = 0;
@@ -652,6 +712,11 @@ fn draw_row(
             visible: true,
             shape: 0,
         });
+    }
+    for (at, width, hit) in row.hits {
+        let x = column(at);
+        let rect = Rect::new(x, area.y, width.min(area.right() - x), 1);
+        rendered.machine_box.push((rect, hit));
     }
     if let Some(hit) = row.hit {
         rendered.machine_box.push((area, hit));

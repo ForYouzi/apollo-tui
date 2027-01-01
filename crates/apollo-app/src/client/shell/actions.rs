@@ -648,6 +648,9 @@ impl ClientShellState {
     }
 
     pub(crate) fn cancel_endpoint_request(&mut self, request_id: &str) -> bool {
+        if self.is_elsewhere(request_id) {
+            return self.elsewhere_lost(request_id);
+        }
         let Some(pending) = self.pending_requests.get(request_id) else {
             return false;
         };

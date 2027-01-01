@@ -179,7 +179,7 @@ impl ClientShellState {
         }
         self.navigator_frame.reset_selection();
         self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette {
-            goal: Some(moved),
+            goal: Some(command_palette::Goal::Move(moved)),
             ..Default::default()
         }));
     }

@@ -63,6 +63,24 @@ pub(super) fn dispatch_client_shell_actions(
                     }
                 }
             }
+            shell::ClientShellAction::Elsewhere { endpoint_id, request } => {
+                let way = shell.as_ref().and_then(|shell| {
+                    let connection = endpoints.connection(&endpoint_id)?;
+                    let generation = connection.generation;
+                    let (boot_id, _) = shell.endpoint_snapshot_identity(&endpoint_id, generation)?;
+                    Some((generation, boot_id.to_owned()))
+                });
+                match way {
+                    Some((generation, boot_id)) => {
+                        endpoint_commands.enqueue(endpoint_id, generation, boot_id, request, false);
+                    }
+                    None => {
+                        if let Some(shell) = shell.as_deref_mut() {
+                            repaint |= shell.cancel_endpoint_request(&request.id);
+                        }
+                    }
+                }
+            }
             shell::ClientShellAction::ClipboardWrite(bytes) => {
                 let sent = crate::selection::write_osc52_bytes(&bytes);
                 if let Some(shell) = shell.as_deref_mut() {
