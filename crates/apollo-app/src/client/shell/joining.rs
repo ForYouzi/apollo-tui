@@ -118,6 +118,41 @@ impl ClientShellState {
         self.write_layouts(vec![(machine, vec![intent])], Then::Say("The workspace was not separated"));
     }
 
+    /// The part in front was closed, by whomever, and the workspace has others: the person stays in
+    /// that workspace instead of in the next one of this machine.
+    pub(super) fn stay_in_space(&mut self) {
+        let look = self.look_at_layouts();
+        let sources = look.sources();
+        let snapshot = self.snapshot.as_deref();
+        let front = snapshot.and_then(|snapshot| snapshot.focused_workspace_id.clone());
+        let front = front.map(|workspace| (self.active_endpoint_id.clone(), workspace));
+        let is_there = |(machine, workspace): &Home| {
+            let source = look.at(machine).map(|at| &sources[at]).filter(|source| source.fresh);
+            source.map(|source| source.layout.space(workspace).is_some())
+        };
+        let before = self.front_space.take();
+        let gone = before.filter(|(home, _)| {
+            home.0 == self.active_endpoint_id && front.as_ref() != Some(home) && is_there(home) == Some(false)
+        });
+        let next = gone.and_then(|(_, others)| others.into_iter().find(|home| is_there(home) == Some(true)));
+        self.front_space = front.and_then(|home| {
+            let at = look.at(&home.0)?;
+            let all = apollo_layout::joined(&sources);
+            let is_it = |(one, space): &(usize, &apollo_layout::Space)| (*one, &space.id) == (at, &home.1);
+            let space = all.into_iter().find(|space| space.parts.iter().any(is_it))?;
+            let others = space.parts.iter().filter(|part| !is_it(part));
+            let others = others.map(|(at, space)| (look.machine(*at).clone(), space.id.clone())).collect();
+            Some((home, others))
+        });
+        if let Some((endpoint_id, workspace)) = next {
+            self.layout_writes.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
+                endpoint_id,
+                target: Some(ClientEndpointFocusTarget::Workspace(workspace)),
+            });
+        }
+    }
+
     pub(super) fn say_not_done(&mut self, title: &str, why: &str) {
         self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, "layout_not_written", title, why);
     }

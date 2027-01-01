@@ -1436,6 +1436,8 @@ fn a_pane_of_another_machine_has_the_focus_as_that_program() {
         let rows = &shell.tree.roster.rows;
         let focused: Vec<_> = rows.iter().filter_map(|row| row.pane()).filter(|pane| pane.focused).collect();
         assert_eq!(focused.len(), 1, "{settings}");
+        let terminals = rows.iter().filter(|row| matches!(row, crate::client::shell::tree::RosterEntry::Terminal(..)));
+        assert_eq!(terminals.count(), 1, "the place is no terminal of its own");
         assert_eq!(focused[0].label, "Orders API");
     }
 }
@@ -1520,4 +1522,65 @@ fn closing_a_pane_says_what_ends_on_other_machines() {
     cut(&mut shell, 1, 5);
     let shown = close(&mut shell);
     assert!(shown.contains(&"Load test ends when devbox is back.".into()), "{shown:?}");
+}
+
+#[test]
+fn a_person_stays_in_the_workspace_when_its_part_in_front_is_closed() {
+    let goes = |others: &dyn Fn(&mut Vec<Machine>), close: bool| {
+        let mut machines = shop();
+        others(&mut machines);
+        machines[1].spaces.push(("Tools", None, vec![terminal("logs")]));
+        let mut shell = by_workspace(&machines);
+        shell.goes_to_machine(&id(1), None, std::time::Instant::now());
+        assert!(shell.activate_endpoint_projection(&id(1)));
+        shell.stay_in_space();
+        let mut facts = machines[1].facts();
+        facts.core.revision += 1;
+        facts.core.focused_workspace_id = Some("w2".into());
+        if close {
+            let shared = facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap();
+            let mut layout = (*shared.layout).clone();
+            layout.workspaces.remove(0);
+            shared.layout = std::sync::Arc::new(layout);
+            facts.core.workspaces.remove(0);
+        }
+        shell.install_endpoint_snapshot(&id(1), 1, facts, true);
+        shell.stay_in_space();
+        let to = shell.layout_writes.actions.iter().find_map(|action| match action {
+            ClientShellAction::ActivateEndpoint { endpoint_id, target, .. } => {
+                Some((endpoint_id.clone(), target.clone()))
+            }
+            _ => None,
+        });
+        shell.stay_in_space();
+        assert!(shell.layout_writes.actions.len() < 2, "once");
+        to
+    };
+    let first = Some((id(0), Some(ClientEndpointFocusTarget::Workspace("w1".into()))));
+    assert_eq!(goes(&|_| {}, true), first);
+    assert_eq!(goes(&|_| {}, false), None, "a person who goes elsewhere gets there");
+    let alone = |machines: &mut Vec<Machine>| {
+        for at in [0, 2] {
+            machines[at].spaces[0].1 = None;
+        }
+    };
+    assert_eq!(goes(&alone, true), None);
+}
+
+#[test]
+fn a_chip_has_its_ground_in_a_row() {
+    let machines = shop();
+    for (settings, name) in [("", "Shop"), ("[apollo.ui]\nsidebar_group_by = \"workspace\"\n", "devbox")] {
+        let mut shell = window(settings, &machines);
+        let frame = shell.compose(120, 50).unwrap();
+        let buf = frame.to_ratatui_buffer().unwrap();
+        present_shell_test_frame(&mut shell, frame);
+        let row = row_of(&shell, "Orders API");
+        let cells: Vec<_> = (row.x..row.right()).map(|x| &buf[(x, row.y + 1)]).collect();
+        let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+        let at = text.chars().position(|c| c == name.chars().next().unwrap()).unwrap();
+        let chip = &cells[text.chars().count().min(cells.len()) - name.len() - 3..];
+        let grounds: std::collections::HashSet<_> = chip.iter().map(|cell| cell.bg).collect();
+        assert!(grounds.len() > 1, "{name} at {at}: {text:?} {grounds:?}");
+    }
 }

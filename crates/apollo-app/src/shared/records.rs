@@ -78,7 +78,8 @@ pub(crate) struct Record {
     pub names: Option<Names>,
     pub title: String,
     pub labels: BTreeMap<String, String>,
-    /// The terminal that started it, and whether it ends with that one.
+    /// The terminal that started it, and whether it ends with that one. One on another machine has
+    /// the id of the core there before it.
     pub parent: Option<String>,
     pub ends_with_parent: bool,
 }
@@ -132,7 +133,7 @@ impl Record {
             names: names(&value["names"]),
             title: value["title"].as_str().unwrap_or_default().to_owned(),
             labels: serde_json::from_value(value["labels"].clone()).unwrap_or_default(),
-            parent: address(&value["parent"]),
+            parent: text(&value["parent"]),
             ends_with_parent: value["die_with_parent"] == true,
             ..Self::default()
         };
@@ -261,6 +262,14 @@ pub(crate) fn address(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_starter_on_another_machine_is_known_by_the_core_there() {
+        for parent in ["t1", "fc6c89df8ae41e0bab925af581f66e6c/t1"] {
+            let record = Record::read(&serde_json::json!({"address": "t3", "parent": parent}));
+            assert_eq!(record.parent.as_deref(), Some(parent));
+        }
+    }
 
     #[test]
     fn core_says_what_a_terminal_is_called_and_when_that_changes() {

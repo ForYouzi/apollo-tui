@@ -253,7 +253,7 @@ impl FocusPane {
     ) -> Option<Self> {
         let is_far = far.is_some();
         let (endpoint, far) = far.map_or((endpoint, None), |(endpoint, pane)| (endpoint, Some(pane)));
-        if endpoint.status != ClientEndpointStatus::Online {
+        if !is_far && endpoint.status != ClientEndpointStatus::Online {
             return None;
         }
         let s = endpoint.snapshot.as_deref()?;
@@ -310,6 +310,18 @@ fn parse_detached_status(status: &str) -> AgentStatus {
         "done" => AgentStatus::Done,
         _ => AgentStatus::Unknown,
     }
+}
+
+/// The panes that are no terminals in the lists: every detected agent occupies its pane, even when
+/// a custom view hides it, and a pane that shows a program of another machine has none of its own.
+pub(super) fn no_terminals<'a>(
+    endpoint: &'a ClientShellEndpoint,
+    snapshot: &'a ClientShellSnapshot,
+) -> HashSet<&'a str> {
+    let shared = endpoint.facts.as_deref().and_then(|facts| facts.shared.as_ref());
+    let panes = shared.into_iter().flat_map(|shared| shared.layout.panes());
+    let places = panes.filter(|(.., pane)| pane.shows().is_some()).map(|(_, _, id, _)| id);
+    snapshot.agents.iter().map(|agent| agent.pane_id.as_str()).chain(places).collect()
 }
 
 /// What people read as the name of what runs in a pane.
@@ -708,12 +720,7 @@ impl ClientShellState {
                 .iter()
                 .map(|tab| (tab.tab_id.as_str(), tab))
                 .collect();
-            // Every detected agent occupies its pane, even when a custom view hides it.
-            let occupied: HashSet<_> = s
-                .agents
-                .iter()
-                .map(|agent| agent.pane_id.as_str())
-                .collect();
+            let occupied = no_terminals(e, s);
             let mut plain = HashMap::<&str, Vec<_>>::new();
             for pane in &s.panes {
                 if !occupied.contains(pane.pane_id.as_str())
