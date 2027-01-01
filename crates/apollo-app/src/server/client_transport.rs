@@ -707,12 +707,14 @@ pub(crate) enum ServerEvent {
 }
 
 /// What a window says about a tab with panes of several machines.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Together {
     /// It shows these panes of this server beside those of another one.
     Places(crate::protocol::endpoint::EndpointSurfacePlaces),
     SeenElsewhere(crate::protocol::endpoint::EndpointPanes),
     Used,
+    /// Changes the shared layout here as its part of a change to several machines.
+    Write(crate::protocol::endpoint::EndpointLayoutWrite),
 }
 
 impl Together {
@@ -722,6 +724,7 @@ impl Together {
             known::SURFACE_PLACES_KIND => serde_json::from_str(data).ok().map(Self::Places),
             known::SEEN_ELSEWHERE_KIND => serde_json::from_str(data).ok().map(Self::SeenElsewhere),
             known::SURFACE_USED_KIND => Some(Self::Used),
+            known::LAYOUT_WRITE_KIND => serde_json::from_str(data).ok().map(Self::Write),
             _ => None,
         }
     }

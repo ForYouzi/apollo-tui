@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use apollo_layout::{shown_panes, Source};
+use apollo_layout::shown_panes;
 
 use super::*;
 use crate::api::schema::{Method, Request};
@@ -198,7 +198,7 @@ fn copy_cells(
 }
 
 impl FarPanes {
-    fn content(&self, machine: &ClientEndpointId, place: &str) -> Option<&Content> {
+    pub(super) fn content(&self, machine: &ClientEndpointId, place: &str) -> Option<&Content> {
         self.known.contents.get(&(machine.clone(), place.to_owned()))
     }
 
@@ -251,8 +251,6 @@ enum About<'a> {
     Place,
     /// The program in this pane.
     Program(&'a mut String),
-    /// Both: the program first.
-    Both(&'a mut String),
     /// An agent, by its pane or its terminal.
     Agent(&'a mut String),
     /// What is over the tab.
@@ -287,8 +285,6 @@ fn about(method: &mut Method) -> About<'_> {
         Method::PaneClearAgentAuthority(params) => About::Program(&mut params.pane_id),
         Method::PaneReleaseAgent(params) => About::Program(&mut params.pane_id),
 
-        Method::PaneClose(params) => About::Both(&mut params.pane_id),
-
         Method::AgentRename(params) => About::Agent(&mut params.target),
         Method::AgentInterrupt(params) | Method::AgentDetach(params) | Method::AgentStop(params) => {
             About::Agent(&mut params.target)
@@ -312,6 +308,8 @@ fn about(method: &mut Method) -> About<'_> {
         | Method::PaneZoom(_)
         | Method::PaneLayout(_)
         | Method::PaneProcessInfo(_)
+        // The program is closed before: see `hold_close`.
+        | Method::PaneClose(_)
         | Method::PaneNeighbor(_)
         | Method::PaneEdges(_)
         | Method::PaneFocusDirection(_)
@@ -406,28 +404,15 @@ impl ClientShellState {
     fn read_far_layouts(&mut self) -> bool {
         let machines = self.endpoints.iter().filter_map(|endpoint| {
             let shared = endpoint.facts.as_ref()?.shared.as_ref()?;
-            Some((endpoint, shared, endpoint.status == ClientEndpointStatus::Online))
+            let fresh = endpoint.status == ClientEndpointStatus::Online;
+            Some((endpoint.endpoint_id.clone(), Arc::as_ptr(&shared.layout), fresh))
         });
-        let machines: Vec<_> = machines.collect();
-        let of: Vec<_> = machines
-            .iter()
-            .map(|(one, shared, fresh)| (one.endpoint_id.clone(), Arc::as_ptr(&shared.layout), *fresh))
-            .collect();
+        let of: Vec<_> = machines.collect();
         if of == self.far.known.of {
             return false;
         }
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |now| now.as_millis() as i64);
-        let sources: Vec<_> = machines
-            .iter()
-            .map(|(_, shared, fresh)| Source {
-                core: &shared.core,
-                layout: &shared.layout,
-                fresh: *fresh,
-                now_ms: now_ms.saturating_add(shared.ahead_ms).max(0) as u64,
-            })
-            .collect();
+        let look = self.look_at_layouts();
+        let sources = look.sources();
         let mut known = Known { of, ..Known::default() };
         for (at, source) in sources.iter().enumerate() {
             for (_, _, id, pane) in source.layout.panes() {
@@ -438,17 +423,30 @@ impl ClientShellState {
                     Some(there) if there.fresh => Content::Moved,
                     _ => Content::Unknown,
                 };
-                known.contents.insert((machines[at].0.endpoint_id.clone(), id.to_owned()), content);
+                known.contents.insert((look.machine(at).clone(), id.to_owned()), content);
             }
         }
         for ((at, real), (seen_at, place)) in shown_panes(&sources) {
-            let machine = machines[at].0.endpoint_id.clone();
+            let machine = look.machine(at).clone();
             known.elsewhere.entry(machine.clone()).or_default().push(real.clone());
-            let key = (machines[seen_at].0.endpoint_id.clone(), place);
+            let key = (look.machine(seen_at).clone(), place);
             known.contents.insert(key, Content::Program { machine, pane: real });
         }
         let changed = known.contents != self.far.known.contents;
+        let over = self.far.known.contents.iter().filter_map(|(place, before)| {
+            let Content::Program { machine, pane } = before else { return None };
+            let at = (0..sources.len()).find(|at| look.machine(*at) == machine)?;
+            let there = sources[at].layout;
+            let real = there.resolve(pane);
+            let is_over = known.contents.get(place) == Some(&Content::Moved)
+                && there.panes().all(|(_, _, id, _)| id != real);
+            is_over.then(|| (place.clone(), machine.clone()))
+        });
+        let over: Vec<_> = over.collect();
         self.far.known = known;
+        for (place, of) in &over {
+            self.hide_place(place, of);
+        }
         for (machine, engine) in &mut self.far.engines {
             let named = self.far.known.elsewhere.get(machine);
             engine.older.retain(|pane, _| named.is_some_and(|named| named.contains(pane)));
@@ -875,7 +873,7 @@ impl ClientShellState {
         let machine = match about(&mut request.method) {
             About::Place => return None,
             About::Popup => self.far.popup_of.clone()?,
-            About::Program(pane) | About::Both(pane) | About::Agent(pane) => {
+            About::Program(pane) | About::Agent(pane) => {
                 let Content::Program { machine, pane: there } =
                     self.far.content(&self.active_endpoint_id, pane)?
                 else {
@@ -891,7 +889,7 @@ impl ClientShellState {
     }
 }
 
-fn control(kind: &str, data: &impl serde::Serialize) -> ClientMessage {
+pub(super) fn control(kind: &str, data: &impl serde::Serialize) -> ClientMessage {
     ClientMessage::EndpointControl {
         kind: kind.into(),
         data: serde_json::to_string(data).unwrap_or_default(),

@@ -26,6 +26,7 @@ use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::persist::plugin_registry;
+use crate::protocol::endpoint::EndpointLayoutError;
 use crate::shared::agents;
 use crate::shared::apply::{Applied, Channels};
 use crate::shared::events::LayoutEvent;
@@ -380,6 +381,23 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
     ]);
     core.open_ahead("events.subscribe", about_documents());
     core.open_ahead("events.subscribe", about_terminals());
+}
+
+/// With the one who is responsible here, and his time.
+fn signed(mut intent: Intent, me: &apollo_layout::Writer, now: u64) -> Intent {
+    match &mut intent {
+        Intent::Begin { by, now_ms, .. }
+        | Intent::Close { by, now_ms, .. }
+        | Intent::Ended { by, now_ms, .. } => {
+            by.clone_from(me);
+            *now_ms = now;
+        }
+        Intent::Started { now_ms, .. }
+        | Intent::Detach { now_ms, .. }
+        | Intent::Attach { now_ms, .. } => *now_ms = now,
+        _ => {}
+    }
+    intent
 }
 
 impl App {
@@ -747,6 +765,34 @@ impl App {
         };
         let result = shared.intend(self, intent);
         self.settle(result)
+    }
+
+    /// The same for what a window wants here as its part of a change to several machines.
+    pub(crate) fn write_layout(
+        &mut self,
+        intents: Vec<Intent>,
+    ) -> Result<Vec<Made>, EndpointLayoutError> {
+        let failed = |error: &dyn std::fmt::Display| EndpointLayoutError {
+            refused: None,
+            message: error.to_string(),
+        };
+        self.change_layout(|_| ()).map_err(|error| failed(&error))?;
+        let shared = self.on_core.as_ref().map(|on| on.shared.clone());
+        let (Some(shared), Some(me)) = (shared, crate::engine::writer()) else {
+            return Err(failed(&"this needs apollo-core"));
+        };
+        let result = shared.intend_all(self, |_| {
+            let now = crate::app::current_unix_ms();
+            intents.iter().map(|intent| signed(intent.clone(), &me, now)).collect()
+        });
+        match self.settle(result) {
+            Ok(Ok(made)) => Ok(made),
+            Ok(Err((at, refused))) => {
+                let message = refused.to_string();
+                Err(EndpointLayoutError { refused: Some((at, refused)), message })
+            }
+            Err(error) => Err(failed(&error)),
+        }
     }
 
     /// The end of a change: its events count, or never happened.

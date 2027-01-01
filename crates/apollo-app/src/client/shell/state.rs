@@ -1085,6 +1085,7 @@ pub(crate) struct ClientShellState {
     /// pane surface always remains an exact snapshot pair.
     pub(super) pending_pane_surface: Option<PaneSurfaceFrame>,
     pub(super) far: super::far_panes::FarPanes,
+    pub(super) layout_writes: super::layout_writes::LayoutWrites,
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
@@ -1267,6 +1268,7 @@ impl ClientShellState {
             pane_surface: None,
             pending_pane_surface: None,
             far: super::far_panes::FarPanes::default(),
+            layout_writes: Default::default(),
             graphics: crate::kitty_graphics::surface::ClientState::new(),
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
                 width_px: 1,

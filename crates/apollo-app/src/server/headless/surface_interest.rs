@@ -1,5 +1,7 @@
 use super::*;
-use crate::protocol::endpoint::EndpointSurfacePlaces;
+use crate::protocol::endpoint::{
+    EndpointLayoutWrite, EndpointLayoutWritten, EndpointSurfacePlaces, LAYOUT_WRITTEN_KIND,
+};
 use crate::server::client_transport::Together;
 
 impl HeadlessServer {
@@ -33,7 +35,28 @@ impl HeadlessServer {
                 self.app.note_window_use();
                 self.promote_client_to_foreground(client_id) | self.claim_shell_tab_geometry(client_id)
             }
+            Together::Write(wanted) => self.write_layout(client_id, wanted),
         }
+    }
+
+    fn write_layout(&mut self, client_id: u64, wanted: EndpointLayoutWrite) -> bool {
+        // An answer would say that nothing was written, and the last server can have done it.
+        if wanted.boot_id != self.client_shell_boot_id {
+            return false;
+        }
+        let result = self.app.write_layout(wanted.intents);
+        let is_written = result.is_ok();
+        let (made, error) = match result {
+            Ok(made) => (made, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        let written = EndpointLayoutWritten { boot_id: wanted.boot_id, id: wanted.id, made, error };
+        let data = serde_json::to_string(&written).unwrap_or_default();
+        self.send_to_client(
+            client_id,
+            ServerMessage::EndpointControl { kind: LAYOUT_WRITTEN_KIND.into(), data },
+        );
+        is_written
     }
 
     /// Draws only these panes from now on, each in the room that the client has for it, and gives

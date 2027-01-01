@@ -930,13 +930,23 @@ async fn run_client_loop(
                 shell.timer_delay(std::time::Instant::now(), quiet)
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
-        shell_runtime::sync_far_panes(
+        let waited = shell_runtime::sync_far_panes(
             &mut state,
             &mut write_stream,
             pending_activation.is_some(),
             &host_mouse_capture_active,
             &host_sgr_pixels_active,
         )?;
+        if !waited.is_empty() {
+            dispatch_client_shell_actions(
+                waited,
+                &mut endpoint_commands,
+                &mut write_stream,
+                state.shell.as_mut(),
+                &mut state.detached_process_children,
+                &mut scheduled_activation,
+            )?;
+        }
         if let Some(shell) = state.shell.as_mut() {
             if let Some(ClientLoopEvent::ActivateEndpoint { endpoint_id, target, .. }) = &scheduled_activation {
                 shell.goes_to_machine(endpoint_id, target.as_ref(), now);
@@ -2369,6 +2379,17 @@ async fn run_client_loop(
                                         generation,
                                         projection,
                                     );
+                                }
+                                continue;
+                            }
+                            Ok(endpoint::EndpointControlMessage::LayoutWritten(written)) => {
+                                let says = state.shell.as_mut().is_some_and(|shell| {
+                                    shell.receive_layout_written(&endpoint_id, generation, written)
+                                });
+                                let (cols, rows) = state.reported_size;
+                                let frame = state.shell.as_mut().filter(|_| says);
+                                if let Some(frame) = frame.and_then(|shell| shell.compose(cols, rows)) {
+                                    state.present_frame(frame);
                                 }
                                 continue;
                             }

@@ -428,6 +428,13 @@ fn a_cut_line_stops_only_the_far_pane() {
         mixed.window.press("clear\r");
         std::thread::sleep(Duration::from_millis(500));
     }
+    mixed.goes_to("nearby>");
+    // Nothing ends here either when a part of it can't end there, also not later.
+    let layout = mixed.world.layout("here").0;
+    mixed.window.press("\x11X");
+    mixed.says("", "Nothing was closed");
+    mixed.window.press("\x1b");
+    assert_eq!(mixed.world.layout("here").0, layout);
     mixed.goes_to("faraway>");
     mixed.window.press("echo lost-$here\r");
     std::thread::sleep(Duration::from_millis(500));
@@ -636,4 +643,60 @@ fn a_real_pane_that_is_seen_elsewhere_has_no_room_in_its_own_tab() {
     mixed.says("clear; stty size", "29 199");
     mixed.world.says(&["--machine", "office", "pane", "zoom", &other, "--on"]);
     mixed.says("echo zoomed-$here", "zoomed-other");
+}
+
+impl Mixed {
+    fn has_no_place(&self) {
+        let begun = Instant::now();
+        while self.world.layout("here").0.panes().any(|(.., pane)| pane.shows().is_some()) {
+            assert!(begun.elapsed() < SOON, "a place is left on:\n{}", self.shown());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn programs(&self, computer: &str) -> usize {
+        self.world.layout(computer).0.panes().filter(|(.., pane)| pane.terminal.is_some()).count()
+    }
+}
+
+#[test]
+fn a_far_program_and_its_place_go_together() {
+    let Some(mut mixed) = Mixed::new("end") else {
+        return;
+    };
+    let office = ["--machine", "office"];
+    let near = mixed.world.layout("here").0.panes().find(|(.., pane)| pane.terminal.is_some()).unwrap().2.to_owned();
+    let second = mixed.world.shell(&office, None, "second");
+    let third = mixed.world.shell(&office, None, "third");
+    mixed.world.shell(&office, None, "stays");
+    let all = mixed.programs("there");
+    assert_eq!(all, 4);
+
+    // A person closes it.
+    mixed.goes_to("faraway>");
+    mixed.window.press("\x11x\x1b");
+    mixed.has_no_place();
+    assert_eq!((mixed.programs("here"), mixed.programs("there")), (1, 3));
+    mixed.sees("nearby>");
+
+    // It ends by itself.
+    mixed.old = mixed.bytes();
+    mixed.world.shows(("there", &second), ("here", beside(&near)));
+    mixed.sees("second>");
+    std::thread::sleep(Duration::from_secs(10));
+    mixed.goes_to("second>");
+    mixed.window.press("exit\r");
+    mixed.has_no_place();
+    assert_eq!((mixed.programs("here"), mixed.programs("there")), (1, 2));
+
+    // The whole tab.
+    mixed.world.shell(&[], None, "other");
+    mixed.world.shows(("there", &third), ("here", beside(&near)));
+    mixed.sees("third>");
+    mixed.goes_to("third>");
+    mixed.window.press("\x11X");
+    mixed.sees("nearby — 2 panes");
+    mixed.window.press("\r");
+    mixed.has_no_place();
+    assert_eq!((mixed.programs("here"), mixed.programs("there")), (1, 1));
 }

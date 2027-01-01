@@ -11,6 +11,14 @@ pub(super) fn dispatch_client_shell_actions(
     let mut replay_mouse = Vec::new();
     let mut repaint = false;
     for action in actions {
+        let action = match shell.as_deref_mut() {
+            Some(shell) => shell.hold_close(action),
+            None => Some(action),
+        };
+        let Some(action) = action else {
+            repaint = true;
+            continue;
+        };
         match action {
             shell::ClientShellAction::Endpoint {
                 endpoint_id,
@@ -133,17 +141,22 @@ pub(super) fn sync_far_panes(
     handing_over: bool,
     host_mouse_capture_active: &std::sync::atomic::AtomicBool,
     host_sgr_pixels_active: &std::sync::atomic::AtomicBool,
-) -> Result<(), ClientError> {
+) -> Result<Vec<shell::ClientShellAction>, ClientError> {
     let (size, cell) = (state.reported_size, state.reported_cell_size);
     let pixel_mouse = state.pixel_mouse_available();
     let Some(shell) = state.shell.as_mut() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
+    let (writes, says) = shell.send_layout_writes(endpoints, std::time::Instant::now());
+    for (machine, message) in writes {
+        endpoints.send_to(&machine, &message);
+    }
+    let actions = shell.take_written_actions();
     let (messages, redraw) = shell.ask_for_far_panes(endpoints, handing_over, |shell| {
         client_shell_resize_message(shell, size.0, size.1, cell.0, cell.1, pixel_mouse)
     });
     let modes = shell.far_modes();
-    let frame = redraw.then(|| shell.compose(size.0, size.1)).flatten();
+    let frame = (redraw || says).then(|| shell.compose(size.0, size.1)).flatten();
     for (machine, message) in messages {
         // Its programs ask for the colors of this window.
         if matches!(message, ClientMessage::ClientShellFocus { .. }) {
@@ -159,7 +172,7 @@ pub(super) fn sync_far_panes(
         apply_mouse_modes(state, host_mouse_capture_active, host_sgr_pixels_active)?;
         sync_client_shell_keyboard_report_all(state)?;
     }
-    Ok(())
+    Ok(actions)
 }
 
 pub(super) fn apply_mouse_modes(

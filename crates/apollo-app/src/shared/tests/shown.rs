@@ -3,6 +3,7 @@
 
 use super::change::two;
 use super::*;
+use apollo_layout::Refused;
 use crate::shared::layout::{Intent, Pane, Tree, What};
 
 const VIEW: &str = "4be1c09a7d2f6635";
@@ -123,4 +124,28 @@ fn a_tab_with_only_such_a_pane_is_there_and_goes_with_its_view() {
     let tab = &a.app.state.workspaces[0].tabs[0];
     let showing = tab.panes.values().filter(|pane| pane.attached_terminal_id.is_showing());
     assert_eq!((showing.count(), tab.layout.pane_count()), (2, 3));
+}
+
+#[test]
+fn several_intents_are_one_write_or_none() {
+    let (fake, a, _b, one, place) = mixed();
+    let renamed = |name: &str| Intent::Rename { what: What::Pane(place.clone()), name: Some(name.into()) };
+    let write = |mut a: Process, intents: Vec<Intent>| {
+        let shared = a.shared.clone();
+        let made = a.here(|process| shared.intend_all(process, |_| intents.clone())).unwrap();
+        (a, made)
+    };
+    let (before, writes) = (fake.layout(), || fake.log().iter().filter(|line| line.contains("set")).count());
+    let count = writes();
+    let (a, refused) = write(a, vec![renamed("first"), Intent::Hide { view: "nobody".into() }]);
+    assert!(matches!(refused, Err((1, Refused::NotFound(_)))), "{refused:?}");
+    assert_eq!(fake.layout(), before);
+    assert_eq!(writes(), count);
+    let tab = before.space(&one).unwrap().tabs[0].id.clone();
+    let name = Intent::Rename { what: What::Tab(tab), name: Some("both".into()) };
+    let (_, made) = write(a, vec![renamed("second"), name]);
+    assert_eq!(made.unwrap().len(), 2);
+    let after = fake.layout();
+    let tab = &after.space(&one).unwrap().tabs[0];
+    assert_eq!((tab.name.as_deref(), tab.panes[&place].label.as_deref()), (Some("both"), Some("second")));
 }
