@@ -3,6 +3,7 @@ use super::*;
 use super::super::pills::{
     pills_width, render_pills, shorten, ControlLook, PillContext, CONTROL_MODE, SESSION_MAX_CELLS,
 };
+use super::super::space_tabs::{FarTab, TabBar};
 use super::super::tab_look::{cell_width, stock_label, tab_attention, PieceKind, TabLook};
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
@@ -14,6 +15,12 @@ pub(crate) fn render_tab_bar(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
+    (bar, endpoints, active, highlights): (
+        &TabBar,
+        &[ClientShellEndpoint],
+        &ClientEndpointId,
+        &tree_render::TreeHighlights,
+    ),
     config: &ClientShellConfig,
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
@@ -30,11 +37,38 @@ pub(crate) fn render_tab_bar(
         .tabs
         .iter()
         .filter(|tab| Some(tab.workspace_id.as_str()) == snapshot.focused_workspace_id.as_deref())
+        .filter(|tab| !bar.hidden.contains(&tab.tab_id))
         .collect::<Vec<_>>();
-    let desired_widths = tabs
-        .iter()
-        .map(|tab| look.width(tab, snapshot))
-        .collect::<Vec<_>>();
+    let here = endpoints.iter().position(|e| e.endpoint_id == *active).unwrap_or(0);
+    let is_joined = !bar.before.is_empty() || !bar.after.is_empty() || !bar.hidden.is_empty();
+    let own = tabs.iter().map(|tab| (here, *tab, Some(snapshot), look.titles.as_deref()));
+    fn of<'a>(
+        tabs: &'a [FarTab],
+        bar: &'a TabBar,
+        endpoints: &'a [ClientShellEndpoint],
+    ) -> impl Iterator<Item = BarItem<'a>> {
+        tabs.iter().map(move |far| {
+            let snapshot = endpoints[far.endpoint].snapshot.as_deref();
+            (far.endpoint, &far.tab, snapshot, bar.titles(far.endpoint))
+        })
+    }
+    let all = of(&bar.before, bar, endpoints).chain(own).chain(of(&bar.after, bar, endpoints));
+    let drawn: Vec<_> = all
+        .enumerate()
+        .filter_map(|(at, (endpoint, tab, snapshot, titles))| {
+            Some(DrawnTab {
+                endpoint,
+                tab,
+                snapshot: snapshot?,
+                titles,
+                number: is_joined.then_some(at + 1),
+                sign: bar.sign(endpoint, &tab.tab_id),
+                is_away: bar.is_away(endpoint, &tab.tab_id),
+                icon: &config.sidebar_icons.remote,
+            })
+        })
+        .collect();
+    let desired_widths = drawn.iter().map(|tab| tab.width(look)).collect::<Vec<_>>();
     let shaped = look.shaped();
     // The stock look measures as upstream does; an apollo shape measures as
     // the drawer draws.
@@ -51,7 +85,7 @@ pub(crate) fn render_tab_bar(
     } else {
         0
     };
-    let gaps = tabs.len().saturating_sub(1).min(u16::MAX as usize) as u16;
+    let gaps = drawn.len().saturating_sub(1).min(u16::MAX as usize) as u16;
     let desired_total = desired_widths
         .iter()
         .copied()
@@ -77,7 +111,7 @@ pub(crate) fn render_tab_bar(
     if !overflow {
         *tab_scroll = 0;
     } else if *reveal_focused_tab {
-        if let Some(focused) = tabs.iter().position(|tab| tab.focused) {
+        if let Some(focused) = drawn.iter().position(|one| one.tab.focused) {
             *tab_scroll =
                 centered_tab_scroll(focused, &desired_widths, available, gap).min(max_scroll);
         }
@@ -121,7 +155,7 @@ pub(crate) fn render_tab_bar(
     let strip_right = tab_right.saturating_sub(marker);
     let mut first_visible = None;
     let mut last_visible = None;
-    for (index, tab) in tabs.iter().enumerate().skip(*tab_scroll) {
+    for (index, tab) in drawn.iter().enumerate().skip(*tab_scroll) {
         let desired = desired_widths[index];
         // Separators sit only between tabs: painted, never hits.
         let separator = if first_visible.is_some() { gap } else { 0 };
@@ -134,8 +168,9 @@ pub(crate) fn render_tab_bar(
             // A shaped tab shrinks (a template cuts its name but keeps ` #n`)
             // and keeps both caps; one that cannot is left out rather than cut.
             let (left_cap, right_cap) = look.cap_widths();
-            let fits = match width.checked_sub(left_cap.saturating_add(right_cap)) {
-                Some(body) if look.label.is_some() => look.fit_label(tab, snapshot, body).is_some(),
+            let beside = left_cap.saturating_add(right_cap).saturating_add(tab.sign_width(look));
+            let fits = match width.checked_sub(beside) {
+                Some(body) if look.label.is_some() => tab.fit(look, body).is_some(),
                 Some(body) => body > 0,
                 None => false,
             };
@@ -154,8 +189,13 @@ pub(crate) fn render_tab_bar(
             );
         }
         let rect = Rect::new(start, area.y, width, 1);
-        render_tab(buffer, rect, tab, snapshot, look, palette, control);
-        hits.tabs.push((rect, tab.tab_id.clone()));
+        render_tab(buffer, rect, tab, look, (palette, highlights), control);
+        let id = tab.tab.tab_id.clone();
+        if tab.endpoint == here {
+            hits.tabs.push((rect, id));
+        } else {
+            hits.far_tabs.push((rect, endpoints[tab.endpoint].endpoint_id.clone(), id));
+        }
         first_visible.get_or_insert(index);
         last_visible = Some(index);
         x = rect.right();
@@ -232,7 +272,7 @@ pub(crate) fn render_tab_bar(
             Style::default().fg(palette.overlay0),
         );
     }
-    if markers && last_visible.is_some_and(|index| index + 1 < tabs.len()) {
+    if markers && last_visible.is_some_and(|index| index + 1 < drawn.len()) {
         let ellipsis_x = if hits.tab_scroll_right.width > 0 {
             hits.tab_scroll_right.x.saturating_sub(1)
         } else {
@@ -343,32 +383,94 @@ fn render_control_hint(
     }
 }
 
+type BarItem<'a> = (
+    usize,
+    &'a ClientShellTab,
+    Option<&'a ClientShellSnapshot>,
+    Option<&'a super::super::tab_look::TabTitles>,
+);
+
+/// A tab of the bar, with what the machine told that keeps it.
+struct DrawnTab<'a> {
+    endpoint: usize,
+    tab: &'a ClientShellTab,
+    snapshot: &'a ClientShellSnapshot,
+    titles: Option<&'a super::super::tab_look::TabTitles>,
+    /// Its place among the tabs of all machines.
+    number: Option<usize>,
+    /// Something in it runs on another machine. That the line is lost takes the place of the icon.
+    sign: Option<&'static str>,
+    is_away: bool,
+    icon: &'a str,
+}
+
+impl DrawnTab<'_> {
+    /// The cells of the sign at its left, besides the tab itself. The same with and without a line.
+    fn sign_width(&self, look: &TabLook) -> u16 {
+        let Some(sign) = self.sign else { return 0 };
+        let icon = cell_width(if sign.is_empty() { self.icon } else { sign });
+        // The end of the chip stands where the tab begins otherwise.
+        match look.caps.as_ref() {
+            Some([_, end]) => icon.saturating_add(1).saturating_add(cell_width(end)),
+            None => icon.saturating_add(2),
+        }
+    }
+
+    fn width(&self, look: &TabLook) -> u16 {
+        let width = look.width_using(self.tab, self.snapshot, self.titles, self.number);
+        width.saturating_add(self.sign_width(look))
+    }
+
+    fn fit(&self, look: &TabLook, max: u16) -> Option<super::super::tab_look::FittedLabel> {
+        look.fit_label_using(self.tab, self.snapshot, self.titles, self.number, max)
+    }
+}
+
 /// Draws one tab into `rect`, clipping from the right: left cap, body, right
 /// cap. Caps take the tab's bg as fg over the panel background. A templated
 /// label too wide for the body shrinks its name (see `TabLook::fit_label`).
 fn render_tab(
     buffer: &mut Buffer,
     rect: Rect,
-    tab: &ClientShellTab,
-    snapshot: &ClientShellSnapshot,
+    drawn: &DrawnTab<'_>,
     look: &TabLook,
-    palette: &Palette,
+    (palette, highlights): (&Palette, &tree_render::TreeHighlights),
     control: Option<ControlLook>,
 ) {
-    let attention = tab_attention(tab);
-    let style = match control {
+    let tab = drawn.tab;
+    // What is out of reach needs nobody.
+    let attention = tab_attention(tab).filter(|_| !drawn.is_away);
+    let mut style = match control {
         Some(control) => control.tab(tab.focused, attention),
         None => look.style(tab, attention, palette),
     };
+    if drawn.is_away && control.is_none() && !tab.focused {
+        style = highlights.away_tab(style, palette);
+    }
     let cap_style = TabLook::cap_style(style, palette);
     let (left_cap, right_cap) = look.cap_widths();
-    let body_desired = look
-        .width(tab, snapshot)
+    let body_desired = drawn
+        .width(look)
         .saturating_sub(left_cap)
-        .saturating_sub(right_cap);
+        .saturating_sub(right_cap)
+        .saturating_sub(drawn.sign_width(look));
     let right = rect.right();
     let mut x = rect.x;
-    if let Some([left, _]) = look.caps.as_ref() {
+    if let Some(sign) = drawn.sign {
+        let (fill, ink) = highlights.sign_of_tab(!sign.is_empty(), palette);
+        let chip = Style::default().fg(ink).bg(fill);
+        let text = format!("{} ", if sign.is_empty() { drawn.icon } else { sign });
+        match look.caps.as_ref() {
+            Some([left, end]) => {
+                x = put_segment(buffer, x, rect.y, right, left, TabLook::cap_style(chip, palette));
+                x = put_cells(buffer, x, rect.y, right, &text, chip);
+                // Its end goes straight into the tab, in place of the beginning of that.
+                let into = Style::default().fg(fill).bg(style.bg.unwrap_or(palette.panel_bg));
+                x = put_segment(buffer, x, rect.y, right, end, into);
+            }
+            None => x = put_cells(buffer, x, rect.y, right, &format!(" {text}"), chip),
+        }
+    } else if let Some([left, _]) = look.caps.as_ref() {
         x = put_segment(buffer, x, rect.y, right, left, cap_style);
     }
     // The right cap keeps its cells; without caps this is the stock clip.
@@ -399,9 +501,9 @@ fn render_tab(
         }
         return;
     }
-    let label = look
-        .fit_label(tab, snapshot, body)
-        .unwrap_or_else(|| look.pieces(tab, snapshot));
+    let label = drawn.fit(look, body).unwrap_or_else(|| {
+        look.pieces_using(tab, drawn.snapshot, drawn.titles, drawn.number)
+    });
     let padding = body.saturating_sub(label.width());
     let left = padding / 2;
     let body_right = x.saturating_add(body);

@@ -530,3 +530,129 @@ fn by_machine_the_chip_of_the_machine_in_front_is_the_bright_one() {
     assert_eq!(devbox, bright);
     assert!(local != bright && trainer != bright);
 }
+
+/// The tab bar without the signs of shapes and icons; `#` is the sign of another machine.
+fn bar(shell: &mut ClientShellState) -> String {
+    let frame = shell.compose(200, 50).unwrap();
+    let y = shell.layout(200, 50).tab_bar.y;
+    let first = shell.layout(200, 50).tab_bar.x;
+    let buf = frame.to_ratatui_buffer().unwrap();
+    present_shell_test_frame(shell, frame);
+    let icon = shell.config.sidebar_icons.remote.clone();
+    let cells = (first..200).map(|x| buf[(x, y)].symbol().replace(&icon, "#"));
+    let is_sign = |c: &char| ('\u{e000}'..='\u{f8ff}').contains(c) || *c > '\u{f0000}';
+    let text: String = cells.collect::<String>().chars().map(|c| if is_sign(&c) { ' ' } else { c }).collect();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_bar_has_the_tabs_of_all_machines_of_the_workspace_with_one_sign() {
+    let mut shell = window("", &shop());
+    let all = "1 Fix the login 2 Cart tests # 3 Orders API # 4 api logs # 5 Rank products";
+    assert!(bar(&mut shell).contains(all), "{}", bar(&mut shell));
+    let width = |shell: &ClientShellState| shell.hits.far_tabs.iter().map(|(rect, ..)| rect.width).collect::<Vec<_>>();
+    let before = width(&shell);
+    // The sign of a lost line has the same width, and nothing moves.
+    cut(&mut shell, 1, 5);
+    let lost = "1 Fix the login 2 Cart tests ◐ 3 Orders API ◐ 4 api logs # 5 Rank products";
+    assert!(bar(&mut shell).contains(lost), "{}", bar(&mut shell));
+    assert_eq!(width(&shell), before);
+    // A switch of the grouping changes nothing in the bar.
+    group_by(&mut shell, By::Workspace);
+    assert!(bar(&mut shell).contains(lost));
+}
+
+#[test]
+fn from_a_part_on_another_machine_the_bar_is_the_same() {
+    let mut shell = window("", &shop());
+    let here = bar(&mut shell);
+    assert!(shell.activate_endpoint_projection(&id(1)));
+    let mut there = surface();
+    there.boot_id = "boot-core-dev".into();
+    there.panes[0].pane_id = "w1:p1".into();
+    shell.set_pane_surface(there);
+    let on_devbox = bar(&mut shell);
+    assert!(on_devbox.contains("1 Fix the login 2 Cart tests # 3 Orders API # 4 api logs # 5 Rank products"), "{here}\n{on_devbox}");
+    let (all, front) = shell.bar_targets();
+    assert_eq!((all.len(), front), (5, Some(2)));
+    assert_eq!(shell.bar_target(crate::input::KeybindAction::PreviousTab), Some((id(0), "w1:t2".into())));
+}
+
+#[test]
+fn keys_and_clicks_reach_the_tabs_of_every_machine() {
+    let goes = |asks: &ClientShellInput, machine: usize, tab: &str| {
+        asks.actions.iter().any(|action| match action {
+            ClientShellAction::ActivateEndpoint { endpoint_id, target, .. } => {
+                *endpoint_id == id(machine) && *target == Some(ClientEndpointFocusTarget::Tab(tab.into()))
+            }
+            _ => false,
+        })
+    };
+    let mut shell = window("", &shop());
+    bar(&mut shell);
+    assert!(goes(&shell.handle_input_bytes(b"\x024"), 1, "w1:t2"), "the number in the bar");
+    let mut shell = window("", &shop());
+    bar(&mut shell);
+    assert!(goes(&shell.handle_input_bytes(b"\x02p"), 2, "w1:t1") || shell.overlay.is_some());
+    let mut shell = window("", &shop());
+    bar(&mut shell);
+    let (rect, ..) = shell.hits.far_tabs[0];
+    for x in [rect.x + 1, rect.right() - 2] {
+        assert!(goes(&click(&mut shell, (x, rect.y)), 1, "w1:t1"), "also on the sign");
+    }
+    // Only tabs of one machine change places with each other.
+    assert!(shell.tab_press.is_none());
+    cut(&mut shell, 1, 5);
+    bar(&mut shell);
+    let (rect, ..) = shell.hits.far_tabs[0];
+    assert!(click(&mut shell, (rect.x + 1, rect.y)).actions.is_empty());
+}
+
+#[test]
+fn a_bar_that_is_too_long_scrolls_over_all_machines() {
+    let mut shell = window("", &shop());
+    shell.compose(90, 30).unwrap();
+    assert!(!shell.hits.tab_scroll_right.is_empty());
+    for _ in 0..8 {
+        let at = shell.hits.tab_scroll_right;
+        click(&mut shell, (at.x + 1, at.y));
+        let frame = shell.compose(90, 30).unwrap();
+        present_shell_test_frame(&mut shell, frame);
+    }
+    assert!(shell.hits.far_tabs.iter().any(|(_, machine, _)| *machine == id(2)), "the last one shows");
+}
+
+#[test]
+fn a_tab_with_a_program_of_another_machine_has_the_sign_and_an_empty_one_is_not_there() {
+    let mut machines = shop();
+    machines[2].spaces[0].2.truncate(1);
+    let mut shell = window("", &machines);
+    let view = |core: &str| json!({"core": core, "view": "0000000000000001", "since_ms": 1});
+    let change = |shell: &mut ClientShellState, at: usize, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut facts = machines[at].facts();
+        let shared = facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap();
+        let mut value = serde_json::to_value(&*shared.layout).unwrap();
+        change(&mut value["workspaces"][0]["tabs"][0]);
+        shared.layout = std::sync::Arc::new(apollo_layout::Layout::read(value).unwrap());
+        facts.core.revision += 1;
+        let revision = facts.core.revision;
+        shell.install_endpoint_snapshot(&id(at), 1, facts, at == 0);
+        if at == 0 {
+            let mut surface = surface();
+            surface.projection_revision = revision;
+            shell.set_pane_surface(surface);
+        }
+    };
+    change(&mut shell, 0, &|tab| {
+        tab["panes"]["w1:p8"] = json!({"app": {"shows": view("core-gpu")}});
+        tab["layout"] = json!({"split": "right", "ratio": 0.5, "first": {"pane": "w1:p1"}, "second": {"pane": "w1:p8"}});
+    });
+    change(&mut shell, 2, &|tab| {
+        let mut shown = view("core-here");
+        shown["space"] = json!("w1");
+        tab["panes"]["w1:p1"]["shown"] = shown;
+    });
+    let shown = bar(&mut shell);
+    assert!(shown.contains("# 1 Fix the login 2 Cart tests # 3 Orders API # 4 api logs"), "{shown}");
+    assert!(!shown.contains("5 Rank"), "{shown}");
+}

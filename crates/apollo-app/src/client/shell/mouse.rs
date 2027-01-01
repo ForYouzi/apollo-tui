@@ -458,6 +458,13 @@ impl ClientShellState {
         (here && panes.iter().any(|pane| pane.pane_id == *pane_id)).then(|| pane_id.clone())
     }
 
+    /// A tab in the bar that another machine keeps.
+    pub(super) fn far_tab_at(&self, point: (u16, u16)) -> Option<(ClientEndpointId, String)> {
+        let mut tabs = self.hits.far_tabs.iter();
+        let (_, machine, tab) = tabs.find(|(rect, ..)| super::contains(*rect, point))?;
+        Some((machine.clone(), tab.clone()))
+    }
+
     fn tab_drop_index_at(&self, point: (u16, u16)) -> Option<usize> {
         let snapshot = self.snapshot.as_deref()?;
         let workspace_id = snapshot.focused_workspace_id.as_deref()?;
@@ -1889,6 +1896,12 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if let Some(machine) = self.far_tab_at(point).map(|(machine, _)| machine) {
+                    let label = self.endpoint_label(&machine).to_owned();
+                    self.receive_endpoint_unavailable(format!("Go to this tab first, it is on {label}"));
+                    outcome.repaint = true;
+                    return;
+                }
                 let tab_id = self
                     .hits
                     .tabs
@@ -1917,6 +1930,7 @@ impl ClientShellState {
                     .tabs
                     .iter()
                     .any(|(rect, _)| super::contains(*rect, point))
+                    || self.far_tab_at(point).is_some()
                     || super::contains(self.hits.tab_scroll_left, point)
                     || super::contains(self.hits.tab_scroll_right, point)
                     || super::contains(self.hits.new_tab, point) =>
@@ -1932,6 +1946,7 @@ impl ClientShellState {
                     .tabs
                     .iter()
                     .any(|(rect, _)| super::contains(*rect, point))
+                    || self.far_tab_at(point).is_some()
                     || super::contains(self.hits.tab_scroll_left, point)
                     || super::contains(self.hits.tab_scroll_right, point)
                     || super::contains(self.hits.new_tab, point) =>
@@ -2165,19 +2180,7 @@ impl ClientShellState {
                     return;
                 }
                 if super::contains(self.hits.tab_scroll_right, point) {
-                    let tab_count = self
-                        .snapshot
-                        .as_deref()
-                        .and_then(|snapshot| {
-                            snapshot.focused_workspace_id.as_deref().map(|id| {
-                                snapshot
-                                    .tabs
-                                    .iter()
-                                    .filter(|tab| tab.workspace_id == id)
-                                    .count()
-                            })
-                        })
-                        .unwrap_or(0);
+                    let tab_count = self.bar_targets().0.len();
                     self.tab_scroll = self
                         .tab_scroll
                         .saturating_add(1)
@@ -2214,6 +2217,10 @@ impl ClientShellState {
                     });
                 if let Some(workspace_press) = workspace_press {
                     self.workspace_press = Some(workspace_press);
+                    return;
+                }
+                if let Some(target) = self.far_tab_at(point) {
+                    self.focus_far_tab(target, outcome);
                     return;
                 }
                 let tab_press = self

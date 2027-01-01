@@ -143,6 +143,8 @@ pub(super) struct ShellHitMap {
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
     pub(super) new_workspace: Rect,
+    /// Tabs that another machine keeps, in the same bar.
+    pub(super) far_tabs: Vec<(Rect, ClientEndpointId, String)>,
     pub(super) new_tab: Rect,
     pub(super) tab_scroll_left: Rect,
     pub(super) tab_scroll_right: Rect,
@@ -1197,6 +1199,7 @@ pub(crate) struct ClientShellState {
     pub(super) host_mouse_pixels: Option<crate::input::mouse::HostPixels>,
     pub(super) input_leases: ClientInputLeases,
     pub(super) ahead: super::typing_ahead::TypingAhead,
+    pub(super) tab_bar: super::space_tabs::TabBar,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
     // A prepared palette dialog is offered only until the next deliberate input.
@@ -1312,6 +1315,7 @@ impl ClientShellState {
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
             sidebar_group_by_manual: preferences.sidebar_group_by.is_some(),
             other_scroll: 0,
+            tab_bar: Default::default(),
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,
@@ -1758,7 +1762,7 @@ impl ClientShellState {
                             // The title of a session is in a name; only a width
                             // change moves the tabs, so attention alone keeps
                             // a manual scroll.
-                            || look.width_using(left, current, previous_titles.as_deref()) != look.width(right, &snapshot)
+                            || look.width_using(left, current, previous_titles.as_deref(), None) != look.width(right, &snapshot)
                     })
                 || render::tab_bar_status_widths(current, &self.config, session, control_mode)
                     != render::tab_bar_status_widths(&snapshot, &self.config, session, control_mode)

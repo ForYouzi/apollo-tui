@@ -96,6 +96,21 @@ impl TreeHighlight {
     }
 }
 impl TreeHighlights {
+    /// The sign at the left of a tab, as (fill, ink).
+    pub(super) fn sign_of_tab(&self, is_lost: bool, palette: &Palette) -> (Color, Color) {
+        match is_lost {
+            true => (self.disabled_pill.0, signal_color(palette.yellow, self.disabled_pill.0)),
+            false => self.remote_pill,
+        }
+    }
+
+    /// A tab where nothing can be reached.
+    pub(super) fn away_tab(&self, style: Style, palette: &Palette) -> Style {
+        let fill = style.bg.unwrap_or(palette.panel_bg);
+        let under = mix(fill, palette.panel_bg, 0.4);
+        style.bg(under).fg(signal_color(palette.overlay0, under)).remove_modifier(Modifier::BOLD)
+    }
+
     /// The chip with the name of a machine. It is quiet while the line is lost, and has its sign.
     pub(super) fn machine_mark(
         &self,
@@ -107,7 +122,7 @@ impl TreeHighlights {
         mark::Mark {
             icon: icon.clone(),
             name: endpoint.label.clone(),
-            sign: machine_titles::lost_sign(endpoint.reach()),
+            sign: mark::lost_sign(endpoint.reach()),
             colors: if is_lost { self.disabled_pill } else { self.remote_pill },
         }
     }
@@ -290,7 +305,6 @@ pub(super) mod notebook;
 use notebook::Note;
 #[path = "machine_titles.rs"]
 mod machine_titles;
-pub(super) use machine_titles::lost_sign;
 
 pub(super) struct TreeView<'a> {
     pub tree: &'a tree::Tree,

@@ -8,7 +8,7 @@ use ratatui::style::Color;
 use super::far_panes::Content;
 use super::render::{display_width, put_cells, put_text};
 use super::tree::{cli_kind, pane_details::terminal_name, short_name, TerminalDetail};
-use super::tree_render::{ledger_label, lost_sign, mix, notebook::PaneHead};
+use super::tree_render::{ledger_label, mix, notebook::PaneHead};
 use super::*;
 
 /// How much of a picture of a machine that is away goes into the background.
@@ -170,7 +170,7 @@ impl ClientShellState {
         let head = format!("{} {is}", endpoint.label);
         let age = age.map(|age| format!(" for {age}")).unwrap_or_default();
         let whole = format!("{age}. Its programs run on. {next}");
-        let sign = lost_sign(status);
+        let sign = mark::lost_sign(status);
         let cells = (room.width - 2).saturating_sub(display_width(sign) + 1 + display_width(&head));
         let rest = [whole, format!(". {next}")].into_iter().find(|rest| display_width(rest) <= cells);
 
