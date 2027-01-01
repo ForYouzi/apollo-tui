@@ -1223,7 +1223,7 @@ impl ClientShellState {
             _ => return,
         };
         if let Some(ClientShellOverlay::ConfirmClose(confirm)) = &mut self.overlay {
-            confirm.named = Some(named);
+            confirm.named = Some(Box::new(named));
         }
     }
 
@@ -1304,7 +1304,7 @@ impl ClientShellState {
         let start = outcome.actions.len();
         self.push_endpoint_method(method, outcome);
         if let Some(named) = confirm.named {
-            self.approve(&outcome.actions[start..], named);
+            self.approve(&outcome.actions[start..], *named);
         }
         if let Some(row) = confirm.origin {
             self.qualify_presented_request(row, outcome, start);

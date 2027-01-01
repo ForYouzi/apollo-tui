@@ -806,7 +806,7 @@ pub(super) struct ClientConfirmCloseOverlay {
     /// The question for parts on several machines, which names each program.
     pub(super) space: Option<Box<super::space_close::CloseQuestion>>,
     /// The programs that were there when it asked. None where that does not matter.
-    pub(super) named: Option<super::far_close::Approval>,
+    pub(super) named: Option<Box<super::far_close::Approval>>,
 }
 
 #[derive(Debug)]

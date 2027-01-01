@@ -1231,7 +1231,12 @@ fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
     world.says(&["--machine", "office", "workspace", "list"]);
     world.shell(&[], None, "nearby");
     let window = world.window(&[]);
-    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    let mut mixed = Mixed {
+        world,
+        window,
+        size: (200, 30),
+        old: 0,
+    };
     mixed.sees("nearby>");
     mixed.command("b");
     mixed.command("m");
@@ -1242,7 +1247,9 @@ fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
     let helpers = |mixed: &Mixed| {
         let all = mixed.world.ask("there", "terminal.list", json!({}));
         let all = all["terminals"].as_array().unwrap().clone();
-        let lives = |one: &&Value| one["state"] == "live" && one["parent"].as_str().is_some_and(|by| by.contains('/'));
+        let lives = |one: &&Value| {
+            one["state"] == "live" && one["parent"].as_str().is_some_and(|by| by.contains('/'))
+        };
         all.iter().filter(lives).count()
     };
     mixed.sees("Working");
@@ -1256,8 +1263,16 @@ fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
     mixed.window.press("\r");
     let begun = Instant::now();
     while helpers(&mixed) > 0 {
-        assert!(begun.elapsed() < SOON, "{} helpers run on:\n{}", helpers(&mixed), mixed.shown());
+        assert!(
+            begun.elapsed() < SOON,
+            "{} helpers run on:\n{}",
+            helpers(&mixed),
+            mixed.shown()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(mixed.spaces("here").iter().all(|(name, _)| name != "nearby"));
+    assert!(mixed
+        .spaces("here")
+        .iter()
+        .all(|(name, _)| name != "nearby"));
 }

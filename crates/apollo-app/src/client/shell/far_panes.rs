@@ -869,9 +869,7 @@ impl ClientShellState {
         };
         let machine = match (pane, terminal) {
             (Some(pane), _) => {
-                if self.far_content(pane).is_none() {
-                    return None;
-                }
+                self.far_content(pane)?;
                 let Some((machine, there)) = self.far_target(pane) else {
                     return Some(None);
                 };
