@@ -113,6 +113,8 @@ pub(super) struct ShellHitMap {
     pub(super) workspace_max_scroll: usize,
     pub(super) tabs: Vec<(Rect, String)>,
     pub(super) panes: Vec<PaneHit>,
+    /// The machine whose panes these are.
+    pub(super) panes_of: Option<ClientEndpointId>,
     /// Chrome drawn over panes (banners, toasts, popups, the mode bar,
     /// overlays); apollo host links never link text under these.
     pub(super) link_covered: Vec<Rect>,

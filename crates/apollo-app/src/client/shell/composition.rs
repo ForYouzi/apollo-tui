@@ -411,6 +411,7 @@ impl ClientShellState {
                 },
             },
         );
+        self.hits.panes_of = Some(self.active_endpoint_id.clone());
         self.hits.panes = surface
             .panes
             .iter()

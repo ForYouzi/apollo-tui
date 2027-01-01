@@ -96,6 +96,7 @@ fn clicks() -> Vec<(&'static str, Way)> {
         workspace_max_scroll => SCROLLING,
         tabs => Line("switch_tab"),
         panes => Line("focus_pane_left"),
+        panes_of => DRAWN,
         link_covered => DRAWN,
         link_popup => DRAWN,
         popup => TYPING,
