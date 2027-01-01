@@ -1,0 +1,192 @@
+//! Closing a tab that shows a program of another machine: only what the question named may end.
+
+use super::by_space::{by_workspace, dialog, gives, id, lines, shop, Machine};
+use super::*;
+use apollo_layout::{Intent, Layout, Refused};
+use serde_json::json;
+
+type Parts = Vec<(ClientEndpointId, Vec<Intent>)>;
+
+fn machines() -> Vec<Machine> {
+    let mut machines = shop();
+    // Its only tab, so a close asks.
+    machines[0].spaces[0].2.truncate(1);
+    machines[0].spaces.truncate(1);
+    machines[1].spaces[0].1 = None;
+    machines[2].spaces[0].1 = None;
+    machines
+}
+
+/// `Orders API` of devbox is shown beside `Fix the login`, and its program there has this id.
+fn layouts(program: &str) -> Vec<Layout> {
+    let view = |core: &str| json!({"core": core, "view": "0000000000000001", "since_ms": 1});
+    let machines = machines();
+    let change = |at: usize, change: &dyn Fn(&mut serde_json::Value)| {
+        let shared = machines[at].facts().session_facts.unwrap().shared.unwrap();
+        let mut value = serde_json::to_value(&*shared.layout).unwrap();
+        change(&mut value["workspaces"][0]["tabs"][0]);
+        Layout::read(value).unwrap()
+    };
+    let here = change(0, &|tab| {
+        tab["panes"]["w1:p8"] = json!({"app": {"shows": view("core-dev")}});
+        tab["layout"] = json!({"split": "right", "ratio": 0.5, "first": {"pane": "w1:p1"}, "second": {"pane": "w1:p8"}});
+    });
+    let there = change(1, &|tab| {
+        let mut shown = view("core-here");
+        shown["space"] = json!("w1");
+        tab["panes"]["w1:p1"]["shown"] = shown;
+        tab["panes"]["w1:p1"]["terminal"] = json!(program);
+    });
+    vec![here, there, change(2, &|_| {})]
+}
+
+fn now_runs(shell: &mut ClientShellState, program: &str) {
+    gives(shell, &machines(), layouts(program));
+    lines(shell);
+}
+
+fn asks_to_close_the_tab() -> ClientShellState {
+    let mut shell = by_workspace(&machines());
+    now_runs(&mut shell, "t11");
+    shell.request_tab_close("w1:t1".into(), &mut ClientShellInput::default());
+    assert!(matches!(shell.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
+    shell
+}
+
+/// What the main loop does with the answer.
+fn says_yes(shell: &mut ClientShellState) -> Parts {
+    let out = shell.handle_input_bytes(b"\r");
+    dispatched(shell, out.actions)
+}
+
+fn dispatched(shell: &mut ClientShellState, actions: Vec<ClientShellAction>) -> Parts {
+    for action in actions {
+        let goes = shell.hold_close(action);
+        assert!(goes.is_none(), "nothing goes to the engine of the tab on its own: {goes:?}");
+    }
+    shell.layout_writes.take_waiting()
+}
+
+#[test]
+fn another_program_there_since_the_question_is_asked_about_again() {
+    let mut shell = asks_to_close_the_tab();
+    now_runs(&mut shell, "t99");
+    assert!(says_yes(&mut shell).is_empty(), "nothing closes");
+    assert!(dialog(&mut shell)[0].starts_with("Close"));
+    assert_eq!(shell.visible_endpoint_notice.as_ref().unwrap().title, "Nothing was closed yet");
+    assert_eq!(says_yes(&mut shell).len(), 2);
+}
+
+#[test]
+fn each_engine_gets_what_the_question_named_for_its_machine() {
+    let mut shell = asks_to_close_the_tab();
+    let out = shell.handle_input_bytes(b"\r");
+    // Faster than the window could ask again.
+    now_runs(&mut shell, "t99");
+    let request = out.actions.iter().find_map(|action| match action {
+        ClientShellAction::Endpoint { request, .. } => Some(request.id.clone()),
+        _ => None,
+    });
+    assert!(dispatched(&mut shell, out.actions).is_empty(), "it is looked at again before the first write");
+    assert!(!shell.pending_requests.contains_key(&request.unwrap()));
+    assert!(matches!(shell.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
+
+    let mut shell = asks_to_close_the_tab();
+    let parts = says_yes(&mut shell);
+    let [(first, far), (second, own)] = &parts[..] else { panic!("{parts:?}") };
+    assert_eq!((first, second), (&id(1), &id(0)), "the program first, then the tab");
+    let [here, there, _] = &layouts("t11")[..] else { unreachable!() };
+    assert!(there.apply(&far[0]).is_ok() && here.apply(&own[0]).is_ok());
+    let [_, other, _] = &layouts("t99")[..] else { unreachable!() };
+    assert_eq!(other.apply(&far[0]).unwrap_err(), Refused::Changed);
+    let mut value = serde_json::to_value(here).unwrap();
+    value["workspaces"][0]["tabs"][0]["panes"]["w1:p1"]["terminal"] = json!("t98");
+    let other = Layout::read(value).unwrap();
+    assert_eq!(other.apply(&own[0]).unwrap_err(), Refused::Changed, "its own program too");
+}
+
+#[test]
+fn an_engine_that_finds_another_program_leads_to_the_question_again() {
+    let mut shell = asks_to_close_the_tab();
+    let request = {
+        let out = shell.handle_input_bytes(b"\r");
+        let request = out.actions.iter().find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => Some(request.id.clone()),
+            _ => None,
+        });
+        assert_eq!(dispatched(&mut shell, out.actions).len(), 2);
+        request.unwrap()
+    };
+    let failed = super::layout_writes::Failed {
+        machine: id(1),
+        written: 0,
+        is_unknown: false,
+        refused: Some(Refused::Changed),
+        message: String::new(),
+    };
+    shell.far_is_closed(&request, Some(failed));
+    assert!(!shell.pending_requests.contains_key(&request));
+    assert!(matches!(shell.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
+    assert_eq!(shell.visible_endpoint_notice.as_ref().unwrap().title, "Nothing was closed yet");
+}
+
+#[test]
+fn a_close_that_worked_ends_its_request() {
+    let mut shell = asks_to_close_the_tab();
+    let out = shell.handle_input_bytes(b"\r");
+    dispatched(&mut shell, out.actions);
+    let request = shell.pending_requests.keys().next().unwrap().clone();
+    shell.far_is_closed(&request, None);
+    assert!(shell.pending_requests.is_empty());
+    assert!(shell.take_written_actions().is_empty(), "the tab is closed with the last write");
+    assert!(shell.visible_endpoint_notice.is_none());
+}
+
+/// A request that the window made for the far pane, as it goes to devbox.
+fn scrolls(shell: &mut ClientShellState, offset: usize) -> Option<String> {
+    let mut out = ClientShellInput::default();
+    shell.push_pane_scroll_offset("w1:p8".into(), offset, &mut out);
+    routed(shell, out.actions)
+}
+
+fn routed(shell: &mut ClientShellState, actions: Vec<ClientShellAction>) -> Option<String> {
+    let ClientShellAction::Endpoint { mut request, .. } = actions.into_iter().next()? else { panic!() };
+    assert_eq!(shell.far_request(&mut request).unwrap().machine, id(1));
+    let crate::api::schema::Method::PaneScroll(params) = &request.method else { panic!() };
+    assert_eq!(params.pane_id, "w1:p1", "as devbox names it");
+    Some(request.id)
+}
+
+fn shows_far_pane() -> ClientShellState {
+    let mut shell = by_workspace(&machines());
+    now_runs(&mut shell, "t11");
+    shell.draws_place("w1:p8", &id(1));
+    shell
+}
+
+#[test]
+fn the_last_place_of_a_fast_drag_is_reached_in_a_far_pane_too() {
+    let mut shell = shows_far_pane();
+    let first = scrolls(&mut shell, 5).unwrap();
+    assert!(scrolls(&mut shell, 9).is_none(), "one after the other");
+    let pane = serde_json::from_value(json!({
+        "pane_id": "w1:p1", "terminal_id": "t11", "workspace_id": "w1", "tab_id": "w1:t1",
+        "focused": false, "agent_status": "idle", "revision": 1,
+    }));
+    let answer = crate::api::schema::ResponseResult::PaneInfo { pane: pane.unwrap() };
+    // The person can be in another tab by then.
+    shell.draws_place("w1:p1", &id(1));
+    let (_, next) = shell.request_answered(&id(1), "boot-core-dev", &first, Ok(answer));
+    assert!(shell.endpoint_error.is_none(), "{:?}", shell.endpoint_error);
+    assert!(routed(&mut shell, next).is_some(), "the last offset goes out");
+}
+
+#[test]
+fn a_far_pane_scrolls_again_after_a_request_got_no_answer() {
+    let mut shell = shows_far_pane();
+    let first = scrolls(&mut shell, 5).unwrap();
+    let late = ClientShellEndpointError { code: Some("endpoint_timeout".into()), message: String::new() };
+    shell.request_answered(&id(1), "boot-core-dev", &first, Err(late));
+    assert!(shell.pending_requests.is_empty());
+    assert!(scrolls(&mut shell, 7).is_some());
+}

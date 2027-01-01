@@ -1,3 +1,4 @@
+use super::far_close::{Approval, Closed};
 use super::*;
 
 /// What a rename box starts with: the name that a person gave, never one that core worked out.
@@ -1135,22 +1136,24 @@ impl ClientShellState {
     }
 
     /// The programs that this question is about, by their terminals.
-    fn named_now(&self, confirm: &ClientConfirmCloseOverlay) -> HashSet<String> {
-        let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
-        let shared = endpoint.and_then(|e| e.facts.as_deref()).and_then(|facts| facts.shared.as_ref());
-        let panes = shared.into_iter().flat_map(|shared| shared.layout.panes());
-        let target = confirm.tab_target.as_ref();
-        let is_named = |space: &str, tab: &str, pane: &str| match target {
-            Some(target) => match &target.pane_id {
-                Some(one) => one == pane,
-                None => target.tab_id == tab,
-            },
-            None => confirm.workspace_id == space,
+    fn named_now(&self, confirm: &ClientConfirmCloseOverlay) -> Approval {
+        self.approval_for(match &confirm.tab_target {
+            Some(ClientTabCloseConfirmation { pane_id: Some(pane), .. }) => Closed::Pane(pane),
+            Some(target) => Closed::Tab(&target.tab_id),
+            None => Closed::Workspace(&confirm.workspace_id),
+        })
+    }
+
+    /// Asks once more about what this request closes.
+    pub(super) fn ask_close_again(&mut self, method: &crate::api::schema::Method) -> bool {
+        use crate::api::schema::Method;
+        let (tab, pane) = match method {
+            Method::PaneClose(target) => (None, Some(target.pane_id.clone())),
+            Method::TabClose(target) => (Some(&target.tab_id), None),
+            _ => return false,
         };
-        panes
-            .filter(|(space, tab, pane, _)| is_named(&space.id, &tab.id, pane))
-            .filter_map(|(.., pane)| pane.terminal.clone())
-            .collect()
+        let inside = self.panes_where(|one| pane.as_ref() == Some(&one.pane_id) || tab == Some(&one.tab_id));
+        inside.first().is_some_and(|inside| self.open_part_confirmation(inside, pane))
     }
 
     fn remember_named(&mut self) {
@@ -1176,7 +1179,7 @@ impl ClientShellState {
             self.accept_space_close(*question);
             return;
         }
-        if confirm.named.as_ref().is_some_and(|named| !self.named_now(&confirm).is_subset(named)) {
+        if confirm.named.as_ref().is_some_and(|named| !named.covers(&self.named_now(&confirm))) {
             // Something started there since. The person did not say yes to that.
             self.overlay = Some(ClientShellOverlay::ConfirmClose(confirm));
             self.remember_named();
@@ -1237,6 +1240,9 @@ impl ClientShellState {
         };
         let start = outcome.actions.len();
         self.push_endpoint_method(method, outcome);
+        if let Some(named) = confirm.named {
+            self.approve(&outcome.actions[start..], named);
+        }
         if let Some(row) = confirm.origin {
             self.qualify_presented_request(row, outcome, start);
         }

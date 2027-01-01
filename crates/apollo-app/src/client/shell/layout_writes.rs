@@ -3,11 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use apollo_layout::{tidy, Intent, Layout, Made, Named, Refused, Source, What, Writer};
+use apollo_layout::{tidy, Intent, Layout, Made, Refused, Source};
 
-use super::far_panes::{control, Content};
+use super::far_panes::control;
 use super::*;
-use crate::api::schema::{Method, ResponseResult};
 use crate::client::endpoint::EndpointRegistry;
 use crate::protocol::endpoint::{
     EndpointLayoutWrite, EndpointLayoutWritten, SharedLayout, LAYOUT_WRITE_CAPABILITY,
@@ -96,22 +95,13 @@ pub(super) struct Failed {
     pub(super) message: String,
 }
 
-struct HeldClose {
-    action: ClientShellAction,
-    boot_id: String,
-    places: Vec<(ClientEndpointId, String)>,
-}
-
 #[derive(Default)]
 pub(super) struct LayoutWrites {
     last: u64,
     waiting: VecDeque<Job>,
     sent: HashMap<u64, Sent>,
-    /// By the ids of their requests.
-    closes: HashMap<String, HeldClose>,
-    /// Requests whose programs on other machines are closed.
-    closed_first: HashSet<String>,
-    actions: Vec<ClientShellAction>,
+    pub(super) closes: far_close::Closes,
+    pub(super) actions: Vec<ClientShellAction>,
     /// The last look for what somebody left behind.
     looked: Option<(Instant, Look)>,
     online_since: HashMap<ClientEndpointId, Instant>,
@@ -270,127 +260,22 @@ impl ClientShellState {
         self.layouts_are_written(job.then, Err(failed))
     }
 
+    /// The same, and a part that finds nothing to change any more is done.
+    pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) {
+        let job = Job { parts: parts.into(), made: Vec::new(), gone_is_fine: true, then };
+        self.layout_writes.waiting.push_back(job);
+    }
+
     /// Requests that waited, for the main loop.
     pub(crate) fn take_written_actions(&mut self) -> Vec<ClientShellAction> {
         std::mem::take(&mut self.layout_writes.actions)
-    }
-
-    /// A close of places where programs of other machines are. These end first: when their machine is
-    /// away, nothing is closed, and nothing is closed later either. Gives back what does not wait.
-    pub(crate) fn hold_close(&mut self, action: ClientShellAction) -> Option<ClientShellAction> {
-        let ClientShellAction::Endpoint { endpoint_id, boot_id, request, .. } = &action else {
-            return Some(action);
-        };
-        let (pane, tab, keeps_agents) = match &request.method {
-            Method::PaneClose(params) => (Some(&params.pane_id), None, false),
-            Method::TabClose(params) => (None, Some(&params.tab_id), false),
-            Method::TabDetachClose(params) => (None, Some(&params.tab_id), true),
-            _ => return Some(action),
-        };
-        if self.layout_writes.closed_first.contains(&request.id) {
-            return Some(action);
-        }
-        let keeps_all = matches!(&request.method, Method::TabDetachClose(params) if params.all_panes);
-        let look = self.look_at_layouts();
-        let layout_of = |machine: &ClientEndpointId| {
-            let found = look.machines.iter().find(|(one, ..)| one == machine);
-            found.map(|(_, shared, fresh)| (&*shared.layout, *fresh))
-        };
-        let Some((layout, _)) = layout_of(endpoint_id) else { return Some(action) };
-        let mut places = Vec::new();
-        let mut parts = VecDeque::new();
-        let mut away = None;
-        for (_, of_tab, place, _) in layout.panes() {
-            if pane.is_some_and(|pane| pane != place) || tab.is_some_and(|tab| *tab != of_tab.id) {
-                continue;
-            }
-            let Some(Content::Program { machine, pane: real }) = self.far.content(endpoint_id, place) else {
-                continue;
-            };
-            let Some((there, fresh)) = layout_of(machine) else { continue };
-            if !fresh {
-                away = Some(machine.clone());
-            }
-            let program = there.panes().find(|(_, _, id, _)| id == real).and_then(|(.., pane)| pane.terminal.clone());
-            let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == *machine);
-            let agents = endpoint.and_then(|one| one.snapshot.as_deref()).map(|one| &one.agents);
-            let is_agent = agents.is_some_and(|agents| agents.iter().any(|agent| agent.pane_id == *real));
-            let intent = if keeps_all || keeps_agents && is_agent {
-                Intent::Detach { pane: real.clone(), now_ms: 0 }
-            } else {
-                Intent::Close {
-                    what: What::Pane(real.clone()),
-                    layout: None,
-                    // Nobody said that something else may end.
-                    named: Some(Named { programs: program.into_iter().collect(), starts: Vec::new() }),
-                    by: Writer::here(""),
-                    now_ms: 0,
-                }
-            };
-            places.push((endpoint_id.clone(), place.to_owned()));
-            parts.push_back((machine.clone(), vec![intent]));
-        }
-        if parts.is_empty() {
-            return Some(action);
-        }
-        let id = request.id.clone();
-        let close = HeldClose { boot_id: boot_id.clone(), action, places };
-        self.layout_writes.closes.insert(id.clone(), close);
-        let job = Job { parts, made: Vec::new(), gone_is_fine: true, then: Then::Close(id) };
-        match away {
-            Some(machine) => {
-                self.layout_write_failed(machine, job, false, None);
-            }
-            None => self.layout_writes.waiting.push_back(job),
-        }
-        None
-    }
-
-    fn far_is_closed(&mut self, request: &str, failed: Option<Failed>) -> bool {
-        let Some(close) = self.layout_writes.closes.remove(request) else {
-            return false;
-        };
-        let Some(failed) = failed else {
-            self.layout_writes.closed_first.insert(request.to_owned());
-            self.layout_writes.actions.push(close.action);
-            return false;
-        };
-        let label = self.endpoint_label(&failed.machine);
-        let message = match (&failed.refused, failed.is_unknown) {
-            (_, true) => format!("{label} went away meanwhile. See what still runs there."),
-            (Some(Refused::Changed), _) => "Something else runs there now.".to_owned(),
-            _ => failed.message,
-        };
-        let message = match failed.written {
-            0 if !failed.is_unknown => format!("{message} Nothing was closed."),
-            _ => message,
-        };
-        let error = ClientShellEndpointError { code: Some("program_not_closed".into()), message };
-        self.handle_endpoint_result(&close.boot_id, request, Err(error)).0
-    }
-
-    /// The answer to a request that closes places. Another window can have hidden them already.
-    pub(super) fn note_places_closed(
-        &mut self,
-        request: &str,
-        result: Result<ResponseResult, ClientShellEndpointError>,
-    ) -> Result<ResponseResult, ClientShellEndpointError> {
-        if !self.layout_writes.closed_first.remove(request) {
-            return result;
-        }
-        result.or_else(|error| match error.code.as_deref() {
-            Some("pane_not_found" | "tab_not_found") => Ok(ResponseResult::Ok {}),
-            _ => Err(error),
-        })
     }
 
     /// The program of this place is over, and not by this window: its place goes too.
     pub(super) fn hide_place(&mut self, (machine, place): &(ClientEndpointId, String), of: &ClientEndpointId) {
         let online = self.layout_writes.online_since.get(of);
         if online.is_none_or(|since| since.elapsed() < SETTLED)
-            || self.layout_writes.closes.values().any(|close| {
-                close.places.iter().any(|one| (&one.0, &one.1) == (machine, place))
-            })
+            || self.layout_writes.closes.is_closing(machine, place)
         {
             return;
         }

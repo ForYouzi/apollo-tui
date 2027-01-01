@@ -705,6 +705,8 @@ fn all_that_a_person_does_with_a_far_pane_reaches_its_machine() {
     mixed.sees("nearby>");
     mixed.window.press(":q!\r");
     mixed.misses("│~");
+    // The editor cleans its screen before it ends.
+    std::thread::sleep(Duration::from_millis(500));
     mixed.says("echo again-$here", "again-faraway");
 
     // A mark with keys, for the clipboard.

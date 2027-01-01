@@ -2185,37 +2185,12 @@ async fn run_client_loop(
                         let (repaint, actions) = state.shell.as_mut().map_or_else(
                             || (false, Vec::new()),
                             |shell| {
-                                if shell.is_elsewhere(&completed.request_id) {
-                                    return shell.elsewhere_answered(
-                                        &completed.request_id,
-                                        completed.result,
-                                    );
-                                }
-                                let tab = shell.endpoint_boot_id(write_stream.active_id());
-                                let tab = tab.map(str::to_owned);
-                                if let Some(tab) = tab.filter(|_| {
-                                    shell.draws_far_panes(&completed.endpoint_id, generation)
-                                }) {
-                                    // Its request was made for a pane of the tab.
-                                    let mut result = completed.result;
-                                    if let Ok(answer) = &mut result {
-                                        shell.name_place(&completed.endpoint_id, answer);
-                                    }
-                                    shell.handle_endpoint_result(&tab, &completed.request_id, result)
-                                } else if completed.generation == generation
-                                    && shell.endpoint_is_active(&completed.endpoint_id)
-                                {
-                                    shell.handle_endpoint_result(
-                                        &completed.boot_id,
-                                        &completed.request_id,
-                                        completed.result,
-                                    )
-                                } else {
-                                    (
-                                        shell.cancel_endpoint_request(&completed.request_id),
-                                        Vec::new(),
-                                    )
-                                }
+                                shell.request_answered(
+                                    &completed.endpoint_id,
+                                    &completed.boot_id,
+                                    &completed.request_id,
+                                    completed.result,
+                                )
                             },
                         );
                         if let Some(shell) = state.shell.as_mut() {
@@ -2643,17 +2618,8 @@ async fn run_client_loop(
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let mut outcome = shell.tick_selection_autoscroll(now);
                         for expired in expired_endpoints {
-                            if shell.is_elsewhere(&expired.request_id) {
-                                let id = &expired.request_id;
-                                let (repaint, actions) = shell.elsewhere_answered(id, expired.result);
-                                outcome.repaint |= repaint;
-                                outcome.actions.extend(actions);
-                                continue;
-                            }
-                            if !shell.endpoint_is_active(&expired.endpoint_id) {
-                                continue;
-                            }
-                            let (repaint, actions) = shell.handle_endpoint_result(
+                            let (repaint, actions) = shell.request_answered(
+                                &expired.endpoint_id,
                                 &expired.boot_id,
                                 &expired.request_id,
                                 expired.result,

@@ -94,6 +94,36 @@ pub(super) struct FarPanes {
     tab_has_popup: bool,
     /// The engine whose popup is over the tab.
     popup_of: Option<ClientEndpointId>,
+    /// Requests for panes of the tab that went to other machines.
+    routed: HashMap<String, Routed>,
+}
+
+/// A pane as its machine names it, and as the tab does.
+#[derive(Default)]
+struct Routed {
+    real: String,
+    place: String,
+}
+
+#[cfg(test)]
+impl ClientShellState {
+    /// As if the engine of this machine drew the place in the tab in front.
+    pub(super) fn draws_place(&mut self, place: &str, machine: &ClientEndpointId) {
+        self.read_far_layouts();
+        let (generation, boot_id) = (1, self.endpoint_boot_id(machine).unwrap().to_owned());
+        let places = EndpointSurfacePlaces {
+            boot_id,
+            surface_size: crate::protocol::ClientSurfaceSize { cols: 80, rows: 24 },
+            cell_width_px: 0,
+            cell_height_px: 0,
+            pixel_mouse: false,
+            places: Vec::new(),
+        };
+        let room = SurfaceRect { x: 0, y: 0, width: 40, height: 20 };
+        let asked = Some(Asked { generation, places, window_focused: true });
+        self.far.engines.entry(machine.clone()).or_default().asked = asked;
+        self.far.places = vec![Place { id: place.to_owned(), room }];
+    }
 }
 
 impl Engine {
@@ -864,26 +894,45 @@ impl ClientShellState {
         }
     }
 
-    /// The answer of another machine to a request for a pane of the tab. It names the pane as the tab
-    /// does.
-    pub(crate) fn name_place(&self, machine: &ClientEndpointId, answer: &mut ResponseResult) {
-        let (ResponseResult::PaneSelection { pane_id, .. }
-        | ResponseResult::PaneCopyMotion { pane_id, .. }
-        | ResponseResult::PaneCopySearch { pane_id, .. }
-        | ResponseResult::PaneInfo { pane: PaneInfo { pane_id, .. } }) = answer
-        else {
-            return;
-        };
-        let real = Content::Program { machine: machine.clone(), pane: pane_id.clone() };
-        let active = &self.active_endpoint_id;
-        let place = self.far.places.iter().find(|place| self.far.content(active, &place.id) == Some(&real));
-        if let Some(place) = place {
-            pane_id.clone_from(&place.id);
+    /// The answer to a request, or that there is none. Gives whether the screen has to be drawn again,
+    /// and what comes next.
+    pub(crate) fn request_answered(
+        &mut self,
+        machine: &ClientEndpointId,
+        boot_id: &str,
+        request: &str,
+        mut result: Result<ResponseResult, ClientShellEndpointError>,
+    ) -> (bool, Vec<ClientShellAction>) {
+        if self.is_elsewhere(request) {
+            return self.elsewhere_answered(request, result);
         }
+        if let Some(Routed { real, place }) = self.far.routed.remove(request) {
+            // It was asked for a pane of the tab, and the answer is for that one too.
+            if let Ok(
+                ResponseResult::PaneSelection { pane_id, .. }
+                | ResponseResult::PaneCopyMotion { pane_id, .. }
+                | ResponseResult::PaneCopySearch { pane_id, .. }
+                | ResponseResult::PaneInfo { pane: PaneInfo { pane_id, .. } },
+            ) = &mut result
+            {
+                if *pane_id == real {
+                    *pane_id = place;
+                }
+            }
+            let boot_id = self.pending_requests.get(request).map(|pending| pending.boot_id.clone());
+            return boot_id.map_or((false, Vec::new()), |boot_id| {
+                self.handle_endpoint_result(&boot_id, request, result)
+            });
+        }
+        if self.endpoint_is_active(machine) {
+            return self.handle_endpoint_result(boot_id, request, result);
+        }
+        (self.cancel_endpoint_request(request), Vec::new())
     }
 
     /// Where a request goes that is about a far program. Gives `None` for one about its place.
-    pub(crate) fn far_request(&self, request: &mut Request) -> Option<Way> {
+    pub(crate) fn far_request(&mut self, request: &mut Request) -> Option<Way> {
+        let mut routed = Routed::default();
         let machine = match about(&mut request.method) {
             About::Place => return None,
             About::Popup => self.far.popup_of.clone()?,
@@ -893,12 +942,14 @@ impl ClientShellState {
                 else {
                     return None;
                 };
-                pane.clone_from(there);
+                routed = Routed { real: there.clone(), place: std::mem::replace(pane, there.clone()) };
                 machine.clone()
             }
         };
         let asked = self.far.engines.get(&machine)?.asked.as_ref()?;
         let (generation, boot_id) = (asked.generation, asked.places.boot_id.clone());
+        self.far.routed.retain(|id, _| self.pending_requests.contains_key(id));
+        self.far.routed.insert(request.id.clone(), routed);
         Some(Way { machine, generation, boot_id })
     }
 }
