@@ -24,6 +24,9 @@ pub(super) struct TabBar {
     /// Since longer than a blink nothing in them can be reached.
     away: HashSet<(usize, String)>,
     titles: HashMap<usize, Arc<TabTitles>>,
+    /// The program of another machine that has the focus in a tab: its kind, and its name when all
+    /// in that tab run elsewhere, as its own machine can't say that.
+    names: HashMap<(usize, String), (Option<String>, Option<String>)>,
 }
 
 /// Which programs one sees in a tab, by their machines.
@@ -42,6 +45,29 @@ fn machines_of(
         }
     });
     Some(machines.collect())
+}
+
+/// The name and the kind of the program with the focus in a tab, if it runs on another machine.
+fn name_of_far(
+    endpoints: &[ClientShellEndpoint],
+    shown: &[((usize, String), (usize, String))],
+    (endpoint, tab): (usize, &str),
+    layout: Option<&apollo_layout::Layout>,
+) -> Option<(Option<String>, Option<String>)> {
+    let mut tabs = layout?.workspaces.iter().flat_map(|space| &space.tabs);
+    let tab = tabs.find(|one| one.id == tab)?;
+    let all_far = tab.panes.values().all(|pane| pane.terminal.is_none());
+    let focused = endpoints[endpoint].facts.as_deref().and_then(|facts| facts.tab_focus.get(&tab.id));
+    let first = focused.cloned().or_else(|| Some((*tab.layout.panes().first()?).to_owned()))?;
+    let ((at, pane), _) = shown.iter().find(|(_, seen)| *seen == (endpoint, first.clone()))?;
+    let there = &endpoints[*at];
+    let snapshot = there.snapshot.as_deref()?;
+    if let Some(agent) = snapshot.agents.iter().find(|agent| agent.pane_id == *pane) {
+        let name = tree::short_name(there.facts.as_deref(), agent).to_owned();
+        return Some((all_far.then_some(name), agent.agent.clone()));
+    }
+    let pane = snapshot.panes.iter().find(|one| one.pane_id == *pane)?;
+    Some((all_far.then(|| tree::terminal_name(there, pane)), None))
 }
 
 impl TabBar {
@@ -87,6 +113,9 @@ impl TabBar {
                     let sign = lost.map_or("", |e| mark::lost_sign(e.reach()));
                     bar.signs.insert(key.clone(), sign);
                 }
+                if let Some(name) = name_of_far(endpoints, &shown, (at, &tab.tab_id), layout) {
+                    bar.names.insert(key.clone(), name);
+                }
                 let is_away = |at: &usize| spaces::away(&endpoints[*at], now).is_some();
                 if !machines.is_empty() && machines.iter().all(is_away) {
                     bar.away.insert(key);
@@ -100,6 +129,11 @@ impl TabBar {
                 into.push(FarTab { endpoint: at, tab });
                 let titles = || Arc::new(TabTitles::project(snapshot, facts));
                 bar.titles.entry(at).or_insert_with(titles);
+            }
+        }
+        for ((at, tab), (name, kind)) in &bar.names {
+            if let Some(titles) = bar.titles.get_mut(at) {
+                Arc::make_mut(titles).name_far(tab, name.as_deref(), kind.as_deref());
             }
         }
         bar
@@ -133,6 +167,12 @@ impl ClientShellState {
             }
             None => TabBar::default(),
         };
+        let at = self.active_index();
+        if let Some(titles) = self.config.tab_look.titles.as_mut() {
+            for ((_, tab), (name, kind)) in self.tab_bar.names.iter().filter(|((of, _), _)| *of == at) {
+                Arc::make_mut(titles).name_far(tab, name.as_deref(), kind.as_deref());
+            }
+        }
     }
 
     /// All tabs of the bar in their order, and the place of the one in front.

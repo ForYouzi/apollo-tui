@@ -628,7 +628,7 @@ impl ClientShellState {
                 };
                 match action {
                     ClientContextMenuAction::MoveInto => {
-                        return self.open_goals(super::tab_place::Moved::Pane(pane_id), outcome);
+                        return self.open_goals(super::tab_place::Moved::Pane((self.active_endpoint_id.clone(), pane_id)), outcome);
                     }
                     ClientContextMenuAction::Interrupt => {
                         return self.interrupt_agent(pane_id, outcome);
@@ -821,7 +821,7 @@ impl ClientShellState {
                 }
             }
             ClientContextMenuAction::MoveInto => {
-                self.open_goals(super::tab_place::Moved::Tab(tab_id), outcome);
+                self.open_goals(super::tab_place::Moved::Tab((self.active_endpoint_id.clone(), tab_id)), outcome);
             }
             ClientContextMenuAction::Close => {
                 self.request_tab_close(tab_id, outcome);
@@ -853,6 +853,7 @@ impl ClientShellState {
         terminal_id: String,
         outcome: &mut ClientShellInput,
     ) {
+        self.note_kept(&terminal_id);
         let method = self.reattach_method(terminal_id);
         self.push_endpoint_method(method, outcome);
     }
@@ -880,6 +881,7 @@ impl ClientShellState {
                     ends_too: Some(ends_too),
                 },
             ));
+            self.remember_named();
             outcome.repaint = true;
             return;
         }

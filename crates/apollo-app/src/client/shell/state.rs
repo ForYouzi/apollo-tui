@@ -226,6 +226,8 @@ pub(super) struct ClientWorkspacePress {
 }
 
 pub(super) struct ClientTabPress {
+    /// The machine that keeps it.
+    pub(super) machine: ClientEndpointId,
     pub(super) tab_id: String,
     pub(super) workspace_id: String,
     pub(super) start_column: u16,
@@ -234,6 +236,7 @@ pub(super) struct ClientTabPress {
 
 /// A press on the row of a pane in the sidebar.
 pub(super) struct ClientRowPress {
+    pub(super) machine: ClientEndpointId,
     pub(super) pane_id: String,
     pub(super) start: (u16, u16),
 }
@@ -254,6 +257,7 @@ pub(super) enum ClientChromeDrag {
         grab_row_offset: u16,
     },
     Tab {
+        machine: ClientEndpointId,
         tab_id: String,
         workspace_id: String,
         insert_index: Option<usize>,
@@ -261,6 +265,7 @@ pub(super) enum ClientChromeDrag {
     },
     /// A pane, by its row in the sidebar.
     Pane {
+        machine: ClientEndpointId,
         pane_id: String,
         dragged: super::tab_place::Dragged,
     },

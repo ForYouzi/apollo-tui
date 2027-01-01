@@ -200,8 +200,8 @@ fn escape_goes_back_to_the_pane_from_before() {
 fn the_field_says_that_a_workspace_closes_with_its_last_tab() {
     let mut shell = shell();
     draws(&mut shell, "tab_3", 2);
-    let moved = crate::client::shell::tab_place::Moved::Tab("tab_3".into());
-    shell.open_place(moved, "tab_1".into(), &mut ClientShellInput::default());
+    let moved = crate::client::shell::tab_place::Moved::Tab((ClientEndpointId::Local, "tab_3".into()));
+    shell.open_place(moved, (ClientEndpointId::Local, "tab_1".into()), &mut ClientShellInput::default());
     let frame = draws(&mut shell, "tab_1", 3);
     let words = told(&frame);
     assert!(words.contains("Docs closes, as this is its last tab"), "{words}");
@@ -359,8 +359,8 @@ fn the_keys_of_a_pane_move_it_one_step_and_an_edge_is_said() {
 /// The place for the first tab in the second one, which is in front.
 fn placing() -> ClientShellState {
     let mut shell = shell();
-    let moved = crate::client::shell::tab_place::Moved::Tab("tab_1".into());
-    shell.open_place(moved, "tab_2".into(), &mut ClientShellInput::default());
+    let moved = crate::client::shell::tab_place::Moved::Tab((ClientEndpointId::Local, "tab_1".into()));
+    shell.open_place(moved, (ClientEndpointId::Local, "tab_2".into()), &mut ClientShellInput::default());
     draws(&mut shell, "tab_2", 2);
     shell
 }
@@ -403,8 +403,8 @@ fn a_zoomed_tab_shows_all_its_panes_before_one_is_chosen() {
     zoomed.tabs[0].zoomed = true;
     shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(zoomed));
     let mut out = ClientShellInput::default();
-    let moved = crate::client::shell::tab_place::Moved::Tab("tab_2".into());
-    shell.open_place(moved, "tab_1".into(), &mut out);
+    let moved = crate::client::shell::tab_place::Moved::Tab((ClientEndpointId::Local, "tab_2".into()));
+    shell.open_place(moved, (ClientEndpointId::Local, "tab_1".into()), &mut out);
     let went = asked(&out);
     let [Method::TabFocus(_), Method::PaneZoom(zoom)] = &went[..] else { panic!("{went:?}") };
     assert_eq!(zoom.mode, crate::api::schema::PaneZoomMode::Off);

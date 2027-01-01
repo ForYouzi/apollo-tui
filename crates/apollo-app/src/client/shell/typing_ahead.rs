@@ -61,6 +61,8 @@ struct Opening {
     made: Option<Instant>,
     /// It is on a machine that is not in front yet. The change there comes after it.
     is_elsewhere: bool,
+    /// Only the focus moves. What the window does with a key doesn't wait for that.
+    is_step: bool,
 }
 
 /// A machine that the person goes to, and what there.
@@ -297,6 +299,20 @@ impl ClientShellState {
         }
     }
 
+    /// A key for the window itself while only the focus moves, with nothing typed before it.
+    fn is_for_window(&self, event: &RawInputEvent) -> bool {
+        let only_steps = self.ahead.opening.as_ref().is_some_and(|one| one.is_step)
+            && self.ahead.held.is_empty()
+            && self.ahead.starts.is_none()
+            && self.ahead.machine.is_none()
+            && !self.popup_pending;
+        let RawInputEvent::Key(key) = event else { return false };
+        only_steps
+            && (self.mode != ClientShellMode::Terminal
+                || self.config.keybinds.matches_prefix(key)
+                || crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, key).is_some())
+    }
+
     /// Keeps a key for later, or gives it back to be handled now.
     pub(super) fn hold(&mut self, event: RawInputEvent, now: Instant) -> Option<RawInputEvent> {
         match &event {
@@ -326,6 +342,9 @@ impl ClientShellState {
         if rest && self.mode != ClientShellMode::Prefix {
             self.ahead.goes_on(&event, now);
             return None;
+        }
+        if self.is_for_window(&event) {
+            return Some(event);
         }
         if !self.ahead.late && (self.types_ahead() || !self.ahead.held.is_empty()) {
             // A key that is still down since before: it is not for the new pane, nor opens another.
@@ -393,7 +412,8 @@ impl ClientShellState {
         if opening.endpoint != self.active_endpoint_id {
             return Some(Err("another machine is in front"));
         }
-        let made = opening.made?;
+        // The next picture can be here before the answer.
+        let made = opening.made.or(opening.is_step.then_some(now))?;
         let waited = now - made >= IN_FRONT;
         let snapshot = self.snapshot.as_deref()?;
         let is_front = match &opening.place {
@@ -416,6 +436,27 @@ impl ClientShellState {
         }
     }
 
+    /// Whether another pane has the focus after this. Until then the keys would go to the one
+    /// before, and that can be on another machine.
+    fn moves_focus(&self, method: &Method) -> bool {
+        let Some(snapshot) = self.snapshot.as_deref() else { return false };
+        let is_far = |pane: &str| self.far_content(pane).is_some();
+        match method {
+            Method::PaneFocus(target) => snapshot.focused_pane_id.as_ref() != Some(&target.pane_id),
+            Method::TabFocus(target) => snapshot.focused_tab_id.as_ref() != Some(&target.tab_id),
+            Method::WorkspaceFocus(target) => {
+                snapshot.focused_workspace_id.as_ref() != Some(&target.workspace_id)
+            }
+            // Nobody knows before whether there is a pane on that side.
+            Method::PaneFocusDirection(_) => {
+                let mut panes = snapshot.panes.iter();
+                let tab = snapshot.focused_tab_id.as_ref();
+                panes.any(|pane| Some(&pane.tab_id) == tab && is_far(&pane.pane_id))
+            }
+            _ => false,
+        }
+    }
+
     /// A request goes out that moves the person: to something new, or elsewhere.
     pub(super) fn note_focus_request(&mut self, method: &Method, request: &str) {
         self.begin_early_line();
@@ -423,8 +464,8 @@ impl ClientShellState {
             Method::TabCreate(params) if params.focus => Place::New,
             Method::WorkspaceCreate(params) if params.focus => Place::New,
             Method::PaneSplit(params) if params.focus => Place::New,
-            // What is on the screen already gets the keys at once.
-            _ if self.ahead.opening.is_none() => return,
+            // What has the focus already gets the keys at once.
+            _ if self.ahead.opening.is_none() && !self.moves_focus(method) => return,
             Method::PaneFocus(target) => Place::Pane(target.pane_id.clone()),
             Method::TabFocus(target) => Place::Tab(target.tab_id.clone()),
             Method::WorkspaceFocus(target) => Place::Workspace(target.workspace_id.clone()),
@@ -434,6 +475,8 @@ impl ClientShellState {
             self.drop_early("the person went elsewhere", Instant::now());
             self.begin_early_line();
         }
+        // A step while something starts waits like that one.
+        let is_step = place != Place::New && self.ahead.opening.as_ref().is_none_or(|one| one.is_step);
         // With two at once, the keys are for the last one.
         self.ahead.late = false;
         self.ahead.opening = Some(Opening {
@@ -442,6 +485,7 @@ impl ClientShellState {
             place,
             made: None,
             is_elsewhere: false,
+            is_step,
         });
     }
 
@@ -459,6 +503,7 @@ impl ClientShellState {
             place: Place::New,
             made: None,
             is_elsewhere: true,
+            is_step: false,
         });
     }
 

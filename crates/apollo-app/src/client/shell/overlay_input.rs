@@ -1018,7 +1018,51 @@ impl ClientShellState {
         let active = &self.active_endpoint_id;
         let facts = endpoints.filter(|one| one.endpoint_id == *active).find_map(|one| one.facts.as_deref());
         let snapshot = self.snapshot.as_deref().filter(|_| self.config.confirm_close)?;
-        families::ends_too(snapshot, facts, panes)
+        let far = self.far_helpers_that_end(&panes);
+        let here = families::ends_too(snapshot, facts, panes);
+        let lines: Vec<String> = here.into_iter().chain(far).collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// The machine and the id of every pane here, or of the program that it shows.
+    fn real_panes(&self, panes: &[String]) -> HashSet<(usize, String)> {
+        let at = |machine: &ClientEndpointId| self.endpoints.iter().position(|e| e.endpoint_id == *machine);
+        let real = panes.iter().filter_map(|pane| match self.far_target(pane) {
+            Some((machine, pane)) => Some((at(&machine)?, pane)),
+            None => Some((at(&self.active_endpoint_id)?, pane.clone())),
+        });
+        real.collect()
+    }
+
+    /// What ends on other machines with these panes, a line for each that is not done.
+    fn far_helpers_that_end(&self, panes: &[String]) -> Vec<String> {
+        const MOST: usize = 3;
+        let here = self.endpoints.iter().position(|e| e.endpoint_id == self.active_endpoint_id);
+        let helpers = self.helpers_of(&mut self.real_panes(panes));
+        let mut lines = Vec::new();
+        for (at, helper, _) in helpers.iter().filter(|(at, ..)| Some(*at) != here) {
+            let endpoint = &self.endpoints[*at];
+            let facts = endpoint.facts.as_deref();
+            let agents = endpoint.snapshot.iter().flat_map(|snapshot| &snapshot.agents);
+            let far = facts.into_iter().flat_map(|facts| &facts.from_far).map(|far| &far.agent);
+            let Some(agent) = agents.chain(far).find(|agent| agent.pane_id == *helper) else {
+                continue;
+            };
+            if !matches!(agent.agent_status, crate::api::schema::AgentStatus::Working | crate::api::schema::AgentStatus::Blocked) {
+                continue;
+            }
+            let (name, label) = (tree::short_name(facts, agent), &endpoint.label);
+            lines.push(match endpoint.reach() {
+                ClientEndpointStatus::Online => format!("{name} on {label} is not done and ends too."),
+                _ => format!("{name} ends when {label} is back."),
+            });
+        }
+        if lines.len() > MOST + 1 {
+            let more = lines.len() - MOST;
+            lines.truncate(MOST);
+            lines.push(format!("{more} more on other machines end too."));
+        }
+        lines
     }
 
     fn panes_where(&self, is_in: impl Fn(&crate::protocol::ClientShellPane) -> bool) -> Vec<String> {
@@ -1147,13 +1191,35 @@ impl ClientShellState {
             },
             None => confirm.workspace_id == space,
         };
-        panes
-            .filter(|(space, tab, pane, _)| is_named(&space.id, &tab.id, pane))
-            .filter_map(|(.., pane)| pane.terminal.clone())
-            .collect()
+        let mut named = HashSet::new();
+        let mut ids = Vec::new();
+        if let Some(agent) = &confirm.end_agent {
+            ids.push(agent.clone());
+        } else {
+            for (_, _, id, pane) in panes.filter(|(space, tab, pane, _)| is_named(&space.id, &tab.id, pane)) {
+                named.extend(pane.terminal.clone());
+                ids.push(id.to_owned());
+            }
+        }
+        // What they started ends with them, and is in the question too.
+        let helpers = self.helpers_of(&mut self.real_panes(&ids));
+        named.extend(helpers.into_iter().map(|(at, helper, _)| format!("{at}/{helper}")));
+        named
     }
 
-    fn remember_named(&mut self) {
+    /// What the question says about helpers, looked up again.
+    fn ends_now(&self, confirm: &ClientConfirmCloseOverlay) -> Option<String> {
+        let target = confirm.tab_target.as_ref();
+        let panes = match (&confirm.end_agent, target) {
+            (Some(agent), _) => vec![agent.clone()],
+            (None, Some(ClientTabCloseConfirmation { pane_id: Some(pane), .. })) => vec![pane.clone()],
+            (None, Some(target)) => self.panes_where(|pane| pane.tab_id == target.tab_id),
+            (None, None) => self.panes_where(|pane| pane.workspace_id == confirm.workspace_id),
+        };
+        self.ends_with(panes).or_else(|| confirm.ends_too.clone())
+    }
+
+    pub(super) fn remember_named(&mut self) {
         let named = match &self.overlay {
             Some(ClientShellOverlay::ConfirmClose(confirm)) => self.named_now(confirm),
             _ => return,
@@ -1178,6 +1244,8 @@ impl ClientShellState {
         }
         if confirm.named.as_ref().is_some_and(|named| !self.named_now(&confirm).is_subset(named)) {
             // Something started there since. The person did not say yes to that.
+            let mut confirm = confirm;
+            confirm.ends_too = self.ends_now(&confirm);
             self.overlay = Some(ClientShellOverlay::ConfirmClose(confirm));
             self.remember_named();
             self.say_not_done("Nothing was closed yet", "Something new runs there. Look again.");

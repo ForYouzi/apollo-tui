@@ -43,6 +43,17 @@ struct Asked {
 pub(super) struct Elsewhere {
     last: u64,
     asked: HashMap<String, Asked>,
+    /// A helper that gets a tab, for the workspace of its starter, which has no part there yet.
+    kept: Option<Kept>,
+}
+
+const KEPT_LASTS: std::time::Duration = std::time::Duration::from_secs(10);
+
+struct Kept {
+    home: Home,
+    machine: ClientEndpointId,
+    terminal: String,
+    since: std::time::Instant,
 }
 
 impl ClientShellState {
@@ -176,6 +187,11 @@ impl ClientShellState {
         outcome.actions.push(ClientShellAction::Elsewhere { endpoint_id: machine, request });
     }
 
+    /// The machines that are asked for something while another one is in front.
+    pub(crate) fn asked_elsewhere(&self) -> std::collections::HashSet<ClientEndpointId> {
+        self.elsewhere.asked.values().map(|asked| asked.machine.clone()).collect()
+    }
+
     pub(crate) fn is_elsewhere(&self, request: &str) -> bool {
         self.elsewhere.asked.contains_key(request)
     }
@@ -245,5 +261,55 @@ impl ClientShellState {
         let what = start.agent.map_or("The terminal", |agent| agent.name());
         let title = format!("{what} did not start on {}", self.machine_word(&start.machine));
         self.say_not_done(&title, why);
+    }
+
+    /// For a helper of this machine that an agent on another one started: the workspace of its
+    /// starter, and its part here.
+    pub(super) fn part_for_helper(&self, terminal: &str) -> (Option<Home>, Option<String>) {
+        let Some(here) = self.endpoints.iter().position(|e| e.endpoint_id == self.active_endpoint_id) else {
+            return (None, None);
+        };
+        let helpers = spaces::far_helpers(&self.endpoints);
+        let mut ours = helpers.iter().filter(|helper| helper.endpoint == here);
+        let Some(helper) = ours.find(|helper| helper.agent.pane_id == terminal) else {
+            return (None, None);
+        };
+        let space = spaces::space_of_helper(&self.tree.spaces, &self.endpoints, &helpers, &helper.starter);
+        let Some(space) = space else { return (None, None) };
+        let home = space.parts.first();
+        let home = home.map(|part| (self.endpoints[part.endpoint].endpoint_id.clone(), part.workspace.clone()));
+        let part = space.parts.iter().find(|part| part.endpoint == here);
+        (home, part.map(|part| part.workspace.clone()))
+    }
+
+    /// It gets a workspace of its own there when that one has no part yet. Once it is there, the
+    /// two are joined.
+    pub(super) fn note_kept(&mut self, terminal: &str) {
+        let since = std::time::Instant::now();
+        let (machine, terminal) = (self.active_endpoint_id.clone(), terminal.to_owned());
+        self.elsewhere.kept = match self.part_for_helper(&terminal) {
+            (Some(home), None) => Some(Kept { home, machine, terminal, since }),
+            _ => None,
+        };
+    }
+
+    pub(super) fn join_kept(&mut self, now: std::time::Instant) {
+        let Some(kept) = self.elsewhere.kept.take() else { return };
+        if now.saturating_duration_since(kept.since) > KEPT_LASTS {
+            return;
+        }
+        let machine = self.endpoints.iter().find(|endpoint| endpoint.endpoint_id == kept.machine);
+        let shared = machine.and_then(|machine| machine.facts.as_deref()?.shared.as_ref());
+        let made = shared.and_then(|shared| {
+            let (space, ..) = shared.layout.panes().find(|(.., pane)| pane.has(&kept.terminal))?;
+            Some((space.id.clone(), space.group().is_some()))
+        });
+        match made {
+            None => self.elsewhere.kept = Some(kept),
+            Some((_, true)) => {}
+            Some((made, false)) => {
+                self.join_spaces(&kept.home, &(kept.machine, made), &mut ClientShellInput::default());
+            }
+        }
     }
 }

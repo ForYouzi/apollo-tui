@@ -59,7 +59,7 @@ enum PaletteAction {
     /// Marks the place in that tab.
     Place {
         moved: super::tab_place::Moved,
-        into: String,
+        into: super::joining::Home,
     },
     About,
     Apollo(ApolloCommand),
@@ -507,6 +507,8 @@ impl ClientShellState {
                 PaletteAction::Binding(KeybindAction::ToggleSidebar)
                     | PaletteAction::WorkspaceScope(_)
                     | PaletteAction::GroupBy(_)
+                    | PaletteAction::Join { .. }
+                    | PaletteAction::Separate(_)
                     | PaletteAction::TreeFold { .. }
                     | PaletteAction::FoldWorktrees { .. }
                     | PaletteAction::Apollo(
@@ -557,7 +559,7 @@ impl ClientShellState {
             JoinTab => {
                 let tab = self.snapshot.as_deref().and_then(|s| s.focused_tab_id.clone());
                 if let Some(tab) = tab {
-                    self.open_goals(super::tab_place::Moved::Tab(tab), out);
+                    self.open_goals(super::tab_place::Moved::Tab((self.active_endpoint_id.clone(), tab)), out);
                 }
             }
             GlobalMenu if self.snapshot.is_some() => self.toggle_global_menu(),

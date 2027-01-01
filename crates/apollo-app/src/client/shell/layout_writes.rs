@@ -63,6 +63,8 @@ pub(super) enum Then {
     Close(String),
     /// The workspace has its mark, so this starts as a part of it.
     AddPart(Box<super::elsewhere::StartThere>),
+    /// What moved into a tab of this machine.
+    Moved(ClientEndpointId),
     /// What a person closed of a workspace with parts on several machines.
     SpaceClosed(super::space_close::CloseScope),
     /// A notice with this title says why it is not done.
@@ -161,6 +163,13 @@ impl ClientShellState {
                 self.layout_writes.actions.extend(actions);
                 true
             }
+            Then::Moved(into) => {
+                // The first write for that machine puts it there.
+                let pane = result.map(|made| made.into_iter().flatten().find_map(|made| made.pane));
+                let actions = self.is_moved(&into, pane);
+                self.layout_writes.actions.extend(actions);
+                true
+            }
             Then::SpaceClosed(scope) => {
                 let is_failed = result.is_err();
                 if let Err(failed) = result {
@@ -188,6 +197,7 @@ impl ClientShellState {
         let is_quiet = self.layout_writes.sent.is_empty() && self.layout_writes.waiting.is_empty();
         if is_quiet && std::mem::take(&mut self.layout_writes.has_news) {
             self.keep_names_equal();
+            self.join_kept(now);
         }
         let mut repaint = false;
         let writes = &mut self.layout_writes;

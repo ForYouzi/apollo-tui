@@ -14,6 +14,8 @@ pub(in crate::client::shell) struct BySpace<'a> {
     pub helpers: &'a [FarHelper<'a>],
     pub tree: &'a Tree,
     pub focus: Option<&'a FocusPane>,
+    /// The machine whose tab is in front. The focus can be in a pane of another one.
+    pub front: (&'a ClientEndpointId, Option<&'a ClientShellEndpoint>),
     /// Only this one is shown.
     pub only: Option<usize>,
     /// An order of its own, by a script or a plugin.
@@ -155,10 +157,10 @@ impl BySpace<'_> {
     /// The heading stands for the part where the person is, else for the first one in reach.
     fn heading(&self, space: &Space, rows: &[RosterEntry]) -> TreeRow {
         let in_front = |part: &&spaces::Part| {
-            let parent = self.focus.and_then(|focus| focus.id.parent.as_ref());
-            let machine = self.focus.map(|focus| focus.id.target.endpoint());
-            machine == Some(&self.endpoint(part.endpoint).endpoint_id)
-                && parent.is_some_and(|parent| parent.0 == part.workspace)
+            let (machine, endpoint) = self.front;
+            let snapshot = endpoint.and_then(|endpoint| endpoint.snapshot.as_deref());
+            let workspace = snapshot.and_then(|snapshot| snapshot.focused_workspace_id.as_ref());
+            *machine == self.endpoint(part.endpoint).endpoint_id && workspace == Some(&part.workspace)
         };
         let in_reach = |part: &&spaces::Part| {
             self.endpoint(part.endpoint).status == ClientEndpointStatus::Online
@@ -166,8 +168,7 @@ impl BySpace<'_> {
         let mut parts = space.parts.iter();
         let front = parts.clone().find(in_front);
         // A menu works on the machine in front.
-        let active = self.focus.map(|focus| focus.id.target.endpoint());
-        let beside = |part: &&spaces::Part| active == Some(&self.endpoint(part.endpoint).endpoint_id);
+        let beside = |part: &&spaces::Part| *self.front.0 == self.endpoint(part.endpoint).endpoint_id;
         let part = front
             .or_else(|| parts.clone().find(beside))
             .or_else(|| parts.clone().find(in_reach))

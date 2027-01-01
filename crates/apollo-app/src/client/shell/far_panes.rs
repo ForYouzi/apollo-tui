@@ -401,7 +401,7 @@ pub(crate) struct Way {
 
 impl ClientShellState {
     /// Reads the layouts of all machines when one of them changed. Whether that says something new.
-    fn read_far_layouts(&mut self) -> bool {
+    pub(super) fn read_far_layouts(&mut self) -> bool {
         let machines = self.endpoints.iter().filter_map(|endpoint| {
             let shared = endpoint.facts.as_ref()?.shared.as_ref()?;
             let fresh = endpoint.reach() == ClientEndpointStatus::Online;
@@ -433,6 +433,8 @@ impl ClientShellState {
             known.contents.insert(key, Content::Program { machine, pane: real });
         }
         let changed = known.contents != self.far.known.contents;
+        // The focus and the names of tabs are those of the programs.
+        self.tree.dirty |= changed;
         let over = self.far.known.contents.iter().filter_map(|(place, before)| {
             let Content::Program { machine, pane } = before else { return None };
             let at = (0..sources.len()).find(|at| look.machine(*at) == machine)?;
@@ -800,7 +802,7 @@ impl ClientShellState {
 
     /// The far program in this place of the tab in front, and its machine. Something over it, such
     /// as the editor of its history, gets what is typed.
-    fn far_target(&self, place: &str) -> Option<(ClientEndpointId, String)> {
+    pub(super) fn far_target(&self, place: &str) -> Option<(ClientEndpointId, String)> {
         match self.far.content(&self.active_endpoint_id, place)? {
             Content::Program { machine, pane } => {
                 let engine = self.far.engines.get(machine);

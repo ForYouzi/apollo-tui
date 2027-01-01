@@ -294,6 +294,11 @@ impl App {
             .collect()
     }
 
+    pub(super) fn is_from_far(&self, id: &TerminalId) -> bool {
+        let first = self.child(id).and_then(|child| child.starters.last());
+        first.is_some_and(|first| is_far(first.as_str()))
+    }
+
     /// The next agent above a child, or the pane where a person started it.
     fn starter_of(&self, child: &Child) -> Option<Starter> {
         self.starter(self.programs_up_to_starter(child).last()?)
@@ -365,6 +370,15 @@ impl App {
     /// The workspace that a child belongs to: that of the pane where it all began.
     fn home_of(&self, child: &Child) -> Option<String> {
         let first = child.starters.last()?;
+        if is_far(first.as_str()) {
+            // The part here of the workspace that it has the mark of.
+            let record = self.on_core.as_ref()?.agents.record(child.terminal_id.as_str())?;
+            let group = record.label(apollo_layout::GROUP_LABEL)?;
+            let shared = self.layout_for_windows()?;
+            let mut parts = shared.layout.workspaces.iter();
+            let part = parts.find(|space| space.group().is_some_and(|mark| mark.id == group))?;
+            return Some(part.id.clone());
+        }
         let pane_id = pane_of_terminal(&self.state, first)?;
         if let Some((ws_idx, _)) = self.find_pane(pane_id) {
             return Some(self.public_workspace_id(ws_idx));
@@ -416,21 +430,41 @@ impl App {
     /// Whether a program ends together with the one that started it. One that goes on alone comes
     /// back with core, as every pane does.
     pub(super) fn tie(&mut self, id: &TerminalId, ties: bool) {
-        let Some(core) = self.core() else { return };
-        let keep = json!({"terminal": id.as_str(), "keep": !ties, "outlive_parent": !ties});
-        let untied = if ties { "" } else { "1" };
-        let label = json!({"terminal": id.as_str(), "labels": {UNTIED: untied}});
         // Whoever sees the label can rely on it.
-        let done = core
-            .call("terminal.keep", keep)
-            .and_then(|_| core.call("terminal.label", label));
-        match done {
-            Ok(record) => self.take_record(&record),
-            Err(error) => crate::logging::core_failed!(
-                error,
-                "core doesn't know whether {} goes on alone",
-                crate::logging::terminal(id.as_str())
-            ),
+        if self.outlives(id, !ties) {
+            self.say_untied(id, !ties);
+        }
+    }
+
+    /// Whether core says that this program goes on without its starter, or ends with it again.
+    pub(super) fn outlives(&mut self, id: &TerminalId, goes_on: bool) -> bool {
+        let keep = json!({"terminal": id.as_str(), "keep": goes_on, "outlive_parent": goes_on});
+        self.tell_about(id, "terminal.keep", keep)
+    }
+
+    /// The label says that it has a place of its own. On one without a pane it would let a repair of
+    /// the other client tie it to its starter again, so it comes after the pane.
+    pub(super) fn say_untied(&mut self, id: &TerminalId, is_untied: bool) -> bool {
+        let untied = if is_untied { "1" } else { "" };
+        let label = json!({"terminal": id.as_str(), "labels": {UNTIED: untied}});
+        self.tell_about(id, "terminal.label", label)
+    }
+
+    fn tell_about(&mut self, id: &TerminalId, method: &str, params: serde_json::Value) -> bool {
+        let Some(core) = self.core() else { return false };
+        match core.call(method, params) {
+            Ok(record) => {
+                self.take_record(&record);
+                true
+            }
+            Err(error) => {
+                crate::logging::core_failed!(
+                    error,
+                    "core doesn't know whether {} goes on alone",
+                    crate::logging::terminal(id.as_str())
+                );
+                false
+            }
         }
     }
 

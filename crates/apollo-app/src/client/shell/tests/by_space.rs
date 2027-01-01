@@ -226,6 +226,24 @@ fn click(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShell
     })])
 }
 
+fn release(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
+    shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })])
+}
+
+fn drag(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
+    shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })])
+}
+
 fn row_of(shell: &ClientShellState, name: &str) -> Rect {
     let rows = &shell.tree.roster.rows;
     let pane = rows.iter().filter_map(|row| row.pane()).find(|pane| pane.label == name);
@@ -598,14 +616,18 @@ fn keys_and_clicks_reach_the_tabs_of_every_machine() {
     bar(&mut shell);
     let (rect, ..) = shell.hits.far_tabs[0];
     for x in [rect.x + 1, rect.right() - 2] {
-        assert!(goes(&click(&mut shell, (x, rect.y)), 1, "w1:t1"), "also on the sign");
+        assert!(click(&mut shell, (x, rect.y)).actions.is_empty(), "it can be a drag");
+        assert!(goes(&release(&mut shell, (x, rect.y)), 1, "w1:t1"), "also on the sign");
     }
-    // Only tabs of one machine change places with each other.
-    assert!(shell.tab_press.is_none());
+    // Only tabs of one machine change places with each other, so in the bar it stays a click.
+    click(&mut shell, (rect.x + 1, rect.y));
+    drag(&mut shell, (rect.x + 9, rect.y));
+    assert!(goes(&release(&mut shell, (rect.x - 9, rect.y)), 1, "w1:t1"));
     cut(&mut shell, 1, 5);
     bar(&mut shell);
     let (rect, ..) = shell.hits.far_tabs[0];
-    assert!(click(&mut shell, (rect.x + 1, rect.y)).actions.is_empty());
+    click(&mut shell, (rect.x + 1, rect.y));
+    assert!(release(&mut shell, (rect.x + 1, rect.y)).actions.is_empty());
 }
 
 #[test]
@@ -1139,4 +1161,363 @@ fn a_workspace_on_one_machine_asks_again_too_when_something_started_meanwhile() 
     assert!(matches!(shell.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
     assert_eq!(shell.visible_endpoint_notice.as_ref().unwrap().title, "Nothing was closed yet");
     assert!(close(&shell.handle_input_bytes(b"\r")));
+}
+
+/// What every machine shows after the writes, by the real panes: where each is seen.
+fn seen_in(machines: &[Machine], layouts: &[apollo_layout::Layout]) -> Vec<((usize, String), (usize, String))> {
+    let sources: Vec<_> = layouts.iter().zip(machines).map(|(layout, machine)| apollo_layout::Source {
+        core: machine.core,
+        layout,
+        fresh: true,
+        now_ms: 10,
+    }).collect();
+    apollo_layout::shown_panes(&sources)
+}
+
+#[test]
+fn a_tab_of_another_machine_that_is_dropped_on_a_pane_is_shown_beside_it() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    let mut big = surface();
+    big.panes[0].pane_id = "w1:p1".into();
+    shell.set_pane_surface(big);
+    bar(&mut shell);
+    let (tab, ..) = shell.hits.far_tabs[2].clone();
+    let pane = shell.hits.panes[0].rect;
+    click(&mut shell, (tab.x + 4, tab.y));
+    let point = (pane.right() - 1, pane.y + pane.height / 2);
+    drag(&mut shell, point);
+    drag(&mut shell, point);
+    let (place, by_keys) = shell.marked_place().expect("the field");
+    assert_eq!((&place.moved, by_keys), (&crate::client::shell::tab_place::Moved::Tab((id(2), "w1:t1".into())), false));
+    release(&mut shell, point);
+    let before: Vec<_> = machines.iter().map(|m| (*m.facts().session_facts.unwrap().shared.unwrap().layout).clone()).collect();
+    let after = written(&mut shell, &machines);
+    let seen = seen_in(&machines, &after);
+    let [((2, real), (0, place))] = &seen[..] else { panic!("{seen:?}") };
+    assert_eq!(real, "w1:p1");
+    assert_eq!(after[0].workspaces[0].tabs[0].layout.panes(), ["w1:p1", place]);
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(before.terminals(), after.terminals(), "no program ends or starts");
+        assert!(after.closing.is_empty());
+    }
+
+    // Back to its own machine: one layout says where it is, and no place is left over.
+    gives(&mut shell, &machines, after.clone());
+    let home = crate::client::shell::tab_place::Place {
+        moved: crate::client::shell::tab_place::Moved::Pane((id(2), "w1:p1".into())),
+        into: (id(1), "w1:t2".into()),
+        beside: crate::client::shell::tab_place::Beside::Pane("w1:p2".into()),
+        side: crate::api::schema::PaneDirection::Up,
+    };
+    shell.put(home, &mut ClientShellInput::default());
+    let mut layouts = after;
+    for (machine, intents) in shell.layout_writes.take_waiting() {
+        let at = (0..3).find(|at| id(*at) == machine).unwrap();
+        for intent in &intents {
+            layouts[at] = layouts[at].apply(intent).unwrap().layout;
+        }
+        assert_eq!(seen_in(&machines, &layouts).len(), 1, "after every write it is seen in one place");
+    }
+    let seen = seen_in(&machines, &layouts);
+    assert_eq!((seen[0].0.0, seen[0].1.0), (2, 1));
+    assert_eq!(layouts[0].workspaces[0].tabs[0].layout.panes(), ["w1:p1"]);
+    let tree = layouts[1].workspaces[0].tabs[1].layout.panes();
+    assert_eq!((tree.len(), tree[1]), (2, "w1:p2"), "above");
+}
+
+#[test]
+fn the_keys_reach_a_tab_of_another_machine_and_the_place_waits_for_it() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let moved = crate::client::shell::tab_place::Moved::Tab((id(0), "w1:t2".into()));
+    let goals = shell.far_tabs_for(&moved);
+    let names: Vec<_> = goals.iter().map(|(_, name, place)| format!("{name} | {place}")).collect();
+    assert_eq!(names, ["Orders API | Shop · devbox", "api logs | Shop · devbox", "Rank products | Shop · trainer"]);
+    let mut out = ClientShellInput::default();
+    shell.open_place(moved, (id(1), "w1:t1".into()), &mut out);
+    let goes = out.actions.iter().any(|action| matches!(action, ClientShellAction::ActivateEndpoint { endpoint_id, .. } if *endpoint_id == id(1)));
+    assert!(goes);
+    shell.goes_to_machine(&id(1), None, std::time::Instant::now());
+    lines(&mut shell);
+    assert!(matches!(shell.overlay, Some(ClientShellOverlay::Place(_))), "it waits");
+    assert!(shell.activate_endpoint_projection(&id(1)));
+    let mut there = surface();
+    there.boot_id = "boot-core-dev".into();
+    there.panes[0].pane_id = "w1:p1".into();
+    shell.set_pane_surface(there);
+    shell.machine_change(false, true, std::time::Instant::now());
+    lines(&mut shell);
+    shell.handle_input_bytes(b"\x1b[B");
+    lines(&mut shell);
+    shell.handle_input_bytes(b"\r");
+    let after = written(&mut shell, &machines);
+    let seen = seen_in(&machines, &after);
+    assert_eq!((seen.len(), seen[0].0.clone(), seen[0].1.0), (1, (0, "w1:p2".to_owned()), 1), "{seen:?}");
+}
+
+#[test]
+fn a_move_to_a_machine_that_is_away_says_so_and_changes_nothing() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    cut(&mut shell, 2, 1);
+    let place = crate::client::shell::tab_place::Place {
+        moved: crate::client::shell::tab_place::Moved::Tab((id(2), "w1:t1".into())),
+        into: (id(0), "w1:t1".into()),
+        beside: crate::client::shell::tab_place::Beside::Tab,
+        side: crate::api::schema::PaneDirection::Right,
+    };
+    shell.put(place, &mut ClientShellInput::default());
+    assert!(shell.layout_writes.take_waiting().is_empty());
+    let notice = shell.visible_endpoint_notice.as_ref().unwrap();
+    assert_eq!((notice.title.as_str(), notice.body.as_str()), ("Not moved", "trainer is away."));
+}
+
+#[test]
+fn a_kept_helper_gets_its_tab_in_the_workspace_of_its_starter() {
+    use crate::api::schema::Method;
+    let keep = |machines: &[Machine]| {
+        let mut shell = by_workspace(machines);
+        lines(&mut shell);
+        shell.goes_to_machine(&id(1), None, std::time::Instant::now());
+        assert!(shell.activate_endpoint_projection(&id(1)));
+        lines(&mut shell);
+        let helper = machines[1].facts().session_facts.unwrap().from_far[0].agent.pane_id.clone();
+        let mut out = ClientShellInput::default();
+        shell.keep_child(helper.clone(), &mut out);
+        let asked = out.actions.iter().find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::AgentReattach(params) => Some(params.workspace_id.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        (shell, helper, asked.expect("the request"))
+    };
+    let machines = shop();
+    let (mut shell, _, part) = keep(&machines);
+    assert_eq!(part.as_deref(), Some("w1"), "the part that is there");
+    shell.join_kept(std::time::Instant::now());
+    assert!(shell.layout_writes.take_waiting().is_empty());
+
+    // Without a part there: a workspace of its own, which gets the mark as soon as it is there.
+    let mut machines = shop();
+    machines[1].spaces.clear();
+    machines[1].spaces.push(("Tools", None, vec![terminal("logs")]));
+    let (mut shell, helper, part) = keep(&machines);
+    assert_eq!(part, None);
+    shell.join_kept(std::time::Instant::now());
+    assert!(shell.layout_writes.take_waiting().is_empty(), "not there yet");
+    let mut layouts: Vec<_> = machines
+        .iter()
+        .map(|machine| (*machine.facts().session_facts.unwrap().shared.unwrap().layout).clone())
+        .collect();
+    let mut made = layouts[1].workspaces[0].clone();
+    made.id = "w2".into();
+    made.name = None;
+    for pane in made.tabs[0].panes.values_mut() {
+        pane.terminal = Some(helper.clone());
+    }
+    layouts[1].workspaces.push(made);
+    gives(&mut shell, &machines, layouts);
+    shell.join_kept(std::time::Instant::now());
+    let parts = shell.layout_writes.take_waiting();
+    assert!(parts.iter().any(|(machine, _)| *machine == id(1)), "{parts:?}");
+    shell.join_kept(std::time::Instant::now());
+    assert!(shell.layout_writes.take_waiting().is_empty(), "once");
+}
+
+/// The start really leaves: nothing else on that machine has to happen first.
+#[test]
+fn a_start_on_another_machine_is_sent_at_once() {
+    use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry};
+    type Sent = std::sync::Arc<std::sync::Mutex<Vec<crate::protocol::ClientMessage>>>;
+    struct Capture(Sent);
+    impl crate::client::endpoint::EndpointTransport for Capture {
+        fn send(&mut self, message: &crate::protocol::ClientMessage) -> std::io::Result<()> {
+            self.0.lock().unwrap().push(message.clone());
+            Ok(())
+        }
+    }
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let (here, there) = (Sent::default(), Sent::default());
+    let mut endpoints = EndpointRegistry::empty();
+    endpoints.insert(id(0), Capture(here.clone()), 1, EndpointNegotiation::default(), true);
+    endpoints.insert(id(1), Capture(there.clone()), 1, EndpointNegotiation::default(), false);
+    assert!(endpoints.set_active(&id(0)));
+    let mut out = ClientShellInput::default();
+    let start = super::elsewhere::StartThere {
+        machine: id(1),
+        home: Some((id(0), "w1".into())),
+        agent: None,
+        folder: None,
+    };
+    shell.start_there(start, &mut out);
+    crate::client::shell_runtime::dispatch_client_shell_actions(
+        out.actions,
+        &mut Default::default(),
+        &mut endpoints,
+        Some(&mut shell),
+        &mut Vec::new(),
+        &mut None,
+    )
+    .unwrap();
+    assert!(here.lock().unwrap().is_empty());
+    let there = there.lock().unwrap();
+    let [crate::protocol::ClientMessage::ClientShellEndpointRequest { request, .. }] = &there[..] else {
+        panic!("{there:?}");
+    };
+    assert!(request.contains("tab.create"), "{request}");
+}
+
+/// `Orders API` of devbox stands beside `Fix the login`, or alone in that tab, and has the focus.
+fn mixed(shell: &mut ClientShellState, machines: &[Machine], alone: bool) {
+    let view = |core: &str| json!({"core": core, "view": "0000000000000001", "since_ms": 1});
+    for (at, machine) in machines.iter().enumerate() {
+        let mut facts = machine.facts();
+        facts.core.revision += 5;
+        let revision = facts.core.revision;
+        let shared = facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap();
+        let mut value = serde_json::to_value(&*shared.layout).unwrap();
+        let tab = &mut value["workspaces"][0]["tabs"][0];
+        match at {
+            0 => {
+                tab["panes"]["w1:p8"] = json!({"app": {"shows": view("core-dev")}});
+                let both = json!({"split": "right", "ratio": 0.5, "first": {"pane": "w1:p1"}, "second": {"pane": "w1:p8"}});
+                tab["layout"] = if alone { json!({"pane": "w1:p8"}) } else { both };
+                if alone {
+                    tab["panes"].as_object_mut().unwrap().remove("w1:p1");
+                }
+                let mut pane = facts.core.panes[0].clone();
+                pane.pane_id = "w1:p8".into();
+                facts.core.focused_pane_id = Some("w1:p8".into());
+                if alone {
+                    facts.core.agents.retain(|agent| agent.pane_id != "w1:p1");
+                    facts.core.panes.retain(|pane| pane.pane_id != "w1:p1");
+                    for tab in &mut facts.core.tabs {
+                        (tab.label, tab.custom_label) = (tab.number.to_string(), false);
+                    }
+                }
+                facts.core.panes.push(pane);
+            }
+            1 => {
+                let mut shown = view("core-here");
+                shown["space"] = json!("w1");
+                tab["panes"]["w1:p1"]["shown"] = shown;
+            }
+            _ => {}
+        }
+        shared.layout = std::sync::Arc::new(apollo_layout::Layout::read(value).unwrap());
+        shell.install_endpoint_snapshot(&id(at), 1, facts, at == 0);
+        if at == 0 {
+            let mut surface = surface();
+            surface.projection_revision = revision;
+            shell.set_pane_surface(surface);
+        }
+    }
+    assert!(shell.read_far_layouts());
+}
+
+#[test]
+fn a_pane_of_another_machine_has_the_focus_as_that_program() {
+    for settings in ["", "[apollo.ui]\nsidebar_group_by = \"workspace\"\n"] {
+        let machines = shop();
+        let mut shell = window(settings, &machines);
+        mixed(&mut shell, &machines, false);
+        lines(&mut shell);
+        let focus = shell.tree.focus.as_ref().unwrap();
+        assert_eq!((focus.id.target.endpoint(), focus.name.as_str()), (&id(1), "Orders API"), "{settings}");
+        let row = row_of(&shell, "Orders API");
+        assert!(row.height > 0);
+        let rows = &shell.tree.roster.rows;
+        let focused: Vec<_> = rows.iter().filter_map(|row| row.pane()).filter(|pane| pane.focused).collect();
+        assert_eq!(focused.len(), 1, "{settings}");
+        assert_eq!(focused[0].label, "Orders API");
+    }
+}
+
+#[test]
+fn keys_right_after_a_step_to_a_pane_of_another_machine_wait_for_the_focus() {
+    use crate::api::schema::{Method, PaneTarget};
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    mixed(&mut shell, &machines, false);
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    let to = |pane: &str| Method::PaneFocus(PaneTarget { pane_id: pane.into() });
+    shell.push_endpoint_method(to("w1:p8"), &mut out);
+    assert!(!shell.types_ahead(), "it has the focus already");
+    shell.push_endpoint_method(to("w1:p1"), &mut out);
+    assert!(shell.types_ahead());
+    let typed = shell.handle_input_bytes(b"rm -r build\r");
+    assert!(typed.requests.is_empty() && typed.actions.is_empty(), "nothing goes to devbox");
+    // The focus can go to such a pane by any way, so every change holds the keys.
+    for to in [
+        to("w1:p2"),
+        Method::TabFocus(crate::api::schema::TabTarget { tab_id: "w1:t2".into() }),
+        Method::WorkspaceFocus(crate::api::schema::WorkspaceTarget { workspace_id: "w2".into() }),
+    ] {
+        let mut shell = by_workspace(&machines);
+        lines(&mut shell);
+        shell.push_endpoint_method(to.clone(), &mut out);
+        assert!(shell.types_ahead(), "{to:?}");
+    }
+}
+
+#[test]
+fn a_tab_with_only_a_program_of_another_machine_has_its_name() {
+    let machines = shop();
+    let mut shell = window("", &machines);
+    mixed(&mut shell, &machines, true);
+    let shown = bar(&mut shell);
+    assert!(shown.contains("Orders API") && !shown.contains("Tab"), "{shown}");
+}
+
+#[test]
+fn a_helper_of_a_helper_on_another_machine_stands_below_it() {
+    let mut machines = shop();
+    machines[1].helpers.push((runs("Read the log", "claude", AgentStatus::Working, 1), "core-dev/t21"));
+    let first = machines[1].facts().session_facts.unwrap().from_far[0].agent.pane_id.clone();
+    machines[1].helpers[1].1 = Box::leak(format!("core-dev/{first}").into_boxed_str());
+    let mut shell = by_workspace(&machines);
+    let shown = words(&mut shell);
+    assert!(!shown.iter().any(|line| line.contains("starter closed")), "{shown:?}");
+    let at = |name: &str| shown.iter().position(|line| line.contains(name)).unwrap();
+    assert!(at("Fix the login") < at("Load test") && at("Load test") < at("Read the log"), "{shown:?}");
+    assert!(at("Read the log") < at("Cart tests"), "{shown:?}");
+}
+
+#[test]
+fn closing_a_pane_says_what_ends_on_other_machines() {
+    let machines = shop();
+    let close = |shell: &mut ClientShellState| {
+        lines(shell);
+        let out = shell.handle_input_bytes(b"\x02x");
+        assert!(out.actions.is_empty(), "{:?}", out.actions);
+        dialog(shell)
+    };
+    let mut shell = by_workspace(&machines);
+    let shown = close(&mut shell);
+    assert!(shown.contains(&"Load test on devbox is not done and ends too.".into()), "{shown:?}");
+
+    // It started one more meanwhile: the person did not say yes to that.
+    let mut more = shop();
+    more[1].helpers.push((runs("Smoke test", "claude", AgentStatus::Working, 0), "core-here/t11"));
+    give(&mut shell, &more);
+    shell.set_pane_surface(surface());
+    lines(&mut shell);
+    assert!(shell.handle_input_bytes(b"\r").actions.is_empty());
+    let shown = dialog(&mut shell);
+    assert!(shown.contains(&"Smoke test on devbox is not done and ends too.".into()), "{shown:?}");
+    assert!(!shell.handle_input_bytes(b"\r").actions.is_empty());
+
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    cut(&mut shell, 1, 5);
+    let shown = close(&mut shell);
+    assert!(shown.contains(&"Load test ends when devbox is back.".into()), "{shown:?}");
 }

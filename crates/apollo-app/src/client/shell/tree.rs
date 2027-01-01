@@ -245,12 +245,19 @@ impl FocusPane {
         })
     }
 
-    fn from_endpoint(endpoint: &ClientShellEndpoint, tree: &Tree) -> Option<Self> {
+    /// The pane with the focus. One that shows a program of another machine is that program.
+    fn from_endpoint(
+        endpoint: &ClientShellEndpoint,
+        tree: &Tree,
+        far: Option<(&ClientShellEndpoint, &str)>,
+    ) -> Option<Self> {
+        let is_far = far.is_some();
+        let (endpoint, far) = far.map_or((endpoint, None), |(endpoint, pane)| (endpoint, Some(pane)));
         if endpoint.status != ClientEndpointStatus::Online {
             return None;
         }
         let s = endpoint.snapshot.as_deref()?;
-        let pane_id = s.focused_pane_id.as_deref()?;
+        let pane_id = far.or(s.focused_pane_id.as_deref())?;
         let pane = unique(s.panes.iter().filter(|p| p.pane_id == pane_id))?;
         let tab = unique(s.tabs.iter().filter(|t| t.tab_id == pane.tab_id))?;
         let ws = unique(
@@ -258,10 +265,9 @@ impl FocusPane {
                 .iter()
                 .filter(|w| w.workspace_id == pane.workspace_id),
         )?;
-        if tab.workspace_id != ws.workspace_id
-            || s.focused_workspace_id.as_deref() != Some(&ws.workspace_id)
-            || s.focused_tab_id.as_deref() != Some(&tab.tab_id)
-        {
+        let is_in_front = s.focused_workspace_id.as_deref() == Some(&ws.workspace_id)
+            && s.focused_tab_id.as_deref() == Some(&tab.tab_id);
+        if tab.workspace_id != ws.workspace_id || !(is_far || is_in_front) {
             return None;
         }
         let mut agents = s.agents.iter().filter(|a| a.pane_id == pane_id);
@@ -496,7 +502,15 @@ impl ClientShellState {
             let agents = &e.snapshot.as_deref()?.agents;
             match agents.iter().find(|a| Some(&a.pane_id) == peeked.as_ref()) {
                 Some(agent) => FocusPane::of_child(e, agent, &self.tree),
-                None => FocusPane::from_endpoint(e, &self.tree),
+                None => {
+                    let place = e.snapshot.as_deref()?.focused_pane_id.as_deref();
+                    let far = place.and_then(|place| self.far_target(place));
+                    let far = far.as_ref().and_then(|(machine, pane)| {
+                        let there = self.endpoints.iter().find(|one| one.endpoint_id == *machine)?;
+                        Some((there, pane.as_str()))
+                    });
+                    FocusPane::from_endpoint(e, &self.tree, far)
+                }
             }
         });
         let pin = self.tree.pin.as_ref();
@@ -554,7 +568,7 @@ impl ClientShellState {
             focus.workspace_ink = self
                 .endpoints
                 .iter()
-                .position(|e| e.endpoint_id == self.active_endpoint_id)
+                .position(|e| &e.endpoint_id == focus.id.target.endpoint())
                 .zip(focus.id.parent.as_ref())
                 .and_then(|(i, parent)| workspace_inks.get(&(i, parent.0.as_str())).copied());
         }
@@ -569,6 +583,7 @@ impl ClientShellState {
                 helpers: &helpers,
                 tree: &self.tree,
                 focus: focus.as_ref(),
+                front: (&self.active_endpoint_id, active),
                 only,
                 has_own_order: server_sorted,
                 folded: &|key| self.sidebar_memory.is_folded(BY_SPACE, key),

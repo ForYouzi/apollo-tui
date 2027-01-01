@@ -161,7 +161,8 @@ pub(super) fn far_helpers(endpoints: &[ClientShellEndpoint]) -> Vec<FarHelper<'_
         let mut panes = shared.layout.panes();
         let pane = panes.find(|(_, _, _, pane)| pane.has(terminal));
         let id = pane.map_or(terminal, |(_, _, id, _)| id);
-        let mut agents = endpoints[at].snapshot.as_deref()?.agents.iter();
+        let agents = endpoints[at].snapshot.as_deref()?.agents.iter();
+        let mut agents = agents.chain(facts(at)?.from_far.iter().map(|far| &far.agent));
         agents.any(|agent| agent.pane_id == id).then(|| (at, id.to_owned()))
     };
     let all = endpoints.iter().enumerate().flat_map(|(at, endpoint)| {

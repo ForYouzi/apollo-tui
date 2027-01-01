@@ -325,6 +325,13 @@ impl ClientShellState {
     }
 
     pub(crate) fn activate_endpoint_projection(&mut self, endpoint_id: &ClientEndpointId) -> bool {
+        let moving = self.take_moving();
+        let is_active = self.activate_projection(endpoint_id);
+        self.moves_on(moving);
+        is_active
+    }
+
+    fn activate_projection(&mut self, endpoint_id: &ClientEndpointId) -> bool {
         let pending_agent_reveal = self
             .pending_agent_reveal
             .take_if(|(target_endpoint, _)| target_endpoint == endpoint_id);

@@ -45,8 +45,12 @@ impl ClientShellState {
     /// The tabs where it can go.
     fn goal_rows(&self, moved: &super::super::tab_place::Moved, query: &str) -> Vec<PaletteRow> {
         let query = query.to_lowercase();
-        let tabs = self.tabs_for(moved).into_iter().map(|(into, workspace)| {
+        let far = self.far_tabs_for(moved);
+        let own = self.tabs_for(moved).into_iter().map(|(into, workspace)| {
             let name = self.tab_name(&into);
+            ((self.active_endpoint_id.clone(), into), name, workspace)
+        });
+        let tabs = own.chain(far).map(|(into, name, workspace)| {
             let action = PaletteAction::Place { moved: moved.clone(), into };
             let label = format!("{name} · {workspace}");
             self.catalog_row("move_into_tab", "Tabs", label, String::new(), action)

@@ -126,8 +126,19 @@ pub(super) fn dispatch_client_shell_actions(
         for far in shell.as_ref().map(|shell| shell.far_machines()).unwrap_or_default() {
             cancelled.extend(endpoint_commands.send_next(&far, endpoints, shell.as_deref()));
         }
-        if let Some(shell) = shell {
+        if let Some(shell) = shell.as_deref_mut() {
             for request_id in cancelled {
+                repaint |= shell.cancel_endpoint_request(&request_id);
+            }
+        }
+    }
+    // Nothing that is drawn here waits for these, so no change of the machine in front holds them.
+    for machine in shell.as_ref().map(|shell| shell.asked_elsewhere()).unwrap_or_default() {
+        if endpoints.active_id() == &machine {
+            continue;
+        }
+        for request_id in endpoint_commands.send_next(&machine, endpoints, shell.as_deref()) {
+            if let Some(shell) = shell.as_deref_mut() {
                 repaint |= shell.cancel_endpoint_request(&request_id);
             }
         }
