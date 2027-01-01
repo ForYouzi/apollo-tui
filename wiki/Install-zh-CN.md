@@ -66,13 +66,13 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/apo
 
 ## 智能体钩子
 
-Apollo 自己就能看出有哪些智能体在运行。钩子提供更多信息：对话，这样智能体在重启后能继续该对话；对某些智能体还包括状态。apollo-core 的[智能体](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents-zh-CN)页面列出了这些智能体。
+Apollo 自己就能看出有哪些智能体在运行。钩子提供更多信息：对话，这样智能体在重启后能继续该对话；对某些智能体还包括状态。它还会告诉 Claude Code、Codex 和 GitHub Copilot CLI：它们运行在 Apollo 中、在其中的 ID 和名称，以及优先使用 `apc`。Claude Code 会把你给它起的名称用作会话标题。apollo-core 的[智能体](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents-zh-CN)页面列出了这些智能体。
 
 - `apollo integration install <agent>` 添加钩子，例如 `apollo integration install claude`。
 - `apollo integration uninstall <agent>` 移除钩子。
 - `apollo integration status` 显示所有钩子。加上 `--outdated-only` 时只显示已过期的钩子。
 
-智能体钩子向 apollo-core 报告，不需要任何 Apollo 程序。每次升级后，`apollo integration status` 会列出已过期的钩子。请对其中每一个重新运行 `apollo integration install <agent>`。
+智能体钩子向 apollo-core 报告，不需要任何 Apollo 程序。打开窗口时，Apollo 会重新写入这台电脑上旧版本的钩子。只有在仅改动它自己的文件时才会这样做：你的设置保持不变，更新版本的钩子保持不变，原本没有的钩子不会被安装。`apollo integration status` 会列出仍然过期的钩子，也包括另一台机器上的。请对其中每一个运行 `apollo integration install <agent>`。
 
 ## 下载
 
@@ -86,7 +86,7 @@ Apollo 自己就能看出有哪些智能体在运行。钩子提供更多信息�
 
 新版本只使用 `vX.Y.Z` 格式的标签，例如 `v0.2.0`。每段数字只能是零，或以非零数字开头。不要添加其他前缀、预览版后缀或构建元数据。历史版本保留原有标签和下载地址。手动运行工作流只会构建并检查文件，不会发布。
 
-GitHub 发行说明由 CI 自动生成，不作为文件保存在仓库或下载包中。比较起点为第一父提交链上最近发布的 Apollo 稳定版，且该版本须包含匹配的 Apollo 压缩包和校验和文件。上游标签和历史预览版不作为起点。说明列出已合入的 fork PR，以及由这些 PR 处理或归入确切版本里程碑（如 `apollo v0.2.0` 或 `v0.2.0`）且已完成的议题。在 PR 描述中可单独写一行 `Refs #28`，关联本次发布期间已完成的议题。未关闭或标记为不计划的议题不会列为已解决。
+GitHub 发行说明由 CI 自动生成，不作为文件保存在仓库或下载包中。它说明有哪些新内容、可下载的文件、已解决的议题、自上个版本以来的提交，以及检查了什么。比较起点为第一父提交链上最近发布的 Apollo 稳定版，且该版本须包含匹配的 Apollo 压缩包和校验和文件。上游标签和历史预览版不作为起点。说明为 `master` 上的每个提交列出一行并链接到其 PR，还列出由这些 PR 处理或归入确切版本里程碑（如 `apollo v0.2.0` 或 `v0.2.0`）且已完成的议题。在 PR 描述中可单独写一行 `Refs #28`，关联本次发布期间已完成的议题。未关闭或标记为不计划的议题不会列为已解决。
 
 ## 校验并安装
 

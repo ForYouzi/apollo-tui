@@ -86,19 +86,66 @@ pub(crate) fn uninstall_target(target: IntegrationTarget) -> io::Result<Vec<Stri
     uninstall(agent_of(target))
 }
 
+/// Whether the agent is new enough for its hook. What is not clear is only a warning.
+fn check_version(place: &Place, agent: Agent) -> io::Result<Option<String>> {
+    let Some(needed) = hooks::needed_version(agent) else {
+        return Ok(None);
+    };
+    let answer = programs::ask(place, needed.argv);
+    needed.check(answer.as_deref()).map_err(io::Error::other)
+}
+
 pub(crate) fn install(agent: Agent) -> io::Result<Vec<String>> {
     let place = place();
-    let warning = match hooks::needed_version(agent) {
-        Some(needed) => {
-            let answer = programs::ask(place, needed.argv);
-            needed.check(answer.as_deref()).map_err(io::Error::other)?
-        }
-        None => None,
-    };
+    let warning = check_version(place, agent)?;
     let mut told = change(place, agent, hooks::install)?;
     told.extend(warning);
     tracing::info!("installed the hooks of {}", hooks::name(agent));
     Ok(told)
+}
+
+/// Writes the hooks of an older Apollo again on this computer, and gives their agents. The settings
+/// of a person stay as they are: a hook that needs something there waits for the person.
+pub(crate) fn renew_outdated() -> io::Result<Vec<Agent>> {
+    let place = place();
+    if !place.is_here() {
+        return Ok(Vec::new());
+    }
+    let mut renewed = Vec::new();
+    for (agent, hook) in hook_states()? {
+        // One of a newer Apollo stays, and so does one that is broken in another way.
+        let is_old = hook.installed.is_some_and(|version| version < hook.expected);
+        if hook.state != IntegrationStatusKind::Outdated || !is_old {
+            continue;
+        }
+        let name = hooks::name(agent);
+        match renew(place, agent) {
+            Ok(true) => {
+                tracing::info!("renewed the hooks of {name}");
+                renewed.push(agent);
+            }
+            Ok(false) => tracing::info!("the hooks of {name} are old and need more than our files"),
+            Err(error) => tracing::info!(
+                "cannot renew the hooks of {name}: {}",
+                crate::logging::known(&error)
+            ),
+        }
+    }
+    Ok(renewed)
+}
+
+/// Whether it did: only when every file it takes is ours and there already.
+fn renew(place: &Place, agent: Agent) -> io::Result<bool> {
+    let machine = machine(place)?;
+    let files = Looked::at(place, hooks::needs(agent, &machine));
+    let plan = hooks::install(agent, &machine, &files).map_err(io::Error::other)?;
+    let is_ours = |step: &Step| matches!(step, Step::Put { before: Some(_), .. });
+    if !plan.trouble.is_empty() || !plan.steps.iter().all(is_ours) {
+        return Ok(false);
+    }
+    check_version(place, agent)?;
+    carry_out(place, plan)?;
+    Ok(true)
 }
 
 pub(crate) fn uninstall(agent: Agent) -> io::Result<Vec<String>> {

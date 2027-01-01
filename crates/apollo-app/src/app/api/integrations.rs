@@ -39,21 +39,26 @@ impl App {
         }
     }
 
-    /// Looks once at the hooks of another machine.
-    pub(crate) fn look_at_hooks_there(&self) {
+    /// Looks once at the hooks of another machine. Here it is known how they are, and those of an
+    /// older Apollo are written again.
+    pub(crate) fn look_at_hooks(&self) {
+        let is_here = crate::place::place().is_here();
         let event_tx = self.event_tx.clone();
         let spawned = crate::thread_spawn::spawn_named("apollo-hooks", move || {
+            if is_here && integration::renew_outdated().is_ok_and(|renewed| renewed.is_empty()) {
+                return;
+            }
             match integration::integration_recommendations() {
                 Ok(now) => drop(event_tx.blocking_send(AppEvent::HooksSeen(now))),
                 Err(error) => tracing::debug!(
-                    "cannot look at the hooks of the other machine: {}",
+                    "cannot look at the hooks: {}",
                     crate::logging::known(&error)
                 ),
             }
         });
         if let Err(error) = spawned {
             tracing::debug!(
-                "cannot look at the hooks of the other machine: {}",
+                "cannot look at the hooks: {}",
                 crate::logging::known(&error)
             );
         }

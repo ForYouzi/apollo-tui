@@ -440,6 +440,34 @@ done
 }
 
 #[test]
+fn a_window_writes_the_hook_of_an_older_apollo_again() {
+    let Some(world) = world("old-hook") else {
+        return;
+    };
+    hook_of(&world, "claude", ".claude/settings.json");
+    let script = world.root.join("h/.claude/hooks/apollo-agent-state.sh");
+    let new = std::fs::read_to_string(&script).unwrap();
+    let mark = "APOLLO_INTEGRATION_VERSION=";
+    let line = new.lines().find(|line| line.contains(mark)).unwrap();
+    let old = new.replacen(line, &format!("# {mark}1"), 1);
+    std::fs::write(&script, &old).unwrap();
+    works(&world, &["agent", "list"]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        std::fs::read_to_string(&script).unwrap(),
+        old,
+        "a command writes none"
+    );
+
+    let _window = Window::open_known(&world);
+    wait_until("the hook is new", || {
+        std::fs::read_to_string(&script).unwrap() == new
+    });
+    let codex = world.root.join("h/.codex");
+    assert!(!codex.exists(), "nothing else is installed");
+}
+
+#[test]
 fn a_hook_that_only_talks_to_core_is_heard_with_no_window_open() {
     let Some(world) = world("hooks") else { return };
     let claude = hook_of(&world, "claude", ".claude/settings.json");
