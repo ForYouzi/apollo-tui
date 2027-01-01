@@ -839,6 +839,11 @@ pub(crate) fn follow_clock_of_core(now_ms: u64) {
     CORE_IS_AHEAD_MS.store(ahead, Ordering::Relaxed);
 }
 
+/// How far the clock of core is ahead of the one here, in milliseconds.
+pub(crate) fn core_is_ahead_ms() -> i64 {
+    CORE_IS_AHEAD_MS.load(Ordering::Relaxed)
+}
+
 fn local_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

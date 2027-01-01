@@ -61,6 +61,8 @@ pub(super) fn same_metadata_except_running_elapsed(
                 kept,
                 installed_agents,
                 notice,
+                from_far,
+                shared,
             } = previous;
             hostname == &candidate.hostname
                 && tab_focus == &candidate.tab_focus
@@ -74,6 +76,8 @@ pub(super) fn same_metadata_except_running_elapsed(
                 && kept == &candidate.kept
                 && installed_agents == &candidate.installed_agents
                 && notice == &candidate.notice
+                && from_far == &candidate.from_far
+                && shared == &candidate.shared
                 && terminal_commands.len() == candidate.terminal_commands.len()
                 && terminal_commands
                     .iter()
@@ -104,6 +108,29 @@ pub(super) fn snapshot(
         .core
 }
 
+fn client_agent(agent: crate::api::schema::AgentInfo, focused: bool) -> protocol::ClientShellAgent {
+    let mut state_labels = agent.state_labels.into_iter().collect::<Vec<_>>();
+    state_labels.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut tokens = agent.tokens.into_iter().collect::<Vec<_>>();
+    tokens.sort_by(|left, right| left.0.cmp(&right.0));
+    protocol::ClientShellAgent {
+        pane_id: agent.pane_id,
+        workspace_id: agent.workspace_id,
+        tab_id: agent.tab_id,
+        name: agent.name,
+        display_agent: agent.display_agent,
+        agent: agent.agent,
+        title: agent.title,
+        terminal_title: agent.terminal_title,
+        terminal_title_stripped: agent.terminal_title_stripped,
+        agent_status: agent.agent_status,
+        state_change_seq: agent.state_change_seq,
+        state_labels,
+        tokens,
+        focused,
+    }
+}
+
 pub(super) fn snapshot_with_completions(
     app: &app::App,
     boot_id: &str,
@@ -116,7 +143,9 @@ pub(super) fn snapshot_with_completions(
 ) {
     let snapshot = app.session_metadata_snapshot();
     let command_sample_at = std::time::Instant::now();
-    let children = app.child_agents();
+    let (from_far, children): (Vec<_>, Vec<_>) =
+        app.child_agents().into_iter().partition(|child| child.is_from_far);
+    let without_pane = || children.iter().chain(&from_far);
     let detached_agents = app.collect_detached_agent_infos_for_snapshot();
     let session_facts = Some(protocol::endpoint::SessionFacts {
         hostname: protocol::endpoint::panes_hostname().map(str::to_owned),
@@ -128,7 +157,7 @@ pub(super) fn snapshot_with_completions(
         agent_details: snapshot
             .agents
             .iter()
-            .chain(children.iter().map(|child| &child.info))
+            .chain(without_pane().map(|child| &child.info))
             .map(|agent| {
                 (
                     agent.pane_id.clone(),
@@ -155,7 +184,7 @@ pub(super) fn snapshot_with_completions(
             .panes
             .iter()
             .map(|pane| (&pane.pane_id, &pane.terminal_id))
-            .chain(children.iter().map(|child| (&child.info.pane_id, &child.info.terminal_id)))
+            .chain(without_pane().map(|child| (&child.info.pane_id, &child.info.terminal_id)))
             .filter_map(|(key, terminal)| {
                 let terminal = app.state.terminals.get(terminal.as_str())?;
                 Some((key.clone(), terminal.shown_names()?))
@@ -164,7 +193,7 @@ pub(super) fn snapshot_with_completions(
         status_ages_ms: snapshot
             .agents
             .iter()
-            .chain(children.iter().map(|child| &child.info))
+            .chain(without_pane().map(|child| &child.info))
             .map(|agent| (&agent.pane_id, &agent.terminal_id))
             .chain(detached_agents.iter().map(|agent| (&agent.terminal_id, &agent.terminal_id)))
             .filter_map(|(key, terminal)| Some((key.clone(), app.status_age_ms(terminal)?)))
@@ -173,8 +202,7 @@ pub(super) fn snapshot_with_completions(
             .iter()
             .map(|child| (child.info.pane_id.clone(), child.starter.clone()))
             .collect(),
-        going_on: children
-            .iter()
+        going_on: without_pane()
             .filter(|child| child.goes_on)
             .map(|child| child.info.pane_id.clone())
             .collect(),
@@ -192,6 +220,14 @@ pub(super) fn snapshot_with_completions(
         detached_agents,
         installed_agents: app.installed_agents.clone(),
         notice: app.own_notice.clone(),
+        from_far: from_far
+            .iter()
+            .map(|child| protocol::endpoint::FarAgent {
+                agent: client_agent(child.info.clone(), false),
+                starter: child.starter.id.clone(),
+            })
+            .collect(),
+        shared: app.layout_for_windows(),
     });
     let completions = protocol::endpoint::EndpointAgentCompletions {
         boot_id: boot_id.to_owned(),
@@ -321,28 +357,8 @@ pub(super) fn snapshot_with_completions(
         .into_iter()
         .chain(children.into_iter().map(|child| child.info))
         .map(|agent| {
-            let pane_id = agent.pane_id;
-            let focused = focused_pane_id.as_deref() == Some(pane_id.as_str());
-            let mut state_labels = agent.state_labels.into_iter().collect::<Vec<_>>();
-            state_labels.sort_by(|left, right| left.0.cmp(&right.0));
-            let mut tokens = agent.tokens.into_iter().collect::<Vec<_>>();
-            tokens.sort_by(|left, right| left.0.cmp(&right.0));
-            protocol::ClientShellAgent {
-                pane_id,
-                workspace_id: agent.workspace_id,
-                tab_id: agent.tab_id,
-                name: agent.name,
-                display_agent: agent.display_agent,
-                agent: agent.agent,
-                title: agent.title,
-                terminal_title: agent.terminal_title,
-                terminal_title_stripped: agent.terminal_title_stripped,
-                agent_status: agent.agent_status,
-                state_change_seq: agent.state_change_seq,
-                state_labels,
-                tokens,
-                focused,
-            }
+            let focused = focused_pane_id.as_deref() == Some(agent.pane_id.as_str());
+            client_agent(agent, focused)
         })
         .collect();
 

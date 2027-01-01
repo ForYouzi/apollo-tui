@@ -63,6 +63,13 @@ pub(crate) struct ChildAgent {
     pub starter: Starter,
     /// It lives on when that one ends.
     pub goes_on: bool,
+    /// The one where it all began runs on another machine.
+    pub is_from_far: bool,
+}
+
+/// Whether this terminal runs on the machine of another core: then its id comes first.
+fn is_far(id: &str) -> bool {
+    id.contains('/')
 }
 
 /// The pane that shows a terminal, or the id that a child has in place of one.
@@ -71,14 +78,14 @@ pub(super) fn pane_showing(state: &AppState, id: &TerminalId) -> Option<PaneId> 
     pane_of_terminal(state, id).or_else(|| Some(state.children.iter().find(child)?.pane_id))
 }
 
-/// Who started `id`, up to the first one with a place. None when that way ends somewhere else.
+/// Who started `id`, up to the first one with a place, or on another machine. None when that way ends somewhere else.
 fn starters(records: &Records, id: &str, placed: &HashSet<&str>) -> Option<Vec<TerminalId>> {
     let mut found = Vec::new();
     let mut record = records.get(id)?;
     while found.len() < CHAIN_MAX {
         let parent = record.parent.as_deref()?;
         found.push(TerminalId::of_core(parent));
-        if placed.contains(parent) {
+        if placed.contains(parent) || is_far(parent) {
             return Some(found);
         }
         record = records.get(parent).filter(|record| record.pid.is_some())?;
@@ -267,6 +274,7 @@ impl App {
                     info: self.child_info(&child.terminal_id)?,
                     starter: self.starter_of(child)?,
                     goes_on: self.goes_on(child),
+                    is_from_far: child.starters.last().is_some_and(|id| is_far(id.as_str())),
                 })
             })
             .collect()
@@ -311,6 +319,10 @@ impl App {
     }
 
     fn starter(&self, id: &TerminalId) -> Option<Starter> {
+        if is_far(id.as_str()) {
+            // Only a window that has both machines knows what it is called.
+            return Some(Starter { id: id.to_string(), name: id.to_string() });
+        }
         let pane = pane_of_terminal(&self.state, id);
         let pane = pane.and_then(|pane| self.public_pane_id(self.find_pane(pane)?.0, pane));
         Some(Starter {

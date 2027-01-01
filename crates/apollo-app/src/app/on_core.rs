@@ -725,6 +725,16 @@ impl App {
         self.settle(result)
     }
 
+    /// The shared layout, for a window that shows several machines.
+    pub(crate) fn layout_for_windows(&self) -> Option<crate::protocol::endpoint::SharedLayout> {
+        let on = self.on_core.as_ref()?;
+        Some(crate::protocol::endpoint::SharedLayout {
+            core: self.core()?.id().to_owned(),
+            ahead_ms: crate::app::core_is_ahead_ms(),
+            layout: on.shared.for_windows(),
+        })
+    }
+
     /// Changes the shared layout by a rule of the crate, which also moves what this program doesn't
     /// show. What the state has and nobody wrote yet comes before it.
     pub(super) fn change_by_rule(

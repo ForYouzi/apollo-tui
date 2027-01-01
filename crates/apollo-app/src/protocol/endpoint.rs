@@ -154,6 +154,72 @@ pub(crate) struct SessionFacts {
     /// The last of its own notices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) notice: Option<OwnNotice>,
+    /// The agents without a pane that somebody on another machine started, and those that they
+    /// started. They are not among the agents: an older window has no place for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "decode_optional_list")]
+    pub(crate) from_far: Vec<FarAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "decode_optional")]
+    pub(crate) shared: Option<SharedLayout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FarAgent {
+    /// Its terminal is in place of a pane.
+    pub(crate) agent: super::ClientShellAgent,
+    /// The terminal of the one that started it. On another machine the id of its core is before it.
+    pub(crate) starter: String,
+}
+
+/// The layout that all clients of a machine share. A window that has several machines shows with it
+/// what belongs together.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SharedLayout {
+    pub(crate) core: String,
+    /// How far the clock of that core is ahead of the one here.
+    #[serde(default)]
+    pub(crate) ahead_ms: i64,
+    #[serde(serialize_with = "write_layout", deserialize_with = "read_layout")]
+    pub(crate) layout: std::sync::Arc<apollo_layout::Layout>,
+}
+
+impl PartialEq for SharedLayout {
+    fn eq(&self, other: &Self) -> bool {
+        // Two copies of one version are the same thing in the process that sends it.
+        let same = std::sync::Arc::ptr_eq(&self.layout, &other.layout);
+        (&self.core, self.ahead_ms) == (&other.core, other.ahead_ms)
+            && (same || self.layout == other.layout)
+    }
+}
+
+impl Eq for SharedLayout {}
+
+fn write_layout<S: serde::Serializer>(
+    layout: &std::sync::Arc<apollo_layout::Layout>,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    layout.as_ref().serialize(to)
+}
+
+fn read_layout<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<std::sync::Arc<apollo_layout::Layout>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    let layout = apollo_layout::Layout::read(value);
+    layout.map(std::sync::Arc::new).map_err(serde::de::Error::custom)
+}
+
+/// What a newer version writes in another form is as if it was not there.
+fn decode_optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+fn decode_optional_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let all = value.as_array().into_iter().flatten();
+    Ok(all.filter_map(|one| serde_json::from_value(one.clone()).ok()).collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

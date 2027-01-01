@@ -232,6 +232,8 @@ struct Core {
     layout: Layout,
     version: u64,
     connection: u64,
+    /// A copy of it for windows, and of which connection and version.
+    copy: Option<((u64, u64), Arc<Layout>)>,
     loaded: bool,
     changing: bool,
     /// The next pane whose program starts.
@@ -272,6 +274,7 @@ impl Shared {
                 layout: Layout::default(),
                 version: 0,
                 connection: 0,
+                copy: None,
                 loaded: false,
                 changing: false,
                 coming: Coming::default(),
@@ -306,6 +309,19 @@ impl Shared {
     pub(crate) fn layout(&self) -> (Layout, u64) {
         let core = self.core();
         (core.layout.clone(), core.version)
+    }
+
+    /// The same for a window, which also has those of other machines. One that did not change is not
+    /// copied again.
+    pub(crate) fn for_windows(&self) -> Arc<Layout> {
+        let mut core = self.core();
+        let version = (core.connection, core.version);
+        if let Some((_, layout)) = core.copy.as_ref().filter(|(of, _)| *of == version) {
+            return layout.clone();
+        }
+        let layout = Arc::new(core.layout.clone());
+        core.copy = Some((version, layout.clone()));
+        layout
     }
 
     /// Whether the state has this version of the layout, or a newer one, as this connection
