@@ -736,6 +736,7 @@ mod tests {
                 HEALTH_CHECK_CAPABILITY.to_string(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.to_string(),
                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
+                SURFACE_PLACES_CAPABILITY.to_string(),
             ]
         );
     }

@@ -21,8 +21,6 @@ struct Mixed {
     size: (u16, u16),
     /// How much of its output was for another size.
     old: usize,
-    near: String,
-    place: String,
     far: String,
 }
 
@@ -43,7 +41,7 @@ impl Mixed {
         let place = world.shell(&[], Some(&near), "hidden");
         world.opens("apollo-mixed", &format!("{place}=office={far}"));
         let window = world.window_of("apollo-mixed", &[]);
-        let mixed = Self { world, window, size: (200, 30), old: 0, near, place, far };
+        let mixed = Self { world, window, size: (200, 30), old: 0, far };
         mixed.sees("nearby>");
         mixed.sees("faraway>");
         assert!(!mixed.shown().contains("hidden>"), "{}", mixed.shown());
@@ -95,7 +93,8 @@ impl Mixed {
     fn resize(&mut self, cols: u16, rows: u16) {
         self.old = self.bytes();
         self.size = (cols, rows);
-        let size = PtySize { rows, cols, ..PtySize::default() };
+        // Cells of 10 by 20 pixels.
+        let size = PtySize { rows, cols, pixel_width: cols * 10, pixel_height: rows * 20 };
         self.window._master.resize(size).unwrap();
     }
 
@@ -130,7 +129,8 @@ impl World {
     fn opens(&self, program: &str, shows: &str) {
         let apollo = self.path("here/bin/apollo");
         let text = format!(
-            "#!/bin/sh\nAPOLLO_TRY_FAR_PANE='{shows}' exec '{}' \"$@\"\n",
+            "#!/bin/sh\nexport APOLLO_TRY_FAR_PANE='{shows}' APOLLO_TRY_COUNT='{}'\nexec '{}' \"$@\"\n",
+            self.path("").display(),
             apollo.display()
         );
         self.program(&format!("here/bin/{program}"), &text);
@@ -255,7 +255,7 @@ impl Mixed {
         std::fs::write(self.world.path("there/h/sizes.py"), SIZES).unwrap();
         self.goes_to("faraway>");
         // Its own screen has no bar for scrolling, so one column more.
-        self.says("python3 sizes.py", "#29 99 ");
+        self.says("stty -echo; python3 sizes.py", "#29 99 ");
     }
 
     /// Whether the last column of the window is the right edge of the picture from there, and the
@@ -282,7 +282,8 @@ impl Mixed {
 
 #[test]
 fn a_program_there_gets_the_size_of_its_place() {
-    let Some(mut mixed) = Mixed::new("siz", None) else {
+    let line = std::env::var("TRY_LINE");
+    let Some(mut mixed) = Mixed::new("siz", line.ok().map(|ms| Duration::from_millis(ms.parse().unwrap()))) else {
         return;
     };
     mixed.draws_sizes();
@@ -341,8 +342,10 @@ fn two_windows_show_the_same_program_in_two_sizes() {
     mixed.says("echo typed-$here", "typed-nearby");
     std::thread::sleep(Duration::from_millis(500));
     eprintln!("used beside it: {}", mixed.far_size());
+    let begun = Instant::now();
     drop(whole);
-    eprintln!("the other window closed: {:?}", mixed.whole_after("29 99"));
+    mixed.whole_after("29 99");
+    eprintln!("the other window closed: {:?}", begun.elapsed());
 }
 
 impl World {
@@ -434,4 +437,216 @@ fn a_cut_line_stops_only_the_far_pane() {
     eprintln!("{}", mixed.shown());
     assert!(!mixed.shown().contains("lost-"), "{}", mixed.shown());
     assert!(mixed.shown().contains("meanwhile-faraway"));
+}
+
+/// What goes over each line, in bytes: to the other machine and from it, from each engine to the
+/// window, and from the window to the terminal.
+#[derive(Clone, Copy)]
+struct Sums([u64; 5]);
+
+impl Mixed {
+    fn sums(&self) -> Sums {
+        let (to, from) = self.world.counted();
+        let engine = |name: &str| {
+            let sum = std::fs::read_to_string(self.world.path(&format!("sum-{name}"))).unwrap_or_default();
+            sum.parse().unwrap_or(0)
+        };
+        Sums([to, from, engine("there"), engine("here"), self.bytes() as u64])
+    }
+
+    fn tells(&self, what: &str, before: Sums, per: u64) {
+        let now = self.sums();
+        let each: Vec<_> = now.0.iter().zip(before.0).map(|(now, before)| (now - before) / per).collect();
+        eprintln!(
+            "  {what}: to there {}, from there {}, its engine {}, engine here {}, terminal {}",
+            each[0], each[1], each[2], each[3], each[4]
+        );
+    }
+
+    /// Until the window wrote this, without a look at the whole screen, which takes time.
+    fn writes(&self, text: &str, after: usize) -> Duration {
+        let begun = Instant::now();
+        loop {
+            let all = self.window.screen.lock().unwrap();
+            if all[after..].windows(text.len()).any(|part| part == text.as_bytes()) {
+                return begun.elapsed();
+            }
+            drop(all);
+            assert!(begun.elapsed() < SOON, "no {text:?} on:\n{}", self.shown());
+            std::thread::sleep(Duration::from_micros(300));
+        }
+    }
+
+    /// The left upper cells and the sizes of the pictures on the screen.
+    fn pictures(&self) -> Vec<(i32, i32, u32, u32)> {
+        let drawn = self.window.screen.lock().unwrap()[self.old..].to_vec();
+        let mut screen = ghostty_vt::Terminal::new(self.size.0, self.size.1, 0).unwrap();
+        screen.resize(self.size.0, self.size.1, 10, 20).unwrap();
+        screen.enable_kitty_graphics().unwrap();
+        screen.write(&drawn);
+        let mut pictures: Vec<_> = screen
+            .kitty_image_placements()
+            .unwrap()
+            .iter()
+            .map(|one| {
+                let at = &one.render;
+                (at.viewport_col, at.viewport_row, at.grid_cols, at.grid_rows)
+            })
+            .collect();
+        pictures.sort();
+        pictures
+    }
+
+    fn measure(&mut self, what: &str) {
+        eprintln!("{what}");
+        self.goes_to("faraway>");
+        self.window.press("clear\r");
+        std::thread::sleep(Duration::from_secs(1));
+        let before = self.sums();
+        let mut times = Vec::new();
+        for key in "QWYVNQWYVNQWYVNQWYVNQWYVNQWYVNQWYVNQWYVN".chars() {
+            let after = self.bytes();
+            self.window.press(&key.to_string());
+            times.push(self.writes(&key.to_string(), after));
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        times.sort();
+        eprintln!("  a key: middle {:?}, slowest {:?}", times[times.len() / 2], times[times.len() - 1]);
+        self.tells("a key", before, times.len() as u64);
+
+        let lines = "clear; for a in 0 1 2 3 4 5 6 7 8 9; do for b in 0 1 2 3 4 5 6 7 8 9; do \
+            echo \"line $a$b of a text that goes up, with $b$a words in it\"; sleep 0.03; done; done";
+        self.window.press("\x15");
+        self.says(lines, "line 29 of");
+        std::thread::sleep(Duration::from_millis(300));
+        let before = self.sums();
+        self.sees("line 89 of");
+        self.tells("a line that scrolls", before, 60);
+        self.sees("line 99 of");
+        std::thread::sleep(Duration::from_millis(500));
+
+        // 100 by 100 pixels without any order.
+        let before = self.sums();
+        let begun = Instant::now();
+        self.window.press("clear; python3 image.py\r");
+        while !self.pictures().iter().any(|one| one.0 > 100) {
+            assert!(begun.elapsed() < SOON, "{:?}\n{}", self.pictures(), self.shown());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        eprintln!("  an image: {:?}, at {:?}", begun.elapsed(), self.pictures());
+        std::thread::sleep(Duration::from_millis(500));
+        self.tells("an image of 30000 bytes", before, 1);
+        let before = self.sums();
+        self.window.press("for a in 1 2 3 4 5; do echo $a; sleep 0.1; done\r");
+        std::thread::sleep(Duration::from_secs(1));
+        self.tells("a line below it", before, 7);
+        eprintln!("  then at {:?}", self.pictures());
+    }
+}
+
+const IMAGE: &str = r#"
+import base64, os, random
+random.seed(7)
+data = base64.b64encode(bytes(random.randrange(256) for _ in range(30000))).decode()
+parts = [data[at:at + 4096] for at in range(0, len(data), 4096)]
+for number, part in enumerate(parts):
+    first = "a=T,f=24,s=100,v=100,i=1," if number == 0 else ""
+    more = int(number < len(parts) - 1)
+    os.write(1, f"\x1b_G{first}q=2,m={more};{part}\x1b\\".encode())
+os.write(1, b"\r\n")
+"#;
+
+fn measured(name: &str, delay: u64) {
+    let line = Duration::from_millis(delay);
+    let Some(mut mixed) = Mixed::new(name, Some(line)) else {
+        return;
+    };
+    for computer in ["here", "there"] {
+        std::fs::write(mixed.world.path(computer).join("h/image.py"), IMAGE).unwrap();
+    }
+    mixed.resize(200, 30);
+    mixed.sees("faraway>");
+    mixed.measure(&format!("{delay} ms, in a tab here:"));
+    // The same picture with the same number beside it.
+    mixed.goes_to("nearby>");
+    mixed.window.press("python3 image.py\r");
+    wait("two pictures", || (mixed.pictures().len() == 2).then_some(()));
+    eprintln!("  both: {:?}", mixed.pictures());
+
+    // The same pane in its own tab there, beside another one, so that it has the same width.
+    let Mixed { world, window, far, .. } = mixed;
+    drop(window);
+    let split = ["--machine", "office", "pane", "split", &far, "--direction", "left"];
+    if !world.run(&split).status.success() {
+        let made = world.json(&["--machine", "office", "pane", "split", &far, "--direction", "right"]);
+        let beside = text(&made["result"]["pane"]["pane_id"]);
+        world.says(&["--machine", "office", "pane", "swap", "--source-pane", &far, "--target-pane", &beside]);
+        world.says(&["--machine", "office", "pane", "run", &beside, "PS1='other> '; clear"]);
+    }
+    world.opens("apollo-whole", "");
+    world.select_machine();
+    let window = world.window_of("apollo-whole", &[]);
+    let mut whole = Mixed { world, window, size: (200, 30), old: 0, far: String::new() };
+    whole.sees("faraway>");
+    whole.resize(200, 30);
+    whole.sees("faraway>");
+    whole.measure(&format!("{delay} ms, in its own tab there:"));
+}
+
+#[test]
+fn what_it_costs() {
+    let delays = std::env::var("TRY_DELAYS").unwrap_or_else(|_| "0".into());
+    for delay in delays.split(',').map(|delay| delay.parse().unwrap()) {
+        measured(&format!("m{delay}"), delay);
+    }
+}
+
+#[test]
+fn the_wheel_and_a_selection_are_for_the_far_pane() {
+    let Some(mut mixed) = Mixed::new("sel", None) else {
+        return;
+    };
+    mixed.goes_to("faraway>");
+    mixed.says("for n in 1 2 3 4 5 6 7 8 9; do for m in 0 1 2 3 4 5 6 7 8 9; do echo row-$n$m; done; done", "row-99");
+    std::thread::sleep(Duration::from_millis(300));
+    let (x, y) = (130, 10);
+    for _ in 0..10 {
+        mixed.window.press(&format!("\x1b[<64;{x};{y}M"));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    mixed.sees("row-50");
+    assert!(!mixed.shown().contains("row-99"), "{}", mixed.shown());
+    eprintln!("{}", mixed.shown());
+    let (x, y) = mixed.at("row-50");
+    let after = mixed.bytes();
+    mixed.window.press(&format!("\x1b[<0;{x};{y}M"));
+    std::thread::sleep(Duration::from_millis(100));
+    mixed.window.press(&format!("\x1b[<32;{};{y}M\x1b[<0;{};{y}m", x + 5, x + 5));
+    // `row-50`, for the clipboard.
+    eprintln!("copied after {:?}", mixed.writes("cm93LTUw", after));
+    // A key goes to the end again.
+    mixed.says("echo typed-$here", "typed-faraway");
+}
+
+#[test]
+fn a_person_goes_to_the_other_machine_and_back() {
+    let Some(mut mixed) = Mixed::new("go", None) else {
+        return;
+    };
+    mixed.draws_sizes();
+    for app in ["apollo", "apollo-dev"] {
+        let config = mixed.world.path("here/c").join(app).join("config.toml");
+        std::fs::write(config, "onboarding = false\n[ui]\nsidebar_start_collapsed = false\n").unwrap();
+    }
+    mixed.window = mixed.world.window_of("apollo-mixed", &[]);
+    mixed.sees("nearby>");
+    for round in 1..=3 {
+        mixed.sees("│#29 79 ");
+        eprintln!("{round}\n{}", mixed.shown());
+        mixed.goes_to("faraway");
+        mixed.sees("#29 160 ");
+        mixed.sees("office");
+        mixed.goes_to("nearby");
+        mixed.sees("nearby>");
+    }
 }
