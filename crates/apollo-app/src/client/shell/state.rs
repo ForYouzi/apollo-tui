@@ -302,6 +302,11 @@ pub(crate) enum ClientShellAction {
         endpoint_id: ClientEndpointId,
         target: Option<ClientEndpointFocusTarget>,
     },
+    /// For a machine that is not in front.
+    Elsewhere {
+        endpoint_id: ClientEndpointId,
+        request: Box<crate::api::schema::Request>,
+    },
     ReplayMouse(Vec<crossterm::event::MouseEvent>),
     Keybind(crate::input::KeybindAction),
 }
@@ -1203,6 +1208,7 @@ pub(crate) struct ClientShellState {
     pub(super) input_leases: ClientInputLeases,
     pub(super) ahead: super::typing_ahead::TypingAhead,
     pub(super) tab_bar: super::space_tabs::TabBar,
+    pub(super) elsewhere: super::elsewhere::Elsewhere,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
     // A prepared palette dialog is offered only until the next deliberate input.
@@ -1319,6 +1325,7 @@ impl ClientShellState {
             sidebar_group_by_manual: preferences.sidebar_group_by.is_some(),
             other_scroll: 0,
             tab_bar: Default::default(),
+            elsewhere: Default::default(),
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,

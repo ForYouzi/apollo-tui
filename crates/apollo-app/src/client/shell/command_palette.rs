@@ -52,6 +52,9 @@ enum PaletteAction {
         other: super::joining::Home,
     },
     Separate(super::joining::Home),
+    /// The box with the agents of another machine.
+    StartOn(ClientEndpointId),
+    TerminalOn(super::elsewhere::StartThere),
     /// Marks the place in that tab.
     Place {
         moved: super::tab_place::Moved,
@@ -442,6 +445,14 @@ impl ClientShellState {
             }
             PaletteAction::Join { one, other } => self.join_spaces(one, other, outcome),
             PaletteAction::Separate(home) => self.separate(home.clone(), outcome),
+            PaletteAction::StartOn(machine) => {
+                self.open_start_agent_on(machine.clone(), None, outcome);
+                return;
+            }
+            PaletteAction::TerminalOn(start) => {
+                self.start_there(start.clone(), outcome);
+                return;
+            }
             PaletteAction::GroupBy(by) => self.set_group_by(*by, outcome),
             PaletteAction::About => self.open_about(),
             PaletteAction::RenameAgent(id) => {

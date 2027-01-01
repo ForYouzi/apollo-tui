@@ -900,10 +900,13 @@ impl ClientShellState {
                 rendered.cursor
             } else if let ClientShellOverlay::StartAgent(view) = overlay {
                 let programs = self.programs_in(view);
+                let machines = self.start_machines();
+                let machines = machines.iter().map(|e| (e.label.clone(), e.endpoint_id == view.machine));
+                let machines: Vec<_> = machines.collect();
                 let rendered = render::render_start_agent_overlay(
                     &mut composed,
                     view,
-                    programs,
+                    (programs, &machines),
                     &self.config.palette,
                 )?;
                 occlusion.cover(rendered.area);

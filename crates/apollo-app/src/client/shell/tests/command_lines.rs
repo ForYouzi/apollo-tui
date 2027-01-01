@@ -187,6 +187,7 @@ fn request(name: &str) -> Option<Way> {
         "agent.reattach" => Line("agent_from_background"),
         "agent.rename" => Line("rename_agent"),
         "agent.stop" => Line("stop_background_agent"),
+        "workspace.add_part" => INNER,
         "client_shell.surface.set" => INNER,
         "command.invoke" => Line("custom"),
         "integration.install" | "integration.list" => Line("settings"),

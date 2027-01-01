@@ -61,6 +61,8 @@ pub(super) enum Then {
     Nothing,
     /// The request with this id waits for it: it closes the places of the programs.
     Close(String),
+    /// The workspace has its mark, so this starts as a part of it.
+    AddPart(Box<super::elsewhere::StartThere>),
     /// A notice with this title says why it is not done.
     Say(&'static str),
 }
@@ -151,6 +153,12 @@ impl ClientShellState {
                 false
             }
             Then::Close(request) => self.far_is_closed(&request, result.err()),
+            Then::AddPart(start) => {
+                let made = result.map(|made| made.into_iter().flatten().find_map(|made| made.group));
+                let actions = self.part_is_marked(*start, made);
+                self.layout_writes.actions.extend(actions);
+                true
+            }
             Then::Say(title) => {
                 if let Err(failed) = &result {
                     self.say_not_done(title, &failed.message);

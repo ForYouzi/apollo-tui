@@ -54,7 +54,7 @@ pub(crate) fn render_machine_overlay(
 pub(crate) fn render_start_agent_overlay(
     b: &mut Buffer,
     view: &super::super::start_agent::StartAgent,
-    programs: super::super::start_agent::Programs,
+    programs: (super::super::start_agent::Programs, &[(String, bool)]),
     p: &Palette,
 ) -> Option<OverlayRender> {
     dim_behind(b);

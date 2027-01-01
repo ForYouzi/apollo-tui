@@ -43,6 +43,8 @@ struct Opening {
     place: Place,
     /// Since when it is ready.
     made: Option<Instant>,
+    /// It is on a machine that is not in front yet. The change there comes after it.
+    is_elsewhere: bool,
 }
 
 /// A machine that the person goes to, and what there.
@@ -171,7 +173,9 @@ impl ClientShellState {
         let starts = self.ahead.starts.is_some()
             && self.ahead.machine.is_none()
             && self.ahead.opening.is_none();
-        if !starts {
+        // What was typed since a start on that machine is for what started.
+        let started = self.ahead.opening.take_if(|one| one.is_elsewhere && one.endpoint == *id);
+        if !starts && started.is_none() {
             self.ahead.opening = None;
             self.drop_early("the person went elsewhere", now);
             self.begin_early_line();
@@ -331,6 +335,9 @@ impl ClientShellState {
     /// Whether the place is in front now, or why it never will be.
     fn opening_ended(&self, now: Instant) -> Option<Result<(), &'static str>> {
         let opening = self.ahead.opening.as_ref()?;
+        if opening.is_elsewhere {
+            return None;
+        }
         if opening.endpoint != self.active_endpoint_id {
             return Some(Err("another machine is in front"));
         }
@@ -382,7 +389,32 @@ impl ClientShellState {
             request: request.to_owned(),
             place,
             made: None,
+            is_elsewhere: false,
         });
+    }
+
+    /// Something starts on another machine, and the window goes there once it runs. Keys are for it.
+    pub(super) fn waits_elsewhere(&mut self, machine: &ClientEndpointId) {
+        if self.ahead.opening.as_ref().is_some_and(|one| one.is_elsewhere && one.endpoint == *machine) {
+            return;
+        }
+        self.drop_early("the person went elsewhere", Instant::now());
+        self.begin_early_line();
+        self.ahead.late = false;
+        self.ahead.opening = Some(Opening {
+            endpoint: machine.clone(),
+            request: String::new(),
+            place: Place::New,
+            made: None,
+            is_elsewhere: true,
+        });
+    }
+
+    /// It does not start, so what was typed for it goes nowhere.
+    pub(super) fn elsewhere_refused(&mut self) {
+        if self.ahead.opening.take_if(|one| one.is_elsewhere).is_some() {
+            self.drop_early("it did not start", Instant::now());
+        }
     }
 
     /// In the new pane a program starts next, with this request. The keys are for that.

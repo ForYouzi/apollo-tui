@@ -69,6 +69,30 @@ impl ClientShellState {
             .collect()
     }
 
+    /// A start on another machine, in the workspace in front.
+    fn start_lines(&self) -> Vec<PaletteRow> {
+        let home = self.workspace_action_id().map(|id| (self.active_endpoint_id.clone(), id));
+        let machines = self.start_machines().into_iter().map(|e| &e.endpoint_id);
+        let others = machines.filter(|machine| **machine != self.active_endpoint_id);
+        others
+            .flat_map(|machine| {
+                let word = self.machine_word(machine);
+                let terminal = PaletteAction::TerminalOn(super::super::elsewhere::StartThere {
+                    machine: machine.clone(),
+                    home: home.clone(),
+                    agent: None,
+                    folder: None,
+                });
+                let agent = PaletteAction::StartOn(machine.clone());
+                [
+                    ("start_agent", "Agents", format!("Start an agent on {word}..."), agent),
+                    ("new_tab", "Tabs", format!("New terminal on {word}"), terminal),
+                ]
+            })
+            .map(|(id, group, label, action)| self.catalog_row(id, group, label, String::new(), action))
+            .collect()
+    }
+
     /// What one can do with the parts of the workspace in front.
     fn part_lines(&self) -> Vec<PaletteRow> {
         let Some(workspace) = self.workspace_action_id() else {
@@ -440,6 +464,7 @@ impl ClientShellState {
             String::new(),
             PaletteAction::About,
         ));
+        rows.extend(self.start_lines());
         rows.extend(self.part_lines());
         for (by, id, label) in [
             (crate::config::SidebarGroupByConfig::Machine, "group_by_machine", "Group by machine"),

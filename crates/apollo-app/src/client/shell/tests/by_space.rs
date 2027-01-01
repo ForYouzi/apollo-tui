@@ -799,3 +799,142 @@ fn a_part_that_was_away_gets_the_newest_name_once() {
     shell.keep_names_equal();
     assert!(shell.layout_writes.take_waiting().is_empty(), "it ends");
 }
+
+/// What goes to machines that are not in front, by the names of the methods.
+fn asks_elsewhere(out: &[ClientShellAction]) -> Vec<(ClientEndpointId, String, crate::api::schema::Method)> {
+    let request = |action: &ClientShellAction| match action {
+        ClientShellAction::Elsewhere { endpoint_id, request } => {
+            Some((endpoint_id.clone(), request.id.clone(), request.method.clone()))
+        }
+        _ => None,
+    };
+    out.iter().filter_map(request).collect()
+}
+
+fn made(tab: &str, pane: &str) -> crate::api::schema::ResponseResult {
+    serde_json::from_value(json!({
+        "type": "tab_created",
+        "tab": {"tab_id": tab, "workspace_id": "w1", "number": 9, "label": "9", "focused": false, "pane_count": 1, "agent_status": "unknown"},
+        "root_pane": {"pane_id": pane, "terminal_id": "t99", "workspace_id": "w1", "tab_id": tab, "focused": false, "agent_status": "unknown", "revision": 1},
+    }))
+    .unwrap()
+}
+
+fn start(machine: usize, home: &str) -> super::elsewhere::StartThere {
+    super::elsewhere::StartThere {
+        machine: id(machine),
+        home: Some((id(0), home.into())),
+        agent: Some(crate::detect::Agent::Claude),
+        folder: None,
+    }
+}
+
+#[test]
+fn a_start_on_a_machine_with_a_part_is_a_tab_there_and_gets_the_keys() {
+    use crate::api::schema::Method;
+    let mut shell = by_workspace(&shop());
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.start_there(start(1, "w1"), &mut out);
+    let asks = asks_elsewhere(&out.actions);
+    let [(machine, request, Method::TabCreate(tab))] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!((machine, tab.workspace_id.as_deref(), tab.focus), (&id(1), Some("w1"), false));
+    // Nothing that is typed now is for what is still in front.
+    assert!(shell.handle_input_bytes(b"hello\r").requests.is_empty());
+    let (_, actions) = shell.elsewhere_answered(request, Ok(made("w1:t9", "w1:p9")));
+    let asks = asks_elsewhere(&actions);
+    let [(_, _, Method::AgentLaunch(launch))] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!((launch.pane_id.as_str(), launch.kind.as_str()), ("w1:p9", "claude"));
+    let Some(ClientShellAction::ActivateEndpoint { endpoint_id, target, .. }) = actions.last() else {
+        panic!("{actions:?}")
+    };
+    assert_eq!((endpoint_id, target), (&id(1), &Some(ClientEndpointFocusTarget::Tab("w1:t9".into()))));
+    let now = std::time::Instant::now();
+    shell.goes_to_machine(&id(1), target.as_ref(), now);
+    assert!(shell.activate_endpoint_projection(&id(1)));
+    shell.machine_change(false, true, now);
+    assert_eq!(shell.typed_ahead(now).map(|keys| keys.len()), Some(6), "all of it waited");
+}
+
+#[test]
+fn the_first_start_on_a_machine_asks_for_the_folder_and_makes_the_part() {
+    use crate::api::schema::Method;
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.start_there(start(2, "w2"), &mut out);
+    assert!(out.actions.is_empty(), "nothing starts yet");
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    for line in ["Start Claude Code on trainer in Docs", "Folder  /repo", "Docs is then on trainer too."] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    shell.handle_input_bytes(b"/web\r");
+    assert!(shell.overlay.is_none());
+    // The workspace here gets its mark first, with the name that is shown.
+    let layouts = written(&mut shell, &machines);
+    let group = layouts[0].workspaces[1].group().unwrap();
+    assert_eq!(group.name.as_deref(), Some("Docs"));
+    let begun = super::elsewhere::StartThere { folder: Some("/repo/web".into()), ..start(2, "w2") };
+    let actions = shell.part_is_marked(begun, Ok(Some(group.clone())));
+    let asks = asks_elsewhere(&actions);
+    let [(machine, request, Method::WorkspaceAddPart(part))] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!(*machine, id(2));
+    assert_eq!((&part.group_id, part.name.as_deref(), part.cwd.as_str()), (&group.id, Some("Docs"), "/repo/web"));
+    // A folder that is not there: the question comes again and says so. Nothing else changed.
+    let refused = ClientShellEndpointError {
+        code: Some("folder_not_found".into()),
+        message: "There is no folder /repo/web".into(),
+    };
+    let (repaint, actions) = shell.elsewhere_answered(request, Err(refused));
+    assert!(repaint && actions.is_empty());
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    assert!(text.contains("There is no folder /repo/web") && text.contains("Folder  /repo/web"), "{text}");
+    shell.handle_input_bytes(b"\x1b");
+    assert!(shell.overlay.is_none());
+}
+
+#[test]
+fn a_start_that_loses_its_machine_says_so_and_drops_what_was_typed() {
+    let mut shell = by_workspace(&shop());
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.start_there(start(1, "w1"), &mut out);
+    shell.handle_input_bytes(b"rm x\r");
+    let request = asks_elsewhere(&out.actions)[0].1.clone();
+    assert!(shell.cancel_endpoint_request(&request));
+    let notice = shell.visible_endpoint_notice.as_ref().unwrap();
+    assert_eq!(notice.title, "Claude Code did not start on devbox");
+    assert_eq!(notice.body, "devbox went away meanwhile.");
+    assert!(shell.typed_ahead(std::time::Instant::now()).is_none());
+}
+
+#[test]
+fn the_box_chooses_the_machine_with_the_arrows_and_the_mouse() {
+    let mut shell = by_workspace(&shop());
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.open_start_agent(None, &mut out);
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    assert!(text.contains("on  Local   devbox   trainer"), "{text}");
+    let chosen = |shell: &ClientShellState| match &shell.overlay {
+        Some(ClientShellOverlay::StartAgent(view)) => view.machine.clone(),
+        _ => panic!("no box"),
+    };
+    let asks = shell.handle_input_bytes(b"\x1b[C");
+    assert_eq!(chosen(&shell), id(1));
+    assert_eq!(asks_elsewhere(&asks.actions)[0].0, id(1), "its agents are looked up");
+    shell.handle_input_bytes(b"\x1b[D\x1b[D");
+    assert_eq!(chosen(&shell), id(2), "round");
+    shell.compose(120, 50).unwrap();
+    let hit = |hit: &&(Rect, crate::client::shell::machine_box::BoxHit)| {
+        hit.1 == crate::client::shell::machine_box::BoxHit::Start(crate::client::shell::start_agent::StartHit::Machine(1))
+    };
+    let rect = shell.hits.machine_box.iter().find(hit).unwrap().0;
+    click(&mut shell, (rect.x + 1, rect.y));
+    assert_eq!(chosen(&shell), id(1));
+    // A machine that is away is not there to choose.
+    cut(&mut shell, 1, 1);
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    assert!(text.contains("on  Local   trainer"), "{text}");
+}

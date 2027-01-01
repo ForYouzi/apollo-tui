@@ -27,6 +27,7 @@ mod joining;
 mod late_close;
 mod layout_writes;
 mod copy_mode;
+mod elsewhere;
 mod endpoint_agent_state;
 mod endpoint_agents;
 mod endpoint_navigation;
