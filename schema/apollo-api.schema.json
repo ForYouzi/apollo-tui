@@ -4681,6 +4681,41 @@
           ],
           "type": "string"
         },
+        "WorkspaceAddPartParams": {
+          "description": "A workspace of another machine gets a part here, with a shell in its first tab.",
+          "properties": {
+            "cwd": {
+              "description": "A folder on this machine. `~` is the home folder here.",
+              "type": "string"
+            },
+            "focus": {
+              "default": false,
+              "type": "boolean"
+            },
+            "group_id": {
+              "description": "The mark that all parts have: `g-` and 16 hex digits.",
+              "type": "string"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "named_ms": {
+              "default": 0,
+              "description": "When it got that name, in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "group_id",
+            "cwd"
+          ],
+          "type": "object"
+        },
         "WorkspaceCloseParams": {
           "properties": {
             "close_group": {
@@ -5148,6 +5183,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/WorkspaceCreateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.add_part",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceAddPartParams"
             }
           },
           "required": [

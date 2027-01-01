@@ -157,6 +157,7 @@ mod tests {
             "workspace.focus",
             "workspace.rename",
             "workspace.move",
+            "workspace.add_part",
             "workspace.move_block",
             "workspace.report_metadata",
             "workspace.close",

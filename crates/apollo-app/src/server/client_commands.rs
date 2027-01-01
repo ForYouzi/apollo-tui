@@ -290,6 +290,7 @@ mod tests {
             ("pane.move", "eaed63cf205db2dc043ecce9e1a79cdca7f6e2521b364226bbf3121affadce7c"),
             ("pane.step", "9492910ce3fea160f3e420938412dc1034d778c82bb38b09771964118389f25f"),
             ("popup.close", "776d774a3cfd2da2ce9d937ac58549e6022f0c265832c67c7dd9bf300955d304"),
+            ("workspace.add_part", "d3b19f204b6fd29198efb88b32a204cfff518a2371714fd1246caf165b3d511e"),
             ("tab.join", "44e22e5a2efeb898a92faa5c47a3187ec24aa36c74ee0cd5259d991220159f62"),
         ] {
             assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");

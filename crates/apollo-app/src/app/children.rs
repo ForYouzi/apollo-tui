@@ -634,6 +634,7 @@ impl App {
             Method::AgentFocus(target) => self.child_target(&target.target).is_none(),
             Method::WorkspaceFocus(_) | Method::TabFocus(_) | Method::PaneFocusDirection(_) => true,
             Method::WorkspaceCreate(params) => params.focus,
+            Method::WorkspaceAddPart(params) => params.focus,
             Method::TabCreate(params) => params.focus,
             Method::PaneSplit(params) => params.focus,
             Method::AgentReattach(params) => params.focus,

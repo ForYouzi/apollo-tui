@@ -302,7 +302,8 @@ impl Viewer for TerminalNews {
 fn changes_layout(method: &Method) -> bool {
     matches!(
         method.operation().name,
-        "workspace.create"
+        "workspace.add_part"
+            | "workspace.create"
             | "workspace.rename"
             | "workspace.move"
             | "workspace.move_block"

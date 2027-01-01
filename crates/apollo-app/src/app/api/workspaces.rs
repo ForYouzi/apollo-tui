@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::api::schema::{
     EventData, EventEnvelope, EventKind, ResponseResult, WorkspaceCloseParams,
-    WorkspaceCreateParams, WorkspaceMoveBlockParams, WorkspaceMoveParams, WorkspaceRenameParams,
+    WorkspaceAddPartParams, WorkspaceCreateParams, WorkspaceMoveBlockParams, WorkspaceMoveParams, WorkspaceRenameParams,
     WorkspaceReportMetadataParams, WorkspaceTarget,
 };
 use crate::app::App;
@@ -79,6 +79,56 @@ impl App {
                     self.workspace_created_result(index)
                         .expect("new workspace should produce a complete create response"),
                 )
+            }
+            Err(err) => encode_error(id, "workspace_create_failed", err.to_string()),
+        }
+    }
+
+    /// A part of a workspace that is on other machines too. Its mark is written with its first
+    /// program, so there is never one without it.
+    pub(super) fn handle_workspace_add_part(
+        &mut self,
+        id: String,
+        params: WorkspaceAddPartParams,
+    ) -> String {
+        let shared = self.layout_for_windows();
+        let mut parts = shared.iter().flat_map(|shared| &shared.layout.workspaces);
+        let part = parts.find(|space| space.group().is_some_and(|group| group.id == params.group_id));
+        if let Some(part) = part {
+            // Somebody else was faster. A machine has one part.
+            let tab = crate::api::schema::TabCreateParams {
+                workspace_id: Some(part.id.clone()),
+                cwd: None,
+                focus: params.focus,
+                label: None,
+                env: Default::default(),
+            };
+            return self.handle_tab_create(id, tab);
+        }
+        let cwd = crate::worktree::expand_tilde_absolute_path(&params.cwd);
+        let found = crate::place::place().stat(&cwd);
+        if !matches!(found, Ok(Some(crate::place::Kind::Folder))) {
+            let what = params.cwd.trim();
+            return encode_error(id, "folder_not_found", format!("There is no folder {what}"));
+        }
+        let group = apollo_layout::Group {
+            id: params.group_id,
+            name: params.name.clone(),
+            named_ms: params.named_ms,
+            extra: Default::default(),
+        };
+        crate::engine::comes(|coming| {
+            coming.name.clone_from(&params.name);
+            coming.group = Some(group);
+        });
+        match self.create_workspace_with_launch_env(cwd, params.focus, Vec::new()) {
+            Ok(index) => {
+                if let (Some(name), Some(workspace)) = (params.name, self.state.workspaces.get_mut(index)) {
+                    workspace.set_custom_name(name);
+                }
+                self.emit_workspace_open_events(index);
+                let made = self.workspace_created_result(index);
+                encode_success(id, made.expect("new workspace should produce a complete create response"))
             }
             Err(err) => encode_error(id, "workspace_create_failed", err.to_string()),
         }

@@ -151,6 +151,13 @@ impl From<&WorktreeSpaceMembership> for Worktree {
     }
 }
 
+/// The mark of the part that its first program was started for.
+fn started_for(last: &Layout, workspace: &str) -> serde_json::Value {
+    let mut starts = last.pending.values().filter(|start| !start.group.is_null());
+    let is_in = |pane: &str| pane.split_once(':').is_some_and(|(home, _)| home == workspace);
+    starts.find(|start| is_in(&start.pane)).map(|start| start.group.clone()).unwrap_or_default()
+}
+
 fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -226,7 +233,7 @@ fn capture_space(
             |old| same_name(&old.name, &workspace.custom_name),
         ),
         asked_for: old.and_then(|old| old.asked_for.clone()),
-        group: old.map(|old| old.group.clone()).unwrap_or_default(),
+        group: old.map_or_else(|| started_for(last, &workspace.id), |old| old.group.clone()),
         cwd,
         worktree: workspace.worktree_space.as_ref().map(|space| Worktree {
             extra: old

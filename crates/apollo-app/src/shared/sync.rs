@@ -207,6 +207,8 @@ pub(crate) struct Coming {
     /// The name of the tab or workspace that is made for it.
     pub name: Option<String>,
     pub worktree: Option<super::layout::Worktree>,
+    /// The mark of the workspace that it becomes a part of.
+    pub group: Option<apollo_layout::Group>,
     pub content: Pane,
 }
 
@@ -215,9 +217,10 @@ impl Coming {
         let mut to = self.to;
         match &mut to {
             Some(Spot::NewTab { name, .. }) => *name = self.name,
-            Some(Spot::NewWorkspace { name, worktree, .. }) => {
+            Some(Spot::NewWorkspace { name, worktree, group, .. }) => {
                 *name = self.name;
                 *worktree = self.worktree;
+                *group = self.group.map(Box::new);
             }
             _ => {}
         }
@@ -611,7 +614,12 @@ impl Shared {
             core.started_on.get_or_insert(connection);
             let mut next = core.layout.clone();
             let home = pane.split_once(':').and_then(|(workspace, _)| next.space(workspace));
-            let group = home.map(|home| home.group.clone()).unwrap_or_default();
+            let group = match (&home, &to) {
+                (None, Some(Spot::NewWorkspace { group: Some(group), .. })) => {
+                    serde_json::to_value(group).unwrap_or_default()
+                }
+                _ => home.map(|home| home.group.clone()).unwrap_or_default(),
+            };
             next.reserve(pane);
             next.pending.insert(
                 op.clone(),
