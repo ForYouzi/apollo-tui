@@ -459,12 +459,41 @@ fn a_window_writes_the_hook_of_an_older_apollo_again() {
         "a command writes none"
     );
 
-    let _window = Window::open_known(&world);
+    world.configure("onboarding = false\n[ui]\nsidebar_start_collapsed = false\n");
+    let window = Window::open_known(&world);
     wait_until("the hook is new", || {
         std::fs::read_to_string(&script).unwrap() == new
     });
+    // The window saw at its start that something is old, and doesn't say so any more.
+    window.wait_for(" menu");
+    window.wait_without("● menu");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!window.screen().contains("● menu"), "{}", window.screen());
     let codex = world.root.join("h/.codex");
     assert!(!codex.exists(), "nothing else is installed");
+    drop(window);
+
+    // Without its line in the settings the person has to do it.
+    std::fs::write(&script, &old).unwrap();
+    std::fs::write(world.root.join("h/.claude/settings.json"), "{}\n").unwrap();
+    let window = Window::open_known(&world);
+    window.wait_for("● menu");
+    std::thread::sleep(Duration::from_secs(1));
+    window.wait_for("● menu");
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), old);
+
+    let folder = if cfg!(debug_assertions) {
+        "apollo-dev"
+    } else {
+        "apollo"
+    };
+    let log =
+        std::fs::read_to_string(world.root.join("s").join(folder).join("apollo.log")).unwrap();
+    let told = log
+        .lines()
+        .filter(|line| line.contains("renewed the hooks of claude"));
+    let told: Vec<_> = told.collect();
+    assert!(matches!(told[..], [one] if one.contains(" info ")), "{log}");
 }
 
 #[test]

@@ -118,6 +118,41 @@ fn a_hook_is_written_updated_and_removed() {
     );
 }
 
+/// Makes a hook one of another version, and gives its text.
+fn of_version(hook: &str, now: u32, other: u32) -> String {
+    let mark = |number| format!("APOLLO_INTEGRATION_VERSION={number}");
+    let text = fs::read_to_string(hook).unwrap();
+    assert!(text.contains(&mark(now)), "{text}");
+    let text = text.replacen(&mark(now), &mark(other), 1);
+    fs::write(hook, &text).unwrap();
+    text
+}
+
+#[test]
+fn an_old_hook_with_a_file_that_is_gone_is_not_written_again() {
+    let home = Home::new();
+    fs::create_dir_all(home.folder.join(".config/opencode")).unwrap();
+    install(Agent::OpenCode).unwrap();
+    let machine = machine(place()).unwrap();
+    let states = hook_states().unwrap();
+    let hook = &states.iter().find(|(one, _)| *one == Agent::OpenCode).unwrap().1;
+    let ours = |path: &String| {
+        *path != hook.path && fs::read_to_string(path).is_ok_and(|text| text.contains("APOLLO_INTEGRATION_ID="))
+    };
+    let other = hooks::needs(Agent::OpenCode, &machine).into_iter().find(ours);
+    let other = other.expect("it has more than one file of ours");
+    let text = fs::read_to_string(&other).unwrap();
+
+    let old = of_version(&hook.path, hook.expected, hook.expected - 1);
+    fs::remove_file(&other).unwrap();
+    assert!(renew_outdated().unwrap().is_empty());
+    assert!(!Path::new(&other).exists());
+    assert_eq!(fs::read_to_string(&hook.path).unwrap(), old);
+
+    fs::write(&other, text).unwrap();
+    assert_eq!(renew_outdated().unwrap(), [Agent::OpenCode]);
+}
+
 #[test]
 fn an_old_hook_is_written_again_only_when_nothing_else_changes() {
     use IntegrationStatusKind::*;
@@ -279,6 +314,13 @@ fn hooks_are_put_on_another_machine_through_its_core() {
     assert_eq!(fs::read_link(&link).unwrap(), real);
     let text = fs::read_to_string(&real).unwrap();
     assert!(text.contains("\"theme\": \"dark\"") && text.contains("apollo-agent-session"));
+    // An old one there waits for the person.
+    let states = hook_states().unwrap();
+    let hook = &states.iter().find(|(one, _)| *one == Agent::Qwen).unwrap().1;
+    let old = of_version(&hook.path, hook.expected, hook.expected - 1);
+    assert_eq!(qwen(), (true, Outdated));
+    assert!(renew_outdated().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&hook.path).unwrap(), old);
     uninstall(Agent::Qwen).unwrap();
     assert_eq!(qwen(), (true, NotInstalled));
     let text = fs::read_to_string(&real).unwrap();
