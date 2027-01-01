@@ -18669,7 +18669,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-==== zbus 6.11.0 (MIT)
+==== zbus 6.12.0 (MIT)
 
 --- LICENSE
 
@@ -18699,13 +18699,13 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-==== zbus_macros 6.11.0 (MIT)
+==== zbus_macros 6.12.0 (MIT)
 
---- LICENSE: the same text as "zbus 6.11.0 (MIT)", LICENSE
+--- LICENSE: the same text as "zbus 6.12.0 (MIT)", LICENSE
 
-==== zbus_utils 6.2.1 (MIT)
+==== zbus_utils 6.3.0 (MIT)
 
---- LICENSE: the same text as "zbus 6.11.0 (MIT)", LICENSE
+--- LICENSE: the same text as "zbus 6.12.0 (MIT)", LICENSE
 
 ==== zcheapstr 1.4.0 (MIT)
 
