@@ -16,7 +16,7 @@ Without another machine, all looks as before.
 
 ## Start something on a machine
 
-**An agent.** Open `Start an agent...`. With an empty search, `Left` and `Right` choose the machine, and a click on its name does too. The list shows what is installed there. The palette has the same for each machine: `Start an agent on devbox...`.
+**An agent.** Open `Start an agent...`. With an empty search, `Left` and `Right` choose the machine, and a click on its name does too. The list shows what is installed there. The palette has the same for each machine that is not in front: `Start an agent on devbox...`.
 
 **A terminal.** The palette has `New terminal on devbox`.
 
@@ -40,7 +40,7 @@ A tab can show programs of several machines side by side. Move them as [on one m
 - hold it for half a second over another tab to bring that to the front;
 - or press `prefix+shift+t`, which lists the tabs of all machines.
 
-The program doesn't move to the other machine. Its pane there is shown in this tab instead, and its tab there is not in the tab bar while it has nothing else.
+The program doesn't move to the other machine. Its pane there is shown in this tab instead, and its tab there is not in the tab bar while it has nothing else. `Move pane to new tab` gives it a tab of its own again.
 
 Such a tab has a line over each pane: the icon and the name of the program, its status, and the name of its machine when that is not this computer.
 
@@ -76,7 +76,7 @@ Closing a pane ends its program on its machine, then its place goes. When the pr
 
 A workspace on several machines has two ways to close:
 
-- `Close Shop on all machines...` in the palette, or `Close workspace...` in its menu, when the sidebar is by workspace.
+- `Close Shop on all machines...` in the palette, or `Close` in its menu, when the sidebar is by workspace.
 - `Close on devbox...` ends only what runs there. Tabs with programs of other machines stay.
 
 The question lists every program:
