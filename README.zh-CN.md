@@ -26,10 +26,10 @@
 
 <p align="center">
   <a href="assets/screenshots/several-machines.png">
-    <img src="assets/screenshots/several-machines.png" alt="一个标签页中，本机的智能体 builder 与机器 devbox 上的 Orders API 并排显示；侧栏在工作区 apollo-demo 中列出两者，Orders API 带有 devbox 标签" width="100%"/>
+    <img src="assets/screenshots/several-machines.png" alt="一个标签页中，本机的智能体 Run the tests 与机器 devbox 上的 Orders API 并排显示；侧栏在工作区 storefront 中列出两者，Orders API 带有 devbox 标签" width="100%"/>
   </a>
   <br/>
-  <sub><b>一个工作区，多台机器。</b><code>builder</code> 在本机运行，<code>Orders API</code> 在 <code>devbox</code> 上运行，两者并排显示在同一个标签页中。侧栏按工作区分组，每个智能体仍在自己的机器上运行。</sub>
+  <sub><b>一个工作区，多台机器。</b><code>Run the tests</code> 在本机运行，<code>Orders API</code> 在 <code>devbox</code> 上运行，两者并排显示在同一个标签页中。侧栏按工作区分组，每个智能体仍在自己的机器上运行。</sub>
 </p>
 
 ## 快速开始

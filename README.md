@@ -26,10 +26,10 @@ English · [简体中文](README.zh-CN.md)
 
 <p align="center">
   <a href="assets/screenshots/several-machines.png">
-    <img src="assets/screenshots/several-machines.png" alt="One tab with the agent builder of this computer beside Orders API of the machine devbox; the sidebar lists both in the workspace apollo-demo, Orders API with a devbox chip" width="100%"/>
+    <img src="assets/screenshots/several-machines.png" alt="One tab with the agent Run the tests of this computer beside Orders API of the machine devbox; the sidebar lists both in the workspace storefront, Orders API with a devbox chip" width="100%"/>
   </a>
   <br/>
-  <sub><b>One workspace, several machines.</b> <code>builder</code> runs here and <code>Orders API</code> on <code>devbox</code>, side by side in one tab. The sidebar groups them by workspace, and each agent keeps running on its own machine.</sub>
+  <sub><b>One workspace, several machines.</b> <code>Run the tests</code> runs here and <code>Orders API</code> on <code>devbox</code>, side by side in one tab. The sidebar groups them by workspace, and each agent keeps running on its own machine.</sub>
 </p>
 
 ## Quick start

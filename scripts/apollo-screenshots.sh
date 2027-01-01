@@ -919,7 +919,13 @@ hcli machine remove "$build_host" >/dev/null || die "could not remove the machin
 hcli machine add demo-host --label devbox >/dev/null </dev/null || die "could not add devbox"
 wait_for ui ' devbox ' 20 || scene_failed ui "devbox is not in the list"
 wait_absent ui 'build-host|reconnecting' 10 || scene_failed ui "the other machine stayed"
-hcli tab focus "$T1" >/dev/null || die "could not focus builder"
+# Codex works on the tests there, without a question.
+rm -f "$T/ask"
+created=$(hcli tab create --workspace "$REVIEW_WS" --cwd "$SHOP_REAL" --focus) || die "no tab for the tests"
+shop_pane=$(printf '%s' "$created" | jget result.root_pane.pane_id)
+hcli pane wait-output "$shop_pane" --match 'demo@apollo' --timeout 10000 >/dev/null || die "shell for the tests not ready"
+hcli pane run "$shop_pane" codex >/dev/null || die "could not start the tests"
+wait_agent "$shop_pane" working || die "the tests do not run"
 prefix ui m
 wait_for ui 'Workspaces ▾' 5 || scene_failed ui "the list is not by workspace"
 prefix ui p
@@ -938,12 +944,12 @@ tm send-keys -t "$SESSION:ui" -l "$T/bin/orders-demo"
 tm send-keys -t "$SESSION:ui" Enter
 wait_for ui 'Orders API' 15 || scene_failed ui "the agent on devbox is not listed"
 prefix ui T
-tm send-keys -t "$SESSION:ui" -l builder
+tm send-keys -t "$SESSION:ui" -l 'Run the tests'
 sleep 0.5
 tm send-keys -t "$SESSION:ui" Enter
 sleep 0.5
 tm send-keys -t "$SESSION:ui" Enter
-wait_for ui 'builder · Working.*Orders API · Needs you' 15 || scene_failed ui "no tab with both"
+wait_for ui 'Run the tests · Working.*Orders API · Needs you' 15 || scene_failed ui "no tab with both"
 typing ui
 sleep 1
 shoot ui several-machines
