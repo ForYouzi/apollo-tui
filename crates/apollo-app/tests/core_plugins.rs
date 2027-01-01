@@ -1359,6 +1359,8 @@ fn no_hook_gets_lost_when_core_starts_again_or_the_line_breaks() {
     works(&world, &["plugin", "unlink", "example.anew"]);
     is_quiet(&line, &window);
     new_tab(&world, &window);
+    // The window has to know this tab before the hook is there, or the hook runs for it too.
+    is_quiet(&line, &window);
     let old = connection();
     // SAFETY: the line of this window.
     unsafe { libc::kill(old.parse().unwrap(), libc::SIGSTOP) };

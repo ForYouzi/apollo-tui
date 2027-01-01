@@ -109,7 +109,7 @@ Use only new canonical `vX.Y.Z` tags, for example `v0.2.0`: three decimal number
 
 Release only a reviewed commit on `origin/master` with all required checks successful on that SHA. Use Apollo’s workflow, never upstream channels. The release gate and the builds run side by side; nothing is published until all of them pass. The rules for agents are tested in the repository of apollo-core.
 
-Verify tag, version and embedded identity of the binary. Each archive contains exactly `apollo` for its platform (`apollo.exe` on Windows), `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. Report publication only after verifying the GitHub Release and assets.
+Verify tag, version and embedded identity of the binary. Each archive contains exactly `apollo` for its platform (`apollo.exe` on Windows), `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, and appears in `SHA256SUMS`. CI generates the release description; do not track or upload separate release notes. It has `What's new`, `Downloads`, `Resolved issues`, `Changes since vX.Y.Z` and `Verification`. `What's new` is the description of the milestone with the name of the tag: write it before the tag, in plain sentences and without headings, and name the apollo-core that is needed. A lookup that fails stops the release. Report publication only after verifying the GitHub Release and assets.
 
 ## Cleanup
 

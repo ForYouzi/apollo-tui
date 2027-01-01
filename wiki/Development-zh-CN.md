@@ -109,7 +109,7 @@ Apollo 在仓库根目录使用虚拟 Cargo 工作区，在 `Cargo.toml` 中统�
 
 仅发布 `origin/master` 上已审查且该 SHA 所有必需检查成功的提交。使用 Apollo 工作流，不使用上游渠道。发布门禁与各平台构建并行运行；全部通过后才会发布。智能体规则在 apollo-core 仓库中测试。
 
-验证二进制文件的标签、版本和内嵌身份。每个压缩包恰好包含对应平台的 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE`、`NOTICE` 和 `THIRD-PARTY-NOTICES`，并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。验证 GitHub Release 和附件后，才能报告已发布。
+验证二进制文件的标签、版本和内嵌身份。每个压缩包恰好包含对应平台的 `apollo`（Windows 上为 `apollo.exe`）、`LICENSE`、`NOTICE` 和 `THIRD-PARTY-NOTICES`，并列在 `SHA256SUMS` 中。CI 生成发行说明；不要另行跟踪或上传发行说明文件。其中依次有 `What's new`、`Downloads`、`Resolved issues`、`Changes since vX.Y.Z` 和 `Verification`。`What's new` 就是与标签同名的里程碑的描述：请在打标签之前写好，用浅显的句子，不加标题，并写明所需的 apollo-core 版本。任何一次查询失败都会中止发布。验证 GitHub Release 和附件后，才能报告已发布。
 
 ## 清理
 

@@ -276,9 +276,11 @@ impl ClientShellState {
         };
         let on = |rect: Rect| super::contains(rect, point);
         let is_left = mouse.kind == MouseEventKind::Down(MouseButton::Left);
-        // A message is in front of the card.
+        // A message is in front of the card, and what is behind both gets no click on it.
         if is_left && on(self.hits.notification_toast) {
-            return false;
+            let is_plain = mouse.modifiers.is_empty();
+            let is_there = self.visible_endpoint_notice.is_some() || self.visible_notification.is_some();
+            return !(is_plain && is_there);
         }
         if is_left && on(self.hits.peek_close) {
             self.close_peek(out);
