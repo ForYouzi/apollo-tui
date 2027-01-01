@@ -1952,7 +1952,8 @@ impl HeadlessServer {
                     client.cell_size = observed;
                 }
                 client.pixel_mouse = pixel_mouse && observed.is_known();
-                if !client.shell_surface_active {
+                // The client says next where its places are now.
+                if !client.shell_surface_active || !self.app.state.places.is_empty() {
                     return false;
                 }
                 client.request_repaint();
@@ -2037,6 +2038,9 @@ impl HeadlessServer {
                 client.shell_mouse_capture = enabled;
                 client.host_mouse_capture_active = None;
                 true
+            }
+            ServerEvent::ClientShellPlaces { client_id, places } => {
+                self.set_client_shell_places(client_id, places)
             }
             ServerEvent::ClientShellPresentationSync { client_id, token } => {
                 let Some(client) = self.clients.get_mut(&client_id) else {

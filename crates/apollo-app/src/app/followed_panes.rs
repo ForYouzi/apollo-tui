@@ -95,6 +95,10 @@ impl App {
         if crate::engine::role() != Some(Role::Window) {
             return;
         }
+        if crate::core::machines::elsewhere().is_none() {
+            let place = crate::try_far::shown().and_then(|shown| self.parse_pane_id(&shown.place));
+            self.state.left_empty = place.map(|(_, pane)| pane);
+        }
         let shown: HashSet<TerminalId> = self.terminals_in_front().into_iter().collect();
         let alone = self.is_only_window();
         let mut followed = std::mem::take(&mut self.followed);

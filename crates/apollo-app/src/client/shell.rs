@@ -31,6 +31,7 @@ mod endpoint_notices;
 mod endpoint_sidebar;
 mod endpoints;
 mod families;
+mod far_pane;
 pub(super) use endpoints::*;
 mod global_menu;
 mod graphics;

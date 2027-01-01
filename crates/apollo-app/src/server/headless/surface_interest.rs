@@ -1,6 +1,67 @@
 use super::*;
+use crate::protocol::endpoint::EndpointSurfacePlaces;
 
 impl HeadlessServer {
+    /// Draws only these panes from now on, each in the room that the client has for it in a tab of
+    /// another machine, and gives them that size. Which tab is in front here stays as it is.
+    pub(super) fn set_client_shell_places(
+        &mut self,
+        client_id: u64,
+        wanted: EndpointSurfacePlaces,
+    ) -> bool {
+        let is_shell = self.clients.get(&client_id).map(ClientConnection::is_shell_client);
+        if is_shell != Some(true) || wanted.boot_id != self.client_shell_boot_id {
+            return false;
+        }
+        let places: Vec<_> = wanted
+            .places
+            .iter()
+            .filter_map(|place| {
+                let (_, pane) = self.app.parse_pane_id(&place.pane_id)?;
+                let rect = place.rect;
+                Some(crate::ui::PlacedPane {
+                    pane,
+                    rect: Rect::new(rect.x, rect.y, rect.width, rect.height),
+                    focused: place.focused,
+                })
+            })
+            .collect();
+        if places.is_empty() {
+            if std::mem::take(&mut self.app.state.places).is_empty() {
+                return false;
+            }
+            return self.set_client_shell_surface_active(client_id, false).is_some();
+        }
+        let focus = |server: &Self| {
+            let client = server.clients.get(&client_id)?;
+            (client.is_active_shell_client() && client.outer_terminal_focus == Some(true))
+                .then(|| server.shell_focus_target(client_id))
+                .flatten()
+        };
+        let before = focus(self);
+        let placed_before = !self.app.state.places.is_empty();
+        self.app.state.places = places;
+        if !placed_before {
+            // The next surface is another one, also when this client saw a whole tab until now.
+            self.set_client_shell_surface_active(client_id, true);
+            return true;
+        }
+        let after = focus(self);
+        if before != after {
+            if let Some(target) = &before {
+                self.send_shell_focus_target(target, crate::ghostty::FocusEvent::Lost);
+            }
+            if let Some(target) = &after {
+                self.send_shell_focus_target(target, crate::ghostty::FocusEvent::Gained);
+            }
+        }
+        self.apply_shell_tab_geometry(client_id);
+        if let Some(client) = self.clients.get_mut(&client_id) {
+            client.request_repaint();
+        }
+        true
+    }
+
     /// Apply a client-shell surface lease and return the resulting projection floor.
     ///
     /// Every `active: true` request advances the floor, even if the server already considered

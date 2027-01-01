@@ -31,6 +31,26 @@ pub const AGENT_VIEW_PROJECTION_KIND: &str = "endpoint.agent-view.v1";
 pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
 pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
 
+/// The server draws single panes at places that the client names, instead of a whole tab.
+pub const SURFACE_PLACES_CAPABILITY: &str = "surface_places";
+/// What the client wants to see there from now on. Nothing at all gives the surface back.
+pub const SURFACE_PLACES_KIND: &str = "endpoint.surface.places.v1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointSurfacePlaces {
+    pub boot_id: String,
+    pub places: Vec<EndpointSurfacePlace>,
+}
+
+/// The room of one pane inside its frame, in cells of the client's whole surface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointSurfacePlace {
+    pub pane_id: String,
+    pub rect: super::SurfaceRect,
+    #[serde(default)]
+    pub focused: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointAgentCompletions {
     pub boot_id: String,
@@ -387,6 +407,7 @@ impl EndpointServerWelcome {
                 HEALTH_CHECK_CAPABILITY.into(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.into(),
                 AGENT_COMPLETIONS_CAPABILITY.into(),
+                SURFACE_PLACES_CAPABILITY.into(),
             ],
             error: None,
         }

@@ -663,8 +663,22 @@ impl App {
         panes
     }
 
+    /// Those that the window shows in a tab of another machine.
+    fn placed_terminals(&self) -> Vec<TerminalId> {
+        let places = self.state.places.iter();
+        places
+            .filter_map(|place| {
+                let mut workspaces = self.state.workspaces.iter();
+                workspaces.find_map(|workspace| workspace.terminal_id(place.pane).cloned())
+            })
+            .collect()
+    }
+
     /// The terminals of the tab in front.
     pub(super) fn terminals_in_front(&self) -> Vec<TerminalId> {
+        if !self.state.places.is_empty() {
+            return self.placed_terminals();
+        }
         self.state
             .active
             .and_then(|at| self.state.workspaces.get(at)?.active_tab())
@@ -677,6 +691,9 @@ impl App {
 
     /// Those of them that are drawn: a zoomed pane hides the others.
     pub(super) fn drawn_terminals(&self) -> Vec<TerminalId> {
+        if !self.state.places.is_empty() {
+            return self.placed_terminals();
+        }
         let tab = self
             .state
             .active

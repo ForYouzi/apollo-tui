@@ -30,7 +30,7 @@ fn apply_row(row: &crate::protocol::PaneSurfacePatchRow, frame: &mut FrameData) 
     true
 }
 
-fn apply_patch_to_surface(
+pub(super) fn apply_patch_to_surface(
     surface: &mut crate::protocol::PaneSurfaceFrame,
     patch: &crate::protocol::PaneSurfacePatch,
 ) -> bool {
@@ -112,7 +112,7 @@ fn pane_geometry_matches(
 impl ClientShellState {
     pub(crate) fn apply_pane_surface_patch(
         &mut self,
-        patch: crate::protocol::PaneSurfacePatch,
+        mut patch: crate::protocol::PaneSurfacePatch,
     ) -> ClientPaneSurfacePatchOutcome {
         let Some(current) = self.pane_surface.as_ref() else {
             return ClientPaneSurfacePatchOutcome::Rejected;
@@ -172,6 +172,20 @@ impl ClientShellState {
             }
         }
 
+        if let Some(cursor) = self.far_cursor() {
+            patch.cursor = cursor;
+        }
+        self.show_patch(patch)
+    }
+
+    /// Puts a patch that fits into the picture of the tab, and onto the screen when it can.
+    pub(super) fn show_patch(
+        &mut self,
+        patch: crate::protocol::PaneSurfacePatch,
+    ) -> ClientPaneSurfacePatchOutcome {
+        let Some(current) = self.pane_surface.as_ref() else {
+            return ClientPaneSurfacePatchOutcome::Rejected;
+        };
         let fast_path_blocker = fast_path_blocker(self, &patch);
         if let Some(reason) = fast_path_blocker {
             crate::render_prof::event(reason);
@@ -254,7 +268,7 @@ impl ClientShellState {
             if !apply_patch_to_surface(&mut next, &patch) {
                 return ClientPaneSurfacePatchOutcome::Rejected;
             }
-            self.set_pane_surface(next);
+            self.install_pane_surface(next, true, false);
         }
         ClientPaneSurfacePatchOutcome::Applied(composed_patch)
     }

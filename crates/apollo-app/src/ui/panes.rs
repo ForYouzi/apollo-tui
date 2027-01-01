@@ -362,6 +362,40 @@ pub(super) fn resize_tab_panes(
     }
 }
 
+/// The same for panes whose places a window chose.
+pub(super) fn placed_pane_infos(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    area: Rect,
+    resize_panes: bool,
+    cell_size: crate::kitty_graphics::HostCellSize,
+) -> Vec<PaneInfo> {
+    let info = |place: &super::PlacedPane| {
+        let rect = place.rect.intersection(area);
+        let workspace = app.workspace_of(place.pane)?;
+        let runtime = app.runtime_for_pane_in_workspace(terminal_runtimes, workspace, place.pane)?;
+        let (inner_rect, scrollbar_rect) =
+            stable_scrollbar_gutter(runtime, rect, app.pane_scrollbars);
+        if resize_panes && !inner_rect.is_empty() {
+            runtime.resize(
+                inner_rect.height,
+                inner_rect.width,
+                cell_size.width_px,
+                cell_size.height_px,
+            );
+        }
+        Some(PaneInfo {
+            id: place.pane,
+            rect,
+            inner_rect,
+            scrollbar_rect,
+            borders: Borders::NONE,
+            is_focused: place.focused,
+        })
+    };
+    app.places.iter().filter_map(info).collect()
+}
+
 /// Compute pane layout info and optionally resize pane runtimes to match.
 pub(super) fn compute_pane_infos_for_tab(
     app: &AppState,
@@ -426,7 +460,10 @@ pub(super) fn compute_pane_infos_for_tab(
 
         let mut inner_rect = pane_inner;
         let mut scrollbar_rect = None;
-        if let Some(rt) = app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id) {
+        let runtime = (app.left_empty != Some(info.id))
+            .then(|| app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id))
+            .flatten();
+        if let Some(rt) = runtime {
             (inner_rect, scrollbar_rect) =
                 stable_scrollbar_gutter(rt, pane_inner, app.pane_scrollbars);
             if resize_panes
@@ -496,6 +533,9 @@ pub(super) fn render_panes(
     };
 
     for info in pane_infos {
+        if app.left_empty == Some(info.id) {
+            continue;
+        }
         if let Some(rt) = app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id) {
             let show_cursor = info.is_focused
                 && !pane_is_scrolled_back(rt)

@@ -1,6 +1,6 @@
 use ratatui::{layout::Rect, Frame};
 
-use super::panes::{compute_pane_infos_for_tab, render_panes, resize_tab_panes};
+use super::panes::{compute_pane_infos_for_tab, placed_pane_infos, render_panes, resize_tab_panes};
 use crate::app::AppState;
 use crate::layout::{PaneInfo, SplitBorder};
 use crate::protocol::CursorState;
@@ -10,6 +10,14 @@ use crate::terminal::TerminalRuntimeRegistry;
 pub(crate) struct TabSurfaceTarget {
     pub(crate) workspace_index: usize,
     pub(crate) tab_index: usize,
+}
+
+/// One pane alone, in the room that a window has for it in a tab of another machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlacedPane {
+    pub(crate) pane: crate::layout::PaneId,
+    pub(crate) rect: Rect,
+    pub(crate) focused: bool,
 }
 
 pub(crate) struct TabSurfaceLayout {
@@ -57,6 +65,13 @@ pub(crate) fn compute_tab_surface_for(
     resize_panes: bool,
     cell_size: crate::kitty_graphics::HostCellSize,
 ) -> TabSurfaceLayout {
+    if !app.places.is_empty() {
+        return TabSurfaceLayout {
+            target,
+            pane_infos: placed_pane_infos(app, terminal_runtimes, area, resize_panes, cell_size),
+            split_borders: Vec::new(),
+        };
+    }
     let tab = target.and_then(|target| {
         app.workspaces
             .get(target.workspace_index)?
@@ -99,6 +114,10 @@ pub(crate) fn resize_tab_surface(
     area: Rect,
     cell_size: crate::kitty_graphics::HostCellSize,
 ) {
+    if !app.places.is_empty() {
+        placed_pane_infos(app, terminal_runtimes, area, true, cell_size);
+        return;
+    }
     let Some(tab) = app
         .workspaces
         .get(workspace_index)

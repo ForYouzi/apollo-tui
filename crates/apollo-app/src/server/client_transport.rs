@@ -671,6 +671,11 @@ pub(crate) enum ServerEvent {
     ClientShellMouseCapture { client_id: u64, enabled: bool },
     /// The committed shell asks the server to replay presentation effects before input resumes.
     ClientShellPresentationSync { client_id: u64, token: String },
+    /// The client shows single panes of this server beside those of another one.
+    ClientShellPlaces {
+        client_id: u64,
+        places: crate::protocol::endpoint::EndpointSurfacePlaces,
+    },
     /// A client-owned shell invoked one endpoint operation through this connection.
     ClientShellEndpointRequest {
         client_id: u64,
@@ -1444,6 +1449,15 @@ fn client_read_loop_with_endpoint_controls(
                     client_id,
                     token: data,
                 }
+            }
+            ClientMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::endpoint::SURFACE_PLACES_KIND =>
+            {
+                let Ok(places) = serde_json::from_str(&data) else {
+                    tracing::debug!("a window asked for something unknown");
+                    continue;
+                };
+                ServerEvent::ClientShellPlaces { client_id, places }
             }
             ClientMessage::EndpointControl { kind, data } => {
                 let Some(response) = crate::server::client_endpoint_control::response(&kind, data)

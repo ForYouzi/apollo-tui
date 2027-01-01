@@ -522,6 +522,7 @@ async fn run_client_loop(
         shell_mouse_capture_preference: config.mouse_capture_active,
         direct_keyboard_protocol: crate::terminal_modes::DirectHostKeyboardState::default(),
         pane_keyboard_report_all: false,
+        far_keyboard_report_all: false,
         keyboard_report_all_active: false,
         reported_size: (cols, rows),
         reported_cell_size: (initial_cell_width_px, initial_cell_height_px),
@@ -929,6 +930,7 @@ async fn run_client_loop(
                 shell.timer_delay(std::time::Instant::now(), quiet)
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
+        shell_runtime::sync_far_pane(&mut state, &mut write_stream, pending_activation.is_some());
         if let Some(shell) = state.shell.as_mut() {
             if let Some(ClientLoopEvent::ActivateEndpoint { endpoint_id, target, .. }) = &scheduled_activation {
                 shell.goes_to_machine(endpoint_id, target.as_ref(), now);
@@ -1683,7 +1685,51 @@ async fn run_client_loop(
                     ),
                     _ => false,
                 };
-                if !endpoint::accepts_endpoint_message(
+                let is_far = !endpoint_active
+                    && !activation_message
+                    && state
+                        .shell
+                        .as_ref()
+                        .is_some_and(|shell| shell.draws_far_pane(&endpoint_id, generation));
+                if is_far {
+                    match *message {
+                        ServerMessage::ClientShellKeyboardReportAll { enabled } => {
+                            state.far_keyboard_report_all = enabled;
+                            sync_client_shell_keyboard_report_all(&mut state)?;
+                            continue;
+                        }
+                        ServerMessage::PaneSurface(_) | ServerMessage::PaneSurfacePatch(_) => {
+                            let outcome = state
+                                .shell
+                                .as_mut()
+                                .and_then(|shell| shell.receive_far_message(*message));
+                            let drawn = match outcome {
+                                Some(shell::ClientPaneSurfacePatchOutcome::Applied(Some(patch))) => {
+                                    state.present_surface_patch(patch).unwrap_or(false)
+                                }
+                                Some(shell::ClientPaneSurfacePatchOutcome::Applied(None)) => false,
+                                _ => true,
+                            };
+                            let composed = (!drawn)
+                                .then(|| state.shell.as_mut())
+                                .flatten()
+                                .and_then(|shell| {
+                                    shell.compose(state.reported_size.0, state.reported_size.1)
+                                });
+                            if let Some(frame) = composed {
+                                state.present_frame(frame);
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                let is_far_effect = is_far
+                    && matches!(
+                        message.as_ref(),
+                        ServerMessage::Clipboard { .. } | ServerMessage::TerminalBell { .. }
+                    );
+                if !is_far_effect && !endpoint::accepts_endpoint_message(
                     endpoint_active,
                     activation_message,
                     command_response,
@@ -2132,7 +2178,18 @@ async fn run_client_loop(
                         let (repaint, actions) = state.shell.as_mut().map_or_else(
                             || (false, Vec::new()),
                             |shell| {
-                                if completed.generation == generation
+                                let tab = shell.endpoint_boot_id(write_stream.active_id());
+                                let tab = tab.map(str::to_owned);
+                                if let Some(tab) = tab.filter(|_| {
+                                    shell.draws_far_pane(&completed.endpoint_id, generation)
+                                }) {
+                                    // Its request was made for a pane of the tab.
+                                    shell.handle_endpoint_result(
+                                        &tab,
+                                        &completed.request_id,
+                                        completed.result,
+                                    )
+                                } else if completed.generation == generation
                                     && shell.endpoint_is_active(&completed.endpoint_id)
                                 {
                                     shell.handle_endpoint_result(

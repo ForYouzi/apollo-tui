@@ -912,6 +912,10 @@ pub enum TabBarStatusSegment {
 pub struct AppState {
     pub terminals:
         std::collections::HashMap<crate::terminal::TerminalId, crate::terminal::TerminalState>,
+    /// What the window shows of this machine in a tab of another one, when it does that.
+    pub(crate) places: Vec<crate::ui::PlacedPane>,
+    /// A pane whose place the window fills with the picture of another machine.
+    pub(crate) left_empty: Option<PaneId>,
     /// Terminal ids whose size is currently owned by a direct attach client.
     pub direct_attach_resize_locks: std::collections::HashSet<crate::terminal::TerminalId>,
     pub(crate) pane_id_aliases: std::collections::HashMap<u32, PaneId>,
@@ -1066,6 +1070,11 @@ impl AppState {
 
     /// Returns true when the given (workspace, tab, pane) refers to the
     /// currently focused pane in the active workspace's active tab.
+    pub(crate) fn workspace_of(&self, pane_id: PaneId) -> Option<usize> {
+        let mut workspaces = self.workspaces.iter();
+        workspaces.position(|workspace| workspace.terminal_id(pane_id).is_some())
+    }
+
     pub(crate) fn runtime_for_pane_in_workspace<'a>(
         &'a self,
         terminal_runtimes: &'a crate::terminal::TerminalRuntimeRegistry,
@@ -1156,6 +1165,8 @@ impl AppState {
     pub fn test_new() -> Self {
         Self {
             terminals: std::collections::HashMap::new(),
+            places: Vec::new(),
+            left_empty: None,
             direct_attach_resize_locks: std::collections::HashSet::new(),
             pane_id_aliases: std::collections::HashMap::new(),
             public_pane_id_aliases: std::collections::HashMap::new(),

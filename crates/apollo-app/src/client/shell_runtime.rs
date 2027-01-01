@@ -16,8 +16,13 @@ pub(super) fn dispatch_client_shell_actions(
                 endpoint_id,
                 boot_id,
                 expected_generation,
-                request,
+                mut request,
             } => {
+                let far = shell.as_ref().and_then(|shell| shell.far_request(&mut request));
+                if let Some((machine, generation, boot_id)) = far {
+                    endpoint_commands.enqueue(machine, generation, boot_id, request, false);
+                    continue;
+                }
                 if let Some(connection) = endpoints.connection(&endpoint_id).filter(|connection| {
                     expected_generation.is_none_or(|expected| {
                         expected == connection.generation
@@ -90,7 +95,11 @@ pub(super) fn dispatch_client_shell_actions(
     // must reject it; completion below resumes the committed owner's lane.
     if endpoints.active_surface_available() {
         let active_endpoint = endpoints.active_id().clone();
-        let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints, shell.as_deref());
+        let mut cancelled =
+            endpoint_commands.send_next(&active_endpoint, endpoints, shell.as_deref());
+        if let Some(far) = shell.as_ref().and_then(|shell| shell.far_endpoint()).cloned() {
+            cancelled.extend(endpoint_commands.send_next(&far, endpoints, shell.as_deref()));
+        }
         if let Some(shell) = shell {
             for request_id in cancelled {
                 repaint |= shell.cancel_endpoint_request(&request_id);
@@ -116,13 +125,35 @@ pub(super) fn client_shell_resize_message(
     }
 }
 
+/// Asks the other machine for its pane in the tab in front, when what it has to draw changed.
+pub(super) fn sync_far_pane(
+    state: &mut ClientState,
+    endpoints: &mut endpoint::EndpointRegistry,
+    handing_over: bool,
+) {
+    let (size, cell) = (state.reported_size, state.reported_cell_size);
+    let pixel_mouse = state.pixel_mouse_available();
+    let Some(shell) = state.shell.as_mut() else {
+        return;
+    };
+    let messages = shell.ask_for_far_pane(endpoints, handing_over, |shell| {
+        client_shell_resize_message(shell, size.0, size.1, cell.0, cell.1, pixel_mouse)
+    });
+    for (index, (machine, message)) in messages.into_iter().enumerate() {
+        if index == 0 {
+            state.replay_host_theme(endpoints, &machine);
+        }
+        endpoints.send_to(&machine, &message);
+    }
+}
+
 pub(super) fn sync_client_shell_keyboard_report_all(
     state: &mut ClientState,
 ) -> Result<(), ClientError> {
     let Some(shell) = state.shell.as_ref() else {
         return Ok(());
     };
-    let desired = state.pane_keyboard_report_all || shell.host_keyboard_report_all_requested();
+    let desired = state.pane_keyboard_report_all || state.far_keyboard_report_all || shell.host_keyboard_report_all_requested();
     if desired == state.keyboard_report_all_active {
         return Ok(());
     }
@@ -959,6 +990,16 @@ pub(super) fn finish_client_shell_input(
         // Pane input and non-focus host effects do not cross the frozen handoff boundary.
         let arrives = active_endpoint_online && pending_activation.is_none();
         let now = std::time::Instant::now();
+        let mut request = request;
+        let far = state.shell.as_mut().and_then(|shell| shell.far_input(&mut request));
+        if let Some((machine, dropped_line)) = far {
+            let arrives = machine.is_some() && pending_activation.is_none();
+            let request = without_dropped_line(dropped_line, request, arrives, now);
+            if let (Some(machine), Some(request)) = (machine, request) {
+                endpoints.send_to(&machine, &request);
+            }
+            continue;
+        }
         let Some(request) = without_dropped_line(&mut state.dropped_line, request, arrives, now)
         else {
             continue;

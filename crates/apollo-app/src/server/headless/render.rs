@@ -54,7 +54,12 @@ impl HeadlessServer {
             .get(target.workspace_index)?
             .tabs
             .get(target.tab_index)?;
-        let pane_id = tab.layout.focused();
+        let places = &self.app.state.places;
+        let pane_id = if places.is_empty() {
+            tab.layout.focused()
+        } else {
+            places.iter().find(|place| place.focused)?.pane
+        };
         self.app
             .state
             .runtime_for_pane_in_workspace(
@@ -311,7 +316,10 @@ impl HeadlessServer {
                 else {
                     continue;
                 };
-                if tab.zoomed {
+                let places = &self.app.state.places;
+                if !places.is_empty() {
+                    pane_ids.extend(places.iter().map(|place| place.pane));
+                } else if tab.zoomed {
                     pane_ids.insert(tab.layout.focused());
                 } else {
                     pane_ids.extend(tab.layout.pane_ids());
@@ -425,6 +433,9 @@ impl HeadlessServer {
                 .is_some_and(|popup| popup.pane_id == pane_id)
             {
                 return self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
+            }
+            if !self.app.state.places.is_empty() {
+                return self.app.state.places.iter().any(|place| place.pane == pane_id);
             }
             let Some(target) = self.shell_target_for_client(client_id) else {
                 return false;

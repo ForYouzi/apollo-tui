@@ -64,6 +64,15 @@ impl HeadlessServer {
         &self,
         client_id: u64,
     ) -> Option<crate::ui::TabSurfaceTarget> {
+        if let Some(place) = self.app.state.places.first() {
+            let workspace_index = self.app.state.workspace_of(place.pane)?;
+            let workspace = &self.app.state.workspaces[workspace_index];
+            let tab_index = workspace.find_tab_index_for_pane(place.pane)?;
+            return Some(crate::ui::TabSurfaceTarget {
+                workspace_index,
+                tab_index,
+            });
+        }
         let tab_id = self
             .clients
             .get(&client_id)?
@@ -389,6 +398,14 @@ impl HeadlessServer {
         &self,
         target: crate::ui::TabSurfaceTarget,
     ) -> Option<ShellFocusTarget> {
+        let places = &self.app.state.places;
+        if !places.is_empty() {
+            return Some(ShellFocusTarget {
+                tab_id: self.tab_id_for_target(target)?,
+                workspace_index: target.workspace_index,
+                pane_id: places.iter().find(|place| place.focused)?.pane,
+            });
+        }
         let pane_id = self
             .app
             .state
@@ -515,6 +532,9 @@ impl HeadlessServer {
         workspace_index: usize,
         pane_id: crate::layout::PaneId,
     ) -> bool {
+        if !self.app.state.places.is_empty() {
+            return self.app.state.places.iter().any(|place| place.pane == pane_id);
+        }
         let Some(target) = self.shell_target_for_client(client_id) else {
             return false;
         };
@@ -577,7 +597,7 @@ impl HeadlessServer {
             crate::kitty_graphics::HostCellSize::default()
         };
         let area = Rect::new(0, 0, cols, rows);
-        if self.app_client_count() == 1 {
+        if self.app.state.places.is_empty() && self.app_client_count() == 1 {
             for (workspace_index, workspace) in self.app.state.workspaces.iter().enumerate() {
                 for tab_index in 0..workspace.tabs.len() {
                     crate::ui::resize_tab_surface(
