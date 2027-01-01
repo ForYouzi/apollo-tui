@@ -544,7 +544,7 @@ impl ClientShellState {
         let by_space = group_by == crate::config::SidebarGroupByConfig::Workspace;
         let spaces = spaces::Spaces::of(&self.endpoints);
         let helpers = spaces::far_helpers(&self.endpoints);
-        let mut workspace_inks = roster::workspace_inks(&self.endpoints, &self.sidebar_memory, by_space);
+        let mut workspace_inks = roster::workspace_inks(&self.endpoints, &self.sidebar_memory);
         spaces.share_inks(&mut workspace_inks);
         if let Some(focus) = focus.as_mut() {
             focus.workspace_ink = self
@@ -581,7 +581,7 @@ impl ClientShellState {
                 in_scope,
                 &self.active_endpoint_id,
                 workspace_only,
-                (&spaces, &helpers),
+                (&spaces, &helpers, now),
             )
         };
         for row in agent_rows {
@@ -938,9 +938,8 @@ impl ClientShellState {
         self.tree.roster = roster;
         self.tree.spaces = spaces;
         self.project_tab_bar(now);
-        // By machine the ones that are away stand on one row, which says so at once.
         let out_of_reach = self.endpoints.iter().filter(|e| {
-            (self.tree.roster.spaces.is_some() || self.has_far_tabs()) && e.status != ClientEndpointStatus::Online
+            spaces::is_listed(e) && e.status != ClientEndpointStatus::Online
         });
         self.tree.away_at = out_of_reach
             .filter_map(|e| Some(e.away_since? + spaces::BLINK))

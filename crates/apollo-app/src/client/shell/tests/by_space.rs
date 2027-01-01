@@ -656,3 +656,20 @@ fn a_tab_with_a_program_of_another_machine_has_the_sign_and_an_empty_one_is_not_
     assert!(shown.contains("# 1 Fix the login 2 Cart tests # 3 Orders API # 4 api logs"), "{shown}");
     assert!(!shown.contains("5 Rank"), "{shown}");
 }
+
+#[test]
+fn by_machine_what_is_away_stays_below_its_machine() {
+    let mut shell = window("", &shop());
+    let before = words(&mut shell);
+    shell.set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
+    assert_eq!(words(&mut shell).len(), before.len(), "a short break moves nothing");
+    cut(&mut shell, 1, 5);
+    let shown = words(&mut shell);
+    assert_eq!(shown.len(), before.len());
+    for line in ["Agents devbox ◐ 2", "▎ Needed you · 5m Shop", "Terminals devbox ◐ 1", "▎ Away · 5m Shop"] {
+        assert!(shown.contains(&line.into()), "{line}: {shown:?}");
+    }
+    // A person who disconnects it doesn't want to see it.
+    shell.set_endpoint_status(&id(1), ClientEndpointStatus::Disabled);
+    assert!(words(&mut shell).last().unwrap().contains("devbox off"));
+}
