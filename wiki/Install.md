@@ -66,13 +66,13 @@ From a trusted Git checkout, run `.\install.ps1` without options in PowerShell t
 
 ## Agent hooks
 
-Apollo sees by itself which agents run. A hook tells more: the conversation, so that the agent can go on with it after a restart, and for some agents the state. The page [Agents](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents) of apollo-core lists the agents.
+Apollo sees by itself which agents run. A hook tells more: the conversation, so that the agent can go on with it after a restart, and for some agents the state. It also tells Claude Code, Codex and GitHub Copilot CLI that they run in Apollo, their id and name there, and to use `apc` first. Claude Code takes the name that you gave it as the title of its conversation. The page [Agents](https://github.com/apollo-dev-tools/apollo-core/wiki/Agents) of apollo-core lists the agents.
 
 - `apollo integration install <agent>` adds the hook, for example `apollo integration install claude`.
 - `apollo integration uninstall <agent>` removes it.
 - `apollo integration status` shows every hook. With `--outdated-only` it shows only those that are out of date.
 
-Agent hooks report to apollo-core and need no program of Apollo. After any upgrade, `apollo integration status` lists the hooks that are out of date. Run `apollo integration install <agent>` again for each of them.
+Agent hooks report to apollo-core and need no program of Apollo. When a window opens, Apollo writes the hooks of an older version on this computer again. It does so only when nothing but its own files changes: your settings stay as they are, a hook of a newer version stays, and nothing is installed that was not there. `apollo integration status` lists the hooks that are still out of date, also on another machine. Run `apollo integration install <agent>` for each of them.
 
 ## Download
 
@@ -86,7 +86,7 @@ Download `SHA256SUMS` and one zip from the same [GitHub release](https://github.
 
 New Apollo releases use only `vX.Y.Z`, for example `v0.2.0`. Each number is zero or starts with a nonzero digit. Do not add a prefix, a preview suffix or build metadata. Historical releases keep their original tags and download URLs. A manual workflow run only builds and checks the files; it does not publish.
 
-CI generates the GitHub Release description; there is no release-notes file in the repository or downloads. The comparison starts at the nearest published Apollo stable release on the first-parent history with matching Apollo archives and checksums. Upstream tags and historical previews do not set the boundary. The description links merged fork PRs and completed issues attributed to those PRs or to the exact version milestone (for example, `apollo v0.2.0` or `v0.2.0`). In a PR description, use a line such as `Refs #28` for a completed issue in this release window. Open and not-planned issues are not listed as resolved.
+CI generates the GitHub Release description; there is no release-notes file in the repository or downloads. It says what is new, what to download, which issues are resolved, which commits came since the last release, and what was checked. The comparison starts at the nearest published Apollo stable release on the first-parent history with matching Apollo archives and checksums. Upstream tags and historical previews do not set the boundary. The description has a line with a link to its PR for each commit on `master`, and the completed issues attributed to those PRs or to the exact version milestone (for example, `apollo v0.2.0` or `v0.2.0`). In a PR description, use a line such as `Refs #28` for a completed issue in this release window. Open and not-planned issues are not listed as resolved.
 
 ## Verify and install
 

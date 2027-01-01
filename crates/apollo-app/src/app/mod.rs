@@ -561,10 +561,8 @@ impl App {
         };
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_window_title(&config.ui.window_title);
-        if !crate::place::place().is_here()
-            && crate::engine::role() == Some(crate::engine::Role::Window)
-        {
-            app.look_at_hooks_there();
+        if crate::engine::has_window() {
+            app.look_at_hooks();
         }
         Ok(app)
     }

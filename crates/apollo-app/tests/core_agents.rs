@@ -440,6 +440,63 @@ done
 }
 
 #[test]
+fn a_window_writes_the_hook_of_an_older_apollo_again() {
+    let Some(world) = world("old-hook") else {
+        return;
+    };
+    hook_of(&world, "claude", ".claude/settings.json");
+    let script = world.root.join("h/.claude/hooks/apollo-agent-state.sh");
+    let new = std::fs::read_to_string(&script).unwrap();
+    let mark = "APOLLO_INTEGRATION_VERSION=";
+    let line = new.lines().find(|line| line.contains(mark)).unwrap();
+    let old = new.replacen(line, &format!("# {mark}1"), 1);
+    std::fs::write(&script, &old).unwrap();
+    works(&world, &["agent", "list"]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        std::fs::read_to_string(&script).unwrap(),
+        old,
+        "a command writes none"
+    );
+
+    world.configure("onboarding = false\n[ui]\nsidebar_start_collapsed = false\n");
+    let window = Window::open_known(&world);
+    wait_until("the hook is new", || {
+        std::fs::read_to_string(&script).unwrap() == new
+    });
+    // The window saw at its start that something is old, and doesn't say so any more.
+    window.wait_for(" menu");
+    window.wait_without("● menu");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!window.screen().contains("● menu"), "{}", window.screen());
+    let codex = world.root.join("h/.codex");
+    assert!(!codex.exists(), "nothing else is installed");
+    drop(window);
+
+    // Without its line in the settings the person has to do it.
+    std::fs::write(&script, &old).unwrap();
+    std::fs::write(world.root.join("h/.claude/settings.json"), "{}\n").unwrap();
+    let window = Window::open_known(&world);
+    window.wait_for("● menu");
+    std::thread::sleep(Duration::from_secs(1));
+    window.wait_for("● menu");
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), old);
+
+    let folder = if cfg!(debug_assertions) {
+        "apollo-dev"
+    } else {
+        "apollo"
+    };
+    let log =
+        std::fs::read_to_string(world.root.join("s").join(folder).join("apollo.log")).unwrap();
+    let told = log
+        .lines()
+        .filter(|line| line.contains("renewed the hooks of claude"));
+    let told: Vec<_> = told.collect();
+    assert!(matches!(told[..], [one] if one.contains(" info ")), "{log}");
+}
+
+#[test]
 fn a_hook_that_only_talks_to_core_is_heard_with_no_window_open() {
     let Some(world) = world("hooks") else { return };
     let claude = hook_of(&world, "claude", ".claude/settings.json");
