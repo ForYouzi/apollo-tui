@@ -1103,8 +1103,8 @@ mod tests {
                 _ => None,
             })
         };
-        assert!(is_in(None, "apollo 1.0.3"));
-        assert!(!is_in(Some(APOLLO_ENV_VALUE), "apollo 1.0.3"));
+        assert!(is_in(None, "apollo 1.1.0"));
+        assert!(!is_in(Some(APOLLO_ENV_VALUE), "apollo 1.1.0"));
         assert!(!is_in(None, "0.42.0"));
     }
 

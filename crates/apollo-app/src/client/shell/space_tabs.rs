@@ -29,6 +29,30 @@ pub(super) struct TabBar {
     names: HashMap<(usize, String), (Option<String>, Option<String>)>,
 }
 
+/// The programs that one sees on another machine's tab: where each runs, and where it is seen.
+fn shown_by_endpoint(endpoints: &[ClientShellEndpoint]) -> Vec<((usize, String), (usize, String))> {
+    let (sources, places) = spaces::sources(endpoints);
+    let place = |(at, pane): (usize, String)| (places[at], pane);
+    let shown = apollo_layout::shown_panes(&sources).into_iter();
+    shown.map(|(real, seen)| (place(real), place(seen))).collect()
+}
+
+/// The tabs with nothing to see, as all their programs stand in tabs of other machines.
+pub(super) fn empty_tabs(endpoints: &[ClientShellEndpoint]) -> HashSet<(usize, String)> {
+    let shown = shown_by_endpoint(endpoints);
+    let mut empty = HashSet::new();
+    for (at, endpoint) in endpoints.iter().enumerate() {
+        let shared = endpoint.facts.as_deref().and_then(|facts| facts.shared.as_ref());
+        let Some(shared) = shared.filter(|_| !shown.is_empty()) else { continue };
+        for tab in shared.layout.workspaces.iter().flat_map(|space| &space.tabs) {
+            if machines_of(&shown, (at, &tab.id), Some(&shared.layout)).is_some_and(|all| all.is_empty()) {
+                empty.insert((at, tab.id.clone()));
+            }
+        }
+    }
+    empty
+}
+
 /// Which programs one sees in a tab, by their machines.
 fn machines_of(
     shown: &[((usize, String), (usize, String))],
@@ -82,12 +106,7 @@ impl TabBar {
         if endpoints.len() < 2 {
             return bar;
         }
-        let (sources, places) = spaces::sources(endpoints);
-        let place = |(at, pane): (usize, String)| (places[at], pane);
-        let shown: Vec<_> = apollo_layout::shown_panes(&sources)
-            .into_iter()
-            .map(|(real, seen)| (place(real), place(seen)))
-            .collect();
+        let shown = shown_by_endpoint(endpoints);
         let alone = [spaces::Part { endpoint: active, workspace: front.to_owned() }];
         let parts = spaces.of_part(active, front).map_or(&alone[..], |space| &space.parts);
         let mut is_after = false;

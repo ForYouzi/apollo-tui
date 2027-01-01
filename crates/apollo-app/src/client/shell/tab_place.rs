@@ -212,6 +212,7 @@ impl ClientShellState {
         let front = self.snapshot.as_deref().and_then(|s| s.focused_workspace_id.clone());
         let front = front.map(|id| (self.active_endpoint_id.clone(), id));
         let front = front.and_then(|home| self.space_of(&home)).map(|space| space.key.clone());
+        let empty = space_tabs::empty_tabs(&self.endpoints);
         let mut tabs = Vec::new();
         for (at, endpoint) in self.endpoints.iter().enumerate() {
             let is_reached = endpoint.reach() == ClientEndpointStatus::Online;
@@ -221,7 +222,7 @@ impl ClientShellState {
             let Some(snapshot) = endpoint.snapshot.as_deref() else { continue };
             for tab in &snapshot.tabs {
                 let home = (endpoint.endpoint_id.clone(), tab.tab_id.clone());
-                if *moved == Moved::Tab(home.clone()) {
+                if *moved == Moved::Tab(home.clone()) || empty.contains(&(at, tab.tab_id.clone())) {
                     continue;
                 }
                 let space = self.tree.spaces.of_part(at, &tab.workspace_id);
@@ -256,7 +257,10 @@ impl ClientShellState {
         let Some(workspace) = workspace else {
             return Vec::new();
         };
+        let empty = space_tabs::empty_tabs(&self.endpoints);
+        let here = self.endpoints.iter().position(|e| e.endpoint_id == self.active_endpoint_id);
         let mut tabs = snapshot.tabs.iter().collect::<Vec<_>>();
+        tabs.retain(|tab| here.is_none_or(|here| !empty.contains(&(here, tab.tab_id.clone()))));
         tabs.retain(|tab| match moved {
             Moved::Tab((_, id)) => tab.tab_id != *id,
             Moved::Pane(_) => {
