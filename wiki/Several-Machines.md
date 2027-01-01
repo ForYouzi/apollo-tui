@@ -74,7 +74,7 @@ Panes of other machines in the same tab go on all the time, also when the machin
 
 Closing a pane ends its program on its machine, then its place goes. When the program ends by itself, its place goes too. Closing a tab does the same for every program in it. When one of these machines is away, nothing is closed. When another program runs in one of these places by the time you say yes, nothing ends either, and Apollo asks again.
 
-An agent can start others on another machine. They stand below it in the sidebar and end with it. The question before a close names those that are not done, such as `codex on devbox is not done and ends too.`
+An agent can start others on another machine. They stand below it in the sidebar and end with it. A click on one goes to its machine and opens it over the tab, where you can type to it. `prefix+t` gives it a tab of its own in the same workspace, and then it runs on without its starter. The question before a close names those that are not done, such as `codex on devbox is not done and ends too.`
 
 A workspace on several machines has two ways to close:
 
