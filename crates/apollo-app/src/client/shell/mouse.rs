@@ -952,6 +952,13 @@ impl ClientShellState {
             self.focus_visible_notification(outcome);
             return;
         }
+        if self.overlay.is_none()
+            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && !super::contains(self.hits.notification_toast, point)
+            && self.veil_click(point, outcome)
+        {
+            return;
+        }
         // A click on a message never reaches the pane below it.
         if self.overlay.is_none()
             && self.visible_notification.is_some()

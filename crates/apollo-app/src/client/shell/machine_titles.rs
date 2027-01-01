@@ -24,7 +24,7 @@ fn signal(
 }
 
 /// The sign of a line that is lost, in place of anything in a color.
-pub(super) fn lost_sign(status: ClientEndpointStatus) -> &'static str {
+pub(in crate::client::shell) fn lost_sign(status: ClientEndpointStatus) -> &'static str {
     match status {
         ClientEndpointStatus::Online => "",
         ClientEndpointStatus::Attention => "!",

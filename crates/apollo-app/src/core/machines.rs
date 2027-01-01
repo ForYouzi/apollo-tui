@@ -479,7 +479,7 @@ impl<L: FnMut(&Core) + Send> Viewer for Watch<L> {
 static THERE: OnceLock<(Machine, Arc<Core>)> = OnceLock::new();
 /// This process works for a window that shows nothing but its machine.
 static IS_ALONE: AtomicBool = AtomicBool::new(false);
-type Tell = Box<dyn Fn() + Send + Sync>;
+type Tell = Box<dyn Fn(Away) + Send + Sync>;
 static AWAY: OnceLock<Tell> = OnceLock::new();
 
 /// Connects this process to another machine, which the core of this computer knows, and lets it
@@ -507,9 +507,16 @@ pub(crate) fn stay_without_line() {
     IS_ALONE.store(true, Ordering::Release);
 }
 
-/// `tell` is called when the connection is away for long: this process stays although its machine
-/// is, or somebody stopped its session here.
-pub(crate) fn when_away(tell: impl Fn() + Send + Sync + 'static) {
+/// How long the connection is away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Away {
+    JustNow,
+    /// This process stays although its machine is away, or somebody stopped its session here.
+    Long,
+}
+
+/// `tell` is called when the connection is lost, and again when it is away for long.
+pub(crate) fn when_away(tell: impl Fn(Away) + Send + Sync + 'static) {
     let _ = AWAY.set(Box::new(tell));
 }
 
@@ -522,6 +529,9 @@ pub(super) fn lost(core: &Weak<Core>) {
     };
     let (core, line) = (core.clone(), main.connection());
     let waits = crate::thread_spawn::spawn_named("apollo-line-lost", move || {
+        if let Some(tell) = AWAY.get() {
+            tell(Away::JustNow);
+        }
         std::thread::sleep(super::typed::LONGEST);
         let still = core
             .upgrade()
@@ -538,7 +548,7 @@ pub(super) fn lost(core: &Weak<Core>) {
             return;
         }
         if let Some(tell) = AWAY.get() {
-            tell();
+            tell(Away::Long);
         }
     });
     if let (Err(_), Some(machine)) = (waits, elsewhere()) {

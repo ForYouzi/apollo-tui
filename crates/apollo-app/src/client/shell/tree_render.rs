@@ -102,12 +102,12 @@ impl TreeHighlights {
         endpoint: &ClientShellEndpoint,
         icons: &render::sidebar::SidebarIcons,
     ) -> mark::Mark {
-        let is_lost = endpoint.status != ClientEndpointStatus::Online;
+        let is_lost = endpoint.reach() != ClientEndpointStatus::Online;
         let icon = if endpoint.endpoint_id.is_local() { &icons.local } else { &icons.remote };
         mark::Mark {
             icon: icon.clone(),
             name: endpoint.label.clone(),
-            sign: machine_titles::lost_sign(endpoint.status),
+            sign: machine_titles::lost_sign(endpoint.reach()),
             colors: if is_lost { self.disabled_pill } else { self.remote_pill },
         }
     }
@@ -290,6 +290,7 @@ pub(super) mod notebook;
 use notebook::Note;
 #[path = "machine_titles.rs"]
 mod machine_titles;
+pub(super) use machine_titles::lost_sign;
 
 pub(super) struct TreeView<'a> {
     pub tree: &'a tree::Tree,

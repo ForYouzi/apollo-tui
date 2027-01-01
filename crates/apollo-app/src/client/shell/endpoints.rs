@@ -27,8 +27,26 @@ pub(crate) struct ClientShellEndpoint {
     pub(super) facts_received_at: Option<std::time::Instant>,
     /// Since when it is out of reach.
     pub(super) away_since: Option<std::time::Instant>,
+    pub(super) unsent: Option<super::typing_ahead::Unsent>,
     /// The saved machine's apollo session; `None` for Local.
     pub(crate) session: Option<String>,
+}
+
+impl ClientShellEndpoint {
+    /// Its status as a person has it: the process for it here can be there while its line is lost.
+    pub(super) fn reach(&self) -> ClientEndpointStatus {
+        let is_lost = self.facts.as_ref().is_some_and(|facts| facts.line_lost);
+        match self.status {
+            ClientEndpointStatus::Online if is_lost => ClientEndpointStatus::Reconnecting,
+            status => status,
+        }
+    }
+
+    fn note_reach(&mut self) {
+        let is_lost = self.reach() != ClientEndpointStatus::Online;
+        self.away_since = is_lost.then(|| self.away_since.unwrap_or_else(std::time::Instant::now));
+        self.unsent = self.unsent.filter(|_| is_lost);
+    }
 }
 
 pub(super) struct MachineHit {
@@ -85,6 +103,7 @@ impl ClientShellState {
                     |endpoint| endpoint.status,
                 ),
                 away_since: previous.and_then(|endpoint| endpoint.away_since),
+                unsent: previous.and_then(|endpoint| endpoint.unsent),
                 snapshot: previous.and_then(|endpoint| endpoint.snapshot.clone()),
                 snapshot_generation: previous.and_then(|endpoint| endpoint.snapshot_generation),
                 server_version: previous.and_then(|endpoint| endpoint.server_version.clone()),
@@ -227,10 +246,12 @@ impl ClientShellState {
         {
             let endpoint = &mut self.endpoints[index];
             endpoint.status = status;
-            endpoint.away_since = match status {
-                ClientEndpointStatus::Online => None,
-                _ => endpoint.away_since.or_else(|| Some(std::time::Instant::now())),
-            };
+            endpoint.note_reach();
+            // The process that kept them is gone.
+            let waited = endpoint.unsent == Some(super::typing_ahead::Unsent::Wait);
+            if waited && status != ClientEndpointStatus::Online {
+                self.tell_unsent(endpoint_id);
+            }
             if status == ClientEndpointStatus::Online {
                 self.sync_sidebar_memory_for_endpoint(index);
             } else {
@@ -797,6 +818,7 @@ impl ClientShellState {
         endpoint.facts_received_at = facts.as_ref().map(|_| std::time::Instant::now());
         endpoint.facts = facts.map(std::sync::Arc::new);
         endpoint.snapshot = Some(snapshot);
+        endpoint.note_reach();
         let pending_matches =
             endpoint
                 .pending_agent_view_projection
@@ -950,6 +972,7 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         label: "Local".into(),
         status: ClientEndpointStatus::Online,
         away_since: None,
+        unsent: None,
         snapshot: None,
         snapshot_generation: None,
         server_version: None,

@@ -404,7 +404,7 @@ impl ClientShellState {
     fn read_far_layouts(&mut self) -> bool {
         let machines = self.endpoints.iter().filter_map(|endpoint| {
             let shared = endpoint.facts.as_ref()?.shared.as_ref()?;
-            let fresh = endpoint.status == ClientEndpointStatus::Online;
+            let fresh = endpoint.reach() == ClientEndpointStatus::Online;
             Some((endpoint.endpoint_id.clone(), Arc::as_ptr(&shared.layout), fresh))
         });
         let of: Vec<_> = machines.collect();
@@ -814,10 +814,6 @@ impl ClientShellState {
     /// What is in this pane of the tab in front, if it is a place for a far program.
     pub(super) fn far_content(&self, place: &str) -> Option<&Content> {
         self.far.content(&self.active_endpoint_id, place)
-    }
-
-    pub(super) fn has_far_panes(&self) -> bool {
-        !self.far.places.is_empty()
     }
 
     /// Input for a far program: names its pane as its machine does. Gives that machine, and what was

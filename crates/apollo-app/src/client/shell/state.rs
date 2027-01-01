@@ -102,6 +102,10 @@ pub(super) struct ShellHitMap {
     pub(super) tree_selected: Option<tree::TreeId>,
     pub(super) tree_toggles: Vec<(Rect, tree::TreeId)>,
     pub(super) tree_age_deadline: Option<std::time::Instant>,
+    /// The words over panes whose machine is out of reach, and that machine.
+    pub(super) veils: Vec<(Rect, ClientEndpointId)>,
+    /// When one of them comes, or its words change.
+    pub(super) veils_change: Option<std::time::Instant>,
     pub(super) tree_rows: Vec<(Rect, tree::TreeId)>,
     /// Surface revision used to compose the copy cursor and its chrome occlusion.
     pub(super) copy_link_surface: Option<u64>,

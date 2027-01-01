@@ -528,10 +528,13 @@ impl ClientShellState {
         });
         blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
-        if self.has_far_panes() {
+        if self.has_far_chrome() {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
-            self.draw_far_chrome(&mut composed);
+            let drawn = self.draw_far_chrome(&mut composed);
+            let cursor = cursor.filter(|_| !drawn.hides_cursor);
+            self.hits.veils = drawn.veils;
+            self.hits.veils_change = drawn.next;
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();

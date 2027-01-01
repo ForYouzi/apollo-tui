@@ -462,6 +462,9 @@ impl ClientShellState {
             self.tree.dirty = true;
             return true;
         }
+        if self.hits.veils_change.take_if(|at| now >= *at).is_some() {
+            return true;
+        }
         if self.tree.deadline.is_some_and(|d| now >= d) {
             self.tree.deadline = None;
             self.tree.ticked_at = Some(now);
@@ -939,7 +942,7 @@ impl ClientShellState {
         self.tree.spaces = spaces;
         // By machine the ones that are away stand on one row, which says so at once.
         let out_of_reach = self.endpoints.iter().filter(|e| {
-            self.tree.roster.spaces.is_some() && e.status != ClientEndpointStatus::Online
+            self.tree.roster.spaces.is_some() && e.reach() != ClientEndpointStatus::Online
         });
         self.tree.away_at = out_of_reach
             .filter_map(|e| Some(e.away_since? + spaces::BLINK))

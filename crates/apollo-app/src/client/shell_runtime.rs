@@ -1057,6 +1057,7 @@ pub(super) fn finish_client_shell_input(
         .as_ref()
         .is_none_or(|shell| shell.endpoint_is_online(endpoints.active_id()))
         && endpoints.active_surface_available();
+    let mut says = false;
     for request in outcome.requests {
         if let ClientMessage::ClientShellHostTheme { update } = &request {
             state.record_host_theme_update(update);
@@ -1105,23 +1106,33 @@ pub(super) fn finish_client_shell_input(
         let far = state.shell.as_mut().and_then(|shell| shell.far_input(&mut request));
         if let Some(far) = far {
             let Some((machine, dropped_line)) = far else { continue };
-            let arrives = pending_activation.is_none() && endpoints.connection(&machine).is_some();
+            let is_there = endpoints.connection(&machine).is_some();
+            let arrives = pending_activation.is_none() && is_there;
+            let typed = what_is_typed(&request);
             let request = without_dropped_line(dropped_line, request, arrives, now);
+            if let Some(shell) = state.shell.as_mut() {
+                says |= shell.note_typing(&machine, typed, is_there);
+            }
             if let Some(request) = request {
                 endpoints.send_to(&machine, &request);
                 tell_tab_used(state, endpoints, &machine, now);
             }
             continue;
         }
+        let active = endpoints.active_id().clone();
+        if let Some(shell) = state.shell.as_mut().filter(|_| pending_activation.is_none()) {
+            says |= shell.note_typing(&active, what_is_typed(&request), active_endpoint_online);
+        }
         let Some(request) = without_dropped_line(&mut state.dropped_line, request, arrives, now)
         else {
             continue;
         };
-        let active = endpoints.active_id().clone();
         write_to_server(endpoints, &request).map_err(ClientError::ConnectionLost)?;
         tell_tab_used(state, endpoints, &active, now);
     }
-    if let Some(frame) = frame {
+    let (cols, rows) = state.reported_size;
+    let notice = state.shell.as_mut().filter(|_| says).and_then(|shell| shell.compose(cols, rows));
+    if let Some(frame) = notice.or(frame) {
         if pending_activation.is_some() {
             state.present_frame(frame);
         } else {
@@ -1168,6 +1179,20 @@ fn without_dropped_line(
     });
     *dropped = if !open { None } else { Some(now) };
     (!events.is_empty()).then_some(request)
+}
+
+/// Whether this has keys, and whether that is only an Enter.
+fn what_is_typed(request: &ClientMessage) -> Option<shell::Keys> {
+    use crate::protocol::{ClientKeyCode as Code, ClientPaneInputEvent as Event};
+    let (ClientMessage::ClientShellPaneInput { events, .. }
+    | ClientMessage::ClientShellPopupInput { events, .. }) = request
+    else {
+        return None;
+    };
+    let mut keys = events.iter().filter(|event| !matches!(types(event), Typed::Nothing)).peekable();
+    keys.peek()?;
+    let is_enter = keys.all(|event| matches!(event, Event::Key { code: Code::Enter, .. }));
+    Some(if is_enter { shell::Keys::Enter } else { shell::Keys::Any })
 }
 
 enum Typed {

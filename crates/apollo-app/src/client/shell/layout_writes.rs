@@ -107,7 +107,7 @@ impl ClientShellState {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let machines = self.endpoints.iter().filter_map(|endpoint| {
             let shared = endpoint.facts.as_ref()?.shared.clone()?;
-            let fresh = endpoint.status == ClientEndpointStatus::Online;
+            let fresh = endpoint.reach() == ClientEndpointStatus::Online;
             Some((endpoint.endpoint_id.clone(), shared, fresh))
         });
         Look { machines: machines.collect(), now_ms: now.map_or(0, |now| now.as_millis() as i64) }
@@ -356,7 +356,7 @@ impl ClientShellState {
         let online: HashSet<_> = self
             .endpoints
             .iter()
-            .filter(|one| one.status == ClientEndpointStatus::Online)
+            .filter(|one| one.reach() == ClientEndpointStatus::Online)
             .map(|one| one.endpoint_id.clone())
             .collect();
         let writes = &mut self.layout_writes;

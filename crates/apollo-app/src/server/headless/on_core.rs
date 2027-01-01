@@ -33,6 +33,8 @@ impl HeadlessServer {
                     .map(|machine| format!("{} is out of reach; reconnecting", machine.name));
                 self.away.is_some()
             }
+            // The facts for the windows say it.
+            CoreNews::LineLost => true,
             CoreNews::Settings(returns) => {
                 self.app.hear_settings(returns);
                 false
