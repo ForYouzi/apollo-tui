@@ -866,3 +866,59 @@ async fn two_headless_servers_drive_atomic_endpoint_handoff() {
     shutdown_test_runtimes(&mut source_server);
     shutdown_test_runtimes(&mut target_server);
 }
+
+/// A window starts something on a machine that is not in front, and goes there when it runs.
+#[tokio::test]
+async fn a_start_needs_no_surface_and_changes_nothing_in_front() {
+    use api::schema::{Method, WorkspaceCreateParams};
+    let mut server = test_headless_server();
+    let _input = install_focused_test_runtime(&mut server, b"");
+    let front = server.app.session_snapshot().focused_workspace_id;
+    let (writer, control_rx, _render_rx) = test_client_writer();
+    let client_id = 53;
+    server.handle_server_event(ServerEvent::ClientShellConnected {
+        surface_reuse: false,
+        surface_delta: false,
+        surface_scroll: false,
+        client_id,
+        surface_cols: 101,
+        surface_rows: 37,
+        cell_width_px: 9,
+        cell_height_px: 18,
+        pixel_mouse: true,
+        direct_graphics: false,
+        endpoint_keybindings: true,
+        mouse_capture: true,
+        surface_active: false,
+        writer,
+    });
+    let _ = client_shell_snapshot(&control_rx);
+    let size = server.effective_size;
+    let asks = |server: &mut HeadlessServer, id: &str, method: Method| {
+        server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+            client_id,
+            boot_id: server.client_shell_boot_id.clone(),
+            request: Box::new(api::schema::Request { id: id.into(), method }),
+        });
+        server.clients[&client_id].shell_endpoint_command_in_flight
+    };
+    let create = |focus| {
+        Method::WorkspaceCreate(WorkspaceCreateParams {
+            cwd: Some(std::env::temp_dir().display().to_string()),
+            source_workspace_id: None,
+            focus,
+            label: None,
+            env: Default::default(),
+        })
+    };
+    let count = server.app.state.workspaces.len();
+    assert!(!asks(&mut server, "with-focus", create(true)), "only a window that shows it can go there");
+    assert_eq!(server.app.state.workspaces.len(), count);
+    assert!(asks(&mut server, "start", create(false)), "its answer is on the way");
+    assert_eq!(server.app.state.workspaces.len(), count + 1);
+    assert_eq!(server.app.session_snapshot().focused_workspace_id, front);
+    assert_eq!((server.foreground_client_id, server.effective_size), (None, size));
+    server.clients.get_mut(&client_id).unwrap().shell_endpoint_command_in_flight = false;
+    assert!(asks(&mut server, "find", Method::AgentFindInstalled(Default::default())));
+    assert_eq!(server.foreground_client_id, None);
+}

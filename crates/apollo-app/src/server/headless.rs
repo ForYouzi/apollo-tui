@@ -2359,13 +2359,21 @@ impl HeadlessServer {
     }
 
     fn handle_server_event_with_render_impact(&mut self, ev: ServerEvent) -> RenderImpact {
-        if matches!(
-            ev,
+        let is_shown = |client_id: &u64| {
+            self.clients.get(client_id).is_some_and(ClientConnection::is_active_shell_client)
+        };
+        let is_use = match &ev {
             ServerEvent::ClientShellPaneInput { .. }
-                | ServerEvent::ClientShellPopupInput { .. }
-                | ServerEvent::ClientShellFocus { focused: true, .. }
-                | ServerEvent::ClientShellEndpointRequest { .. }
-        ) {
+            | ServerEvent::ClientShellPopupInput { .. }
+            | ServerEvent::ClientShellFocus { focused: true, .. } => true,
+            // A start from elsewhere is none, but a window that comes here is.
+            ServerEvent::ClientShellEndpointRequest { client_id, request, .. } => {
+                is_shown(client_id)
+                    || matches!(&request.method, api::schema::Method::ClientShellSurfaceSet(set) if set.active)
+            }
+            _ => false,
+        };
+        if is_use {
             self.app.note_window_use();
         }
         if self.handle_server_event(ev) {
