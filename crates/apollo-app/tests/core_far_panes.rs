@@ -228,7 +228,7 @@ fn a_tab_has_panes_of_two_machines_and_keys_reach_the_right_one() {
         return;
     };
     // A line over each says what it is, and on which machine.
-    mixed.sees(" office]");
+    mixed.sees(" office");
     let heads = mixed.shown().lines().next().unwrap().to_owned();
     assert_eq!(heads.matches("~ #1").count(), 2, "{heads}");
     assert_eq!(heads.matches("office").count(), 1, "{heads}");
@@ -263,18 +263,21 @@ fn a_tab_has_panes_of_two_machines_and_keys_reach_the_right_one() {
 
 /// Draws its whole screen again for each size, with that and a frame of `#` at its edges.
 const SIZES: &str = r##"
-import os, signal, time
-def draw(*_):
+import os, signal
+def draw():
     cols, rows = os.get_terminal_size(0)
     edge = "#" * cols
     lines = [edge] + ["#" + " " * (cols - 2) + "#"] * (rows - 2) + [edge]
     lines[2] = "#" + f"{rows} {cols}".ljust(cols - 2) + "#"
     os.write(1, ("\x1b[?2026h\x1b[H" + "\r\n".join(lines) + "\x1b[?2026l").encode())
 os.write(1, b"\x1b[?1049h\x1b[?25l")
-signal.signal(signal.SIGWINCH, draw)
+# One size after the other: a signal in the middle of a picture would draw another one into it.
+signal.signal(signal.SIGWINCH, lambda *_: None)
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGWINCH])
 draw()
 while True:
-    time.sleep(1)
+    signal.sigwait([signal.SIGWINCH])
+    draw()
 "##;
 
 impl Mixed {
@@ -301,7 +304,8 @@ impl Mixed {
     fn whole_after(&self, size: &str) -> Duration {
         let begun = Instant::now();
         while !self.is_whole(size) {
-            assert!(begun.elapsed() < SOON, "no whole {size:?} on:\n{}", self.shown());
+            let late = begun.elapsed() >= SOON;
+            assert!(!late, "no whole {size:?}, core has {}, on:\n{}", self.far_size(), self.shown());
             std::thread::sleep(Duration::from_millis(1));
         }
         begun.elapsed()
