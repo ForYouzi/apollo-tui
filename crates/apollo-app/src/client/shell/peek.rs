@@ -317,10 +317,8 @@ impl ClientShellState {
     }
 
     pub(super) fn ask_to_end_agent(&mut self, target: String, out: &mut ClientShellInput) {
-        let agents = self.snapshot.as_deref().map(|snapshot| &snapshot.agents);
-        let agent = agents.and_then(|agents| agents.iter().find(|agent| agent.pane_id == target));
-        let Some(agent) = agent else { return };
         let active = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
+        let Some(agent) = active.and_then(|endpoint| endpoint.agent(&target)) else { return };
         let facts = active.and_then(|endpoint| endpoint.facts.as_deref());
         let name = tree::full_name(facts, agent);
         if !self.config.confirm_close {

@@ -6,6 +6,9 @@ use super::*;
 use crate::protocol::ClientShellTab;
 use std::sync::Arc;
 
+/// A pane or a tab of a machine.
+type Place = (usize, String);
+
 /// A tab that another machine keeps.
 pub(super) struct FarTab {
     pub(super) endpoint: usize,
@@ -30,7 +33,7 @@ pub(super) struct TabBar {
 }
 
 /// The programs that one sees on another machine's tab: where each runs, and where it is seen.
-fn shown_by_endpoint(endpoints: &[ClientShellEndpoint]) -> Vec<((usize, String), (usize, String))> {
+fn shown_by_endpoint(endpoints: &[ClientShellEndpoint]) -> Vec<(Place, Place)> {
     let (sources, places) = spaces::sources(endpoints);
     let place = |(at, pane): (usize, String)| (places[at], pane);
     let shown = apollo_layout::shown_panes(&sources).into_iter();
@@ -55,7 +58,7 @@ pub(super) fn empty_tabs(endpoints: &[ClientShellEndpoint]) -> HashSet<(usize, S
 
 /// Which programs one sees in a tab, by their machines.
 fn machines_of(
-    shown: &[((usize, String), (usize, String))],
+    shown: &[(Place, Place)],
     (endpoint, tab): (usize, &str),
     layout: Option<&apollo_layout::Layout>,
 ) -> Option<Vec<usize>> {
@@ -74,7 +77,7 @@ fn machines_of(
 /// The name and the kind of the program with the focus in a tab, if it runs on another machine.
 fn name_of_far(
     endpoints: &[ClientShellEndpoint],
-    shown: &[((usize, String), (usize, String))],
+    shown: &[(Place, Place)],
     (endpoint, tab): (usize, &str),
     layout: Option<&apollo_layout::Layout>,
 ) -> Option<(Option<String>, Option<String>)> {

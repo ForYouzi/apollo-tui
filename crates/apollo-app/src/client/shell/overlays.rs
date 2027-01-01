@@ -1226,7 +1226,7 @@ fn render_space_close(
     if question.again {
         put_cells(b, x, inner.y + 1, right, again, base.fg(signal_color(p.yellow, p.panel_bg)));
     }
-    let mut y = inner.y + head as u16;
+    let y = inner.y + head as u16;
     let bottom = inner.bottom().saturating_sub(2);
     let room = usize::from(bottom.saturating_sub(y));
     if lines.len() > room {
@@ -1243,7 +1243,7 @@ fn render_space_close(
     let mut looks = TreeHighlights::default();
     looks.refresh(p);
     let quiet = base.fg(p.subtext0);
-    for line in lines {
+    for (y, line) in (y..).zip(lines) {
         match line {
             Line::Gap => {}
             Line::Title(text, is_now) => {
@@ -1280,7 +1280,6 @@ fn render_space_close(
                 put_cells(b, middle, y, end, &says, ink);
             }
         }
-        y += 1;
     }
     let ok = format!(" ↵ {} ", question.button);
     let widths = [display_width(&ok), 12];

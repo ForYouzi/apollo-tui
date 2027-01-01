@@ -73,7 +73,7 @@ impl ClientShellState {
         }
         let Some(snapshot) = endpoint.snapshot.as_deref() else { return; };
         let facts = endpoint.facts.as_deref();
-        let child = snapshot.agents.iter().find(|a| &a.pane_id == pane_id && !a.has_pane());
+        let child = endpoint.agent(pane_id).filter(|agent| !agent.has_pane());
         if let Some(agent) = child {
             let workspace = snapshot.workspaces.iter().find(|w| w.workspace_id == agent.workspace_id);
             let starter = families::starter_of(facts, agent).map(|starter| starter.name.as_str());

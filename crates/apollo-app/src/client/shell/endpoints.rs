@@ -42,6 +42,13 @@ impl ClientShellEndpoint {
         }
     }
 
+    /// An agent there, also one without a pane that somebody on another machine started.
+    pub(super) fn agent(&self, id: &str) -> Option<&crate::protocol::ClientShellAgent> {
+        let agents = self.snapshot.iter().flat_map(|snapshot| &snapshot.agents);
+        let far = self.facts.iter().flat_map(|facts| &facts.from_far).map(|far| &far.agent);
+        agents.chain(far).find(|agent| agent.pane_id == id)
+    }
+
     fn note_reach(&mut self) {
         let is_lost = self.reach() != ClientEndpointStatus::Online;
         self.away_since = is_lost.then(|| self.away_since.unwrap_or_else(std::time::Instant::now));
