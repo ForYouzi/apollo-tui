@@ -83,8 +83,8 @@ impl TabBar {
                 }
                 let far = || machines.iter().map(|at| &endpoints[*at]).filter(|e| !e.endpoint_id.is_local());
                 if far().next().is_some() {
-                    let lost = far().find(|e| e.status != ClientEndpointStatus::Online);
-                    let sign = lost.map_or("", |e| mark::lost_sign(e.status));
+                    let lost = far().find(|e| e.reach() != ClientEndpointStatus::Online);
+                    let sign = lost.map_or("", |e| mark::lost_sign(e.reach()));
                     bar.signs.insert(key.clone(), sign);
                 }
                 let is_away = |at: &usize| spaces::away(&endpoints[*at], now).is_some();

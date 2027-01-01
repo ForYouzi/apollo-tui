@@ -88,6 +88,8 @@ fn clicks() -> Vec<(&'static str, Way)> {
         tree_selected => DRAWN,
         tree_toggles => Line("tree_fold"),
         tree_age_deadline => DRAWN,
+        veils => Line("connect_to_remote"),
+        veils_change => DRAWN,
         tree_rows => Line("focus_agent"),
         copy_link_surface => DRAWN,
         machines => Line("connect_to_remote"),

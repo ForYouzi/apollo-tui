@@ -289,7 +289,7 @@ impl ClientShellState {
     /// The machines where something can be started now.
     pub(super) fn start_machines(&self) -> Vec<&ClientShellEndpoint> {
         let all = self.endpoints.iter();
-        all.filter(|e| e.status == ClientEndpointStatus::Online && e.snapshot.is_some()).collect()
+        all.filter(|e| e.reach() == ClientEndpointStatus::Online && e.snapshot.is_some()).collect()
     }
 
     fn choose_machine(&mut self, step: isize, outcome: &mut ClientShellInput) {

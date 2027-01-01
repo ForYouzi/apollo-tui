@@ -63,6 +63,7 @@ pub(super) fn same_metadata_except_running_elapsed(
                 notice,
                 from_far,
                 shared,
+                line_lost,
             } = previous;
             hostname == &candidate.hostname
                 && tab_focus == &candidate.tab_focus
@@ -78,6 +79,7 @@ pub(super) fn same_metadata_except_running_elapsed(
                 && notice == &candidate.notice
                 && from_far == &candidate.from_far
                 && shared == &candidate.shared
+                && line_lost == &candidate.line_lost
                 && terminal_commands.len() == candidate.terminal_commands.len()
                 && terminal_commands
                     .iter()
@@ -228,6 +230,7 @@ pub(super) fn snapshot_with_completions(
             })
             .collect(),
         shared: app.layout_for_windows(),
+        line_lost: app.is_line_lost(),
     });
     let completions = protocol::endpoint::EndpointAgentCompletions {
         boot_id: boot_id.to_owned(),

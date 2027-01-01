@@ -238,6 +238,10 @@ pub(crate) struct SessionFacts {
     pub(crate) from_far: Vec<FarAgent>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "decode_optional")]
     pub(crate) shared: Option<SharedLayout>,
+    /// The line to the machine of this server is lost. It waits for it for some seconds, and what is
+    /// typed meanwhile waits too. Then it ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) line_lost: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

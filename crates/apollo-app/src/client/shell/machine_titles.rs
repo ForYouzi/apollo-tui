@@ -10,11 +10,11 @@ fn signal(
     diagnostics: &machine_diagnostics::MachineDiagnostics,
     palette: &Palette,
 ) -> (&'static str, &'static str, Color) {
-    let (glyph, word, color) = endpoints::endpoint_status_presentation(endpoint.status, palette);
+    let (glyph, word, color) = endpoints::endpoint_status_presentation(endpoint.reach(), palette);
     if diagnostics.required_for(endpoint) {
         return ("!", "auth", color);
     }
-    match endpoint.status {
+    match endpoint.reach() {
         ClientEndpointStatus::Attention => ("!", "error", color),
         ClientEndpointStatus::Online if endpoint.endpoint_id.is_local() => ("", "", color),
         ClientEndpointStatus::Online => (glyph, "", color),
@@ -46,7 +46,7 @@ impl TreeView<'_> {
         // Where a person is stands out, as the heading of that workspace does.
         let active = self.endpoints.len() > 1
             && self.tree.focus.as_ref().is_some_and(|focus| focus.id.target.endpoint() == &endpoint.endpoint_id);
-        let sign = if says_lost { mark::lost_sign(endpoint.status) } else { "" };
+        let sign = if says_lost { mark::lost_sign(endpoint.reach()) } else { "" };
         let is_off = endpoint.status == ClientEndpointStatus::Disabled;
         let (fill, ink) = if !sign.is_empty() || is_off {
             highlights.disabled_pill
@@ -245,7 +245,7 @@ impl TreeView<'_> {
                 let mut state = signal(endpoint, self.diagnostics, palette);
                 if self.tree.roster.spaces.is_some() {
                     // All machines are here then, and only what is not as usual needs a sign.
-                    match endpoint.status {
+                    match endpoint.reach() {
                         ClientEndpointStatus::Online => (state.0, state.1) = ("", ""),
                         ClientEndpointStatus::Reconnecting => state.1 = "away",
                         _ => {}

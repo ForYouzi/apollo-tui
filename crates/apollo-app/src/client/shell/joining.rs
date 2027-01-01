@@ -51,7 +51,7 @@ impl ClientShellState {
                 let first = other.parts.first()?;
                 let same = |part: &&spaces::Part| one.parts.iter().any(|own| own.endpoint == part.endpoint);
                 let is_away = |part: &spaces::Part| {
-                    self.endpoints[part.endpoint].status != ClientEndpointStatus::Online
+                    self.endpoints[part.endpoint].reach() != ClientEndpointStatus::Online
                 };
                 let labels = other.parts.iter().map(|part| self.endpoints[part.endpoint].label.as_str());
                 let why_not = match other.parts.iter().find(same) {

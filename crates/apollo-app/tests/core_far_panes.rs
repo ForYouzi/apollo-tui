@@ -95,6 +95,18 @@ impl Mixed {
         begun.elapsed()
     }
 
+    fn misses(&self, text: &str) {
+        let begun = Instant::now();
+        while self.shown().contains(text) {
+            assert!(
+                begun.elapsed() < SOON,
+                "still {text:?} on:\n{}",
+                self.shown()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Where the screen has this text, from 1.
     fn at(&self, text: &str) -> (u16, u16) {
         let shown = self.shown();
@@ -266,6 +278,11 @@ fn a_tab_has_panes_of_two_machines_and_keys_reach_the_right_one() {
     let Some(mut mixed) = Mixed::new("mix") else {
         return;
     };
+    // A line over each says what it is, and on which machine.
+    mixed.sees(" office");
+    let heads = mixed.shown().lines().next().unwrap().to_owned();
+    assert_eq!(heads.matches("~ #1").count(), 2, "{heads}");
+    assert_eq!(heads.matches("office").count(), 1, "{heads}");
     for round in 1..=3 {
         mixed.goes_to("faraway>");
         mixed.says(&format!("echo {round}-$here"), &format!("{round}-faraway"));
@@ -299,18 +316,21 @@ fn a_tab_has_panes_of_two_machines_and_keys_reach_the_right_one() {
 
 /// Draws its whole screen again for each size, with that and a frame of `#` at its edges.
 const SIZES: &str = r##"
-import os, signal, time
-def draw(*_):
+import os, signal
+def draw():
     cols, rows = os.get_terminal_size(0)
     edge = "#" * cols
     lines = [edge] + ["#" + " " * (cols - 2) + "#"] * (rows - 2) + [edge]
     lines[2] = "#" + f"{rows} {cols}".ljust(cols - 2) + "#"
     os.write(1, ("\x1b[?2026h\x1b[H" + "\r\n".join(lines) + "\x1b[?2026l").encode())
 os.write(1, b"\x1b[?1049h\x1b[?25l")
-signal.signal(signal.SIGWINCH, draw)
+# One size after the other: a signal in the middle of a picture would draw another one into it.
+signal.signal(signal.SIGWINCH, lambda *_: None)
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGWINCH])
 draw()
 while True:
-    time.sleep(1)
+    signal.sigwait([signal.SIGWINCH])
+    draw()
 "##;
 
 impl Mixed {
@@ -338,9 +358,11 @@ impl Mixed {
     fn whole_after(&self, size: &str) -> Duration {
         let begun = Instant::now();
         while !self.is_whole(size) {
+            let late = begun.elapsed() >= SOON;
             assert!(
-                begun.elapsed() < SOON,
-                "no whole {size:?} on:\n{}",
+                !late,
+                "no whole {size:?}, core has {}, on:\n{}",
+                self.far_size(),
                 self.shown()
             );
             std::thread::sleep(Duration::from_millis(1));
@@ -475,13 +497,14 @@ fn a_cut_line_stops_only_the_far_pane() {
     // Short: what is typed meanwhile waits.
     mixed.world.cuts_line(true);
     mixed.window.press("echo meanwhile-$here\r");
-    std::thread::sleep(Duration::from_secs(3));
+    mixed.sees("◐ office is away. Its programs run on. Apollo connects again by itself.");
     assert!(!mixed.shown().contains("meanwhile-"), "{}", mixed.shown());
     mixed.goes_to("nearby>");
     mixed.says("echo alone-$here", "alone-nearby");
     assert!(mixed.shown().contains("before-faraway"));
     mixed.world.line_is_back();
     mixed.sees("meanwhile-faraway");
+    mixed.misses("is away");
 
     // Long: the process of that machine ends, and another one comes.
     mixed.world.cuts_line(true);
@@ -491,6 +514,8 @@ fn a_cut_line_stops_only_the_far_pane() {
         mixed.says(&format!("echo {number}-$here"), &format!("{number}-nearby"));
         let shown = mixed.shown();
         assert!(shown.contains("meanwhile-faraway"), "{shown}");
+        let veil = begun.elapsed() > Duration::from_secs(4);
+        assert!(!veil || shown.contains("office is away"), "{shown}");
         mixed.window.press("clear\r");
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -502,8 +527,7 @@ fn a_cut_line_stops_only_the_far_pane() {
     mixed.window.press("\x1b");
     assert_eq!(mixed.world.layout("here").0, layout);
     mixed.goes_to("faraway>");
-    mixed.window.press("echo lost-$here\r");
-    std::thread::sleep(Duration::from_millis(500));
+    mixed.says("echo lost-$here", "Your keys were not sent");
     mixed.world.line_is_back();
     let begun = Instant::now();
     let end = begun + Duration::from_secs(90);

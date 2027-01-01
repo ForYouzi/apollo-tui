@@ -17,7 +17,7 @@ pub(super) fn is_listed(endpoint: &ClientShellEndpoint) -> bool {
 
 /// Since when the programs of a machine are out of reach, when that is no short break.
 pub(super) fn away(endpoint: &ClientShellEndpoint, now: std::time::Instant) -> Option<std::time::Instant> {
-    let since = endpoint.away_since.filter(|_| endpoint.status != ClientEndpointStatus::Online)?;
+    let since = endpoint.away_since.filter(|_| endpoint.reach() != ClientEndpointStatus::Online)?;
     (now.saturating_duration_since(since) >= BLINK).then_some(since)
 }
 
@@ -52,7 +52,7 @@ pub(super) fn sources(endpoints: &[ClientShellEndpoint]) -> (Vec<Source<'_>>, Ve
         let source = Source {
             core: &shared.core,
             layout: &shared.layout,
-            fresh: endpoint.status == ClientEndpointStatus::Online,
+            fresh: endpoint.reach() == ClientEndpointStatus::Online,
             now_ms: local_ms.saturating_add_signed(shared.ahead_ms),
         };
         Some((source, at))

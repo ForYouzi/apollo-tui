@@ -462,6 +462,9 @@ impl ClientShellState {
             self.tree.dirty = true;
             return true;
         }
+        if self.hits.veils_change.take_if(|at| now >= *at).is_some() {
+            return true;
+        }
         if self.tree.deadline.is_some_and(|d| now >= d) {
             self.tree.deadline = None;
             self.tree.ticked_at = Some(now);
@@ -939,7 +942,7 @@ impl ClientShellState {
         self.tree.spaces = spaces;
         self.project_tab_bar(now);
         let out_of_reach = self.endpoints.iter().filter(|e| {
-            spaces::is_listed(e) && e.status != ClientEndpointStatus::Online
+            spaces::is_listed(e) && e.reach() != ClientEndpointStatus::Online
         });
         self.tree.away_at = out_of_reach
             .filter_map(|e| Some(e.away_since? + spaces::BLINK))

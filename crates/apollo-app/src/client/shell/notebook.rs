@@ -34,6 +34,91 @@ pub(in crate::client::shell) fn status_word(status: AgentStatus) -> &'static str
     }
 }
 
+/// The line over a pane of a tab with programs of several machines.
+#[derive(Default)]
+pub(in crate::client::shell) struct PaneHead {
+    pub(in crate::client::shell) cli: Option<crate::detect::Agent>,
+    pub(in crate::client::shell) name: String,
+    pub(in crate::client::shell) status: Option<AgentStatus>,
+    /// Of a pane without an agent.
+    pub(in crate::client::shell) terminal: Option<tree::TerminalDetail>,
+    /// Its machine, when that is another one.
+    pub(in crate::client::shell) mark: Option<Mark>,
+    pub(in crate::client::shell) is_focused: bool,
+    pub(in crate::client::shell) is_away: bool,
+}
+
+/// The cells of a name that stay when there is no room for all.
+const HEAD_LEAST: u16 = 3;
+
+impl TreeHighlights {
+    /// Without a name there is only the color of the line.
+    pub(in crate::client::shell) fn draw_pane_head(
+        &self,
+        buffer: &mut Buffer,
+        rect: Rect,
+        head: &PaneHead,
+        config: &ClientShellConfig,
+    ) {
+        let colors = if head.is_focused { self.active } else { self.strip };
+        let row = Style::reset().patch(colors.row);
+        for x in rect.left()..rect.right() {
+            buffer[(x, rect.y)].reset();
+            buffer[(x, rect.y)].set_style(row);
+        }
+        if head.name.is_empty() {
+            return;
+        }
+        let (y, right) = (rect.y, rect.right());
+        let note = Note {
+            cli: head.cli,
+            terminal: head.terminal.as_ref(),
+            away: head.is_away.then(Instant::now),
+            ..Note::default()
+        };
+        let x = note.draw_mark(buffer, ((rect.x + 1).min(right), y, right), colors, config);
+        let end = match &head.mark {
+            Some(mark) => {
+                let room = right.saturating_sub(x + HEAD_LEAST + 1);
+                let behind = colors.row.bg.unwrap_or(config.palette.sidebar_bg);
+                let at = mark.draw(buffer, (right, y), room, behind, config);
+                if at == right { right } else { at - 1 }
+            }
+            None => right,
+        };
+        let quiet = colors.row.add_modifier(Modifier::DIM);
+        let name = match (head.is_away, head.is_focused) {
+            (true, _) => quiet,
+            (_, true) => colors.row.add_modifier(Modifier::BOLD),
+            _ => colors.row,
+        };
+        let x = ledger_label(buffer, x, y, end, &head.name, display_width(&head.name), name);
+        let status = head.status.unwrap_or(AgentStatus::Unknown);
+        let (word, ink) = match &head.terminal {
+            Some(terminal) if head.is_away => (away_word(terminal), quiet),
+            Some(terminal) if terminal.status() == AgentStatus::Unknown => ("", quiet),
+            Some(terminal) => (terminal.text.as_str(), quiet),
+            None if head.is_away => (status_before(status), quiet),
+            None if status == AgentStatus::Idle => (status_word(status), quiet),
+            None => (status_word(status), colors.row.fg(colors.state_ink(status))),
+        };
+        let cells = display_width(BETWEEN) + display_width(word);
+        if !word.is_empty() && end.saturating_sub(x) >= cells {
+            let x = put_cells(buffer, x, y, end, BETWEEN, quiet);
+            put_cells(buffer, x, y, end, word, ink);
+        }
+    }
+}
+
+/// What a terminal did when its machine was seen last.
+fn away_word(terminal: &tree::TerminalDetail) -> &'static str {
+    match terminal.status() {
+        AgentStatus::Working => "Was running",
+        AgentStatus::Idle => "Was idle",
+        _ => "Away",
+    }
+}
+
 /// How many agents a folded heading hides, and the state that matters most.
 pub(in crate::client::shell) fn folded_summary(count: usize, status: AgentStatus) -> String {
     match status_word(status) {
@@ -249,12 +334,7 @@ impl Note<'_> {
         let runs = terminal.status() == AgentStatus::Working;
         let (text, time) = match self.away {
             Some(since) => {
-                let word = match terminal.status() {
-                    AgentStatus::Working => "Was running",
-                    AgentStatus::Idle => "Was idle",
-                    _ => "Away",
-                };
-                (word.to_owned(), away_age(since, now))
+                (away_word(terminal).to_owned(), away_age(since, now))
             }
             None => {
                 let program = terminal.text.split_once(": ").map(|(_, program)| program);

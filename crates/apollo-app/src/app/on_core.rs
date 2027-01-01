@@ -445,9 +445,12 @@ impl App {
         });
         let window = crate::engine::role() == Some(Role::Window);
         let events = self.event_tx.clone();
-        crate::core::machines::when_away(move || {
+        crate::core::machines::when_away(move |away| {
+            use crate::core::machines::Away;
             let news = match crate::core::machines::elsewhere() {
+                Some(_) if away == Away::JustNow => CoreNews::LineLost,
                 Some(_) => CoreNews::Away,
+                None if away == Away::JustNow => return,
                 // Nobody told it: core was stopped by itself.
                 None => CoreNews::Told(STOP_TOPIC.to_owned(), Box::default()),
             };
@@ -531,6 +534,12 @@ impl App {
 
     pub(super) fn core(&self) -> Option<Arc<Core>> {
         self.on_core.as_ref().map(|on| on.core.clone())
+    }
+
+    /// Whether the line to the machine of this process is lost. The core of this computer is started
+    /// again at once.
+    pub(crate) fn is_line_lost(&self) -> bool {
+        crate::core::machines::elsewhere().is_some() && self.core().is_some_and(|core| core.is_away())
     }
 
     pub(super) fn store(&self) -> Option<Arc<dyn Store>> {
@@ -1146,6 +1155,7 @@ impl App {
             CoreNews::Ask(_)
             | CoreNews::Told(..)
             | CoreNews::Ended(_)
+            | CoreNews::LineLost
             | CoreNews::Away
             | CoreNews::Settings(_) => return,
             CoreNews::Reply(message) => {

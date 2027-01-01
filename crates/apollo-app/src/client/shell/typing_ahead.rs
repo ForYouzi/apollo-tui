@@ -20,6 +20,22 @@ const LONGEST: Duration = Duration::from_secs(10);
 const IN_FRONT: Duration = Duration::from_secs(1);
 /// The notice about keys that nobody got.
 const NOT_SENT: &str = "keys_not_sent";
+/// What a person typed for a machine that is out of reach.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keys {
+    Enter,
+    Any,
+}
+
+/// What became of the keys for a machine whose line is lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unsent {
+    /// The process for it here still keeps them, and it can be back in time.
+    Wait,
+    /// A person knows that nobody gets them, until the line is back.
+    Told,
+}
+
 /// So long after the answer the next picture is there.
 const NEXT: Duration = Duration::from_millis(100);
 
@@ -225,6 +241,42 @@ impl ClientShellState {
         let title = "Your keys were not sent";
         self.ahead.told =
             self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, NOT_SENT, title, body);
+    }
+
+    /// A person typed for this machine. Says once for each loss that it got nothing. Gives whether
+    /// the screen has to be drawn again.
+    pub(crate) fn note_typing(&mut self, id: &ClientEndpointId, keys: Option<Keys>, is_there: bool) -> bool {
+        let Some(keys) = keys else { return false };
+        let Some(endpoint) = self.endpoints.iter_mut().find(|one| one.endpoint_id == *id) else {
+            return false;
+        };
+        if is_there {
+            if endpoint.reach() != ClientEndpointStatus::Online {
+                endpoint.unsent.get_or_insert(Unsent::Wait);
+            }
+            return false;
+        }
+        let asks = matches!(
+            endpoint.status,
+            ClientEndpointStatus::Attention | ClientEndpointStatus::Disabled
+        );
+        if asks && keys == Keys::Enter {
+            self.connect_again(id);
+            return true;
+        }
+        self.tell_unsent(id)
+    }
+
+    pub(super) fn tell_unsent(&mut self, id: &ClientEndpointId) -> bool {
+        let Some(endpoint) = self.endpoints.iter_mut().find(|one| one.endpoint_id == *id) else {
+            return false;
+        };
+        if endpoint.snapshot.is_none() || endpoint.unsent.replace(Unsent::Told) == Some(Unsent::Told) {
+            return false;
+        }
+        let body = format!("{} is away. They are not sent later either.", endpoint.label);
+        let title = "Your keys were not sent";
+        self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, NOT_SENT, title, body)
     }
 
     /// A click on a pane of the other machine, whose first picture is there already. The keys after

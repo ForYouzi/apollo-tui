@@ -119,6 +119,8 @@ pub(crate) enum CoreNews {
     Away,
     /// Nobody told what this version of the layout means.
     Silent(u64),
+    /// The connection was lost just now. It can be back in a moment.
+    LineLost,
     /// The connection was lost and is back, perhaps to a core that started again.
     Reconnected,
     /// An event for the subscribers of all processes.
