@@ -1103,6 +1103,8 @@ pub(crate) struct ClientShellState {
     /// A future projection surface waits here until its matching snapshot arrives. The visible
     /// pane surface always remains an exact snapshot pair.
     pub(super) pending_pane_surface: Option<PaneSurfaceFrame>,
+    pub(super) far: super::far_panes::FarPanes,
+    pub(super) layout_writes: super::layout_writes::LayoutWrites,
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
@@ -1291,6 +1293,8 @@ impl ClientShellState {
             pane_surface_generation: None,
             pane_surface: None,
             pending_pane_surface: None,
+            far: super::far_panes::FarPanes::default(),
+            layout_writes: Default::default(),
             graphics: crate::kitty_graphics::surface::ClientState::new(),
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
                 width_px: 1,
@@ -1878,7 +1882,7 @@ impl ClientShellState {
                     && surface.projection_revision == snapshot.revision
             });
             if matching {
-                self.install_pane_surface(surface, false);
+                self.install_pane_surface(surface, false, true);
             } else if self.snapshot.as_ref().is_some_and(|snapshot| {
                 surface.boot_id == snapshot.boot_id
                     && surface.projection_revision > snapshot.revision
@@ -1920,10 +1924,16 @@ impl ClientShellState {
         // A surface that skips one or more revisions supersedes any retained pair, but is still
         // not rendered until its matching snapshot arrives. Retain it monotonically so delayed
         // intermediate surfaces cannot replace it.
-        self.install_pane_surface(surface, true);
+        self.install_pane_surface(surface, true, true);
     }
 
-    fn install_pane_surface(&mut self, mut surface: PaneSurfaceFrame, retain_future: bool) {
+    /// `is_new` is false when only the far panes in it changed.
+    pub(super) fn install_pane_surface(
+        &mut self,
+        mut surface: PaneSurfaceFrame,
+        retain_future: bool,
+        is_new: bool,
+    ) {
         let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
@@ -1940,9 +1950,14 @@ impl ClientShellState {
         {
             return;
         }
+        let revision = snapshot.revision;
+        if is_new {
+            self.note_far_rooms(&surface);
+        }
+        self.fill_far_rooms(&mut surface);
         // A retained future surface is not presentable yet. Clear hit targets immediately; the
         // exact-pair compose guard prevents it from replacing the visible frame.
-        if surface.projection_revision != snapshot.revision {
+        if surface.projection_revision != revision {
             self.hits = ShellHitMap::default();
         }
         self.acknowledge_active_surface_agents(&surface);
@@ -2098,8 +2113,10 @@ impl ClientShellState {
             self.selection_highlight_clear_deadline = None;
         }
         self.popup_terminal_id = next_popup;
-        self.graphics
-            .set_scene(std::mem::take(&mut surface.graphics));
+        let scene = std::mem::take(&mut surface.graphics);
+        if is_new {
+            self.graphics.set_scene(scene);
+        }
         self.pane_surface = Some(surface);
         self.pane_surface_generation = self.active_snapshot_generation;
         if had_peek && self.peeked().is_none() {

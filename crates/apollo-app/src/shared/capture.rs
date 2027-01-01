@@ -11,6 +11,7 @@ use super::layout::{
 use super::unseen;
 use crate::app::state::{AppState, PluginPaneRecord};
 use crate::layout::{Node, PaneId};
+use crate::terminal::TerminalId;
 use crate::workspace::{
     public_pane_id_for_number, public_tab_id_for_number, public_workspace_number, Workspace,
     WorktreeSpaceMembership,
@@ -83,6 +84,7 @@ pub(crate) fn capture(
             .terminals()
             .into_iter()
             .filter(|terminal| !left.contains(terminal) && !state.released.contains(*terminal))
+            .filter(|terminal| !TerminalId::from(*terminal).is_showing())
             .map(str::to_owned)
             .collect();
         gone.sort();
@@ -94,6 +96,7 @@ pub(crate) fn capture(
             .entry(terminal)
             .or_insert_with(|| closing(now_ms));
     }
+    unseen::without_shown(&mut layout);
     capture_moved(state, all, &mut layout);
     for space in &mut layout.workspaces {
         space.number_panes();

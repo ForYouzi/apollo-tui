@@ -663,20 +663,38 @@ impl App {
         panes
     }
 
+    /// Those that the window shows in a tab of another machine.
+    fn placed_terminals(&self) -> Vec<TerminalId> {
+        let places = self.state.places.iter();
+        places
+            .filter_map(|place| {
+                let mut workspaces = self.state.workspaces.iter();
+                workspaces.find_map(|workspace| workspace.terminal_id(place.pane).cloned())
+            })
+            .collect()
+    }
+
     /// The terminals of the tab in front.
     pub(super) fn terminals_in_front(&self) -> Vec<TerminalId> {
+        if !self.state.places.is_empty() {
+            return self.placed_terminals();
+        }
         self.state
             .active
             .and_then(|at| self.state.workspaces.get(at)?.active_tab())
             .into_iter()
-            .flat_map(|tab| tab.panes.values())
-            .map(|pane| pane.attached_terminal_id.clone())
+            .flat_map(|tab| tab.panes.iter().filter(|(pane, _)| !tab.layout.is_left_out(**pane)))
+            .map(|(_, pane)| pane.attached_terminal_id.clone())
+            .filter(|terminal| !terminal.is_showing())
             .chain(self.peeked().cloned())
             .collect()
     }
 
     /// Those of them that are drawn: a zoomed pane hides the others.
     pub(super) fn drawn_terminals(&self) -> Vec<TerminalId> {
+        if !self.state.places.is_empty() {
+            return self.placed_terminals();
+        }
         let tab = self
             .state
             .active
@@ -685,9 +703,12 @@ impl App {
             .flat_map(|tab| {
                 let shown = tab.zoomed.then(|| tab.layout.focused());
                 let panes = tab.panes.iter();
-                panes.filter(move |(pane, _)| shown.is_none_or(|shown| shown == **pane))
+                panes.filter(move |(pane, _)| {
+                    shown.is_none_or(|shown| shown == **pane) && !tab.layout.is_left_out(**pane)
+                })
             })
             .map(|(_, pane)| pane.attached_terminal_id.clone())
+            .filter(|terminal| !terminal.is_showing())
             .collect()
     }
 

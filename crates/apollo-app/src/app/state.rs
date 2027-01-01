@@ -912,6 +912,11 @@ pub enum TabBarStatusSegment {
 pub struct AppState {
     pub terminals:
         std::collections::HashMap<crate::terminal::TerminalId, crate::terminal::TerminalState>,
+    /// What the window shows of this machine in a tab of another one, when it does that. An engine
+    /// works for one window only.
+    pub(crate) places: Vec<crate::ui::PlacedPane>,
+    /// The panes that the window shows in tabs of other machines.
+    pub(crate) seen_elsewhere: std::collections::HashSet<PaneId>,
     /// Terminal ids whose size is currently owned by a direct attach client.
     pub direct_attach_resize_locks: std::collections::HashSet<crate::terminal::TerminalId>,
     pub(crate) pane_id_aliases: std::collections::HashMap<u32, PaneId>,
@@ -1066,12 +1071,27 @@ impl AppState {
 
     /// Returns true when the given (workspace, tab, pane) refers to the
     /// currently focused pane in the active workspace's active tab.
+    /// The terminals that core has. A pane with a program of another machine has none.
+    pub(crate) fn programs(&self) -> impl Iterator<Item = &crate::terminal::TerminalId> {
+        self.terminals.keys().filter(|terminal| !terminal.is_showing())
+    }
+
+    pub(crate) fn workspace_of(&self, pane_id: PaneId) -> Option<usize> {
+        let mut workspaces = self.workspaces.iter();
+        workspaces.position(|workspace| workspace.terminal_id(pane_id).is_some())
+    }
+
     pub(crate) fn runtime_for_pane_in_workspace<'a>(
         &'a self,
         terminal_runtimes: &'a crate::terminal::TerminalRuntimeRegistry,
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
     ) -> Option<&'a crate::terminal::TerminalRuntime> {
+        // Those in places can be of several workspaces.
+        let ws_idx = match self.places.is_empty() {
+            true => ws_idx,
+            false => self.workspace_of(pane_id)?,
+        };
         #[cfg(test)]
         if let Some(runtime) = self.workspaces.get(ws_idx)?.test_runtimes.get(&pane_id) {
             return Some(runtime);
@@ -1156,6 +1176,8 @@ impl AppState {
     pub fn test_new() -> Self {
         Self {
             terminals: std::collections::HashMap::new(),
+            places: Vec::new(),
+            seen_elsewhere: std::collections::HashSet::new(),
             direct_attach_resize_locks: std::collections::HashSet::new(),
             pane_id_aliases: std::collections::HashMap::new(),
             public_pane_id_aliases: std::collections::HashMap::new(),

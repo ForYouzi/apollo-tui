@@ -452,6 +452,17 @@ impl Shared {
         host: &mut H,
         intent: impl Fn(&Layout) -> Intent,
     ) -> Result<Result<Made, Refused>, ChangeError> {
+        let made = self.intend_all(host, |layout| vec![intent(layout)])?;
+        Ok(made.map(|mut made| made.pop().unwrap_or_default()).map_err(|(_, refused)| refused))
+    }
+
+    /// The same for several that go into one write. When one is refused, nothing is written: gives
+    /// which one.
+    pub(crate) fn intend_all<H: Host>(
+        &self,
+        host: &mut H,
+        intents: impl Fn(&Layout) -> Vec<Intent>,
+    ) -> Result<Result<Vec<Made>, (usize, Refused)>, ChangeError> {
         if self.core().changing {
             return Err(ChangeError::Busy);
         }
@@ -462,19 +473,25 @@ impl Shared {
             host,
             |shared, host| {
                 let last = shared.core().layout.clone();
-                let done = match last.apply(&intent(&last)) {
-                    Ok(done) => done,
-                    Err(refused) => {
-                        let (result, kill) = (Err(refused), Vec::new());
-                        return Ok(Step { result, next: last, kill });
+                let (mut next, mut made, mut kill) = (last.clone(), Vec::new(), Vec::new());
+                for (at, intent) in intents(&last).iter().enumerate() {
+                    match next.apply(intent) {
+                        Ok(done) => {
+                            next = done.layout;
+                            made.push(done.made);
+                            kill.extend(done.kill.iter().map(|id| TerminalId::from(id.as_str())));
+                        }
+                        Err(refused) => {
+                            let result = Err((at, refused));
+                            return Ok(Step { result, next: last, kill: Vec::new() });
+                        }
                     }
-                };
-                let applied = shared.bring(host, Some(&last), &done.layout);
+                }
+                let applied = shared.bring(host, Some(&last), &next);
                 let events = applied.events.clone();
                 host.applied(applied);
                 host.publish(&events);
-                let kill = done.kill.iter().map(|id| TerminalId::from(id.as_str())).collect();
-                Ok(Step { result: Ok(done.made), next: done.layout, kill })
+                Ok(Step { result: Ok(made), next, kill })
             },
             |_, _| {},
         )

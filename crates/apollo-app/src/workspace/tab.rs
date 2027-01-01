@@ -197,6 +197,12 @@ impl Tab {
         ))
     }
 
+    /// Whether one of its panes shows a program of another machine. Then each pane has a header, which
+    /// the window draws: there a person sees where the keys go.
+    pub(crate) fn has_headers(&self) -> bool {
+        self.panes.values().any(|pane| pane.attached_terminal_id.is_showing())
+    }
+
     pub fn is_auto_named(&self) -> bool {
         self.custom_name.is_none()
     }

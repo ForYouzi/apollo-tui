@@ -37,6 +37,8 @@ impl HeadlessServer {
         }
         let surface_active = client.shell_surface_active;
         if let api::schema::Method::ClientShellSurfaceSet(params) = &request.method {
+            // This is about a whole tab.
+            self.app.state.places.clear();
             let Some((changed, projection_revision)) =
                 self.set_client_shell_surface_active(client_id, params.active)
             else {

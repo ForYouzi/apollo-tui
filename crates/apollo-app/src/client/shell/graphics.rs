@@ -73,12 +73,15 @@ impl ClientShellState {
             .popup
             .as_ref()
             .map(|popup| (popup.inner_rect.x, popup.inner_rect.y));
-        self.graphics.encode_output(
+        let origin = (layout.pane_surface.x, layout.pane_surface.y);
+        let mut output = self.graphics.encode_output(
             visibility,
-            (layout.pane_surface.x, layout.pane_surface.y),
+            origin,
             popup_origin,
             self.graphics_cell_size,
             occlusion,
-        )
+        );
+        self.compose_far_graphics(visibility, origin, popup_origin, occlusion, &mut output);
+        output
     }
 }

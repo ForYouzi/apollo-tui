@@ -426,6 +426,8 @@ impl App {
 
         let state = AppState {
             terminals: std::collections::HashMap::new(),
+            places: Vec::new(),
+            seen_elsewhere: std::collections::HashSet::new(),
             direct_attach_resize_locks: std::collections::HashSet::new(),
             pane_id_aliases: std::collections::HashMap::new(),
             public_pane_id_aliases: std::collections::HashMap::new(),

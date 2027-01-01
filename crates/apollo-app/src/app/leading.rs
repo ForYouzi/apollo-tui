@@ -200,7 +200,7 @@ impl App {
     }
 
     fn terminals_to_keep(&self) -> Vec<TerminalId> {
-        self.state.terminals.keys().cloned().collect()
+        self.state.programs().cloned().collect()
     }
 
     pub(super) fn keep_all_agents(&mut self) {

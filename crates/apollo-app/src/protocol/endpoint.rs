@@ -31,6 +31,84 @@ pub const AGENT_VIEW_PROJECTION_KIND: &str = "endpoint.agent-view.v1";
 pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
 pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
 
+/// A window can show panes of several machines in one tab. Each engine then draws only its own ones,
+/// at their places in a picture that is as large as that of the tab. So both have the same cells.
+pub const SURFACE_PLACES_CAPABILITY: &str = "surface_places";
+/// What the client wants to see there from now on, as [`EndpointSurfacePlaces`]. Without a place the
+/// connection shows nothing any more.
+pub const SURFACE_PLACES_KIND: &str = "endpoint.surface.places.v1";
+/// The panes that no tab of this server has room for, as [`EndpointPanes`]: the client shows them in
+/// a tab of another machine.
+pub const SEEN_ELSEWHERE_KIND: &str = "endpoint.panes.seen-elsewhere.v1";
+/// A person used the tab that this server draws a part of, in another part of it. Has no data.
+pub const SURFACE_USED_KIND: &str = "endpoint.surface.used.v1";
+
+/// A window changes the shared layout of a machine by rules of `apollo-layout`, for what no request
+/// of the API can say because it is about two machines. Works also while the client shows nothing of
+/// that machine.
+pub const LAYOUT_WRITE_CAPABILITY: &str = "layout_write";
+pub const LAYOUT_WRITE_KIND: &str = "endpoint.layout.write.v1";
+/// The answer, as [`EndpointLayoutWritten`].
+pub const LAYOUT_WRITTEN_KIND: &str = "endpoint.layout.written.v1";
+
+/// All of it goes into one write, one after the other, or none of it. The server puts itself and its
+/// time into each intent that has such fields: only it knows its clock and who is responsible there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EndpointLayoutWrite {
+    pub boot_id: String,
+    pub id: u64,
+    pub intents: Vec<apollo_layout::Intent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointLayoutWritten {
+    pub boot_id: String,
+    pub id: u64,
+    /// What each intent made.
+    #[serde(default)]
+    pub made: Vec<apollo_layout::Made>,
+    /// Then nothing was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<EndpointLayoutError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointLayoutError {
+    /// Which intent a rule refused, and why. Without it the layout could not be written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<(usize, apollo_layout::Refused)>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointSurfacePlaces {
+    pub boot_id: String,
+    /// Of the whole tab. It comes with the places, so that no program gets a size in between.
+    pub surface_size: ClientSurfaceSize,
+    #[serde(default)]
+    pub cell_width_px: u32,
+    #[serde(default)]
+    pub cell_height_px: u32,
+    #[serde(default)]
+    pub pixel_mouse: bool,
+    pub places: Vec<EndpointSurfacePlace>,
+}
+
+/// The room of one pane inside its frame, in cells of the picture of the tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointSurfacePlace {
+    pub pane_id: String,
+    pub rect: super::SurfaceRect,
+    #[serde(default)]
+    pub focused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointPanes {
+    pub boot_id: String,
+    pub panes: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointAgentCompletions {
     pub boot_id: String,
@@ -387,6 +465,8 @@ impl EndpointServerWelcome {
                 HEALTH_CHECK_CAPABILITY.into(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.into(),
                 AGENT_COMPLETIONS_CAPABILITY.into(),
+                SURFACE_PLACES_CAPABILITY.into(),
+                LAYOUT_WRITE_CAPABILITY.into(),
             ],
             error: None,
         }
@@ -715,6 +795,8 @@ mod tests {
                 HEALTH_CHECK_CAPABILITY.to_string(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.to_string(),
                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
+                SURFACE_PLACES_CAPABILITY.to_string(),
+                LAYOUT_WRITE_CAPABILITY.to_string(),
             ]
         );
     }
