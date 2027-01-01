@@ -623,6 +623,8 @@ fn a_real_pane_that_is_seen_elsewhere_has_no_room_in_its_own_tab() {
     let window = world.window(&[]);
     let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
     mixed.sees("faraway>");
+    // The change to that machine takes no click before it is over.
+    std::thread::sleep(Duration::from_secs(1));
     mixed.goes_to("other>");
     mixed.says("stty size", "29 98");
     mixed.world.shows(("there", &far), ("here", beside(&near)));
