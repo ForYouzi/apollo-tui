@@ -1273,7 +1273,24 @@ while read -r word machine program; do
 done
 "#;
 
-/// An agent here starts one on another machine. It is below it, and ends with it.
+impl Mixed {
+    /// Clicks on the last of these words in the sidebar.
+    fn lists(&mut self, text: &str) {
+        self.sees(text);
+        let shown = self.shown();
+        let found = shown.lines().enumerate().filter_map(|(row, line)| {
+            let at = line.rfind(text)?;
+            Some((line[..at].chars().count() + 1, row + 1))
+        });
+        let (x, y) = found.last().unwrap();
+        let at = format!("\x1b[<0;{x};{y}");
+        self.window.press(&format!("{at}M{at}m"));
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+/// An agent here starts two on another machine. They are below it. One gets a tab of its own, and
+/// the other one ends with it.
 #[test]
 fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
     let Some(world) = World::new("hlp") else {
@@ -1308,15 +1325,30 @@ fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
     };
     mixed.sees("Working");
     assert_eq!(helpers(&mixed), 1);
+    // Its card, and a message to it.
+    mixed.lists("codex");
+    mixed.sees("ctrl+q x close");
+    mixed.says("hello", "got: hello");
+    // It gets a tab, and then is not below another one any more.
+    mixed.command("t");
+    mixed.misses("↳");
+    mixed.says("tab", "got: tab");
+    // Its starter is before it in the list.
+    mixed.command("\x1b[A");
+    mixed.sees("nearby>");
+    mixed.window.press("start office codex\r");
+    mixed.sees("↳");
     // The question for its starter names it, with its machine.
     mixed.window.press("\x11");
     std::thread::sleep(Duration::from_millis(300));
     mixed.window.press("x");
     std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(helpers(&mixed), 2);
     mixed.sees("codex on office is not done and ends too.");
     mixed.window.press("\r");
     let begun = Instant::now();
-    while helpers(&mixed) > 0 {
+    // The one with a tab runs on, and the person stays in its workspace.
+    while helpers(&mixed) > 1 {
         assert!(
             begun.elapsed() < SOON,
             "{} helpers run on:\n{}",
@@ -1325,8 +1357,9 @@ fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(mixed
+    mixed.sees("got: tab");
+    assert!(!mixed
         .spaces("here")
         .iter()
-        .all(|(name, _)| name != "nearby"));
+        .any(|(name, _)| name == "nearby"));
 }

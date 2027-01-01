@@ -2277,3 +2277,59 @@ fn a_same_endpoint_navigator_fence_never_releases_the_replacement() {
         assert!(endpoints.accepts(&id, 2));
     }
 }
+
+/// A helper has no pane: the other machine shows it in a card over its tab.
+#[test]
+fn a_helper_counts_as_reached_when_its_card_is_over_the_tab() {
+    let mut activation = machine();
+    let target = endpoint();
+    let (_, mut endpoints, _, _) = shell_and_registry();
+    let helper = crate::client::shell::ClientEndpointFocusTarget::Pane("t7".into());
+    activation.focus = Some(helper.clone());
+    let ActivationPhase::ActivatingTarget {
+        focus_request_id,
+        focus_request_target,
+        focus_acknowledged,
+        ..
+    } = &mut activation.phase
+    else {
+        unreachable!()
+    };
+    *focus_request_id = Some("client-shell-focus:3:1".into());
+    *focus_request_target = Some(helper);
+    *focus_acknowledged = false;
+    let answer = serde_json::json!({"id": "client-shell-focus:3:1", "result": {
+        "type": "agent_info",
+        "agent": {"terminal_id": "t7", "pane_id": "t7", "workspace_id": "", "tab_id": "",
+                  "focused": false, "agent_status": "working", "revision": 0},
+    }});
+    let answer = serde_json::to_vec(&answer).unwrap();
+    let progress =
+        activation.receive_response(&target, 7, "client-shell-focus:3:1", &answer, &mut endpoints);
+    assert_eq!(progress, SurfaceActivationProgress::Pending);
+    let snapshot = test_snapshot("remote-boot", 2);
+    activation.receive_snapshot(&target, 7, &snapshot);
+    let without = surface("remote-boot", 2, "pane");
+    let mut with = without.clone();
+    assert_eq!(
+        activation.receive_surface(&target, 7, without),
+        SurfaceActivationProgress::Pending,
+        "the card is not there yet"
+    );
+    with.popup = Some(Box::new(crate::protocol::ClientShellPopupSurface {
+        terminal_id: "t7".into(),
+        title: "codex".into(),
+        width: None,
+        height: None,
+        frame: with.frame.clone(),
+        mouse_reporting: false,
+        sgr_pixel_mouse: false,
+        pixel_width: 0,
+        pixel_height: 0,
+        peek: None,
+    }));
+    assert_eq!(
+        activation.receive_surface(&target, 7, with),
+        SurfaceActivationProgress::Ready
+    );
+}
