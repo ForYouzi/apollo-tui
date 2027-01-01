@@ -213,7 +213,7 @@ core 或电脑重启后也是如此。空 shell 不是智能体；恢复的是�
 
 ## 移动标签页和窗格
 
-移动时，其中的程序会继续运行。
+移动时，其中的程序会继续运行。[多台机器](Several-Machines-zh-CN#一个标签页中有多台机器的窗格)的标签页和窗格也用同样的方法移动。
 
 **移动一步。** `prefix+alt+h`、`j`、`k`、`l` 把当前窗格向左、下、上、右移动一步。它会越过旁边的窗格、进入旁边的列或行，或离开自己所在的列或行。因此左右并排的两个窗格可以变成上下排列。到达边缘时，Apollo 会说明，例如 `Already at the left`。已放大的标签页会先取消放大。
 
@@ -235,7 +235,7 @@ apollo pane move <pane-id> --direction left|right|up|down [--beside <pane-id>]
 
 ## 启动智能体
 
-可以在 shell 中输入智能体的名称，也可以从列表中选择。打开列表的方式有三种：标签页菜单中的 `Start an agent...`、命令面板中的同名命令，或 `prefix+shift+c`。列表先显示这台机器的 shell 能找到的智能体，再以灰色显示其余的，灰色的不能选择。输入文字可搜索，用 `Up` / `Down` 选择。`Enter` 在新标签页中启动，`Ctrl+w` 在新工作区中启动，并使用当前工作区的目录。`Esc` 关闭列表。
+可以在 shell 中输入智能体的名称，也可以从列表中选择。打开列表的方式有三种：标签页菜单中的 `Start an agent...`、命令面板中的同名命令，或 `prefix+shift+c`。列表先显示这台机器的 shell 能找到的智能体，再以灰色显示其余的，灰色的不能选择。输入文字可搜索，用 `Up` / `Down` 选择。`Enter` 在新标签页中启动，`Ctrl+w` 在新工作区中启动，并使用当前工作区的目录。`Esc` 关闭列表。有其他机器时，用 `Left` 和 `Right` 选择[在哪里启动](Several-Machines-zh-CN#在某台机器上启动)。
 
 ![可启动的智能体列表：先是三个已安装的，再以灰色显示其余的](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/start-agent.png)
 
