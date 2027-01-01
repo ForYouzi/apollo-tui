@@ -32,6 +32,11 @@ fn is_before(side: PaneDirection) -> bool {
     matches!(side, PaneDirection::Left | PaneDirection::Up)
 }
 
+fn tab_of<'a>(layout: &'a Layout, pane: &str) -> Option<&'a String> {
+    let pane = layout.resolve(pane);
+    layout.panes().find(|(_, _, id, _)| *id == pane).map(|(_, tab, _, _)| &tab.id)
+}
+
 /// The panes in the tab of this one that no window of this program shows.
 fn unseen_beside(layout: &Layout, pane: &str) -> Vec<String> {
     let mut tabs = layout.workspaces.iter().flat_map(|space| &space.tabs);
@@ -52,6 +57,8 @@ impl App {
     }
 
     fn join_tab(&mut self, id: String, params: &TabJoinParams) -> String {
+        // What somebody else did just now counts for which panes and tabs these are.
+        let _ = self.change_layout(|_| ());
         let not_found = |id, tab: &str| encode_error(id, "tab_not_found", format!("tab {tab} not found"));
         let Some((ws_idx, tab_idx)) = self.parse_tab_id(&params.tab_id) else {
             return not_found(id, &params.tab_id);
@@ -64,6 +71,7 @@ impl App {
         else {
             return not_found(id, &params.tab_id);
         };
+        let goal = into.clone();
         let beside = match &params.target_pane_id {
             None => What::Tab(into),
             Some(raw) => {
@@ -87,17 +95,25 @@ impl App {
             ratio: 0.5,
             before: is_before(params.side),
         };
-        match self.change_by_rule(|_| intent.clone()) {
+        let joined = self.change_by_rule(|layout| match &intent {
+            // The pane went to another tab meanwhile. This names nothing, so nothing happens.
+            Intent::MergeTab { into: What::Pane(pane), .. } if tab_of(layout, pane) != Some(&goal) => {
+                Intent::MoveTab { tab: String::new(), at: 0 }
+            }
+            intent => intent.clone(),
+        });
+        match joined {
             Err(error) => return encode_error(id, "layout_not_changed", error.to_string()),
             Ok(Err(refused)) => return encode_error(id, "tab_join_refused", refused.to_string()),
             Ok(Ok(_)) => {}
         }
 
-        let mut places = self.state.workspaces.iter().enumerate();
-        let place = places.find_map(|(at, ws)| Some((at, ws.find_tab_index_for_pane(focused)?)));
-        let Some((ws_idx, tab_idx)) = place else {
+        let Some((ws_idx, tab_idx)) = self.parse_tab_id(&goal) else {
             return encode_error(id, "tab_join_failed", "the tab was closed meanwhile");
         };
+        // The pane that had the focus there can be closed by now.
+        let layout = &self.state.workspaces[ws_idx].tabs[tab_idx].layout;
+        let focused = if layout.pane_ids().contains(&focused) { focused } else { layout.focused() };
         self.state.workspaces[ws_idx].tabs[tab_idx].zoomed = false;
         if params.focus {
             self.state.focus_pane_in_workspace(ws_idx, focused);
@@ -124,6 +140,7 @@ impl App {
     }
 
     fn step_pane(&mut self, id: String, params: &PaneStepParams) -> String {
+        let _ = self.change_layout(|_| ());
         let place = match &params.pane_id {
             Some(raw) => self.parse_pane_id(raw),
             None => self.state.active.and_then(|at| {

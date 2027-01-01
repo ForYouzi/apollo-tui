@@ -14,7 +14,7 @@
 
 先按前缀键，再按 `Shift+Up` 或 `Shift+Down`，可将当前工作区向前或向后移动一位，焦点不变。父工作区与关联的工作树一起移动；子工作树不能单独移动。在列表边界不会移动。已有的快捷键配置优先。
 
-在桌面布局中展开侧边栏后，先按前缀键，再按 `Shift+Left` 或 `Shift+Right` 可将侧边栏缩窄或加宽一列。也可以用 `Ctrl+Left` 和 `Ctrl+Right`，但 macOS 默认用它们切换空间，按键可能不会到达终端。`prefix+Ctrl+Home` 恢复配置中的宽度。`prefix+F6` 可在分组排序和优先级排序之间切换；脚本或插件设置了自己的智能体视图时不可切换。关闭鼠标捕获也可使用这些快捷键，已有的快捷键配置优先。
+在桌面布局中展开侧边栏后，先按前缀键，再按 `Shift+Left` 或 `Shift+Right` 可将侧边栏缩窄或加宽一列。也可以用 `Ctrl+Left` 和 `Ctrl+Right`，但 macOS 默认用它们切换空间，按键可能不会到达终端。`prefix+Ctrl+Home` 恢复配置中的宽度。`prefix+F6` 可在 `in order` 和 `priority` 两种排序之间切换；脚本或插件设置了自己的智能体视图时不可切换。`prefix+m` 可让列表[在按机器和按工作区之间切换](Usage-zh-CN#按机器或工作区分组)。关闭鼠标捕获也可使用这些快捷键，已有的快捷键配置优先。
 
 如需在不切换机器的情况下收起或展开某台机器的工作区，请展开桌面侧边栏，打开导航器（默认 `prefix+g`），用 `Up` 或 `Down` 选中机器标题，再按 `Space`。导航器会关闭，焦点仍在原来的窗格上。在搜索框中，`Space` 仍然输入空格。
 
@@ -120,6 +120,7 @@
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
 | Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
 | Apollo (global menu, release notes) | `whats_new` | `Enter` |
+| Apollo (list in the sidebar) | `group_by` | `prefix+m` |
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |

@@ -124,6 +124,16 @@ A plain terminal has two lines: name and status, then command and duration. An a
 
 Workspace colors match across both views. `>` and the selection highlight mark keyboard preview without redirecting input. Hover changes the row background only; the focused entry keeps its tint. The tint is gone while a menu or dialog takes your keys. The title of each section names the machine in a pill and counts its entries, for example `Agents`, `Local`, `2`. `Local` is this computer. With more than one machine, both sections start again for each of them. The title above the list follows the scroll position. Click the icon in the pill to fold the machine; it then keeps one title with `▸`, its agent count, and its most urgent state. Click the name to go to the machine. Right-click the name of another machine to [rename it](Remote#manage-machines); `Local` keeps its name. Machines without entries share the last row with their state, for example `lab ◐`. Words such as `reconnecting` show when all of them fit, and `+2` means two more machines; the `workspaces` view lists every machine. Disconnected machines show connection state, not stale panes. In the spaces list, a repository parent with worktrees shows the same folder before its name; click it to fold its worktree group.
 
+### Group by machine or workspace
+
+The sidebar lists what runs by machine or by workspace. Click its first heading, the one with `▾`, and choose `Machine` or `Workspace` below `Group by`. `prefix+m` switches directly, and the command palette has `Group by machine` and `Group by workspace`. Only the list changes: what is in front stays, and so do the tabs and all programs. Each window keeps its choice. Each list keeps its own scroll position and its own folds.
+
+**By machine** is the default. Each machine has its own **Agents** and **Terminals**. The pill of the machine that is in front is the bright one.
+
+**By workspace**, each workspace has its agents and then its terminals. What runs on another machine has the name of that machine at the right of its second line. When that machine is out of reach for three seconds, its entries stay where they are, dim, and say what they did last: `Was working · 5m`, `Needed you` or `Was running`. The time says for how long it is away. The last row names the other machines.
+
+The same menu has the order of the agents: `In order` or `Priority`. By priority, the agents of all workspaces are one list with the most urgent one first.
+
 ### Inspect an entry
 
 Terminal commands come from existing process observations and show only a safe executable name, never arguments or shell history. `Running:` is currently observed; `Last:` is the most recently observed completed command, with its frozen duration. `Command unavailable` means no reliable observation. Failed probes never imply completion. Short commands and shell builtins may finish between probes and are not a complete command history. Press `prefix+i`, select `Inspect sidebar entry` in the palette, or press `i` on a management-tree row to inspect full safe values without changing input focus. For an agent they include its native session name and, when that is missing, the reported title as `· reported: <name>`. `Session name unavailable` means that nobody reported one, and `Unnamed session` that the agent said it has none.

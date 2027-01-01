@@ -168,8 +168,38 @@ impl ClientShellState {
         self.sidebar_memory
             .is_folded(&endpoint.storage_key(), workspace_id)
     }
+    /// Whether the row with this id is folded in the list that is drawn. None when it can't be.
+    pub(super) fn folded_in_view(&self, id: &TreeId) -> Option<bool> {
+        let rows = match &self.tree.roster.spaces {
+            Some(spaces) if self.hits.focus_index => spaces,
+            _ => &self.tree.rows,
+        };
+        rows.iter().find(|row| row.id == *id).and_then(|row| row.folded)
+    }
+
+    /// The heading of a workspace in the list by workspace, which has folds of its own.
+    fn fold_space(&mut self, id: &TreeId, fold: bool, out: &mut ClientShellInput) -> bool {
+        let in_list = self.hits.focus_index && !self.tree_selecting();
+        let spaces = self.tree.roster.spaces.as_ref().filter(|_| in_list);
+        if !spaces.is_some_and(|spaces| spaces.iter().any(|row| row.id == *id)) {
+            return false;
+        }
+        let ClientNavigatorTarget::Workspace { endpoint_id, workspace_id } = &id.target else {
+            return false;
+        };
+        let machine = self.endpoints.iter().position(|e| e.endpoint_id == *endpoint_id);
+        let space = machine.and_then(|at| self.tree.spaces.of_part(at, workspace_id));
+        if let Some(key) = space.map(|space| space.key.clone()) {
+            self.sidebar_memory.set_folded(tree::BY_SPACE, &key, fold);
+            self.persist_sidebar_memory(out);
+            self.tree.dirty = true;
+            out.repaint = true;
+        }
+        true
+    }
+
     pub(super) fn fold_tree(&mut self, id: &TreeId, fold: bool, out: &mut ClientShellInput) {
-        if !id.current(self) {
+        if self.fold_space(id, fold, out) || !id.current(self) {
             return;
         }
         let Some(row) = self

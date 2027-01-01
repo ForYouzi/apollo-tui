@@ -4,9 +4,13 @@ use crate::{api::schema::AgentStatus, config::AgentPanelSortConfig};
 use std::time::Instant;
 use tree_age::{Age, Ages};
 
+/// The folds of the list by workspace are kept apart from those of each machine.
+pub(super) const BY_SPACE: &str = "by workspace";
+
 #[path = "roster.rs"]
 mod roster;
-pub(super) use roster::{MachineTitle, Roster, RosterEntry};
+pub(super) use roster::by_space::BySpace;
+pub(super) use roster::{Chip, MachineTitle, Roster, RosterEntry, RosterPane};
 #[path = "pane_details.rs"]
 pub(super) mod pane_details;
 pub(super) use pane_details::TerminalDetail;
@@ -140,6 +144,10 @@ impl TreeId {
                 };
                 let mut agents = s.agents.iter().filter(|a| a.pane_id == *pane_id);
                 if tab.is_empty() {
+                    let mut far = endpoint.facts.iter().flat_map(|facts| &facts.from_far);
+                    if far.any(|far| far.agent.pane_id == *pane_id) {
+                        return true;
+                    }
                     return unique(agents)
                         .is_some_and(|a| !a.has_pane() && a.workspace_id == *workspace);
                 }
@@ -359,6 +367,24 @@ pub(super) fn agent_label(a: &crate::protocol::ClientShellAgent) -> &str {
     .unwrap_or("agent")
 }
 
+/// The branch of a workspace, unless its name says it, and how far that is from its remote.
+fn git_text(workspace: &crate::protocol::ClientShellWorkspace, label: &str) -> String {
+    use std::fmt::Write as _;
+    let says_more = |branch: &&str| {
+        !branch.is_empty() && *branch != label && branch.strip_prefix("worktree/") != Some(label)
+    };
+    let mut git = workspace.branch.as_deref().filter(says_more).unwrap_or_default().to_owned();
+    if let Some((ahead, behind)) = workspace.git_ahead_behind {
+        if ahead > 0 {
+            let _ = write!(git, " ↑{ahead}");
+        }
+        if behind > 0 {
+            let _ = write!(git, " ↓{behind}");
+        }
+    }
+    git
+}
+
 #[derive(Default)]
 pub(super) struct Tree {
     pub(super) highlights: tree_render::TreeHighlights,
@@ -376,6 +402,10 @@ pub(super) struct Tree {
     pub(super) hover: Option<TreeId>,
     pub(super) dirty: bool,
     sort: Option<AgentPanelSortConfig>,
+    group_by: Option<crate::config::SidebarGroupByConfig>,
+    pub(super) spaces: super::spaces::Spaces,
+    /// When a machine that is out of reach is so for long enough to say it.
+    pub(super) away_at: Option<Instant>,
     pub(super) folded: HashSet<TreeId>,
     pub(super) times: HashMap<ClientEndpointId, Ages>,
     pub(super) deadline: Option<Instant>,
@@ -427,6 +457,11 @@ impl ClientShellState {
         Some(soonest.map_or(next, |at| next.max(at)))
     }
     pub(crate) fn tick_tree_age(&mut self, now: Instant) -> bool {
+        if self.tree.away_at.is_some_and(|at| now >= at) {
+            self.tree.away_at = None;
+            self.tree.dirty = true;
+            return true;
+        }
         if self.tree.deadline.is_some_and(|d| now >= d) {
             self.tree.deadline = None;
             self.tree.ticked_at = Some(now);
@@ -436,9 +471,12 @@ impl ClientShellState {
     }
     pub(super) fn project_tree(&mut self) {
         self.tree.highlights.refresh(&self.config.palette);
-        if !self.tree.dirty && self.tree.sort == Some(self.config.agent_panel_sort) {
+        let group_by = self.config.sidebar_group_by;
+        let same = self.tree.sort == Some(self.config.agent_panel_sort) && self.tree.group_by == Some(group_by);
+        if !self.tree.dirty && same {
             return;
         }
+        self.tree.group_by = Some(group_by);
         self.tree.sort = Some(self.config.agent_panel_sort);
         self.tree.dirty = false;
         #[cfg(test)]
@@ -502,7 +540,12 @@ impl ClientShellState {
             &self.active_endpoint_id,
             AgentPanelSortConfig::Spaces,
         );
-        let workspace_inks = roster::workspace_inks(&self.endpoints, &self.sidebar_memory);
+        let now = Instant::now();
+        let by_space = group_by == crate::config::SidebarGroupByConfig::Workspace;
+        let spaces = spaces::Spaces::of(&self.endpoints);
+        let helpers = spaces::far_helpers(&self.endpoints);
+        let mut workspace_inks = roster::workspace_inks(&self.endpoints, &self.sidebar_memory, by_space);
+        spaces.share_inks(&mut workspace_inks);
         if let Some(focus) = focus.as_mut() {
             focus.workspace_ink = self
                 .endpoints
@@ -511,16 +554,36 @@ impl ClientShellState {
                 .zip(focus.id.parent.as_ref())
                 .and_then(|(i, parent)| workspace_inks.get(&(i, parent.0.as_str())).copied());
         }
-        let mut roster = Roster::project(
-            &self.endpoints,
-            &workspace_inks,
-            &agent_rows,
-            &self.tree,
-            focus.as_ref(),
-            in_scope,
-            &self.active_endpoint_id,
-            workspace_only,
-        );
+        let mut roster = if by_space {
+            let scoped_at = self.endpoints.iter().position(|e| &e.endpoint_id == scoped_endpoint);
+            let only = scope.zip(scoped_at).and_then(|(w, at)| spaces.position(at, &w.workspace_id));
+            let of = BySpace {
+                endpoints: &self.endpoints,
+                spaces: &spaces,
+                inks: &workspace_inks,
+                agents: &agent_rows,
+                helpers: &helpers,
+                tree: &self.tree,
+                focus: focus.as_ref(),
+                only,
+                has_own_order: server_sorted,
+                folded: &|key| self.sidebar_memory.is_folded(BY_SPACE, key),
+                now,
+            };
+            Roster::by_space(&of)
+        } else {
+            Roster::project(
+                &self.endpoints,
+                &workspace_inks,
+                &agent_rows,
+                &self.tree,
+                focus.as_ref(),
+                in_scope,
+                &self.active_endpoint_id,
+                workspace_only,
+                (&spaces, &helpers),
+            )
+        };
         for row in agent_rows {
             if row.endpoint.stale() {
                 continue;
@@ -719,26 +782,9 @@ impl ClientShellState {
                         status = a.agent_status;
                     }
                 }
-                let label = w.label.as_str();
-                let mut git = w
-                    .branch
-                    .as_deref()
-                    .filter(|branch| {
-                        !branch.is_empty()
-                            && *branch != label
-                            && branch.strip_prefix("worktree/") != Some(label)
-                    })
-                    .unwrap_or_default()
-                    .to_owned();
-                if let Some((ahead, behind)) = w.git_ahead_behind {
-                    use std::fmt::Write as _;
-                    if ahead > 0 {
-                        let _ = write!(git, " ↑{ahead}");
-                    }
-                    if behind > 0 {
-                        let _ = write!(git, " ↓{behind}");
-                    }
-                }
+                let space = spaces.of_part(i, &w.workspace_id);
+                let label = space.map_or(w.label.as_str(), |space| space.name.as_str());
+                let git = git_text(w, label);
                 if fold || parent_folded {
                     collapsed_roster.insert(target.clone());
                 }
@@ -856,17 +902,24 @@ impl ClientShellState {
         }
         // A collapsed machine remains reachable from the notebook. Reuse its
         // checked identity, badge and status row instead of a second renderer.
-        roster.add_fold_controls(
-            &rows,
-            &heights,
-            scoped_endpoint,
-            scope.map(|w| w.workspace_id.as_str()),
-            scope
-                .and_then(|w| w.worktree.as_ref())
-                .map(|g| g.key.as_str()),
-            workspace_only,
-            &collapsed_roster,
-        );
+        if by_space {
+            let machines = rows.iter().enumerate().filter(|(_, row)| {
+                matches!(row.kind, RowKind::Machine { .. }) && !row.id.target.endpoint().is_local()
+            });
+            roster.add_machines(machines.map(|(at, _)| at).collect());
+        } else {
+            roster.add_fold_controls(
+                &rows,
+                &heights,
+                scoped_endpoint,
+                scope.map(|w| w.workspace_id.as_str()),
+                scope
+                    .and_then(|w| w.worktree.as_ref())
+                    .map(|g| g.key.as_str()),
+                workspace_only,
+                &collapsed_roster,
+            );
+        }
         if self.tree_selecting() && self.tree.retired_at.is_none() {
             if let Some(id) = &self.tree.selected {
                 if !rows.iter().any(|r| &r.id == id) {
@@ -883,6 +936,15 @@ impl ClientShellState {
             self.tree.index_preview = None;
         }
         self.tree.roster = roster;
+        self.tree.spaces = spaces;
+        // By machine the ones that are away stand on one row, which says so at once.
+        let out_of_reach = self.endpoints.iter().filter(|e| {
+            self.tree.roster.spaces.is_some() && e.status != ClientEndpointStatus::Online
+        });
+        self.tree.away_at = out_of_reach
+            .filter_map(|e| Some(e.away_since? + spaces::BLINK))
+            .filter(|at| *at > now)
+            .min();
         self.tree.rows = rows;
         self.tree.heights = heights;
         self.tree.compact_heights = compact_heights;

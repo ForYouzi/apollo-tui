@@ -36,6 +36,8 @@ pub(super) struct TreeHighlights {
     /// Machine name pills.
     remote_pill: (Color, Color),
     disabled_pill: (Color, Color),
+    /// The machine where the person is.
+    active_pill: (Color, Color),
 }
 
 fn contrast(fg: Color, bg: Color) -> Option<f64> {
@@ -94,6 +96,22 @@ impl TreeHighlight {
     }
 }
 impl TreeHighlights {
+    /// The chip with the name of a machine. It is quiet while the line is lost, and has its sign.
+    pub(super) fn machine_mark(
+        &self,
+        endpoint: &ClientShellEndpoint,
+        icons: &render::sidebar::SidebarIcons,
+    ) -> mark::Mark {
+        let is_lost = endpoint.status != ClientEndpointStatus::Online;
+        let icon = if endpoint.endpoint_id.is_local() { &icons.local } else { &icons.remote };
+        mark::Mark {
+            icon: icon.clone(),
+            name: endpoint.label.clone(),
+            sign: machine_titles::lost_sign(endpoint.status),
+            colors: if is_lost { self.disabled_pill } else { self.remote_pill },
+        }
+    }
+
     /// Header row, card, preview and hover backgrounds.
     #[cfg(test)]
     pub(super) fn backgrounds(&self) -> [Color; 4] {
@@ -193,6 +211,7 @@ impl TreeHighlights {
             _ => p.active_row_bg,
         };
         self.remote_pill = (remote, signal_color(p.text, remote));
+        self.active_pill = (p.blue, readable(p.fill_foreground(), p.blue, 4.5));
     }
 }
 
@@ -249,7 +268,7 @@ pub(super) fn draw_edge(buffer: &mut Buffer, rect: Rect, ink: Color, here: bool,
 }
 
 /// Shape the two ends of an already painted pill like a tab. Without caps it stays straight.
-fn shape_ends(
+pub(super) fn shape_ends(
     buffer: &mut Buffer,
     rect: Rect,
     fill: Color,
@@ -281,8 +300,25 @@ pub(super) struct TreeView<'a> {
     pub input_to_pane: bool,
     pub reveal: bool,
     pub now: Instant,
+    pub icons: &'a render::sidebar::SidebarIcons,
 }
 impl TreeView<'_> {
+    /// The sign that the heading of the list opens a menu. Gives the column behind it.
+    fn draw_list_sign(
+        &self,
+        buffer: &mut Buffer,
+        (from, x, y, right): (u16, u16, u16, u16),
+        config: &ClientShellConfig,
+        hits: &mut ShellHitMap,
+    ) -> u16 {
+        let style = Style::default().fg(config.palette.yellow);
+        let end = put_cells(buffer, x + 1, y, right, "▾ ", style);
+        if config.mouse_capture {
+            hits.list_menu = Rect::new(from, y, end.saturating_sub(from), 1);
+        }
+        end
+    }
+
     pub(super) fn draw(
         &self,
         buffer: &mut Buffer,
@@ -350,6 +386,7 @@ impl TreeView<'_> {
                     status: f.status,
                     age: f.age,
                     terminal: f.terminal.as_ref(),
+                    ..Note::default()
                 }
                 .draw(
                     buffer,
@@ -376,7 +413,10 @@ impl TreeView<'_> {
                 );
             }
         }
-        let title = if index {
+        let by_space = tree.roster.spaces.as_ref().filter(|_| index);
+        let title = if by_space.is_some() && !tree.roster.flat {
+            "  Workspaces"
+        } else if index {
             "  Agents"
         } else if self.endpoints.len() > 1 || self.active.is_none() {
             "  machines"
@@ -394,9 +434,13 @@ impl TreeView<'_> {
             if titled { "" } else { title },
             style.add_modifier(Modifier::BOLD),
         );
+        let title_end = match index && !titled {
+            true => self.draw_list_sign(buffer, (content.x, title_end, heading_y, text_right), config, hits),
+            false => title_end,
+        };
         let custom = self.active.and_then(|s| s.agent_view_label.as_deref());
         let order = custom.unwrap_or(match config.agent_panel_sort {
-            crate::config::AgentPanelSortConfig::Spaces => "grouped",
+            crate::config::AgentPanelSortConfig::Spaces => "in order",
             crate::config::AgentPanelSortConfig::Priority => "priority",
         });
         let mut sort = Rect::default();
@@ -406,6 +450,9 @@ impl TreeView<'_> {
                 "All workspaces".to_owned()
             } else if titled {
                 String::new()
+            } else if let Some(spaces) = by_space {
+                let agents = tree.roster.agents;
+                (if tree.roster.flat { agents } else { spaces.len() }).to_string()
             } else {
                 format!("{} live", tree.roster.agents)
             };
@@ -573,6 +620,7 @@ impl TreeView<'_> {
             let row = if index {
                 match &tree.roster.rows[i] {
                     RosterEntry::Management(index) => &tree.rows[*index],
+                    RosterEntry::Space(at) => &tree.roster.spaces.as_ref().expect("headings")[*at],
                     entry => {
                         self.draw_roster_entry(buffer, rect, entry, config, hits);
                         continue;
@@ -791,7 +839,7 @@ impl TreeView<'_> {
                         place,
                         status: Some(row.status),
                         age: *age,
-                        terminal: None,
+                        ..Note::default()
                     }
                     .draw(
                         buffer,
@@ -806,13 +854,9 @@ impl TreeView<'_> {
                     let mut colors = highlight;
                     colors.row = style;
                     Note {
-                        cli: None,
                         name: &row.label,
-                        prefix: "",
-                        place: "",
-                        status: None,
-                        age: None,
                         terminal: Some(detail),
+                        ..Note::default()
                     }
                     .draw(
                         buffer,
@@ -839,7 +883,7 @@ impl TreeView<'_> {
                         place: workspace,
                         status: Some(row.status),
                         age: *age,
-                        terminal: None,
+                        ..Note::default()
                     }
                     .draw(
                         buffer,

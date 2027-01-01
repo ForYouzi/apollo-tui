@@ -25,6 +25,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
+    pub(super) sidebar_group_by: crate::config::SidebarGroupByConfig,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
     pub(super) sound_enabled: bool,
     pub(super) toast_delivery: crate::config::ToastDelivery,
@@ -130,6 +131,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
+    /// The heading of the list, which opens the menu of its order.
+    pub(super) list_menu: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
@@ -681,6 +684,12 @@ pub(super) enum ClientContextMenuAction {
     ToggleRightClickPassthrough,
     ClosePane,
     CloseKeepAgents,
+    /// A line over the next ones, which does nothing.
+    Heading,
+    GroupByMachine,
+    GroupByWorkspace,
+    SortInOrder,
+    SortByPriority,
     ReattachDetachedAgent,
     StopDetachedAgent,
 }
@@ -701,6 +710,12 @@ pub(super) enum ClientContextMenuTarget {
         tab_id: String,
         workspace_id: String,
         can_keep_agents: bool,
+    },
+    /// How the list in the sidebar is arranged.
+    List {
+        group_by: crate::config::SidebarGroupByConfig,
+        /// None while a script or a plugin has an order of its own.
+        sort: Option<crate::config::AgentPanelSortConfig>,
     },
     Pane {
         pane_id: String,
@@ -1095,6 +1110,9 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_section_split: f32,
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
+    pub(super) sidebar_group_by_manual: bool,
+    /// Where the list was in the other grouping.
+    pub(super) other_scroll: usize,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
@@ -1229,6 +1247,9 @@ impl ClientShellState {
         if let Some(sort) = preferences.agent_panel_sort {
             config.agent_panel_sort = sort;
         }
+        if let Some(by) = preferences.sidebar_group_by {
+            config.sidebar_group_by = by;
+        }
         let mut remote_collapsed_groups = HashMap::<ClientEndpointId, HashSet<String>>::new();
         for saved in preferences.remote_collapsed_groups {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {
@@ -1279,6 +1300,8 @@ impl ClientShellState {
             sidebar_section_split,
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
+            sidebar_group_by_manual: preferences.sidebar_group_by.is_some(),
+            other_scroll: 0,
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,

@@ -23,6 +23,16 @@ fn signal(
     }
 }
 
+/// The sign of a line that is lost, in place of anything in a color.
+pub(super) fn lost_sign(status: ClientEndpointStatus) -> &'static str {
+    match status {
+        ClientEndpointStatus::Online => "",
+        ClientEndpointStatus::Attention => "!",
+        ClientEndpointStatus::Disabled => "○",
+        _ => "◐",
+    }
+}
+
 fn joined(glyph: &str, word: &str) -> String {
     let gap = if glyph.is_empty() || word.is_empty() { "" } else { " " };
     format!("{glyph}{gap}{word}")
@@ -42,11 +52,16 @@ impl TreeView<'_> {
     ) -> (Rect, Rect) {
         let highlights = &self.tree.highlights;
         let local = endpoint.endpoint_id.is_local();
+        // Where a person is stands out, as the heading of that workspace does.
+        let active = self.endpoints.len() > 1
+            && self.tree.focus.as_ref().is_some_and(|focus| focus.id.target.endpoint() == &endpoint.endpoint_id);
         let (fill, ink) = if endpoint.status == ClientEndpointStatus::Disabled {
             highlights.disabled_pill
         } else if hover {
             let hovered = highlights.hovered.row;
             (hovered.bg.unwrap_or(behind), hovered.fg.unwrap_or(config.palette.text))
+        } else if active {
+            highlights.active_pill
         } else if local {
             highlights.folded_pill
         } else {
@@ -93,7 +108,13 @@ impl TreeView<'_> {
         let endpoint = &self.endpoints[index];
         let word = if title.terminals { "  Terminals " } else { "  Agents " };
         let style = Style::default().fg(palette.text).add_modifier(Modifier::BOLD);
-        let x = put_cells(buffer, rect.x, rect.y, right, word, style);
+        let mut x = put_cells(buffer, rect.x, rect.y, right, word, style);
+        // The one at the top stands for the whole list.
+        let is_heading = self.tree.pin.is_none() && rect.y < hits.workspace_body.y;
+        if is_heading {
+            let at = (rect.x, x.saturating_sub(1), rect.y, right);
+            x = self.draw_list_sign(buffer, at, config, hits);
+        }
         let mut right = right.max(x);
         if show_count {
             // A folded machine answers for all its agents, also those not listed below a title.
@@ -216,7 +237,16 @@ impl TreeView<'_> {
                     return None;
                 };
                 let endpoint = &self.endpoints[index];
-                Some((row, endpoint, signal(endpoint, self.diagnostics, palette)))
+                let mut state = signal(endpoint, self.diagnostics, palette);
+                if self.tree.roster.spaces.is_some() {
+                    // All machines are here then, and only what is not as usual needs a sign.
+                    match endpoint.status {
+                        ClientEndpointStatus::Online => (state.0, state.1) = ("", ""),
+                        ClientEndpointStatus::Reconnecting => state.1 = "away",
+                        _ => {}
+                    }
+                }
+                Some((row, endpoint, state))
             })
             .collect();
         let text = |(glyph, word): (&str, &str), words: bool| match glyph {

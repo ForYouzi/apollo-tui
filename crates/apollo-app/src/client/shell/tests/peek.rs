@@ -414,7 +414,7 @@ fn an_agent_that_is_not_ended_gets_the_keys_again() {
 
 #[test]
 fn what_works_on_a_pane_does_not_begin_behind_the_card() {
-    for key in ["[", "r"] {
+    for key in ["[", "r", "L"] {
         let mut window = Window::new(AgentStatus::Idle);
         window.keys("\x02");
         window.keys(key);
@@ -422,6 +422,27 @@ fn what_works_on_a_pane_does_not_begin_behind_the_card() {
         assert_eq!(mode, ClientShellMode::Prefix, "{key}");
         assert!(window.draw().contains("over the tab"), "{key}");
     }
+}
+
+#[test]
+fn a_tab_that_is_let_go_over_the_card_does_not_stick_to_the_pointer() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let mut window = Window::new(AgentStatus::Idle);
+    window.draw();
+    let tab = window.shell.hits.tabs[0].0;
+    let card = window.shell.hits.popup.as_ref().unwrap().rect;
+    let over = (card.x + card.width / 2, card.y + card.height / 2);
+    let mut mouse = |kind, (column, row)| {
+        let modifiers = crossterm::event::KeyModifiers::empty();
+        let event = crossterm::event::MouseEvent { kind, column, row, modifiers };
+        window.shell.handle_mouse(event, &mut ClientShellInput::default());
+    };
+    mouse(MouseEventKind::Down(MouseButton::Left), (tab.x + 1, tab.y));
+    mouse(MouseEventKind::Drag(MouseButton::Left), (tab.x + 2, tab.y));
+    mouse(MouseEventKind::Drag(MouseButton::Left), over);
+    mouse(MouseEventKind::Up(MouseButton::Left), over);
+    assert!(window.shell.chrome_drag.is_none());
+    assert!(window.shell.peeked().is_some(), "the card stays");
 }
 
 #[test]

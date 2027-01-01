@@ -637,6 +637,8 @@ impl App {
             Method::TabCreate(params) => params.focus,
             Method::PaneSplit(params) => params.focus,
             Method::AgentReattach(params) => params.focus,
+            Method::TabJoin(params) => params.focus,
+            Method::PaneStep(params) => params.focus,
             _ => false,
         };
         if goes {

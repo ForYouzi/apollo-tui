@@ -25,6 +25,8 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) methods: Option<HashSet<String>>,
     pub(super) facts: Option<std::sync::Arc<crate::protocol::endpoint::SessionFacts>>,
     pub(super) facts_received_at: Option<std::time::Instant>,
+    /// Since when it is out of reach.
+    pub(super) away_since: Option<std::time::Instant>,
     /// The saved machine's apollo session; `None` for Local.
     pub(crate) session: Option<String>,
 }
@@ -82,6 +84,7 @@ impl ClientShellState {
                     },
                     |endpoint| endpoint.status,
                 ),
+                away_since: previous.and_then(|endpoint| endpoint.away_since),
                 snapshot: previous.and_then(|endpoint| endpoint.snapshot.clone()),
                 snapshot_generation: previous.and_then(|endpoint| endpoint.snapshot_generation),
                 server_version: previous.and_then(|endpoint| endpoint.server_version.clone()),
@@ -203,9 +206,6 @@ impl ClientShellState {
         }
         if self.endpoint_status(endpoint_id) != Some(status) {
             self.tree.dirty = true;
-            if status != ClientEndpointStatus::Online {
-                self.tree.times.remove(endpoint_id);
-            }
         }
         if self.navigator_guard_active() && self.endpoint_status(endpoint_id) != Some(status) {
             self.retire_navigator_endpoint(endpoint_id);
@@ -225,7 +225,12 @@ impl ClientShellState {
             .iter()
             .position(|endpoint| &endpoint.endpoint_id == endpoint_id)
         {
-            self.endpoints[index].status = status;
+            let endpoint = &mut self.endpoints[index];
+            endpoint.status = status;
+            endpoint.away_since = match status {
+                ClientEndpointStatus::Online => None,
+                _ => endpoint.away_since.or_else(|| Some(std::time::Instant::now())),
+            };
             if status == ClientEndpointStatus::Online {
                 self.sync_sidebar_memory_for_endpoint(index);
             } else {
@@ -944,6 +949,7 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
         label: "Local".into(),
         status: ClientEndpointStatus::Online,
+        away_since: None,
         snapshot: None,
         snapshot_generation: None,
         server_version: None,

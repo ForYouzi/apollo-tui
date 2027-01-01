@@ -234,6 +234,7 @@ impl HeadlessServer {
                 | Method::PaneClose(_)
                 | Method::PaneEditScrollback(_)
                 | Method::PaneMove(_)
+                | Method::PaneStep(_)
                 | Method::PaneSplit(_)
                 | Method::TabClose(_)
                 | Method::TabDetachClose(_)

@@ -51,6 +51,7 @@ Setting `name` explicitly, including `"gruvbox"`, uses that built-in theme's own
 | `tab_separator` | text between tabs. The first tab keeps the same distance from the left pills, as blank space. Use `" "` for a one-cell gap | `""` |
 | `tab_bar_new_tab_button` | show the `+` new-tab button | `false` |
 | `tab_icons` | maps CLI kind to icon; overrides the notebook mark for that CLI (empty hides it). `default` covers tabs with no known agent | `claude = ""`, `copilot = ""`, `default = ""` |
+| `sidebar_group_by` | how the sidebar arranges what runs: `"machine"` or `"workspace"`. A choice made in a window is kept there and comes before this one; see [Usage](Usage#group-by-machine-or-workspace) | `"machine"` |
 | `sidebar_icons` | table of sidebar glyph overrides: `folder_open`, `folder_closed`, `terminal`, `local` and `remote`. The last two mark this machine and the other machines. An omitted key keeps its built-in glyph. Use `"[-]"` and `"[+]"` for plain text folders. An empty string hides that icon; an empty folder icon also removes its mouse fold target, and keyboard folding still works | built-in Nerd Font folders, laptop and server, and `>_` |
 | `tab_style` | tables `active`, `inactive`, `activity` and `bell`; see Tab styles | colors listed below |
 | `tab_bar_left` | pills drawn left of the tabs; see Pills | one styled `session` pill |

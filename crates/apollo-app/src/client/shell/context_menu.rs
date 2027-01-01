@@ -79,6 +79,27 @@ impl ClientContextMenuOverlay {
                 }
                 items
             }
+            ClientContextMenuTarget::List { group_by, sort } => {
+                use crate::config::{AgentPanelSortConfig as Sort, SidebarGroupByConfig as By};
+                let choice = |label: &str, is_on: bool, action| ClientContextMenuItem {
+                    label: format!(" {label}{}", if is_on { " ✓" } else { "" }).into(),
+                    action,
+                };
+                let by_workspace = *group_by == By::Workspace;
+                let mut items = vec![
+                    item("Group by", Action::Heading),
+                    choice("Machine", !by_workspace, Action::GroupByMachine),
+                    choice("Workspace", by_workspace, Action::GroupByWorkspace),
+                ];
+                if let Some(sort) = sort {
+                    items.extend([
+                        item("Sort", Action::Heading),
+                        choice("In order", *sort == Sort::Spaces, Action::SortInOrder),
+                        choice("Priority", *sort == Sort::Priority, Action::SortByPriority),
+                    ]);
+                }
+                items
+            }
             ClientContextMenuTarget::Machine(_) => {
                 vec![item("Rename machine", Action::RenameMachine)]
             }
@@ -277,6 +298,21 @@ impl ClientShellState {
         }));
     }
 
+    pub(super) fn open_list_menu(&mut self) {
+        let at = self.hits.list_menu;
+        let has_own_order = self.snapshot.as_deref().is_some_and(|s| s.agent_view_label.is_some());
+        let group_by = self.config.sidebar_group_by;
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::List {
+                group_by,
+                sort: (!has_own_order).then_some(self.config.agent_panel_sort),
+            },
+            x: at.x + 2,
+            y: at.bottom(),
+            highlighted: if self.groups_by_workspace() { 2 } else { 1 },
+        }));
+    }
+
     pub(super) fn open_machine_context_menu(&mut self, id: ClientEndpointId, x: u16, y: u16) {
         if self.remote_unavailable().is_none() && self.saved_machines().any(|saved| saved == &id) {
             self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
@@ -417,12 +453,21 @@ impl ClientShellState {
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
         };
-        let item_count = menu.items().len();
-        if item_count == 0 {
-            return;
+        let items = menu.items();
+        let is_choice = |at: &isize| {
+            let item = usize::try_from(*at).ok().and_then(|at| items.get(at));
+            item.is_some_and(|item| item.action != ClientContextMenuAction::Heading)
+        };
+        let step = delta.signum();
+        let from = menu.highlighted as isize + step;
+        let last = if step < 0 { 0 } else { items.len() as isize - 1 };
+        let mut on_the_way = (from.min(last)..=from.max(last)).collect::<Vec<_>>();
+        if step < 0 {
+            on_the_way.reverse();
         }
-        menu.highlighted = (menu.highlighted as isize + delta)
-            .clamp(0, item_count.saturating_sub(1) as isize) as usize;
+        if let Some(next) = on_the_way.into_iter().find(is_choice) {
+            menu.highlighted = next as usize;
+        }
     }
 
     pub(super) fn activate_context_menu_item(
@@ -462,6 +507,20 @@ impl ClientShellState {
                 workspace_id,
                 ..
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            ClientContextMenuTarget::List { .. } => {
+                use crate::config::{AgentPanelSortConfig as Sort, SidebarGroupByConfig as By};
+                match action {
+                    ClientContextMenuAction::GroupByMachine => self.set_group_by(By::Machine, outcome),
+                    ClientContextMenuAction::GroupByWorkspace => self.set_group_by(By::Workspace, outcome),
+                    ClientContextMenuAction::SortInOrder if self.config.agent_panel_sort != Sort::Spaces => {
+                        self.toggle_agent_sort(outcome);
+                    }
+                    ClientContextMenuAction::SortByPriority if self.config.agent_panel_sort != Sort::Priority => {
+                        self.toggle_agent_sort(outcome);
+                    }
+                    _ => {}
+                }
+            }
             ClientContextMenuTarget::Machine(id) => {
                 // It may have been removed in another window.
                 if self.saved_machines().any(|saved| saved == &id) {

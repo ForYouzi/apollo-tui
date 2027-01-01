@@ -169,6 +169,7 @@ pub(crate) enum ApolloCommand {
     Wider,
     ResetWidth,
     AgentOrder,
+    GroupBy,
     IndexNext,
     IndexPrevious,
     FoldMachine,
@@ -296,6 +297,7 @@ commands! {
     sidebar_narrower, Narrower, "Sidebar", "narrow sidebar", "prefix+shift+left / prefix+ctrl+left", "expanded desktop sidebar";
     sidebar_wider, Wider, "Sidebar", "widen sidebar", "prefix+shift+right / prefix+ctrl+right", "expanded desktop sidebar";
     sidebar_reset, ResetWidth, "Sidebar", "restore sidebar width", "prefix+ctrl+home", "manual sidebar width";
+    group_by, GroupBy, "Sidebar", "switch grouping", "prefix+m", "list in the sidebar";
     agent_order, AgentOrder, "Agents", "switch agent order", "prefix+f6", "expanded sidebar, no custom agent view";
     index_next, IndexNext, "Agents", "preview next agent", "prefix+alt+down", "expanded agent index";
     index_previous, IndexPrevious, "Agents", "preview previous agent", "prefix+alt+up", "expanded agent index";

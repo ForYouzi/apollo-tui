@@ -172,6 +172,10 @@ impl ClientShellState {
                     action,
                     crate::input::KeybindAction::EnterResizeMode
                         | crate::input::KeybindAction::CopyMode
+                        | crate::input::KeybindAction::MovePaneLeft
+                        | crate::input::KeybindAction::MovePaneDown
+                        | crate::input::KeybindAction::MovePaneUp
+                        | crate::input::KeybindAction::MovePaneRight
                 );
                 if on_panes && self.peeked().is_some() {
                     outcome.repaint |= self.push_endpoint_notice(
@@ -1159,6 +1163,9 @@ impl ClientShellState {
         &mut self,
         action: crate::input::KeybindAction,
     ) -> Option<crate::api::schema::Method> {
+        if self.groups_by_workspace() {
+            self.project_tree();
+        }
         let method = self.project_binding_method(action)?;
         if let crate::api::schema::Method::WorkspaceFocus(t) = &method {
             self.reveal_workspace(&t.workspace_id);

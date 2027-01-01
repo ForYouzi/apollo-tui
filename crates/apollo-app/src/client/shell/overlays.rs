@@ -277,8 +277,14 @@ pub(crate) fn render_context_menu(
             break;
         }
         let row = Rect::new(inner.x, row_y, inner.width, 1);
-        let highlighted = index == menu.highlighted;
-        let style = if highlighted {
+        let is_heading = item.action == ClientContextMenuAction::Heading;
+        let highlighted = index == menu.highlighted && !is_heading;
+        let style = if is_heading {
+            Style::default()
+                .fg(palette.subtext0)
+                .bg(palette.panel_bg)
+                .add_modifier(Modifier::BOLD)
+        } else if highlighted {
             Style::default()
                 .fg(palette.accent_foreground())
                 .bg(palette.accent)
@@ -288,7 +294,9 @@ pub(crate) fn render_context_menu(
         };
         buffer.set_style(row, style);
         put_text(buffer, row.x, row.y, row.width, &item.label, style);
-        rows.push((row, index));
+        if !is_heading {
+            rows.push((row, index));
+        }
     }
     Some(OverlayRender {
         area: rect,

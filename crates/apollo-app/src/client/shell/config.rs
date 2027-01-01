@@ -96,6 +96,41 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
+    /// Arranges the list in the sidebar by machine or by workspace. Nothing else changes: what is in
+    /// front, its size, and what the other windows show stay as they are.
+    pub(super) fn set_group_by(
+        &mut self,
+        by: crate::config::SidebarGroupByConfig,
+        outcome: &mut ClientShellInput,
+    ) {
+        if self.config.sidebar_group_by == by {
+            return;
+        }
+        self.config.sidebar_group_by = by;
+        self.sidebar_group_by_manual = true;
+        // Each list stays where it was.
+        std::mem::swap(&mut self.workspace_scroll, &mut self.other_scroll);
+        self.persist_chrome_preferences(outcome);
+        outcome.repaint = true;
+    }
+
+    pub(super) fn groups_by_workspace(&self) -> bool {
+        self.config.sidebar_group_by == crate::config::SidebarGroupByConfig::Workspace
+    }
+
+    /// Whether the sidebar shows the list by workspace now, not the view for managing them.
+    pub(super) fn lists_by_workspace(&self) -> bool {
+        self.groups_by_workspace() && self.hits.focus_index && !self.tree_selecting()
+    }
+
+    pub(super) fn toggle_group_by(&mut self, outcome: &mut ClientShellInput) {
+        let by = match self.groups_by_workspace() {
+            true => crate::config::SidebarGroupByConfig::Machine,
+            false => crate::config::SidebarGroupByConfig::Workspace,
+        };
+        self.set_group_by(by, outcome);
+    }
+
     /// The compact and mobile layouts do not draw these controls. Do not rely
     /// on mouse hit targets: keyboard controls also work with mouse capture off.
     pub(super) fn keyboard_display_control(
@@ -191,6 +226,9 @@ impl ClientShellState {
             agent_panel_sort: self
                 .agent_panel_sort_manual
                 .then_some(self.config.agent_panel_sort),
+            sidebar_group_by: self
+                .sidebar_group_by_manual
+                .then_some(self.config.sidebar_group_by),
             collapsed_groups,
             remote_collapsed_groups,
         };
@@ -232,6 +270,7 @@ impl ClientShellState {
         match loaded {
             Ok(loaded) => {
                 let agent_panel_sort = self.config.agent_panel_sort;
+                let group_by = self.config.sidebar_group_by;
                 let diagnostics = self.config.apply_live_config(
                     &loaded.config,
                     &loaded.diagnostics,
@@ -243,6 +282,9 @@ impl ClientShellState {
                 }
                 if self.agent_panel_sort_manual {
                     self.config.agent_panel_sort = agent_panel_sort;
+                }
+                if self.sidebar_group_by_manual {
+                    self.config.sidebar_group_by = group_by;
                 }
                 self.set_local_config_diagnostic(self.config.local_config_diagnostic(&diagnostics));
                 if let Some(snapshot) = self.snapshot.as_deref() {
@@ -281,6 +323,7 @@ impl ClientShellConfig {
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
+            sidebar_group_by: apollo_ui.sidebar_group_by,
             status_indicators: config.ui.status_indicators,
             sound_enabled: config.ui.sound.enabled,
             toast_delivery: config.ui.toast.delivery,
@@ -757,6 +800,7 @@ impl ClientShellConfig {
                 config.apollo.ui.link_detect == crate::config::LinkDetectConfig::UrlsAndPaths;
             self.sidebar_icons =
                 super::render::sidebar::SidebarIcons::from_config(&config.apollo.ui.sidebar_icons);
+            self.sidebar_group_by = config.apollo.ui.sidebar_group_by;
             self.sidebar_right =
                 config.apollo.ui.sidebar_side != crate::config::SidebarSideConfig::Left;
             let titles = self.tab_look.titles.take();

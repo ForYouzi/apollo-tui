@@ -145,6 +145,9 @@ impl ClientShellState {
         }
     }
     pub(super) fn scoped_agent_pane_ids(&self, snapshot: &ClientShellSnapshot) -> Vec<String> {
+        if let Some(agents) = self.listed_targets(false) {
+            return agents.into_iter().map(|(_, pane)| pane).collect();
+        }
         let active = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
         let facts = active.and_then(|endpoint| endpoint.facts.as_deref());
         let mut agents: Vec<_> = families::ordered(snapshot, facts, self.config.agent_panel_sort)
@@ -162,12 +165,53 @@ impl ClientShellState {
         agents
     }
 
+    /// By workspace: what the list shows and what can be in front, from the top to the bottom.
+    pub(super) fn listed_targets(
+        &self,
+        include_terminals: bool,
+    ) -> Option<Vec<(ClientEndpointId, String)>> {
+        self.tree.roster.spaces.as_ref().filter(|_| self.groups_by_workspace())?;
+        let listed = self.tree.roster.rows.iter().filter_map(|row| match row {
+            tree::RosterEntry::Agent(pane, ..) => Some(pane),
+            tree::RosterEntry::Terminal(pane, _) if include_terminals => Some(pane),
+            _ => None,
+        });
+        let targets = listed.filter_map(|pane| match &pane.id.target {
+            ClientNavigatorTarget::Pane { endpoint_id, pane_id } => {
+                self.endpoint_is_online(endpoint_id).then(|| (endpoint_id.clone(), pane_id.clone()))
+            }
+            _ => None,
+        });
+        Some(targets.collect())
+    }
+
+    /// By workspace: each one once. Where it is in front it is that part, else the first in reach.
+    pub(super) fn space_targets(&self) -> Vec<(ClientEndpointId, String)> {
+        let focused = self.snapshot.as_deref().and_then(|s| s.focused_workspace_id.as_deref());
+        let target = |part: &spaces::Part| {
+            let endpoint = &self.endpoints[part.endpoint];
+            let is_online = endpoint.status == ClientEndpointStatus::Online;
+            is_online.then(|| (endpoint.endpoint_id.clone(), part.workspace.clone()))
+        };
+        let spaces = self.tree.spaces.all.iter().filter_map(|space| {
+            let in_reach = || space.parts.iter().filter_map(target);
+            let front = in_reach().find(|(endpoint, workspace)| {
+                endpoint == &self.active_endpoint_id && Some(workspace.as_str()) == focused
+            });
+            front.or_else(|| in_reach().next())
+        });
+        spaces.collect()
+    }
+
     /// Return sidebar cycle targets in drawn top-to-bottom order, skipping
     /// offline/collapsed machines and folded workspaces.
     pub(super) fn sidebar_cycle_targets(
         &self,
         include_terminals: bool,
     ) -> Vec<(ClientEndpointId, String)> {
+        if let Some(targets) = self.listed_targets(include_terminals) {
+            return targets;
+        }
         let pin = self.tree.pin.as_ref();
         let scoped_endpoint = pin.map_or(&self.active_endpoint_id, |p| &p.endpoint_id);
         let workspace_only = self.tree.workspace_only || pin.is_some();
