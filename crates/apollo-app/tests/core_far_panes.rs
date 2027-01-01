@@ -1124,8 +1124,9 @@ fn a_workspace_is_on_two_machines() {
     mixed.window.press("\r");
     mixed.has_spaces("there", &[("", 1)]);
     mixed.has_spaces("here", &[("Store", 1)]);
-    mixed.command("\x1b[A");
+    // The person stays in what is left of it.
     mixed.sees("nearby>");
+    mixed.types();
 
     // All of it.
     mixed.runs("New terminal on office");
@@ -1202,4 +1203,61 @@ fn a_tab_of_another_machine_is_dragged_into_a_tab_here_and_back() {
     mixed.says("echo back-$here", "back-faraway");
     mixed.command("1");
     mixed.sees("nearby>");
+}
+
+/// Says how it is by OSC 7501. `start office codex` starts another agent there.
+const AGENT: &str = r#"#!/bin/sh
+app=$(basename "$0")
+state=working
+[ "$app" = claude ] && { app=claude-code; state=idle; }
+printf '\033]7501;state=%s:app=%s\007' "$state" "$app"
+while read -r word machine program; do
+  case "$word" in
+    start) apollo-core run --on "$machine" --bg "$program" >/dev/null 2>&1 ;;
+    *) echo "got: $word" ;;
+  esac
+done
+"#;
+
+/// An agent here starts one on another machine. It is below it, and ends with it.
+#[test]
+fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
+    let Some(world) = World::new("hlp") else {
+        return;
+    };
+    world.program("here/bin/claude", AGENT);
+    world.program("there/bin/codex", AGENT);
+    world.add_machine();
+    world.says(&["--machine", "office", "workspace", "list"]);
+    world.shell(&[], None, "nearby");
+    let window = world.window(&[]);
+    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    mixed.sees("nearby>");
+    mixed.command("b");
+    mixed.command("m");
+    mixed.window.press("exec claude\r");
+    mixed.sees("Idle");
+    mixed.window.press("start office codex\r");
+    mixed.sees("↳");
+    let helpers = |mixed: &Mixed| {
+        let all = mixed.world.ask("there", "terminal.list", json!({}));
+        let all = all["terminals"].as_array().unwrap().clone();
+        let lives = |one: &&Value| one["state"] == "live" && one["parent"].as_str().is_some_and(|by| by.contains('/'));
+        all.iter().filter(lives).count()
+    };
+    mixed.sees("Working");
+    assert_eq!(helpers(&mixed), 1);
+    // The question for its starter names it, with its machine.
+    mixed.window.press("\x11");
+    std::thread::sleep(Duration::from_millis(300));
+    mixed.window.press("x");
+    std::thread::sleep(Duration::from_millis(700));
+    mixed.sees("codex on office is not done and ends too.");
+    mixed.window.press("\r");
+    let begun = Instant::now();
+    while helpers(&mixed) > 0 {
+        assert!(begun.elapsed() < SOON, "{} helpers run on:\n{}", helpers(&mixed), mixed.shown());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(mixed.spaces("here").iter().all(|(name, _)| name != "nearby"));
 }
