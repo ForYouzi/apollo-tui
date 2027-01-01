@@ -729,6 +729,59 @@ fn all_that_a_person_does_with_a_far_pane_reaches_its_machine() {
     mixed.says("echo typed-$here", "typed-faraway");
 }
 
+/// A file of this computer that is dropped on a far pane is copied to the machine of its program.
+#[test]
+fn a_dropped_file_goes_to_the_machine_of_the_far_pane() {
+    let Some(world) = World::new("drop") else {
+        return;
+    };
+    // Both computers have one disk here, so only the processes of the window have this one open.
+    let plan = world.path("here/201");
+    std::fs::write(&plan, "a plan").unwrap();
+    std::os::unix::fs::symlink("/dev/fd/201", world.path("here/h/plan.txt")).unwrap();
+    let opens = format!(
+        "#!/bin/bash\nexec 201<'{}'\nexec apollo \"$@\"\n",
+        plan.display()
+    );
+    world.program("here/bin/with-files", &opens);
+    world.add_machine();
+    let far = world.shell(&["--machine", "office"], None, "faraway");
+    let near = world.shell(&[], None, "nearby");
+    world.shows(("there", &far), ("here", beside(&near)));
+    let window = world.window_of("with-files", &[]);
+    let mut mixed = Mixed {
+        world,
+        window,
+        size: (200, 30),
+        old: 0,
+    };
+    mixed.sees("nearby>");
+    mixed.sees("faraway>");
+    mixed.goes_to("faraway>");
+    let file = mixed.world.path("here/h/plan.txt").display().to_string();
+    mixed.window.press("cp ");
+    mixed.window.press(&format!("\x1b[200~{file}\x1b[201~"));
+    mixed.window.press(" here.txt && cat here.txt\r");
+    mixed.sees("a plan");
+    let copy = mixed.world.path("there/h/here.txt");
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), "a plan");
+}
+
+/// What a person sees in a far pane is no news in the list.
+#[test]
+fn an_agent_that_gets_done_in_a_far_pane_in_front_is_seen() {
+    let Some(mut mixed) = Mixed::new("seen") else {
+        return;
+    };
+    mixed.world.program("there/bin/claude", AGENT);
+    mixed.goes_to("faraway>");
+    mixed.says("exec claude", " · Idle");
+    mixed.says("working", " · Working");
+    mixed.says("idle", " · Idle");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!mixed.shown().contains("Done"), "{}", mixed.shown());
+}
+
 #[test]
 fn a_person_goes_to_the_other_machine_and_back() {
     let Some(mut mixed) = Mixed::new("go") else {
@@ -1213,6 +1266,7 @@ state=working
 printf '\033]7501;state=%s:app=%s\007' "$state" "$app"
 while read -r word machine program; do
   case "$word" in
+    working | idle) printf '\033]7501;state=%s:app=%s\007' "$word" "$app" ;;
     start) apollo-core run --on "$machine" --bg "$program" >/dev/null 2>&1 ;;
     *) echo "got: $word" ;;
   esac
