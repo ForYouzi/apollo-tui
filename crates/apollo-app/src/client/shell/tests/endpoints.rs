@@ -98,6 +98,281 @@ fn what_waits_for_a_new_pane_never_goes_to_another_machine_and_the_next_line_goe
     assert_eq!(events.len(), 3, "{events:?}");
 }
 
+/// Keys as text, and the pane that gets them.
+fn typed(out: &ClientShellInput) -> Vec<(String, String)> {
+    let text = |event: &ClientPaneInputEvent| match event {
+        ClientPaneInputEvent::Key { code: crate::protocol::ClientKeyCode::Char(key), .. } => key.to_string(),
+        ClientPaneInputEvent::Key { code: crate::protocol::ClientKeyCode::Enter, .. } => "\n".into(),
+        other => format!("{other:?}"),
+    };
+    let requests = out.requests.iter().filter_map(|request| match request {
+        ClientMessage::ClientShellPaneInput { pane_id, events } => {
+            Some((pane_id.clone(), events.iter().map(text).collect()))
+        }
+        _ => None,
+    });
+    requests.collect()
+}
+
+/// A window that shows this computer, and its pane `pane_there` on the other machine.
+fn goes_to_remote(after: &[u8]) -> (ClientShellState, ClientEndpointId, ClientShellInput) {
+    let (mut state, remote) = state_with_remote();
+    let mut there = snapshot();
+    there.boot_id = "remote-boot".into();
+    there.panes[0].pane_id = "pane_there".into();
+    there.focused_pane_id = Some("pane_there".into());
+    state.set_endpoint_snapshot(&remote, Box::new(there));
+    let mut out = ClientShellInput::default();
+    assert!(state.activate_endpoint(remote.clone(), &mut out));
+    let [ClientShellAction::ActivateEndpoint { endpoint_id, target, .. }] = &out.actions[..] else {
+        panic!("a change: {:?}", out.actions);
+    };
+    state.goes_to_machine(endpoint_id, target.as_ref(), std::time::Instant::now());
+    let typed = state.handle_input_bytes(after);
+    (state, remote, typed)
+}
+
+fn shows_remote(state: &mut ClientShellState, remote: &ClientEndpointId) {
+    assert!(state.activate_endpoint_projection(remote));
+    let mut surface = surface();
+    surface.boot_id = "remote-boot".into();
+    surface.panes[0].pane_id = "pane_there".into();
+    state.set_pane_surface(surface);
+}
+
+#[test]
+fn keys_during_a_change_to_another_machine_reach_it_in_order_and_once() {
+    let now = std::time::Instant::now();
+    let (mut state, remote, out) = goes_to_remote(b"ls");
+    assert_eq!(typed(&out), [], "the old pane gets nothing");
+    state.machine_change(true, true, now);
+    assert!(state.typed_ahead(now).is_none());
+    // The picture can come before the change is over.
+    shows_remote(&mut state, &remote);
+    assert_eq!(typed(&state.handle_input_bytes(b" -l\r")), []);
+    state.machine_change(true, true, now);
+    assert!(state.typed_ahead(now).is_none());
+
+    state.machine_change(false, true, now);
+    let waited = state.typed_ahead(now).unwrap();
+    let out = state.handle_raw_events(waited);
+    let all: String = typed(&out).into_iter().map(|(pane, text)| { assert_eq!(pane, "pane_there"); text }).collect();
+    assert_eq!(all, "ls -l\n");
+    assert!(state.visible_endpoint_notice.is_none());
+    assert!(state.typed_ahead(now).is_none(), "only once");
+    assert_eq!(typed(&state.handle_input_bytes(b"x")), [("pane_there".into(), "x".into())]);
+}
+
+#[test]
+fn a_change_that_fails_drops_the_line_and_says_so() {
+    let now = std::time::Instant::now();
+    let (mut state, _, _) = goes_to_remote(b"rm x");
+    state.receive_endpoint_unavailable("remote: it did not answer".into());
+    assert!(state.machine_change(false, true, now), "the notice is drawn at once");
+    assert!(!state.machine_change(false, true, now));
+    assert!(state.typed_ahead(now).is_none());
+    assert_eq!(typed(&state.handle_input_bytes(b"y\r")), [], "the rest of that line");
+    assert_eq!(typed(&state.handle_input_bytes(b"ls")).len(), 1, "the next line is whole");
+    let notice = state.visible_endpoint_notice.as_ref().unwrap();
+    assert_eq!(notice.title, "Your keys were not sent");
+    assert_eq!(notice.body, "remote: it did not answer");
+}
+
+#[test]
+fn a_change_that_fails_without_keys_keeps_its_own_notice() {
+    let now = std::time::Instant::now();
+    let (mut state, _, _) = goes_to_remote(b"");
+    state.receive_endpoint_unavailable("remote: it did not answer".into());
+    assert!(!state.machine_change(false, true, now));
+    let notice = state.visible_endpoint_notice.as_ref().unwrap();
+    assert_eq!(notice.title, "Endpoint unavailable");
+    assert_eq!(typed(&state.handle_input_bytes(b"ls")).len(), 1);
+}
+
+#[test]
+fn keys_wait_ten_seconds_at_most_for_another_machine() {
+    let (mut state, _, _) = goes_to_remote(b"ls");
+    let late = std::time::Instant::now() + std::time::Duration::from_secs(11);
+    assert!(state.machine_change(true, true, late), "the notice is drawn at once");
+    assert!(state.typed_ahead(late).is_none());
+    assert_eq!(state.visible_endpoint_notice.as_ref().unwrap().title, "Your keys were not sent");
+}
+
+#[test]
+fn who_goes_to_a_third_machine_drops_what_was_for_the_second() {
+    let now = std::time::Instant::now();
+    let (mut state, remote, _) = goes_to_remote(b"ls");
+    state.goes_to_machine(&ClientEndpointId::Local, None, now);
+    assert_eq!(typed(&state.handle_input_bytes(b"pwd")), []);
+    // The same change, seen again in the next round, keeps what was typed since.
+    state.goes_to_machine(&ClientEndpointId::Local, None, now);
+    state.machine_change(false, true, now);
+    let waited = state.typed_ahead(now).unwrap();
+    let out = typed(&state.handle_raw_events(waited));
+    let all: String = out.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(all, "pwd", "{out:?}");
+    assert!(out.iter().all(|(pane, _)| pane != "pane_there"));
+    assert!(state.visible_endpoint_notice.is_none(), "a person chose it");
+    assert_ne!(state.active_endpoint_id, remote);
+}
+
+#[test]
+fn a_machine_that_is_lost_right_after_its_first_picture_gets_no_keys() {
+    let now = std::time::Instant::now();
+    let (mut state, remote, _) = goes_to_remote(b"ls\r");
+    shows_remote(&mut state, &remote);
+    state.receive_endpoint_unavailable("remote: its line is cut".into());
+    assert!(state.machine_change(false, false, now));
+    assert!(state.typed_ahead(now).is_none());
+    assert_eq!(state.visible_endpoint_notice.as_ref().unwrap().body, "remote: its line is cut");
+}
+
+#[test]
+fn a_popup_there_gets_all_keys_in_order_once_it_is_in_front() {
+    let now = std::time::Instant::now();
+    let (mut state, remote, _) = goes_to_remote(b"ab");
+    shows_remote(&mut state, &remote);
+    state.popup_terminal_id = Some("popup_there".into());
+    assert!(state.handle_input_bytes(b"cd\r").requests.is_empty(), "the change goes on");
+    state.machine_change(false, true, now);
+    let waited = state.typed_ahead(now).unwrap();
+    let out = state.handle_raw_events(waited);
+    let keys = out.requests.iter().map(|request| match request {
+        ClientMessage::ClientShellPopupInput { terminal_id, events } => {
+            assert_eq!(terminal_id, "popup_there");
+            events.len()
+        }
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(keys.sum::<usize>(), 5);
+}
+
+#[test]
+fn what_is_typed_before_the_first_picture_goes_to_the_machine_that_the_window_starts_with() {
+    let now = std::time::Instant::now();
+    let (mut state, remote) = state_with_remote();
+    state.pane_surface = None;
+    state.expects_picture(now);
+    assert_eq!(typed(&state.handle_input_bytes(b"l")), []);
+    state.goes_to_machine(&remote, None, now);
+    assert_eq!(typed(&state.handle_input_bytes(b"s")), []);
+    shows_remote(&mut state, &remote);
+    state.machine_change(false, true, now);
+    let waited = state.typed_ahead(now).unwrap();
+    let out = typed(&state.handle_raw_events(waited));
+    let all: String = out.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(all, "ls");
+}
+
+#[test]
+fn what_is_for_a_place_that_the_window_cannot_reach_goes_nowhere() {
+    let now = std::time::Instant::now();
+    let (mut state, remote, _) = goes_to_remote(b"");
+    // While that change goes on, the person asks for a workspace there that is gone.
+    let gone = ClientEndpointFocusTarget::Workspace("ws_gone".into());
+    state.goes_to_machine(&remote, Some(&gone), now);
+    assert_eq!(typed(&state.handle_input_bytes(b"rm x\r")), []);
+    state.reject_stale_navigator_activation();
+    state.machine_refused(now);
+    assert!(state.machine_change(true, true, now));
+    let notice = state.visible_endpoint_notice.as_ref().unwrap();
+    assert_eq!(notice.title, "Your keys were not sent");
+    assert_eq!(notice.body, "Reopen the navigator and select the target again.");
+    shows_remote(&mut state, &remote);
+    state.machine_change(false, true, now);
+    assert!(state.typed_ahead(now).is_none());
+}
+
+#[test]
+fn that_keys_were_dropped_shows_while_the_window_still_changes() {
+    let now = std::time::Instant::now();
+    let (shell, remote, _) = goes_to_remote(b"");
+    let mut client = crate::client::ClientState::test_new();
+    client.reported_size = (100, 30);
+    client.shell = Some(shell);
+    client.freeze_presentation();
+    let shell = client.shell.as_mut().unwrap();
+    let gone = ClientEndpointFocusTarget::Workspace("ws_gone".into());
+    shell.goes_to_machine(&remote, Some(&gone), now);
+    shell.handle_input_bytes(b"rm x\r");
+    shell.machine_refused(now);
+    client.settle_machine_change(true, true, now);
+    let frame = client.blit_encoder.last_frame().expect("a picture");
+    let rows = frame_rows(frame);
+    assert!(rows.iter().any(|row| row.contains("Your keys were not sent")), "{rows:?}");
+}
+
+#[test]
+fn the_rest_of_a_line_whose_beginning_was_refused_goes_nowhere_too() {
+    let now = std::time::Instant::now();
+    let (mut state, remote, _) = goes_to_remote(b"");
+    let gone = ClientEndpointFocusTarget::Workspace("ws_gone".into());
+    state.goes_to_machine(&remote, Some(&gone), now);
+    assert_eq!(typed(&state.handle_input_bytes(b"rm x")), []);
+    state.machine_refused(now);
+    // The first change still goes on, and Enter comes only now.
+    assert_eq!(typed(&state.handle_input_bytes(b"y\r")), []);
+    assert_eq!(typed(&state.handle_input_bytes(b"ls\r")), []);
+    shows_remote(&mut state, &remote);
+    state.machine_change(false, true, now);
+    let waited = state.typed_ahead(now).unwrap();
+    let out = typed(&state.handle_raw_events(waited));
+    let all: String = out.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(all, "ls\n", "the next line is whole");
+}
+
+#[test]
+fn a_refusal_counts_and_shows_also_after_the_first_change_is_over() {
+    let now = std::time::Instant::now();
+    let (mut state, remote, _) = goes_to_remote(b"");
+    let gone = ClientEndpointFocusTarget::Workspace("ws_gone".into());
+    state.goes_to_machine(&remote, Some(&gone), now);
+    state.handle_input_bytes(b"rm x");
+    state.machine_refused(now);
+    shows_remote(&mut state, &remote);
+    let frame = state.compose(100, 30).unwrap();
+    assert!(frame_rows(&frame).iter().any(|row| row.contains("Your keys were not sent")));
+    // Enter comes before the window noticed that the change is over, or right after it.
+    assert_eq!(typed(&state.handle_input_bytes(b"y")), []);
+    state.machine_change(false, true, now);
+    assert!(state.typed_ahead(now).is_none());
+    assert_eq!(typed(&state.handle_input_bytes(b"\r")), []);
+    let next = typed(&state.handle_input_bytes(b"ls"));
+    assert_eq!(next.iter().map(|(_, text)| text.as_str()).collect::<String>(), "ls");
+}
+
+#[test]
+fn a_notice_about_keys_from_an_earlier_change_goes_with_the_next_one() {
+    let now = std::time::Instant::now();
+    let (mut state, remote, _) = goes_to_remote(b"ls");
+    state.machine_change(false, true, now);
+    assert!(state.visible_endpoint_notice.is_some(), "the first change did not work");
+    state.goes_to_machine(&remote, None, now);
+    state.handle_input_bytes(b"pwd\r");
+    shows_remote(&mut state, &remote);
+    assert!(state.visible_endpoint_notice.is_none(), "these keys do arrive");
+}
+
+#[test]
+fn a_notice_from_before_is_not_the_reason() {
+    let now = std::time::Instant::now();
+    let (mut state, remote) = state_with_remote();
+    state.receive_endpoint_unavailable("something else".into());
+    state.goes_to_machine(&remote, None, now);
+    state.handle_input_bytes(b"ls");
+    state.machine_change(false, true, now);
+    assert_eq!(state.visible_endpoint_notice.as_ref().unwrap().body, "Build is not in front");
+}
+
+#[test]
+fn keys_in_the_same_write_as_the_key_that_changes_the_machine_wait_too() {
+    let (mut state, remote) = state_with_remote();
+    let mut out = ClientShellInput::default();
+    assert!(state.activate_endpoint(remote, &mut out));
+    state.note_machine_change(&out.actions);
+    assert_eq!(typed(&state.handle_input_bytes(b"ls\r")), []);
+}
+
 /// Types `a`, this and `b` while a split on another machine is on its way. Gives what goes out once
 /// it is there, or once it is known that it does not start.
 fn waits_on_another_machine(typed: &str, starts: bool) -> Vec<String> {

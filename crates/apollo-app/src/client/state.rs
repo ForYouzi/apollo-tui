@@ -376,6 +376,26 @@ impl ClientState {
         }
     }
 
+    /// See [`ClientShellState::machine_change`]. What it says must show in the middle of a switch
+    /// too, or a person types on and nobody gets it.
+    pub(super) fn settle_machine_change(
+        &mut self,
+        goes_on: bool,
+        takes_keys: bool,
+        now: std::time::Instant,
+    ) {
+        let (cols, rows) = self.reported_size;
+        let Some(shell) = self.shell.as_mut() else {
+            return;
+        };
+        if !shell.machine_change(goes_on, takes_keys, now) {
+            return;
+        }
+        if let Some(frame) = shell.compose(cols, rows) {
+            self.present_frozen_chrome(frame);
+        }
+    }
+
     pub(super) fn present_frozen_chrome(
         &mut self,
         frame_data: impl Into<frame_output::ComposedFrame>,

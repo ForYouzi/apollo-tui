@@ -929,6 +929,15 @@ async fn run_client_loop(
                 shell.timer_delay(std::time::Instant::now(), quiet)
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
+        if let Some(shell) = state.shell.as_mut() {
+            if let Some(ClientLoopEvent::ActivateEndpoint { endpoint_id, target, .. }) = &scheduled_activation {
+                shell.goes_to_machine(endpoint_id, target.as_ref(), now);
+            }
+            let goes_on = scheduled_activation.is_some() || pending_activation.is_some();
+            let takes_keys = shell.endpoint_is_online(write_stream.active_id())
+                && write_stream.active_surface_available();
+            state.settle_machine_change(goes_on, takes_keys, now);
+        }
         let immediate_event = scheduled_activation.take().or_else(|| {
             let shell = state.shell.as_mut()?;
             shell.typed_ahead(now).map(ClientLoopEvent::TypedAhead)
@@ -1601,6 +1610,9 @@ async fn run_client_loop(
                     &endpoint::selection_path(),
                     &intent,
                 ) {
+                    if let Some(shell) = state.shell.as_mut() {
+                        shell.machine_refused(now);
+                    }
                     continue;
                 }
                 begin_endpoint_activation(

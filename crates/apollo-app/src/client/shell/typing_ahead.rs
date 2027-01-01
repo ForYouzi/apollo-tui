@@ -1,5 +1,5 @@
-//! What a person types before the pane is there that it is for: while the window starts, and while a
-//! new tab, split, workspace or popup is on its way.
+//! What a person types before the pane is there that it is for: while the window starts, while a new
+//! tab, split, workspace or popup is on its way, and while the window changes to another machine.
 //!
 //! Every key waits, Apollo's own too, and is played as if it came now once the new pane is in front:
 //! so `new tab, ls, Enter, close pane` act in the order they were pressed. The program that was in
@@ -18,6 +18,8 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 const LONGEST: Duration = Duration::from_secs(10);
 /// When a pane is made it is in front at once. If it is not, it ended or something else is in front.
 const IN_FRONT: Duration = Duration::from_secs(1);
+/// The notice about keys that nobody got.
+const NOT_SENT: &str = "keys_not_sent";
 /// So long after the answer the next picture is there.
 const NEXT: Duration = Duration::from_millis(100);
 
@@ -43,11 +45,23 @@ struct Opening {
     made: Option<Instant>,
 }
 
+/// A machine that the person goes to, and what there.
+struct Machine {
+    id: ClientEndpointId,
+    target: Option<ClientEndpointFocusTarget>,
+    /// The end of the notice that was there before, which says nothing about this change.
+    notice: Option<Instant>,
+}
+
 #[derive(Default)]
 pub(super) struct TypingAhead {
     /// Since when the window waits for the first picture of its session.
     starts: Option<Instant>,
     opening: Option<Opening>,
+    /// It is in front when the change to it is over, and no pane gets keys before.
+    machine: Option<Machine>,
+    /// There is a new notice about keys that did not go there.
+    told: bool,
     popup: bool,
     held: Vec<RawInputEvent>,
     since: Option<Instant>,
@@ -87,6 +101,7 @@ impl ClientShellState {
 
     fn expire_early(&mut self, now: Instant) {
         if self.ahead.since.is_some_and(|since| now - since >= LONGEST) {
+            self.tell_dropped();
             self.drop_early("it took too long", now);
             self.ahead.late = true;
         }
@@ -102,7 +117,104 @@ impl ClientShellState {
 
     /// Whether what is typed now is for a pane that is not there yet.
     pub(super) fn types_ahead(&self) -> bool {
-        self.ahead.starts.is_some() || self.ahead.opening.is_some() || self.popup_pending
+        self.ahead.starts.is_some()
+            || self.ahead.opening.is_some()
+            || self.ahead.machine.is_some()
+            || self.popup_pending
+    }
+
+    /// The person goes to another machine.
+    pub(super) fn goes_elsewhere(&self) -> bool {
+        self.ahead.machine.is_some()
+    }
+
+    /// Whether the notice is about keys for a machine that the window still changes to. It was just
+    /// drawn, so the end of the change does not take it away.
+    pub(super) fn tells_about_keys(&self) -> bool {
+        let (Some(machine), Some(notice)) = (&self.ahead.machine, &self.visible_endpoint_notice) else {
+            return false;
+        };
+        notice.key.code == NOT_SENT && Some(notice.deadline) != machine.notice
+    }
+
+    /// Finds the change to another machine that an event began. The next one can be in the same write.
+    pub(super) fn note_machine_change(&mut self, actions: &[ClientShellAction]) {
+        let change = actions.iter().rev().find_map(|action| match action {
+            ClientShellAction::ActivateEndpoint { endpoint_id, target, .. } => Some((endpoint_id, target)),
+            _ => None,
+        });
+        if let Some((machine, target)) = change {
+            self.goes_to_machine(machine, target.as_ref(), Instant::now());
+        }
+    }
+
+    /// The window will change to this machine. Keys are for what is in front there.
+    pub(crate) fn goes_to_machine(
+        &mut self,
+        id: &ClientEndpointId,
+        target: Option<&ClientEndpointFocusTarget>,
+        now: Instant,
+    ) {
+        let goes_there = match &self.ahead.machine {
+            Some(machine) => machine.id == *id && machine.target.as_ref() == target,
+            None => *id == self.active_endpoint_id,
+        };
+        if goes_there {
+            return;
+        }
+        // A window can start with this change. What was typed before is for its first picture.
+        let starts = self.ahead.starts.is_some()
+            && self.ahead.machine.is_none()
+            && self.ahead.opening.is_none();
+        if !starts {
+            self.ahead.opening = None;
+            self.drop_early("the person went elsewhere", now);
+            self.begin_early_line();
+        }
+        self.ahead.late = false;
+        self.ahead.machine = Some(Machine {
+            id: id.clone(),
+            target: target.cloned(),
+            notice: self.visible_endpoint_notice.as_ref().map(|notice| notice.deadline),
+        });
+    }
+
+    /// The window can't go where the person asked. What was in front stays there, or what the
+    /// change before this one leads to, and neither gets these keys.
+    pub(crate) fn machine_refused(&mut self, now: Instant) {
+        self.tell_dropped();
+        self.drop_early("the window can't go there", now);
+    }
+
+    /// Whether the change to another machine still goes on, and whether the machine in front takes
+    /// keys. Once the change is over, that machine gets what was typed, or nobody when it is another
+    /// one. Gives whether there is a new notice to draw.
+    pub(crate) fn machine_change(&mut self, goes_on: bool, takes_keys: bool, now: Instant) -> bool {
+        self.expire_early(now);
+        if let Some(machine) = self.ahead.machine.as_ref().filter(|_| !goes_on) {
+            if machine.id != self.active_endpoint_id || !takes_keys {
+                self.tell_dropped();
+                self.drop_early("the other machine is not in front", now);
+            }
+            self.ahead.machine = None;
+        }
+        std::mem::take(&mut self.ahead.told)
+    }
+
+    /// Says that what waits for another machine does not go there, with the reason when there is one.
+    fn tell_dropped(&mut self) {
+        let Some(machine) = self.ahead.machine.as_ref().filter(|_| !self.ahead.held.is_empty()) else {
+            return;
+        };
+        let why = self.visible_endpoint_notice.as_ref();
+        let why = why.filter(|notice| Some(notice.deadline) != machine.notice);
+        let body = match why {
+            Some(notice) => notice.body.clone(),
+            None => format!("{} is not in front", self.endpoint_label(&machine.id)),
+        };
+        let title = "Your keys were not sent";
+        self.ahead.told =
+            self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, NOT_SENT, title, body);
     }
 
     /// Keeps a key for later, or gives it back to be handled now.
@@ -123,9 +235,16 @@ impl ClientShellState {
             _ => return Some(event),
         }
         self.expire_early(now);
-        // A dialog or a popup has the keyboard.
-        if self.overlay.is_some() || self.awaiting_workspace() || self.popup_target().is_some() {
+        // A dialog or a popup has the keyboard. A popup of a machine has it once that is in front.
+        let has_popup = self.popup_target().is_some() && self.ahead.machine.is_none();
+        if self.overlay.is_some() || self.awaiting_workspace() || has_popup {
             return Some(event);
+        }
+        // The window goes on to where it went before a refusal, and that does not get the rest.
+        let rest = self.ahead.machine.is_some() && self.ends_early_line();
+        if rest && self.mode != ClientShellMode::Prefix {
+            self.ahead.goes_on(&event, now);
+            return None;
         }
         if !self.ahead.late && (self.types_ahead() || !self.ahead.held.is_empty()) {
             // A key that is still down since before: it is not for the new pane, nor opens another.
@@ -282,6 +401,9 @@ impl ClientShellState {
     pub(super) fn forget_opening(&mut self) {
         self.ahead.opening = None;
         self.ahead.popup = false;
+        if self.ahead.machine.is_some() {
+            return;
+        }
         self.drop_early("the session is another one", Instant::now());
     }
 

@@ -392,6 +392,11 @@ impl Window {
 
     /// Clicks on what the screen shows as `text`, at its last place in a row.
     pub fn click(&mut self, text: &str) {
+        self.click_and_type(text, "");
+    }
+
+    /// The same, with these keys in one write.
+    pub fn click_and_type(&mut self, text: &str, keys: &str) {
         let screen = self.shown().to_uppercase();
         let (row, column) = screen
             .lines()
@@ -401,7 +406,9 @@ impl Window {
                 Some((row + 1, line[..at].chars().count() + 1))
             })
             .unwrap_or_else(|| panic!("no {text:?} on:\n{screen}"));
-        self.press(&format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"));
+        self.press(&format!(
+            "\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m{keys}"
+        ));
     }
 }
 
