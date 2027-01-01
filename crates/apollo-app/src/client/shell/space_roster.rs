@@ -165,7 +165,13 @@ impl BySpace<'_> {
         };
         let mut parts = space.parts.iter();
         let front = parts.clone().find(in_front);
-        let part = front.or_else(|| parts.clone().find(in_reach)).or_else(|| parts.next());
+        // A menu works on the machine in front.
+        let active = self.focus.map(|focus| focus.id.target.endpoint());
+        let beside = |part: &&spaces::Part| active == Some(&self.endpoint(part.endpoint).endpoint_id);
+        let part = front
+            .or_else(|| parts.clone().find(beside))
+            .or_else(|| parts.clone().find(in_reach))
+            .or_else(|| parts.next());
         let part = part.cloned().unwrap_or(spaces::Part { endpoint: 0, workspace: String::new() });
         let e = self.endpoint(part.endpoint);
         let workspaces = e.snapshot.iter().flat_map(|snapshot| &snapshot.workspaces);

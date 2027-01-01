@@ -23,6 +23,7 @@ mod composition;
 mod config;
 mod context_menu;
 mod copy_link;
+mod joining;
 mod late_close;
 mod layout_writes;
 mod copy_mode;

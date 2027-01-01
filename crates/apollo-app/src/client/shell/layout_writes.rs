@@ -43,6 +43,16 @@ impl Look {
     pub(super) fn machine(&self, at: usize) -> &ClientEndpointId {
         &self.machines[at].0
     }
+
+    /// The number of a machine.
+    pub(super) fn at(&self, machine: &ClientEndpointId) -> Option<usize> {
+        self.machines.iter().position(|(one, ..)| one == machine)
+    }
+
+    /// By the clock of this computer.
+    pub(super) fn now_ms(&self) -> u64 {
+        self.now_ms.max(0) as u64
+    }
 }
 
 /// What goes on when all parts are written, or one of them was not.
@@ -51,6 +61,8 @@ pub(super) enum Then {
     Nothing,
     /// The request with this id waits for it: it closes the places of the programs.
     Close(String),
+    /// A notice with this title says why it is not done.
+    Say(&'static str),
 }
 
 /// Parts that are written one after the other. The next one is for after the one before it, so the
@@ -99,6 +111,16 @@ pub(super) struct LayoutWrites {
     /// The last look for what somebody left behind.
     looked: Option<(Instant, Look)>,
     online_since: HashMap<ClientEndpointId, Instant>,
+    /// A layout came since the names of the parts were compared.
+    pub(super) has_news: bool,
+}
+
+#[cfg(test)]
+impl LayoutWrites {
+    /// What the engines would be asked to write, without the answers.
+    pub(super) fn take_waiting(&mut self) -> Vec<(ClientEndpointId, Vec<Intent>)> {
+        self.waiting.drain(..).flat_map(|job| job.parts).collect()
+    }
 }
 
 impl ClientShellState {
@@ -129,6 +151,12 @@ impl ClientShellState {
                 false
             }
             Then::Close(request) => self.far_is_closed(&request, result.err()),
+            Then::Say(title) => {
+                if let Err(failed) = &result {
+                    self.say_not_done(title, &failed.message);
+                }
+                result.is_err()
+            }
         }
     }
 
@@ -139,6 +167,11 @@ impl ClientShellState {
         now: Instant,
     ) -> (Vec<(ClientEndpointId, ClientMessage)>, bool) {
         self.tidy_layouts(now);
+        // What is being written is not in the layouts yet.
+        let is_quiet = self.layout_writes.sent.is_empty() && self.layout_writes.waiting.is_empty();
+        if is_quiet && std::mem::take(&mut self.layout_writes.has_news) {
+            self.keep_names_equal();
+        }
         let mut repaint = false;
         let writes = &mut self.layout_writes;
         let lost = writes.sent.iter().filter(|(_, sent)| !endpoints.accepts(&sent.machine, sent.generation));
@@ -211,6 +244,9 @@ impl ClientShellState {
         let label = self.endpoint_label(&machine);
         let (refused, message) = match error {
             Some(error) => (error.refused.map(|(_, refused)| refused), error.message),
+            None if self.endpoint_is_online(&machine) && !is_unknown => {
+                (None, format!("{label} has an older Apollo that can't do this."))
+            }
             None => (None, format!("{label} is away.")),
         };
         let failed = Failed { written: job.made.len(), machine, is_unknown, refused, message };

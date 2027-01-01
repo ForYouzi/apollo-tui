@@ -1270,8 +1270,9 @@ pub(crate) fn render_command_palette(
         inner.width,
         match palette.goal {
             None => "Command palette",
-            Some(super::super::tab_place::Moved::Tab(_)) => "Move this tab into",
-            Some(super::super::tab_place::Moved::Pane(_)) => "Move this pane into",
+            Some(command_palette::Goal::Move(super::super::tab_place::Moved::Tab(_))) => "Move this tab into",
+            Some(command_palette::Goal::Move(super::super::tab_place::Moved::Pane(_))) => "Move this pane into",
+            Some(command_palette::Goal::Join(_)) => "Join this workspace with",
         },
         base.add_modifier(Modifier::BOLD),
     );
@@ -1414,7 +1415,11 @@ pub(crate) fn render_command_palette(
             .unwrap_or(if selected.is_none() && palette.anchor.is_some() {
                 "Target changed; use arrows or search again"
             } else {
-                if palette.goal.is_some() { "Enter show the place" } else { "Enter run" }
+                match palette.goal {
+                    Some(command_palette::Goal::Move(_)) => "Enter show the place",
+                    Some(command_palette::Goal::Join(_)) => "Enter join, programs run on",
+                    None => "Enter run",
+                }
             });
         let available = control.x.saturating_sub(inner.x).saturating_sub(1);
         put_text(

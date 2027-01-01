@@ -58,6 +58,8 @@ fn menus() -> Vec<(&'static str, Way)> {
         EndAgent => Line("end_agent"),
         RenameMachine => Line("rename_machine"),
         Heading => No("a line over the next ones, which does nothing"),
+        JoinWorkspace => Line("join_workspace"),
+        Separate => Line("separate_workspace"),
         GroupByMachine => Line("group_by_machine"),
         GroupByWorkspace => Line("group_by_workspace"),
         SortInOrder => Line("agent_order"),

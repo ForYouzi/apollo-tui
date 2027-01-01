@@ -1,0 +1,147 @@
+//! Workspaces of several machines become one, a part leaves again, and all parts keep one name.
+//! Each machine has its part in its own layout; no program is stopped or moved.
+
+use std::collections::BTreeMap;
+
+use apollo_layout::Intent;
+
+use super::layout_writes::Then;
+use super::*;
+use crate::shared::sync::{Clock as _, SystemClock};
+
+/// A workspace, by its machine.
+pub(super) type Home = (ClientEndpointId, String);
+
+/// One that another one can be joined with.
+pub(super) struct Joinable {
+    pub(super) home: Home,
+    pub(super) name: String,
+    pub(super) machines: String,
+    pub(super) why_not: Option<&'static str>,
+}
+
+impl ClientShellState {
+    /// The workspace that a person sees, with all its parts.
+    pub(super) fn space_of(&self, (machine, workspace): &Home) -> Option<&spaces::Space> {
+        let at = self.endpoints.iter().position(|e| e.endpoint_id == *machine)?;
+        self.tree.spaces.of_part(at, workspace)
+    }
+
+    /// Its other parts: who keeps them, and their names.
+    pub(super) fn other_parts(&self, home: &Home) -> Vec<(Home, String)> {
+        let parts = self.space_of(home).map_or(&[][..], |space| &space.parts);
+        let parts = parts.iter().filter(|part| {
+            parts.len() > 1 && !self.endpoints[part.endpoint].endpoint_id.is_local()
+        });
+        let named = parts.map(|part| {
+            let endpoint = &self.endpoints[part.endpoint];
+            ((endpoint.endpoint_id.clone(), part.workspace.clone()), endpoint.label.clone())
+        });
+        named.collect()
+    }
+
+    /// Every other workspace. What can't be joined says why.
+    pub(super) fn joinable(&self, home: &Home) -> Vec<Joinable> {
+        let Some(one) = self.space_of(home) else {
+            return Vec::new();
+        };
+        let others = self.tree.spaces.all.iter().filter(|other| other.key != one.key);
+        let mut all: Vec<_> = others
+            .filter_map(|other| {
+                let first = other.parts.first()?;
+                let same = |part: &&spaces::Part| one.parts.iter().any(|own| own.endpoint == part.endpoint);
+                let is_away = |part: &spaces::Part| {
+                    self.endpoints[part.endpoint].status != ClientEndpointStatus::Online
+                };
+                let labels = other.parts.iter().map(|part| self.endpoints[part.endpoint].label.as_str());
+                let why_not = match other.parts.iter().find(same) {
+                    Some(part) if self.endpoints[part.endpoint].endpoint_id.is_local() => {
+                        Some("both are on this computer")
+                    }
+                    Some(_) => Some("both are on that machine"),
+                    None => other.parts.iter().any(is_away).then_some("that machine is away"),
+                };
+                let machine = self.endpoints[first.endpoint].endpoint_id.clone();
+                Some(Joinable {
+                    home: (machine, first.workspace.clone()),
+                    name: other.name.clone(),
+                    machines: labels.collect::<Vec<_>>().join(", "),
+                    why_not,
+                })
+            })
+            .collect();
+        all.sort_by_key(|one| one.why_not.is_some());
+        all
+    }
+
+    /// The list of workspaces for it, where a search finds one of many.
+    pub(super) fn open_join(&mut self, home: Home, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        if self.joinable(&home).is_empty() {
+            self.say_why_not("There is no other workspace");
+            return;
+        }
+        self.navigator_frame.reset_selection();
+        self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette {
+            goal: Some(command_palette::Goal::Join(home)),
+            ..Default::default()
+        }));
+    }
+
+    /// The first one gives the name.
+    pub(super) fn join_spaces(&mut self, one: &Home, other: &Home, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        let look = self.look_at_layouts();
+        let sources = look.sources();
+        let writes = match look.at(&one.0).zip(look.at(&other.0)) {
+            None => Err("A machine is away.".to_owned()),
+            Some((at, there)) => {
+                let (random, now) = (SystemClock.random(), look.now_ms());
+                let (one, other) = ((at, one.1.as_str()), (there, other.1.as_str()));
+                apollo_layout::join(&sources, one, other, None, random, now)
+                    .map_err(|refused| refused.to_string())
+            }
+        };
+        match writes {
+            Ok(writes) => {
+                let parts = by_machine(&look, writes);
+                self.write_layouts(parts, Then::Say("The workspaces were not joined"));
+            }
+            Err(why) => self.say_not_done("The workspaces were not joined", &why),
+        }
+    }
+
+    /// This part is a workspace of its own again. Its programs run on.
+    pub(super) fn separate(&mut self, (machine, workspace): Home, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        let intent = Intent::Group { workspace, group: None };
+        self.write_layouts(vec![(machine, vec![intent])], Then::Say("The workspace was not separated"));
+    }
+
+    pub(super) fn say_not_done(&mut self, title: &str, why: &str) {
+        self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, "layout_not_written", title, why);
+    }
+
+    /// Gives a part its name that was away when the others got it, or that a program without marks
+    /// named anew. Only what was just read says such a name.
+    pub(super) fn keep_names_equal(&mut self) {
+        if self.endpoints.len() < 2 {
+            return;
+        }
+        let look = self.look_at_layouts();
+        let writes = apollo_layout::late_names(&look.sources(), look.now_ms());
+        for part in by_machine(&look, writes) {
+            // One that can't be written keeps none of the others from it.
+            self.write_layouts(vec![part], Then::Nothing);
+        }
+    }
+}
+
+/// What goes into the layout of one machine is one write.
+fn by_machine(look: &layout_writes::Look, writes: Vec<(usize, Intent)>) -> Vec<(ClientEndpointId, Vec<Intent>)> {
+    let mut parts = BTreeMap::<usize, Vec<Intent>>::new();
+    for (at, intent) in writes {
+        parts.entry(at).or_default().push(intent);
+    }
+    parts.into_iter().map(|(at, intents)| (look.machine(at).clone(), intents)).collect()
+}

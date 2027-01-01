@@ -176,6 +176,20 @@ impl ClientContextMenuOverlay {
                 items
             }
         };
+        if let ClientContextMenuTarget::Workspace { can_join, parts, .. } = &self.target {
+            // Before the line that closes it.
+            let close = items.iter().position(|item| item.action == Action::Close);
+            let mut more = Vec::new();
+            if *can_join {
+                more.push(item("Join with another workspace...", Action::JoinWorkspace));
+            }
+            more.extend(parts.iter().enumerate().map(|(at, (_, machine))| ClientContextMenuItem {
+                label: format!("Separate {machine} again").into(),
+                action: Action::Separate(at),
+            }));
+            let at = close.unwrap_or(items.len());
+            items.splice(at..at, more);
+        }
         if let ClientContextMenuTarget::Workspace {
             pin_target: Some(_),
             is_pinned,
@@ -259,6 +273,7 @@ impl ClientShellState {
         let worktree = workspace.worktree.as_ref();
         let group = self.worktree_group(snapshot, workspace);
         let close_group = super::sidebar::workspace_close_is_group(snapshot, workspace);
+        let home = (self.active_endpoint_id.clone(), workspace_id.clone());
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 pin_target: self.navigation_target(&self.active_endpoint_id, &workspace_id),
@@ -269,6 +284,8 @@ impl ClientShellState {
                 has_worktree_children: group.is_some(),
                 close_group,
                 collapsed: group.is_some_and(|(_, collapsed)| collapsed),
+                can_join: self.endpoints.len() > 1,
+                parts: self.other_parts(&home),
             },
             x,
             y,
@@ -487,8 +504,17 @@ impl ClientShellState {
                 workspace_id,
                 close_group,
                 pin_target,
+                parts,
                 ..
             } => match action {
+                ClientContextMenuAction::JoinWorkspace => {
+                    self.open_join((self.active_endpoint_id.clone(), workspace_id), outcome);
+                }
+                ClientContextMenuAction::Separate(at) => {
+                    if let Some((part, _)) = parts.into_iter().nth(at) {
+                        self.separate(part, outcome);
+                    }
+                }
                 ClientContextMenuAction::FocusWorkspace => {
                     if let Some(target) = pin_target {
                         self.request_workspace_pin(target, outcome);

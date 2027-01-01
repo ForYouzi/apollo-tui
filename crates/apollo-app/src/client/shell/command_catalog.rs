@@ -55,6 +55,46 @@ impl ClientShellState {
             .collect()
     }
 
+    /// The workspaces that it can become one with.
+    fn join_rows(&self, home: &super::super::joining::Home, query: &str) -> Vec<PaletteRow> {
+        let query = query.to_lowercase();
+        let all = self.joinable(home).into_iter().map(|other| {
+            let label = format!("{} · {}", other.name, other.machines);
+            let action = PaletteAction::Join { one: home.clone(), other: other.home };
+            let mut row = self.catalog_row("join_workspace", "Workspaces", label, String::new(), action);
+            row.disabled = other.why_not;
+            row
+        });
+        all.filter(|row| query.split_whitespace().all(|word| row.label.to_lowercase().contains(word)))
+            .collect()
+    }
+
+    /// What one can do with the parts of the workspace in front.
+    fn part_lines(&self) -> Vec<PaletteRow> {
+        let Some(workspace) = self.workspace_action_id() else {
+            return Vec::new();
+        };
+        let home = (self.active_endpoint_id.clone(), workspace);
+        let line = |id, label: String, action| {
+            self.catalog_row(id, "Workspaces", label, String::new(), action)
+        };
+        let join = PaletteAction::Joinable(home.clone());
+        let mut rows = vec![line("join_workspace", "Join with another workspace...".into(), join)];
+        rows[0].disabled = (self.endpoints.len() < 2).then_some("no other machine");
+        let parts = self.other_parts(&home);
+        if parts.is_empty() {
+            let action = PaletteAction::Separate(home);
+            let mut row = line("separate_workspace", "Separate a machine again".into(), action);
+            row.disabled = Some("on one machine only");
+            rows.push(row);
+        }
+        rows.extend(parts.into_iter().map(|(part, machine)| {
+            let action = PaletteAction::Separate(part);
+            line("separate_workspace", format!("Separate {machine} again"), action)
+        }));
+        rows
+    }
+
     pub(in crate::client::shell) fn palette_rows(
         &self,
         palette: &CommandPalette,
@@ -62,8 +102,10 @@ impl ClientShellState {
         let Some(s) = self.snapshot.as_deref() else {
             return Vec::new();
         };
-        if let Some(moved) = &palette.goal {
-            return self.goal_rows(moved, &palette.query);
+        match &palette.goal {
+            Some(Goal::Move(moved)) => return self.goal_rows(moved, &palette.query),
+            Some(Goal::Join(home)) => return self.join_rows(home, &palette.query),
+            None => {}
         }
         let keys = &self.config.keybinds.keybinds;
         let mut rows = Vec::new();
@@ -398,6 +440,7 @@ impl ClientShellState {
             String::new(),
             PaletteAction::About,
         ));
+        rows.extend(self.part_lines());
         for (by, id, label) in [
             (crate::config::SidebarGroupByConfig::Machine, "group_by_machine", "Group by machine"),
             (crate::config::SidebarGroupByConfig::Workspace, "group_by_workspace", "Group by workspace"),

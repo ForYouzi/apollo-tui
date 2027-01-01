@@ -673,3 +673,129 @@ fn by_machine_what_is_away_stays_below_its_machine() {
     shell.set_endpoint_status(&id(1), ClientEndpointStatus::Disabled);
     assert!(words(&mut shell).last().unwrap().contains("devbox off"));
 }
+
+/// The layout of each machine after what the window wants to write, as the engines would do it.
+fn written(shell: &mut ClientShellState, machines: &[Machine]) -> Vec<apollo_layout::Layout> {
+    let mut layouts: Vec<_> = machines
+        .iter()
+        .map(|machine| (*machine.facts().session_facts.unwrap().shared.unwrap().layout).clone())
+        .collect();
+    for (machine, intents) in shell.layout_writes.take_waiting() {
+        let at = (0..machines.len()).find(|at| id(*at) == machine).unwrap();
+        for intent in &intents {
+            layouts[at] = layouts[at].apply(intent).unwrap().layout;
+        }
+    }
+    layouts
+}
+
+fn gives(shell: &mut ClientShellState, machines: &[Machine], layouts: Vec<apollo_layout::Layout>) {
+    for (at, (machine, layout)) in machines.iter().zip(layouts).enumerate() {
+        let mut facts = machine.facts();
+        facts.core.revision += 1;
+        facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap().layout = std::sync::Arc::new(layout);
+        let revision = facts.core.revision;
+        shell.install_endpoint_snapshot(&id(at), 1, facts, at == 0);
+        if at == 0 {
+            let mut surface = surface();
+            surface.projection_revision = revision;
+            shell.set_pane_surface(surface);
+        }
+    }
+}
+
+/// `Shop` here and `shop-api` on devbox, which nobody joined yet.
+fn apart() -> Vec<Machine> {
+    let mut machines = shop();
+    for machine in &mut machines {
+        for space in &mut machine.spaces {
+            space.1 = None;
+        }
+    }
+    machines[1].spaces[0].0 = "shop-api";
+    machines
+}
+
+#[test]
+fn two_workspaces_become_one_with_the_name_of_the_first_and_leave_again() {
+    let machines = apart();
+    let mut shell = by_workspace(&machines);
+    assert_eq!(words(&mut shell)[0], "Workspaces ▾ 4");
+    let mut out = ClientShellInput::default();
+    let (one, other) = ((id(0), "w1".to_owned()), (id(1), "w1".to_owned()));
+    shell.join_spaces(&one, &other, &mut out);
+    let layouts = written(&mut shell, &machines);
+    let groups: Vec<_> = layouts.iter().map(|layout| layout.workspaces[0].group()).collect();
+    assert!(groups[0].is_some() && groups[0].as_ref().map(|g| &g.id) == groups[1].as_ref().map(|g| &g.id));
+    assert!(groups[2].is_none(), "the same name joins nothing");
+    assert_eq!(layouts[1].workspaces[0].name.as_deref(), Some("Shop"));
+    gives(&mut shell, &machines, layouts.clone());
+    let shown = words(&mut shell);
+    assert_eq!(shown[0], "Workspaces ▾ 3", "{shown:?}");
+    assert!(!shown.iter().any(|line| line.contains("shop-api")));
+    assert!(shown.contains(&"▎ Orders API".into()));
+
+    // A machine has one part at most.
+    let why: Vec<_> = shell.joinable(&one).into_iter().map(|one| (one.name, one.why_not)).collect();
+    assert_eq!(why, [("Shop".into(), None), ("Docs".into(), Some("both are on this computer"))]);
+    assert_eq!(shell.other_parts(&one), [(other.clone(), "devbox".to_owned())]);
+    shell.separate(other, &mut out);
+    let parts = shell.layout_writes.take_waiting();
+    assert_eq!(parts, [(id(1), vec![apollo_layout::Intent::Group { workspace: "w1".into(), group: None }])]);
+}
+
+#[test]
+fn the_palette_and_the_menu_lead_to_a_join() {
+    let mut shell = by_workspace(&apart());
+    lines(&mut shell);
+    shell.open_join((id(0), "w1".into()), &mut ClientShellInput::default());
+    let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+    for line in ["Join this workspace with", "shop-api · devbox", "Shop · trainer", "both are on this computer"] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    let frame = shell.compose(120, 50).unwrap();
+    present_shell_test_frame(&mut shell, frame);
+    shell.handle_input_bytes(b"api");
+    let frame = shell.compose(120, 50).unwrap();
+    present_shell_test_frame(&mut shell, frame);
+    shell.handle_input_bytes(b"\r");
+    let parts = shell.layout_writes.take_waiting();
+    assert_eq!(parts.iter().map(|(machine, _)| machine.clone()).collect::<Vec<_>>(), [id(0), id(1)]);
+    shell.open_workspace_context_menu("w1".into(), 1, 1);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &shell.overlay else { panic!("no menu") };
+    let labels: Vec<_> = menu.items().iter().map(|item| item.label.to_string()).collect();
+    assert!(labels.contains(&"Join with another workspace...".to_owned()), "{labels:?}");
+}
+
+#[test]
+fn a_part_that_was_away_gets_the_newest_name_once() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    shell.layout_writes.take_waiting();
+    // Somebody renamed the part here while devbox was away.
+    let mut layouts = written(&mut shell, &machines);
+    let sources: Vec<_> = (0..3).map(|at| apollo_layout::Source {
+        core: machines[at].core,
+        layout: &layouts[at],
+        fresh: at != 1,
+        now_ms: 50,
+    }).collect();
+    let writes = apollo_layout::rename(&sources, GROUP, Some("Store"), 50);
+    for (at, intent) in writes {
+        layouts[at] = layouts[at].apply(&intent).unwrap().layout;
+    }
+    assert_eq!(layouts[1].workspaces[0].name.as_deref(), Some("Shop"));
+    gives(&mut shell, &machines, layouts.clone());
+    assert!(shell.layout_writes.has_news);
+    shell.keep_names_equal();
+    let parts = shell.layout_writes.take_waiting();
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    assert_eq!(parts[0].0, id(1));
+    for intent in &parts[0].1 {
+        layouts[1] = layouts[1].apply(intent).unwrap().layout;
+    }
+    assert_eq!(layouts[1].workspaces[0].name.as_deref(), Some("Store"));
+    gives(&mut shell, &machines, layouts);
+    shell.keep_names_equal();
+    assert!(shell.layout_writes.take_waiting().is_empty(), "it ends");
+}

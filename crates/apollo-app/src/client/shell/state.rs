@@ -690,6 +690,9 @@ pub(super) enum ClientContextMenuAction {
     CloseKeepAgents,
     /// A line over the next ones, which does nothing.
     Heading,
+    JoinWorkspace,
+    /// One of its parts, by the place in the menu's list of them.
+    Separate(usize),
     GroupByMachine,
     GroupByWorkspace,
     SortInOrder,
@@ -709,6 +712,10 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        /// There are other machines.
+        can_join: bool,
+        /// Its parts on other machines, when there is more than one part.
+        parts: Vec<(super::joining::Home, String)>,
     },
     Tab {
         tab_id: String,
