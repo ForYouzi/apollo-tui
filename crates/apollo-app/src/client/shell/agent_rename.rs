@@ -85,7 +85,8 @@ fn displayed<'a>(
     let kind = |a: &crate::protocol::ClientShellAgent| {
         a.display_agent.as_deref().or(a.agent.as_deref()).is_some_and(|kind| !kind.is_empty())
     };
-    let mut without_pane = s.agents.iter().filter(|a| a.pane_id == id && !a.has_pane());
+    let far = facts.iter().flat_map(|facts| &facts.from_far).map(|far| &far.agent);
+    let mut without_pane = s.agents.iter().chain(far).filter(|a| a.pane_id == id && !a.has_pane());
     if let Some(agent) = without_pane.next() {
         return (without_pane.next().is_none() && kind(agent)).then(|| agent.into());
     }

@@ -232,11 +232,15 @@ impl FocusPane {
         tree: &Tree,
     ) -> Option<Self> {
         let workspaces = &endpoint.snapshot.as_deref()?.workspaces;
-        let ws = unique(workspaces.iter().filter(|w| w.workspace_id == agent.workspace_id))?;
+        // One from another machine belongs to no workspace here.
+        let ws = unique(workspaces.iter().filter(|w| w.workspace_id == agent.workspace_id));
+        if ws.is_none() && !agent.workspace_id.is_empty() {
+            return None;
+        }
         Some(Self {
             id: TreeId::agent(endpoint, agent),
             name: short_name(endpoint.facts.as_deref(), agent).to_owned(),
-            workspace_label: ws.label.clone(),
+            workspace_label: ws.map(|ws| ws.label.clone()).unwrap_or_default(),
             workspace_ink: None,
             cli: cli_kind(agent),
             status: Some(agent.agent_status),
@@ -511,8 +515,7 @@ impl ClientShellState {
             .find(|e| e.endpoint_id == self.active_endpoint_id);
         let peeked = self.peeked_id();
         let mut focus = active.and_then(|e| {
-            let agents = &e.snapshot.as_deref()?.agents;
-            match agents.iter().find(|a| Some(&a.pane_id) == peeked.as_ref()) {
+            match peeked.as_deref().and_then(|id| e.agent(id)) {
                 Some(agent) => FocusPane::of_child(e, agent, &self.tree),
                 None => {
                     let place = e.snapshot.as_deref()?.focused_pane_id.as_deref();

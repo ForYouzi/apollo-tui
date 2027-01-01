@@ -1341,8 +1341,10 @@ impl ClientShellState {
                         last_sent_ratio,
                         ..
                     } => {
-                        let target_is_current =
-                            self.pane_split_target_is_current(&hit, &tab_id) == Some(true);
+                        // The picture of the last step can still be on its way.
+                        let front = self.snapshot.as_deref().and_then(|s| s.focused_tab_id.as_deref());
+                        let target_is_current = front == Some(tab_id.as_str())
+                            && self.pane_split_target_is_current(&hit, &tab_id) != Some(false);
                         let ratio = Self::pane_split_ratio(&hit, grab_offset, point);
                         if target_is_current
                             && last_sent_ratio
@@ -1811,7 +1813,13 @@ impl ClientShellState {
                     contains(*r, point) && !id.detached && matches!(id.target, ClientNavigatorTarget::Pane { .. })
                 }) {
                     if self.config.mouse_capture && self.navigator_frame.presented() {
-                        self.open_sidebar_pane_menu(id.clone(), mouse.column, mouse.row);
+                        let id = id.clone();
+                        if let Some((machine, helper)) = self.far_helper_of_row(&id) {
+                            // All that one can do with it is in its card.
+                            self.focus_catalog_target(machine, ClientEndpointFocusTarget::Pane(helper), outcome);
+                            return;
+                        }
+                        self.open_sidebar_pane_menu(id, mouse.column, mouse.row);
                         outcome.repaint = true;
                     }
                     return;

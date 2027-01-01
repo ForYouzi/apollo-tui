@@ -175,7 +175,8 @@ impl ClientShellState {
         }
 
         // The line for the focused agent does not reach those without a pane.
-        let started = s.agents.iter().filter(|agent| !agent.has_pane());
+        let far = facts.iter().flat_map(|facts| &facts.from_far).map(|far| &far.agent);
+        let started = s.agents.iter().filter(|agent| !agent.has_pane()).chain(far);
         let started = started.map(|agent| {
             (&agent.pane_id, tree::full_name(facts, agent))
         });

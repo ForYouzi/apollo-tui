@@ -324,7 +324,7 @@ fn by_machine_a_joined_workspace_stands_once_and_the_others_say_its_name() {
             "▎ Orders API",
             "▎ Needs you · 3m Shop",
             "▎ Load test",
-            "▎ Working · from Fi… · 2m Shop",
+            "▎ Working · from Fix the… Shop",
             "Agents trainer 1",
             "▎ Rank products",
             "▎ Working · 48m Shop",
@@ -1535,9 +1535,11 @@ fn a_person_stays_in_the_workspace_when_its_part_in_front_is_closed() {
         others(&mut machines);
         machines[1].spaces.push(("Tools", None, vec![terminal("logs")]));
         let mut shell = by_workspace(&machines);
+        shell.stay_in_space();
         shell.goes_to_machine(&id(1), None, std::time::Instant::now());
         assert!(shell.activate_endpoint_projection(&id(1)));
-        shell.stay_in_space();
+        // No layout changes when a person only goes there.
+        shell.note_front_space();
         let mut facts = machines[1].facts();
         facts.core.revision += 1;
         facts.core.focused_workspace_id = Some("w2".into());
@@ -1586,5 +1588,42 @@ fn a_chip_has_its_ground_in_a_row() {
         let chip = &cells[text.chars().count().min(cells.len()) - name.len() - 3..];
         let grounds: std::collections::HashSet<_> = chip.iter().map(|cell| cell.bg).collect();
         assert!(grounds.len() > 1, "{name} at {at}: {text:?} {grounds:?}");
+    }
+}
+
+#[test]
+fn a_helper_of_another_machine_opens_its_card_and_has_its_menu() {
+    let machines = shop();
+    let press = |shell: &mut ClientShellState, button: MouseButton| {
+        let row = row_of(shell, "Load test");
+        let event = |kind| RawInputEvent::Mouse(MouseEvent { kind, column: row.x + 9, row: row.y, modifiers: KeyModifiers::NONE });
+        shell.handle_raw_events(vec![event(MouseEventKind::Down(button)), event(MouseEventKind::Up(button))])
+    };
+    for settings in ["", "[apollo.ui]\nsidebar_group_by = \"workspace\"\n"] {
+        for button in [MouseButton::Left, MouseButton::Right] {
+            let mut shell = window(settings, &machines);
+            lines(&mut shell);
+            let out = press(&mut shell, button);
+            let [ClientShellAction::ActivateEndpoint { endpoint_id, target, expected }] = &out.actions[..] else {
+                panic!("{button:?}: {:?}", out.actions);
+            };
+            assert_eq!(*endpoint_id, id(1));
+            let helper = machines[1].facts().session_facts.unwrap().from_far[0].agent.pane_id.clone();
+            assert_eq!(*target, Some(ClientEndpointFocusTarget::Pane(helper)));
+            let is_current = |stamp| shell.navigator_activation_current(endpoint_id, target.as_ref(), stamp);
+            assert!(expected.as_ref().is_none_or(is_current));
+        }
+        // With its machine in front.
+        let mut shell = window(settings, &machines);
+        shell.goes_to_machine(&id(1), None, std::time::Instant::now());
+        assert!(shell.activate_endpoint_projection(&id(1)));
+        let mut there = surface();
+        there.boot_id = "boot-core-dev".into();
+        shell.set_pane_surface(there);
+        lines(&mut shell);
+        press(&mut shell, MouseButton::Right);
+        let Some(ClientShellOverlay::ContextMenu(menu)) = &shell.overlay else { panic!("no menu, {settings}") };
+        let labels: Vec<_> = menu.items().iter().map(|item| item.label.to_string()).collect();
+        assert!(labels.iter().any(|label| label.to_lowercase().contains("keep")), "{labels:?}");
     }
 }

@@ -118,14 +118,42 @@ impl ClientShellState {
         self.write_layouts(vec![(machine, vec![intent])], Then::Say("The workspace was not separated"));
     }
 
+    fn front_home(&self) -> Option<Home> {
+        let workspace = self.snapshot.as_deref()?.focused_workspace_id.clone()?;
+        Some((self.active_endpoint_id.clone(), workspace))
+    }
+
+    /// The person went to another workspace, and no layout came with that.
+    pub(super) fn note_front_space(&mut self) {
+        let front = self.front_home();
+        if front.as_ref() != self.front_space.as_ref().map(|(home, _)| home) {
+            self.look_at_front_space(front);
+        }
+    }
+
+    fn look_at_front_space(&mut self, front: Option<Home>) {
+        let look = self.look_at_layouts();
+        let sources = look.sources();
+        let others = |(machine, workspace): &Home| {
+            let at = look.at(machine)?;
+            let is_it = |(one, space): &(usize, &apollo_layout::Space)| (*one, &space.id) == (at, workspace);
+            let mut all = apollo_layout::joined(&sources).into_iter();
+            let space = all.find(|space| space.parts.iter().any(is_it))?;
+            let others = space.parts.iter().filter(|part| !is_it(part));
+            Some(others.map(|(at, space)| (look.machine(*at).clone(), space.id.clone())).collect())
+        };
+        self.front_space = front.map(|home| {
+            let others = others(&home).unwrap_or_default();
+            (home, others)
+        });
+    }
+
     /// The part in front was closed, by whomever, and the workspace has others: the person stays in
     /// that workspace instead of in the next one of this machine.
     pub(super) fn stay_in_space(&mut self) {
         let look = self.look_at_layouts();
         let sources = look.sources();
-        let snapshot = self.snapshot.as_deref();
-        let front = snapshot.and_then(|snapshot| snapshot.focused_workspace_id.clone());
-        let front = front.map(|workspace| (self.active_endpoint_id.clone(), workspace));
+        let front = self.front_home();
         let is_there = |(machine, workspace): &Home| {
             let source = look.at(machine).map(|at| &sources[at]).filter(|source| source.fresh);
             source.map(|source| source.layout.space(workspace).is_some())
@@ -135,15 +163,7 @@ impl ClientShellState {
             home.0 == self.active_endpoint_id && front.as_ref() != Some(home) && is_there(home) == Some(false)
         });
         let next = gone.and_then(|(_, others)| others.into_iter().find(|home| is_there(home) == Some(true)));
-        self.front_space = front.and_then(|home| {
-            let at = look.at(&home.0)?;
-            let all = apollo_layout::joined(&sources);
-            let is_it = |(one, space): &(usize, &apollo_layout::Space)| (*one, &space.id) == (at, &home.1);
-            let space = all.into_iter().find(|space| space.parts.iter().any(is_it))?;
-            let others = space.parts.iter().filter(|part| !is_it(part));
-            let others = others.map(|(at, space)| (look.machine(*at).clone(), space.id.clone())).collect();
-            Some((home, others))
-        });
+        self.look_at_front_space(front);
         if let Some((endpoint_id, workspace)) = next {
             self.layout_writes.actions.push(ClientShellAction::ActivateEndpoint {
                 expected: None,

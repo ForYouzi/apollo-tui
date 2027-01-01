@@ -169,6 +169,7 @@ guard_dir() { mkdir -p "$1"; }
         expected = {
             "hero", "prefix", "links", "workspace-tree", "command-palette",
             "shortcut-help", "navigator", "split", "zoom", "remote",
+            "several-machines",
             "ledger-overview", "ledger-folded", "ledger-long-names",
             "ledger-reconnecting", "focus-single", "focus-preview", "focus-blocked",
             "start-agent", "agent-children", "agent-card", "agent-question", "background-agents",

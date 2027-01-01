@@ -375,6 +375,15 @@ impl ClientShellState {
         })
     }
 
+    /// A helper that somebody on another machine started, while its own machine is not in front.
+    pub(super) fn far_helper_of_row(&self, id: &tree::TreeId) -> Option<super::joining::Home> {
+        let ClientNavigatorTarget::Pane { endpoint_id, pane_id } = &id.target else { return None };
+        let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == *endpoint_id)?;
+        let mut far = endpoint.facts.as_deref()?.from_far.iter();
+        let is_far = *endpoint_id != self.active_endpoint_id && far.any(|far| far.agent.pane_id == *pane_id);
+        is_far.then(|| (endpoint_id.clone(), pane_id.clone()))
+    }
+
     pub(super) fn open_sidebar_pane_menu(&mut self, id: tree::TreeId, x: u16, y: u16) {
         let ClientNavigatorTarget::Pane { pane_id, .. } = &id.target else {
             return;
@@ -424,7 +433,8 @@ impl ClientShellState {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
-        let agent = snapshot.agents.iter().find(|agent| agent.pane_id == pane_id);
+        let front = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
+        let agent = front.and_then(|endpoint| endpoint.agent(&pane_id));
         let works =
             agent.is_some_and(|a| a.agent_status == crate::api::schema::AgentStatus::Working);
         let Some(pane) = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id) else {

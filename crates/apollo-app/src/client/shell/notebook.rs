@@ -12,6 +12,8 @@ pub(super) struct Note<'a> {
     pub(super) prefix: &'a str,
     /// The workspace of a name that a person gave, for the second line.
     pub(super) place: &'a str,
+    /// It says who started a helper, and the time goes before it is cut.
+    pub(super) place_first: bool,
     pub(super) status: Option<AgentStatus>,
     pub(super) age: Option<tree_age::Age>,
     /// A terminal without an agent supplies its own status and time.
@@ -256,6 +258,10 @@ impl Note<'_> {
             None => self.age.map(|age| (age.label(now), age.next(now))),
         };
         let (right, time) = self.draw_mark_at_end(buffer, (x, y, right), colors, time, config);
+        // Who started a helper says more than the time.
+        let whole = display_width(self.place) + 2 * display_width(BETWEEN);
+        let has_room = |label: &str| right.saturating_sub(x) >= whole + display_width(label);
+        let time = time.filter(|(label, _)| !self.place_first || has_room(label));
         let between = |first: bool| if first { "" } else { BETWEEN };
         let time_cells = time.as_ref().map_or(0, |(label, _)| {
             display_width(label).saturating_add(display_width(BETWEEN))
@@ -551,6 +557,7 @@ impl TreeView<'_> {
                 name: &pane.label,
                 prefix: &pane.prefix,
                 place: if pane.from.is_empty() { &pane.place } else { &pane.from },
+                place_first: !pane.from.is_empty(),
                 status: Some(*status),
                 age: *age,
                 mark: self.mark_of(pane),
