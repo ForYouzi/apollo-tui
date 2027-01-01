@@ -21,6 +21,8 @@ pub struct ApolloConfig {
 pub struct ApolloUiConfig {
     pub command_palette_key: String,
     pub sidebar_side: SidebarSideConfig,
+    /// What the list in the sidebar is sorted into at the start: machines or workspaces.
+    pub sidebar_group_by: SidebarGroupByConfig,
     #[serde(deserialize_with = "rename_key_value")]
     pub rename_agent_key: Option<String>,
     /// When pane hyperlinks reach the host terminal.
@@ -82,6 +84,34 @@ impl From<toml::Value> for SidebarSideConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(from = "toml::Value", into = "&'static str")]
+pub enum SidebarGroupByConfig {
+    #[default]
+    Machine,
+    Workspace,
+    Invalid,
+}
+
+impl From<toml::Value> for SidebarGroupByConfig {
+    fn from(value: toml::Value) -> Self {
+        match value.as_str() {
+            Some("machine") => Self::Machine,
+            Some("workspace") => Self::Workspace,
+            _ => Self::Invalid,
+        }
+    }
+}
+
+impl From<SidebarGroupByConfig> for &'static str {
+    fn from(by: SidebarGroupByConfig) -> Self {
+        match by {
+            SidebarGroupByConfig::Workspace => "workspace",
+            _ => "machine",
+        }
+    }
+}
+
 // Keep malformed input local to this shortcut; an invalid type must not discard
 // other valid client settings during startup or reload.
 fn rename_key_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -113,6 +143,7 @@ impl Default for ApolloUiConfig {
         Self {
             command_palette_key: "prefix+p".to_string(),
             sidebar_side: SidebarSideConfig::default(),
+            sidebar_group_by: SidebarGroupByConfig::default(),
             rename_agent_key: Some("prefix+a".into()),
             host_hyperlinks: HostHyperlinksConfig::Always,
             link_detect: LinkDetectConfig::UrlsAndPaths,
@@ -228,6 +259,9 @@ impl ApolloUiConfig {
             .chain(self.palette_combo().err().map(str::to_owned))
             .chain((self.sidebar_side == SidebarSideConfig::Invalid).then(|| {
                 "invalid apollo.ui.sidebar_side; expected left or right; using right".to_owned()
+            }))
+            .chain((self.sidebar_group_by == SidebarGroupByConfig::Invalid).then(|| {
+                "invalid apollo.ui.sidebar_group_by; expected machine or workspace; using machine".to_owned()
             }))
             .chain(self.rename_combo().err().map(str::to_owned))
             .collect()

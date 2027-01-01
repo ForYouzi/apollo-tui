@@ -738,8 +738,9 @@ fn apollo_tree_clock_tracks_projected_transitions_and_only_ticks_visible_rows() 
     s.config.sidebar_collapsed_mode = SidebarCollapsedModeConfig::Hidden;
     show_tree(&mut s, 120, 40);
     assert!(!s.tick_tree_age(now + dt * 10));
+    // A list that keeps what is out of reach still says since when.
     s.mark_endpoint_disconnected(&id);
-    assert!(s.tree.age(&id, "alpha-child").is_none());
+    assert!(s.tree.age(&id, "alpha-child").is_some());
 }
 
 #[test]

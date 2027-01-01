@@ -398,6 +398,16 @@ impl ClientShellState {
             String::new(),
             PaletteAction::About,
         ));
+        for (by, id, label) in [
+            (crate::config::SidebarGroupByConfig::Machine, "group_by_machine", "Group by machine"),
+            (crate::config::SidebarGroupByConfig::Workspace, "group_by_workspace", "Group by workspace"),
+        ] {
+            let action = PaletteAction::GroupBy(by);
+            let mut row = self.catalog_row(id, "Sidebar", label.into(), String::new(), action);
+            let is_on = self.config.sidebar_group_by == by;
+            row.disabled = is_on.then_some("already selected");
+            rows.push(row);
+        }
         for (only, id, label) in [
             (true, "agents_this_workspace", "Focus workspace"),
             (false, "agents_all_workspaces", "All workspaces"),

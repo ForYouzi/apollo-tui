@@ -291,6 +291,7 @@ fn edge_bands_running_duration_advances_without_new_snapshot_but_last_stays_froz
                 input_to_pane: true,
                 reveal: false,
                 now,
+                icons: &shell.config.sidebar_icons,
             }
             .draw(
                 &mut buffer,

@@ -13,7 +13,7 @@ use crate::client::endpoint::{
 };
 use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 
-fn remote_profile() -> SavedSshEndpoint {
+pub(super) fn remote_profile() -> SavedSshEndpoint {
     SavedSshEndpoint {
         id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         label: "Build".into(),
@@ -161,6 +161,42 @@ fn keys_during_a_change_to_another_machine_reach_it_in_order_and_once() {
     assert!(state.visible_endpoint_notice.is_none());
     assert!(state.typed_ahead(now).is_none(), "only once");
     assert_eq!(typed(&state.handle_input_bytes(b"x")), [("pane_there".into(), "x".into())]);
+}
+
+#[test]
+fn a_click_on_the_first_picture_of_another_machine_waits_in_order_with_the_keys() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let now = std::time::Instant::now();
+    let mouse = |kind, (column, row): (u16, u16)| {
+        let modifiers = crossterm::event::KeyModifiers::NONE;
+        vec![RawInputEvent::Mouse(MouseEvent { kind, column, row, modifiers })]
+    };
+    let (mut state, remote, _) = goes_to_remote(b"");
+    state.compose(120, 40).unwrap();
+    let old = state.hits.panes[0].inner_rect;
+    // It was for what was there before.
+    state.handle_raw_events(mouse(MouseEventKind::Down(MouseButton::Left), (old.x, old.y)));
+    assert!(state.ahead.is_empty());
+    shows_remote(&mut state, &remote);
+    state.compose(120, 40).unwrap();
+    let pane = state.hits.panes[0].inner_rect;
+    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+        let out = state.handle_raw_events(mouse(kind, (pane.x, pane.y)));
+        assert!(out.requests.is_empty() && out.actions.is_empty(), "it would be lost");
+    }
+    state.handle_input_bytes(b"ls");
+    state.machine_change(false, true, now);
+    let waited = state.typed_ahead(now).unwrap();
+    assert_eq!(waited.len(), 4);
+    assert!(matches!(waited[..2], [RawInputEvent::Mouse(_), RawInputEvent::Mouse(_)]), "{waited:?}");
+
+    // A click alone is no line that somebody misses.
+    let (mut state, remote, _) = goes_to_remote(b"");
+    shows_remote(&mut state, &remote);
+    state.compose(120, 40).unwrap();
+    state.handle_raw_events(mouse(MouseEventKind::Down(MouseButton::Left), (pane.x, pane.y)));
+    assert!(!state.machine_change(false, false, now));
+    assert!(state.typed_ahead(now).is_none());
 }
 
 #[test]

@@ -864,7 +864,12 @@ impl ClientShellState {
         if self.popup_pending {
             return;
         }
-        if self.peeked().is_some() {
+        // A tab that is dragged already is let go wherever that is.
+        let goes_on = self.drags_a_program()
+            && matches!(mouse.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_));
+        if goes_on {
+            // Below.
+        } else if self.peeked().is_some() {
             if self.peek_mouse(mouse, outcome) {
                 return;
             }
@@ -872,7 +877,7 @@ impl ClientShellState {
             self.popup_mouse(hit, mouse, outcome);
             return;
         }
-        if self.popup_terminal_id.is_some() && self.peeked().is_none() {
+        if self.popup_terminal_id.is_some() && self.peeked().is_none() && !goes_on {
             return;
         }
         if self.config.mouse_capture
@@ -2071,6 +2076,11 @@ impl ClientShellState {
                     );
                     return;
                 }
+                if super::contains(self.hits.list_menu, point) {
+                    self.open_list_menu();
+                    outcome.repaint = true;
+                    return;
+                }
                 if super::contains(self.hits.agent_sort_toggle, point) {
                     self.toggle_agent_sort(outcome);
                     return;
@@ -2104,13 +2114,7 @@ impl ClientShellState {
                             .iter()
                             .any(|m| contains(m.collapse_toggle, point))
                     {
-                        if let Some(fold) = self
-                            .tree
-                            .rows
-                            .iter()
-                            .find(|r| r.id == id)
-                            .and_then(|r| r.folded)
-                        {
+                        if let Some(fold) = self.folded_in_view(&id) {
                             self.fold_tree(&id, !fold, outcome);
                         }
                         return;

@@ -2,7 +2,9 @@
 //! name, then its status, where it is and for how long.
 use super::*;
 use crate::api::schema::AgentStatus;
+use super::super::mark::{Mark, away_age, cut_front, status_before, MARK_NAME};
 
+#[derive(Default)]
 pub(super) struct Note<'a> {
     pub(super) cli: Option<crate::detect::Agent>,
     pub(super) name: &'a str,
@@ -14,6 +16,11 @@ pub(super) struct Note<'a> {
     pub(super) age: Option<tree_age::Age>,
     /// A terminal without an agent supplies its own status and time.
     pub(super) terminal: Option<&'a tree::TerminalDetail>,
+    /// In a list with chips a terminal says all in its second line, as an agent does.
+    pub(super) says_below: bool,
+    pub(super) mark: Option<Mark>,
+    /// Since when its machine is out of reach.
+    pub(super) away: Option<Instant>,
 }
 
 /// The words of the Apollo app.
@@ -71,6 +78,9 @@ impl Note<'_> {
             return;
         }
         let next = match self.terminal {
+            Some(terminal) if self.says_below => {
+                self.draw_terminal_below(buffer, rect, colors, (terminal, now), config)
+            }
             Some(terminal) => self.draw_terminal(buffer, rect, colors, (terminal, now), config),
             None => self.draw_agent(buffer, rect, colors, now, config),
         };
@@ -97,7 +107,11 @@ impl Note<'_> {
             return x;
         }
         // Lightened or darkened only where the row's background needs it.
-        let ink = signal_color(ink, colors.row.bg.unwrap_or(config.palette.sidebar_bg));
+        let under = colors.row.bg.unwrap_or(config.palette.sidebar_bg);
+        let ink = match self.away {
+            Some(_) => mix(signal_color(ink, under), under, 0.45),
+            None => signal_color(ink, under),
+        };
         put_cells(buffer, x, y, end, &icon, colors.row.fg(ink)) + 1
     }
 
@@ -128,7 +142,9 @@ impl Note<'_> {
         }
         let status = self.status.unwrap_or(AgentStatus::Unknown);
         let mut name = colors.row.add_modifier(Modifier::BOLD);
-        if status == AgentStatus::Idle {
+        if self.away.is_some() {
+            name = quiet;
+        } else if status == AgentStatus::Idle {
             name = name.fg(colors.rest);
         }
         ledger_label(buffer, x, y, right, self.name, display_width(self.name), name);
@@ -136,9 +152,13 @@ impl Note<'_> {
             return None;
         }
         let (mut x, y) = (start, rect.y + 1);
-        let word = status_word(status);
+        let word = match self.away {
+            Some(_) => status_before(status),
+            None => status_word(status),
+        };
         // Nothing to look at: as quiet as in the app.
         let ink = match status {
+            _ if self.away.is_some() => colors.state_ink(AgentStatus::Unknown),
             AgentStatus::Idle => colors.state_ink(AgentStatus::Unknown),
             status => colors.state_ink(status),
         };
@@ -146,7 +166,11 @@ impl Note<'_> {
         ledger_label(buffer, x, y, right, word, display_width(word), ink);
         x = x.saturating_add(display_width(word)).min(right);
         // The time stays whole, and the workspace gets what is left.
-        let time = self.age.map(|age| (age.label(now), age.next(now)));
+        let time = match self.away {
+            Some(since) => away_age(since, now),
+            None => self.age.map(|age| (age.label(now), age.next(now))),
+        };
+        let (right, time) = self.draw_mark_at_end(buffer, (x, y, right), colors, time, config);
         let between = |first: bool| if first { "" } else { BETWEEN };
         let time_cells = time.as_ref().map_or(0, |(label, _)| {
             display_width(label).saturating_add(display_width(BETWEEN))
@@ -167,6 +191,95 @@ impl Note<'_> {
         }
         x = put_cells(buffer, x, y, right, gap, quiet);
         put_cells(buffer, x, y, right, &label, quiet);
+        Some(next)
+    }
+
+    /// Draws the chip, and gives the column where the text ends and the time, if that still fits.
+    /// The status stays whole. The chip is next, then the time.
+    fn draw_mark_at_end(
+        &self,
+        buffer: &mut Buffer,
+        (x, y, right): (u16, u16, u16),
+        colors: TreeHighlight,
+        time: Option<(String, Instant)>,
+        config: &ClientShellConfig,
+    ) -> (u16, Option<(String, Instant)>) {
+        let Some(mark) = &self.mark else {
+            return (right, time);
+        };
+        let room = right.saturating_sub(x).saturating_sub(1);
+        let between = display_width(BETWEEN);
+        let time_cells = time.as_ref().map_or(0, |(label, _)| display_width(label) + between);
+        let beside = room.saturating_sub(time_cells);
+        let short = display_width(&cut_front(&mark.name, MARK_NAME)) + 2;
+        let (room, time) = match beside >= short {
+            true => (beside, time),
+            false => (room, None),
+        };
+        let behind = colors.row.bg.unwrap_or(config.palette.sidebar_bg);
+        let at = mark.draw(buffer, (right, y), room, behind, config);
+        match at == right {
+            true => (right, time),
+            false => (at.saturating_sub(1).max(x), time),
+        }
+    }
+
+    /// A terminal where its second line says everything, and the first one has only its name.
+    fn draw_terminal_below(
+        &self,
+        buffer: &mut Buffer,
+        rect: Rect,
+        colors: TreeHighlight,
+        (terminal, now): (&tree::TerminalDetail, Instant),
+        config: &ClientShellConfig,
+    ) -> Option<Instant> {
+        let right = rect.right();
+        let quiet = colors.row.add_modifier(Modifier::DIM);
+        let x = self.draw_mark(buffer, (rect.x, rect.y, right), colors, config);
+        let name = match self.away {
+            Some(_) => quiet,
+            None => colors.row.add_modifier(Modifier::BOLD),
+        };
+        let wide = display_width(self.name);
+        ledger_label(buffer, x, rect.y, right, self.name, wide, name);
+        if rect.height < 2 {
+            return None;
+        }
+        let y = rect.y + 1;
+        let runs = terminal.status() == AgentStatus::Working;
+        let (text, time) = match self.away {
+            Some(since) => {
+                let word = match terminal.status() {
+                    AgentStatus::Working => "Was running",
+                    AgentStatus::Idle => "Was idle",
+                    _ => "Away",
+                };
+                (word.to_owned(), away_age(since, now))
+            }
+            None => {
+                let program = terminal.text.split_once(": ").map(|(_, program)| program);
+                let text = match program.filter(|_| runs && rect.width < 26) {
+                    Some(program) => format!("▶ {program}"),
+                    None => terminal.text.clone(),
+                };
+                let time = terminal.age(now);
+                (text, time.map(|(label, next)| (label, next.unwrap_or(now + tree_age::REDRAW))))
+            }
+        };
+        // A long name of a program gives way to the chip.
+        let least = self.mark.as_ref().map_or(0, |mark| {
+            (display_width(&cut_front(&mark.name, MARK_NAME)) + 3).min(rect.width / 2)
+        });
+        let wide = display_width(&text);
+        let end = x.saturating_add(wide).min(right.saturating_sub(least)).max(x);
+        let end = ledger_label(buffer, x, y, end, &text, wide, quiet);
+        let (right, time) = self.draw_mark_at_end(buffer, (end, y, right), colors, time, config);
+        let (label, next) = time?;
+        if right.saturating_sub(end) < display_width(BETWEEN) + display_width(&label) {
+            return None;
+        }
+        let at = put_cells(buffer, end, y, right, BETWEEN, quiet);
+        put_cells(buffer, at, y, right, &label, quiet);
         Some(next)
     }
 
@@ -216,6 +329,19 @@ impl Note<'_> {
 }
 
 impl TreeView<'_> {
+    fn mark_of(&self, pane: &tree::RosterPane) -> Option<Mark> {
+        let looks = &self.tree.highlights;
+        Some(match pane.chip.as_ref()? {
+            tree::Chip::Machine(at) => looks.machine_mark(self.endpoints.get(*at)?, self.icons),
+            tree::Chip::Space { name, ink } => Mark {
+                icon: self.icons.folder(false).to_owned(),
+                name: name.clone(),
+                sign: "",
+                colors: ink.map_or(looks.folded_pill, |ink| looks.dim_pills[ink]),
+            },
+        })
+    }
+
     /// Paint only the visible rows; section labels have no hit target.
     pub(super) fn draw_roster_entry(
         &self,
@@ -273,11 +399,10 @@ impl TreeView<'_> {
                 Note {
                     cli: *cli,
                     name: label,
-                    prefix: "",
                     place: workspace,
                     status: Some(*status),
                     age: *age,
-                    terminal: None,
+                    ..Note::default()
                 }
                 .draw(
                     buffer,
@@ -310,7 +435,9 @@ impl TreeView<'_> {
                 self.draw_machines(buffer, rect, machines, config, hits);
                 return;
             }
-            RosterEntry::Management(_) => unreachable!("management rows use the tree renderer"),
+            RosterEntry::Management(_) | RosterEntry::Space(_) => {
+                unreachable!("headings use the tree renderer")
+            }
             RosterEntry::Terminal(p, ..) | RosterEntry::Agent(p, ..) => p,
         };
         let preview = t.index_preview.as_ref() == Some(&pane.id);
@@ -340,10 +467,12 @@ impl TreeView<'_> {
                 cli: *cli,
                 name: &pane.label,
                 prefix: &pane.prefix,
-                place: &pane.place,
+                place: if pane.from.is_empty() { &pane.place } else { &pane.from },
                 status: Some(*status),
                 age: *age,
-                terminal: None,
+                mark: self.mark_of(pane),
+                away: pane.away,
+                ..Note::default()
             }
             .draw(
                 buffer,
@@ -354,13 +483,12 @@ impl TreeView<'_> {
                 &mut hits.tree_age_deadline,
             ),
             RosterEntry::Terminal(_, detail) => Note {
-                cli: None,
                 name: &pane.label,
-                prefix: "",
-                place: "",
-                status: None,
-                age: None,
                 terminal: Some(detail),
+                says_below: t.roster.spaces.is_some() || pane.chip.is_some(),
+                mark: self.mark_of(pane),
+                away: pane.away,
+                ..Note::default()
             }
             .draw(
                 buffer,
@@ -419,8 +547,7 @@ mod tests {
             prefix,
             place,
             status: Some(AgentStatus::Working),
-            age: None,
-            terminal: None,
+            ..Note::default()
         };
         let config = ClientShellConfig::from_config(&crate::config::Config::default());
         let mut looks = TreeHighlights::default();

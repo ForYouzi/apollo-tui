@@ -14,7 +14,7 @@ With the prefix, `F7` opens the focused workspace menu, `F8` the focused tab men
 
 To move the focused workspace one place earlier or later without switching focus, press the prefix, then `Shift+Up` or `Shift+Down`. A parent and its linked worktrees move together. A linked child cannot be moved on its own. At either end of the list the workspace stays put. Configured bindings take precedence.
 
-With the desktop sidebar expanded, press the prefix, then `Shift+Left` or `Shift+Right` to make it one column narrower or wider. `Ctrl+Left` and `Ctrl+Right` work too, but macOS uses them to switch Spaces by default, so they may not reach the terminal. `prefix+Ctrl+Home` restores the configured width. `prefix+F6` switches agent ordering between grouped and priority, unless a script or plugin set an agent view of its own. These controls also work with mouse capture off. Configured bindings take precedence.
+With the desktop sidebar expanded, press the prefix, then `Shift+Left` or `Shift+Right` to make it one column narrower or wider. `Ctrl+Left` and `Ctrl+Right` work too, but macOS uses them to switch Spaces by default, so they may not reach the terminal. `prefix+Ctrl+Home` restores the configured width. `prefix+F6` switches agent ordering between `in order` and `priority`, unless a script or plugin set an agent view of its own. `prefix+m` switches the list [between machines and workspaces](Usage#group-by-machine-or-workspace). These controls also work with mouse capture off. Configured bindings take precedence.
 
 To hide or show one machine’s workspaces without switching machines, open the navigator (default `prefix+g`) with the desktop sidebar expanded. Select the machine header with `Up` or `Down` and press `Space`. The navigator closes and focus stays in your original pane. In the search field, `Space` still types a space.
 
@@ -120,6 +120,7 @@ The legacy `[keys.indexed]` table takes modifiers rather than full shortcuts. Fo
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
 | Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
 | Apollo (global menu, release notes) | `whats_new` | `Enter` |
+| Apollo (list in the sidebar) | `group_by` | `prefix+m` |
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |

@@ -844,7 +844,8 @@ pub(crate) fn core_is_ahead_ms() -> i64 {
     CORE_IS_AHEAD_MS.load(Ordering::Relaxed)
 }
 
-fn local_unix_ms() -> u64 {
+/// The time by the clock of this computer.
+pub(crate) fn local_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))

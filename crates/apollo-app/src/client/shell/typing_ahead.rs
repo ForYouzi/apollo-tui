@@ -72,6 +72,11 @@ pub(super) struct TypingAhead {
 }
 
 impl TypingAhead {
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
     fn goes_on(&mut self, lost: &RawInputEvent, now: Instant) {
         if let Some(ends) = ends_line(lost) {
             self.lost = (!ends).then_some(now);
@@ -203,7 +208,8 @@ impl ClientShellState {
 
     /// Says that what waits for another machine does not go there, with the reason when there is one.
     fn tell_dropped(&mut self) {
-        let Some(machine) = self.ahead.machine.as_ref().filter(|_| !self.ahead.held.is_empty()) else {
+        let has_keys = self.ahead.held.iter().any(|event| !matches!(event, RawInputEvent::Mouse(_)));
+        let Some(machine) = self.ahead.machine.as_ref().filter(|_| has_keys) else {
             return;
         };
         let why = self.visible_endpoint_notice.as_ref();
@@ -215,6 +221,24 @@ impl ClientShellState {
         let title = "Your keys were not sent";
         self.ahead.told =
             self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, NOT_SENT, title, body);
+    }
+
+    /// A click on a pane of the other machine, whose first picture is there already. The keys after
+    /// it are for that pane, so it waits with them.
+    fn clicks_ahead(&self, mouse: &crossterm::event::MouseEvent) -> bool {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let waits = self.ahead.held.iter().any(|event| matches!(event, RawInputEvent::Mouse(_)));
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let machine = self.ahead.machine.as_ref();
+                let is_drawn = machine.is_some_and(|machine| machine.id == self.active_endpoint_id)
+                    && self.hits.panes_of.as_ref() == Some(&self.active_endpoint_id);
+                let point = (mouse.column, mouse.row);
+                is_drawn && self.hits.panes.iter().any(|pane| super::contains(pane.inner_rect, point))
+            }
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left) => waits,
+            _ => false,
+        }
     }
 
     /// Keeps a key for later, or gives it back to be handled now.
@@ -232,6 +256,7 @@ impl ClientShellState {
                 return None;
             }
             RawInputEvent::Key(_) | RawInputEvent::Text(_) | RawInputEvent::Paste(_) => {}
+            RawInputEvent::Mouse(mouse) if self.clicks_ahead(mouse) => {}
             _ => return Some(event),
         }
         self.expire_early(now);

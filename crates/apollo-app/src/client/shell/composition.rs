@@ -283,6 +283,7 @@ impl ClientShellState {
         cols: u16,
         rows: u16,
     ) -> Option<crate::client::frame_output::ComposedFrame> {
+        self.look_at_place();
         let navigator_frame = self.begin_navigator_frame();
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
@@ -410,6 +411,7 @@ impl ClientShellState {
                 },
             },
         );
+        self.hits.panes_of = Some(self.active_endpoint_id.clone());
         self.hits.panes = surface
             .panes
             .iter()
@@ -790,6 +792,7 @@ impl ClientShellState {
                     now: self
                         .last_composed_at
                         .unwrap_or_else(std::time::Instant::now),
+                    icons: &self.config.sidebar_icons,
                 }
                 .draw(
                     &mut composed,

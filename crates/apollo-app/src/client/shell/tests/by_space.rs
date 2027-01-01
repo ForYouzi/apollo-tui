@@ -1,0 +1,532 @@
+//! One workspace with parts on several machines, in the list by workspace and in the one by machine.
+
+use super::*;
+use crate::config::{AgentPanelSortConfig as Sort, SidebarGroupByConfig as By};
+use crate::protocol::endpoint::{EndpointSnapshot, FarAgent, SessionFacts, SharedLayout};
+use serde_json::json;
+
+const GROUP: &str = "g-4be1c09a7d2f6635";
+
+/// What a machine has: its workspaces, and in each what runs there, one in each tab.
+struct Machine {
+    core: &'static str,
+    spaces: Vec<(&'static str, Option<&'static str>, Vec<Program>)>,
+    /// Helpers that somebody on another machine started, and who.
+    helpers: Vec<(Program, &'static str)>,
+}
+
+#[derive(Clone, Copy)]
+struct Program {
+    name: &'static str,
+    /// None for a terminal.
+    agent: Option<(&'static str, AgentStatus)>,
+    minutes: u64,
+}
+
+fn runs(name: &'static str, cli: &'static str, status: AgentStatus, minutes: u64) -> Program {
+    Program { name, agent: Some((cli, status)), minutes }
+}
+
+fn terminal(name: &'static str) -> Program {
+    Program { name, agent: None, minutes: 0 }
+}
+
+impl Machine {
+    fn facts(&self) -> EndpointSnapshot {
+        let mut core = snapshot();
+        core.boot_id = if self.core == "core-here" { "boot-1".into() } else { format!("boot-{}", self.core) };
+        (core.workspaces, core.tabs, core.panes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut facts = SessionFacts::default();
+        let mut spaces = Vec::new();
+        for (at, (name, group, programs)) in self.spaces.iter().enumerate() {
+            let ws = format!("w{}", at + 1);
+            let first = at == 0;
+            let mut workspace = snapshot().workspaces.remove(0);
+            workspace.workspace_id = ws.clone();
+            workspace.active_tab_id = format!("{ws}:t1");
+            (workspace.number, workspace.focused) = (at + 1, first);
+            (workspace.label, workspace.custom_label) = ((*name).into(), true);
+            core.workspaces.push(workspace);
+            let mut tabs = Vec::new();
+            for (n, program) in programs.iter().enumerate() {
+                let (tab_id, pane_id) = (format!("{ws}:t{}", n + 1), format!("{ws}:p{}", n + 1));
+                let mut tab = snapshot().tabs.remove(0);
+                (tab.tab_id, tab.workspace_id) = (tab_id.clone(), ws.clone());
+                (tab.number, tab.label) = (n + 1, program.name.into());
+                tab.focused = first && n == 0;
+                core.tabs.push(tab);
+                let mut pane = snapshot().panes.remove(0);
+                (pane.pane_id, pane.tab_id) = (pane_id.clone(), tab_id.clone());
+                (pane.workspace_id, pane.label) = (ws.clone(), Some(program.name.into()));
+                pane.focused = first && n == 0;
+                core.panes.push(pane);
+                if let Some(mut agent) = program.agent(&pane_id) {
+                    (agent.workspace_id, agent.tab_id) = (ws.clone(), tab_id.clone());
+                    core.agents.push(agent);
+                }
+                facts.status_ages_ms.insert(pane_id.clone(), program.minutes * 60_000);
+                let terminal = format!("t{}{}", at + 1, n + 1);
+                tabs.push(json!({
+                    "id": tab_id, "root": pane_id, "layout": {"pane": pane_id},
+                    "panes": {pane_id.clone(): {"terminal": terminal, "number": n + 1}},
+                }));
+            }
+            let mark = group.map(|id| json!({"id": id, "name": name, "named_ms": 1}));
+            spaces.push(json!({
+                "id": ws, "name": name, "cwd": "/repo", "group": mark, "next_tab": 9, "next_pane": 9,
+                "tabs": tabs,
+            }));
+        }
+        for (program, starter) in &self.helpers {
+            let id = format!("far-{}", program.name);
+            facts.status_ages_ms.insert(id.clone(), program.minutes * 60_000);
+            let mut agent = program.agent(&id).unwrap();
+            (agent.workspace_id, agent.tab_id) = (String::new(), String::new());
+            facts.from_far.push(FarAgent { agent, starter: (*starter).into() });
+        }
+        core.focused_workspace_id = Some("w1".into());
+        core.focused_tab_id = Some("w1:t1".into());
+        core.focused_pane_id = Some("w1:p1".into());
+        let layout = json!({"schema": 1, "next_ws": 9, "workspaces": spaces});
+        facts.shared = Some(SharedLayout {
+            core: self.core.into(),
+            ahead_ms: 0,
+            layout: std::sync::Arc::new(apollo_layout::Layout::read(layout).unwrap()),
+        });
+        EndpointSnapshot { core, session_facts: Some(facts) }
+    }
+}
+
+impl Program {
+    fn agent(&self, pane: &str) -> Option<ClientShellAgent> {
+        let (cli, status) = self.agent?;
+        let mut agent = super::endpoints::agent(self.name, status, 1);
+        (agent.pane_id, agent.agent) = (pane.into(), Some(cli.into()));
+        agent.focused = false;
+        Some(agent)
+    }
+}
+
+/// The world of the demo: `Shop` on three machines, `Docs` only here.
+fn shop() -> Vec<Machine> {
+    use AgentStatus::{Blocked, Idle, Working};
+    vec![
+        Machine {
+            core: "core-here",
+            spaces: vec![
+                ("Shop", Some(GROUP), vec![
+                    runs("Fix the login", "claude", Working, 12),
+                    runs("Cart tests", "codex", Idle, 4),
+                ]),
+                ("Docs", None, vec![runs("Write the guide", "claude", Idle, 60)]),
+            ],
+            helpers: Vec::new(),
+        },
+        Machine {
+            core: "core-dev",
+            spaces: vec![("Shop", Some(GROUP), vec![
+                runs("Orders API", "claude", Blocked, 3),
+                terminal("api logs"),
+            ])],
+            helpers: vec![(runs("Load test", "claude", Working, 2), "core-here/t11")],
+        },
+        Machine {
+            core: "core-gpu",
+            spaces: vec![("Shop", Some(GROUP), vec![runs("Rank products", "copilot", Working, 48)])],
+            helpers: Vec::new(),
+        },
+    ]
+}
+
+const NAMES: [&str; 2] = ["devbox", "trainer"];
+
+fn id(at: usize) -> ClientEndpointId {
+    match at {
+        0 => ClientEndpointId::Local,
+        at => ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::parse(format!("{at:032x}")).unwrap()),
+    }
+}
+
+fn give(shell: &mut ClientShellState, machines: &[Machine]) {
+    for (at, machine) in machines.iter().enumerate() {
+        shell.set_endpoint_status(&id(at), ClientEndpointStatus::Online);
+        shell.install_endpoint_snapshot(&id(at), 1, machine.facts(), at == 0);
+    }
+}
+
+fn window(settings: &str, machines: &[Machine]) -> ClientShellState {
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&super::legacy_shell_config_with(settings)));
+    shell.sidebar_collapsed = false;
+    shell.sidebar_width = 40;
+    shell.config.sidebar_width = 40;
+    shell.config.sidebar_right = false;
+    let profiles: Vec<_> = machines[1..]
+        .iter()
+        .enumerate()
+        .map(|(at, _)| {
+            let mut profile = super::endpoints::remote_profile();
+            let ClientEndpointId::Ssh(id) = id(at + 1) else { unreachable!() };
+            (profile.id, profile.label) = (id, NAMES[at].into());
+            profile
+        })
+        .collect();
+    shell.set_endpoint_catalog(&profiles);
+    give(&mut shell, machines);
+    shell.set_pane_surface(surface());
+    shell
+}
+
+fn by_workspace(machines: &[Machine]) -> ClientShellState {
+    window("[apollo.ui]\nsidebar_group_by = \"workspace\"\n", machines)
+}
+
+/// The lines of the sidebar without the signs of the shapes and icons.
+fn lines(shell: &mut ClientShellState) -> Vec<String> {
+    let frame = shell.compose(120, 50).unwrap();
+    let body = shell.hits.workspace_body;
+    let buf = frame.to_ratatui_buffer().unwrap();
+    present_shell_test_frame(shell, frame);
+    (0..body.bottom())
+        .map(|y| {
+            let cells = (body.x..body.right()).map(|x| buf[(x, y)].symbol());
+            cells.collect::<String>().trim_end().to_owned()
+        })
+        .collect()
+}
+
+fn cut(shell: &mut ClientShellState, at: usize, minutes: u64) {
+    shell.set_endpoint_status(&id(at), ClientEndpointStatus::Reconnecting);
+    let since = std::time::Instant::now() - std::time::Duration::from_secs(minutes * 60 + 5);
+    shell.endpoints[at].away_since = Some(since);
+    shell.tree.dirty = true;
+}
+
+/// The same lines without blanks at the ends, empty ones, icons and shapes.
+fn words(shell: &mut ClientShellState) -> Vec<String> {
+    let is_sign = |c: &char| ('\u{e000}'..='\u{f8ff}').contains(c) || *c > '\u{f0000}';
+    let clean = |line: String| {
+        let text: String = line.chars().map(|c| if is_sign(&c) { ' ' } else { c }).collect();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    lines(shell).into_iter().map(clean).filter(|line| !line.is_empty()).collect()
+}
+
+fn group_by(shell: &mut ClientShellState, by: By) -> ClientShellInput {
+    let mut outcome = ClientShellInput::default();
+    shell.set_group_by(by, &mut outcome);
+    outcome
+}
+
+fn click(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
+    shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })])
+}
+
+fn row_of(shell: &ClientShellState, name: &str) -> Rect {
+    let rows = &shell.tree.roster.rows;
+    let pane = rows.iter().filter_map(|row| row.pane()).find(|pane| pane.label == name);
+    let id = &pane.unwrap_or_else(|| panic!("no {name}")).id;
+    shell.hits.tree_rows.iter().find(|(_, shown)| shown == id).unwrap().0
+}
+
+#[test]
+fn a_workspace_has_its_agents_helpers_and_terminals_of_all_machines() {
+    let mut shell = by_workspace(&shop());
+    assert_eq!(
+        words(&mut shell),
+        [
+            "Workspaces ▾ 2",
+            "Shop main",
+            "▌ Fix the login",
+            "▌ Working · 12m",
+            "▎ ↳ Load test",
+            "▎ Working · 2m devbox",
+            "▎ Cart tests",
+            "▎ Idle · 4m",
+            "▎ Orders API",
+            "▎ Needs you · 3m devbox",
+            "▎ Rank products",
+            "▎ Working · 48m trainer",
+            "▎ >_ api logs",
+            "▎ Command unavailable devbox",
+            "Docs main",
+            "▎ Write the guide",
+            "▎ Idle · 1h",
+            "devbox trainer",
+        ]
+    );
+}
+
+#[test]
+fn only_the_mark_joins_workspaces_and_never_the_name() {
+    let mut machines = shop();
+    machines[1].spaces[0].1 = None;
+    let mut shell = by_workspace(&machines);
+    let shown = words(&mut shell);
+    assert_eq!(shown[0], "Workspaces ▾ 3");
+    assert_eq!(shown.iter().filter(|line| *line == "Shop main").count(), 2, "{shown:?}");
+}
+
+#[test]
+fn by_priority_the_agents_of_all_machines_are_one_list_that_says_the_workspace() {
+    let mut shell = by_workspace(&shop());
+    shell.config.agent_panel_sort = Sort::Priority;
+    let shown = words(&mut shell);
+    assert_eq!(shown[..3], ["Agents ▾ 6", "▎ Shop · Orders API", "▎ Needs you · 3m devbox"]);
+    assert!(shown.contains(&"▎ Docs · Write the guide".into()), "{shown:?}");
+    let starter = shown.iter().position(|line| line.ends_with("Fix the login")).unwrap();
+    assert_eq!(shown[starter + 2], "▎ ↳ Load test", "a helper stays below its starter");
+    assert_eq!(shown[shown.len() - 5..shown.len() - 3], ["Terminals 1", "Shop main"]);
+    // What is out of reach can't be answered.
+    cut(&mut shell, 1, 5);
+    let shown = words(&mut shell);
+    assert!(!shown[1].contains("Orders API"), "{shown:?}");
+}
+
+#[test]
+fn by_machine_a_joined_workspace_stands_once_and_the_others_say_its_name() {
+    let mut shell = window("", &shop());
+    assert_eq!(
+        words(&mut shell),
+        [
+            "Agents ▾ Local 3",
+            "Shop main",
+            "▌ Fix the login",
+            "▌ Working · 12m",
+            "▎ Cart tests",
+            "▎ Idle · 4m",
+            "Docs main",
+            "▎ Write the guide",
+            "▎ Idle · 1h",
+            "Agents devbox 2",
+            "▎ Orders API",
+            "▎ Needs you · 3m Shop",
+            "▎ Load test",
+            "▎ Working · from Fi… · 2m Shop",
+            "Agents trainer 1",
+            "▎ Rank products",
+            "▎ Working · 48m Shop",
+            "Terminals devbox 1",
+            "▎ >_ api logs",
+            "▎ Command unavailable Shop",
+        ]
+    );
+}
+
+#[test]
+fn switching_there_and_back_changes_only_the_view() {
+    let mut shell = window("", &shop());
+    shell.sidebar_width = 30;
+    shell.compose(120, 14).unwrap();
+    assert!(shell.hits.workspace_max_scroll > 3);
+    shell.workspace_scroll = 3;
+    let (mut frame, mut scroll) = (Buffer::empty(Rect::default()), 0);
+    for by in [By::Machine, By::Workspace, By::Machine, By::Workspace] {
+        let asks = group_by(&mut shell, by);
+        assert!(asks.requests.is_empty() && asks.actions.is_empty(), "{:?}", asks.actions);
+        let now = shell.compose(120, 14).unwrap().to_ratatui_buffer().unwrap();
+        if by == By::Machine && scroll == 2 {
+            assert!(frame == now, "the same picture");
+            assert_eq!(shell.workspace_scroll, 3);
+        }
+        if by == By::Machine {
+            frame = now;
+        } else {
+            assert_eq!(shell.workspace_scroll, scroll);
+            shell.workspace_scroll = 2;
+            scroll = 2;
+        }
+    }
+    assert_eq!(shell.active_endpoint_id, ClientEndpointId::Local);
+}
+
+#[test]
+fn a_choice_is_kept_and_wins_over_the_setting() {
+    let name = format!("apollo-shell-group-by-{}.json", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let config = super::legacy_shell_config_with("[apollo.ui]\nsidebar_group_by = \"workspace\"\n");
+    let settings = || ClientShellConfig::from_config(&config).with_preferences_path(path.clone());
+    let mut shell = ClientShellState::new(settings());
+    assert!(shell.groups_by_workspace());
+    group_by(&mut shell, By::Machine);
+    let mut again = ClientShellState::new(settings());
+    assert!(!again.groups_by_workspace(), "a person chose it");
+    let loaded = crate::config::LoadedConfig {
+        config: super::legacy_shell_config_with("[apollo.ui]\nsidebar_group_by = \"workspace\"\n"),
+        diagnostics: Vec::new(),
+        invalid_sections: Vec::new(),
+    };
+    again.apply_reloaded_client_config(Ok(loaded));
+    assert!(!again.groups_by_workspace());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn programs_of_a_machine_that_is_away_stay_and_say_what_they_did() {
+    let mut shell = by_workspace(&shop());
+    let before = words(&mut shell);
+    shell.set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
+    let blink = words(&mut shell);
+    assert_eq!(blink.len(), before.len());
+    assert!(blink.contains(&"▎ Needs you · 3m devbox ◐".into()), "a short break: {blink:?}");
+    cut(&mut shell, 1, 5);
+    let shown = words(&mut shell);
+    assert_eq!(shown.len(), before.len(), "nothing moves");
+    for line in ["▎ Was working · 5m devbox ◐", "▎ Needed you · 5m devbox ◐", "devbox ◐ away trainer"] {
+        assert!(shown.contains(&line.into()), "{line}: {shown:?}");
+    }
+    let asks = {
+        let row = row_of(&shell, "Orders API");
+        click(&mut shell, (row.x + 6, row.y))
+    };
+    assert!(asks.requests.is_empty() && asks.actions.is_empty(), "{:?}", asks.actions);
+}
+
+#[test]
+fn a_click_and_the_keys_follow_the_list() {
+    use crate::input::KeybindAction;
+    let mut shell = by_workspace(&shop());
+    lines(&mut shell);
+    let names = |targets: Vec<(ClientEndpointId, String)>| {
+        targets.into_iter().map(|(_, pane)| pane).collect::<Vec<_>>()
+    };
+    let agents = ["w1:p1", "far-Load test", "w1:p2", "w1:p1", "w1:p1", "w2:p1"];
+    assert_eq!(names(shell.sidebar_cycle_targets(false)), agents);
+    let all = ["w1:p1", "far-Load test", "w1:p2", "w1:p1", "w1:p1", "w1:p2", "w2:p1"];
+    assert_eq!(names(shell.sidebar_cycle_targets(true)), all);
+    let next = shell.relative_endpoint_target(KeybindAction::NextAgent);
+    assert_eq!(next, Some((id(1), ClientEndpointFocusTarget::Pane("far-Load test".into()))));
+    let next = shell.relative_endpoint_target(KeybindAction::FocusAgent(3));
+    assert_eq!(next, Some((id(1), ClientEndpointFocusTarget::Pane("w1:p1".into()))));
+    let next = shell.relative_endpoint_target(KeybindAction::NextWorkspace);
+    let docs = ClientEndpointFocusTarget::Workspace("w2".into());
+    assert_eq!(next, Some((ClientEndpointId::Local, docs)), "a joined one counts once");
+    for (name, pane) in [("Orders API", "w1:p1"), ("Load test", "far-Load test")] {
+        let row = row_of(&shell, name);
+        let asks = click(&mut shell, (row.x + 6, row.y));
+        let goes = asks.actions.iter().any(|action| matches!(action, ClientShellAction::ActivateEndpoint {
+            endpoint_id, target: Some(ClientEndpointFocusTarget::Pane(to)), ..
+        } if *endpoint_id == id(1) && to == pane));
+        assert!(goes, "{name}: {:?}", asks.actions);
+    }
+}
+
+#[test]
+fn a_workspace_folds_in_this_list_alone() {
+    let mut shell = by_workspace(&shop());
+    lines(&mut shell);
+    let heading = shell.tree.roster.spaces.as_ref().unwrap()[0].id.clone();
+    let toggle = |shell: &ClientShellState| {
+        let of = |(_, id): &&(Rect, super::tree::TreeId)| *id == heading;
+        shell.hits.tree_toggles.iter().find(of).unwrap().0
+    };
+    let at = toggle(&shell);
+    click(&mut shell, (at.x, at.y));
+    let shown = words(&mut shell);
+    assert_eq!(shown[1], "Shop 5·Needs you", "{shown:?}");
+    assert_eq!(shown[2], "Docs main");
+    group_by(&mut shell, By::Machine);
+    assert!(words(&mut shell).contains(&"▌ Fix the login".into()), "open by machine");
+    group_by(&mut shell, By::Workspace);
+    assert_eq!(words(&mut shell)[2], "Docs main", "still folded");
+    let at = toggle(&shell);
+    click(&mut shell, (at.x, at.y));
+    assert!(words(&mut shell).contains(&"▌ Fix the login".into()));
+}
+
+#[test]
+fn the_heading_opens_a_menu_with_both_choices() {
+    for (by, heading) in [(By::Machine, "Agents ▾"), (By::Workspace, "Workspaces ▾")] {
+        let mut shell = window("", &shop());
+        group_by(&mut shell, by);
+        assert!(words(&mut shell)[0].starts_with(heading));
+        let at = shell.hits.list_menu;
+        click(&mut shell, (at.x + 3, at.y));
+        let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
+        for (line, is_on) in [("Machine", by == By::Machine), ("Workspace", by == By::Workspace)] {
+            assert_eq!(text.contains(&format!(" {line} ✓")), is_on, "{text}");
+        }
+        for line in ["Group by", "Sort", "In order ✓", "Priority"] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
+        // The headings are no choices, also for the keys.
+        assert_eq!(shell.hits.context_menu_rows.len(), 4);
+        let highlighted = |shell: &ClientShellState| match &shell.overlay {
+            Some(ClientShellOverlay::ContextMenu(menu)) => menu.highlighted,
+            _ => panic!("no menu"),
+        };
+        for _ in 0..6 {
+            shell.handle_input_bytes(b"\x1b[A");
+        }
+        assert_eq!(highlighted(&shell), 1);
+        for to in [2, 4, 5, 5] {
+            shell.handle_input_bytes(b"\x1b[B");
+            assert_eq!(highlighted(&shell), to);
+        }
+        for _ in 0..6 {
+            shell.handle_input_bytes(b"\x1b[A");
+        }
+        let other = if by == By::Machine { shell.handle_input_bytes(b"\x1b[B"); By::Workspace } else { By::Machine };
+        shell.handle_input_bytes(b"\r");
+        assert_eq!(shell.config.sidebar_group_by, other);
+        assert!(shell.overlay.is_none());
+    }
+}
+
+#[test]
+fn a_key_switches_directly() {
+    let mut shell = window("", &shop());
+    shell.handle_input_bytes(b"\x02m");
+    assert!(shell.groups_by_workspace());
+    shell.handle_input_bytes(b"\x02m");
+    assert!(!shell.groups_by_workspace());
+}
+
+#[test]
+fn chips_end_at_one_edge_and_go_before_the_status_does() {
+    let mut shell = by_workspace(&shop());
+    cut(&mut shell, 2, 5);
+    shell.config.sidebar_min_width = 1;
+    for width in 12..=40 {
+        shell.sidebar_width = width;
+        let shown = lines(&mut shell);
+        let body = shell.hits.workspace_body;
+        for line in &shown {
+            assert!(line.chars().count() <= usize::from(body.width), "{width}: {line}");
+        }
+        if width >= 20 {
+            let needs = shown.iter().find(|line| line.contains("Needs you")).unwrap();
+            let was = shown.iter().find(|line| line.contains("Was working")).unwrap();
+            assert!(was.contains('◐') || width < 22, "{width}: {was}");
+            assert!(needs.contains("devbox") || width < 26, "{width}: {needs}");
+            assert!(needs.contains("box") == (width >= 22), "{width}: {needs}");
+        }
+    }
+}
+
+#[test]
+fn by_machine_the_chip_of_the_machine_in_front_is_the_bright_one() {
+    let fills = |shell: &mut ClientShellState| {
+        let buf = shell.compose(120, 50).unwrap().to_ratatui_buffer().unwrap();
+        let machines = ["Local", "devbox", "trainer"];
+        machines.map(|name| {
+            let hit = |hit: &&MachineHit| shell.endpoints.iter().any(|e| {
+                e.label == name && e.endpoint_id == hit.endpoint_id
+            });
+            let rect = shell.hits.machines.iter().find(hit).unwrap().rect;
+            buf[(rect.right() - 3, rect.y)].bg
+        })
+    };
+    let mut shell = window("", &shop());
+    let bright = shell.config.palette.blue;
+    let [local, devbox, trainer] = fills(&mut shell);
+    assert_eq!((local, devbox == trainer, devbox != bright), (bright, true, true));
+    assert!(shell.activate_endpoint_projection(&id(1)));
+    let [local, devbox, trainer] = fills(&mut shell);
+    assert_eq!(devbox, bright);
+    assert!(local != bright && trainer != bright);
+}

@@ -355,3 +355,58 @@ fn the_keys_of_a_pane_move_it_one_step_and_an_edge_is_said() {
     shell.handle_endpoint_result("boot-1", &request.id, Ok(answer));
     assert_eq!(shell.visible_endpoint_notice.as_ref().unwrap().title, "Already at the right");
 }
+
+/// The place for the first tab in the second one, which is in front.
+fn placing() -> ClientShellState {
+    let mut shell = shell();
+    let moved = crate::client::shell::tab_place::Moved::Tab("tab_1".into());
+    shell.open_place(moved, "tab_2".into(), &mut ClientShellInput::default());
+    draws(&mut shell, "tab_2", 2);
+    shell
+}
+
+#[test]
+fn what_is_pasted_while_a_place_is_marked_goes_nowhere() {
+    let paste = b"\x1b[200~rm x\n\x1b[201~";
+    let mut shell = placing();
+    shell.popup_terminal_id = Some("t9".into());
+    assert_eq!(asked(&shell.handle_input_bytes(paste)), []);
+    assert!(shell.overlay.is_some());
+
+    let mut shell = self::shell();
+    let (from, at) = (middle(tab(&shell, "tab_2")), middle(area(&shell, "pane_2")));
+    mouse(&mut shell, DOWN, from);
+    mouse(&mut shell, DRAG, at);
+    assert_eq!(asked(&shell.handle_input_bytes(paste)), []);
+    assert!(shell.marked_place().is_none(), "it ended the drag");
+}
+
+#[test]
+fn the_place_goes_when_its_tab_does() {
+    let mut shell = placing();
+    let mut without = core("tab_2", 3);
+    without.tabs.remove(0);
+    without.panes.drain(..2);
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(without));
+    let mut shown = shell.pane_surface.clone().unwrap();
+    (shown.projection_revision, shown.surface_revision) = (3, 3);
+    shell.set_pane_surface(shown);
+    compose_shown(&mut shell, 120, 30);
+    assert!(shell.overlay.is_none());
+    assert!(!shell.handle_input_bytes(b"y").requests.is_empty(), "keys are for the program again");
+}
+
+#[test]
+fn a_zoomed_tab_shows_all_its_panes_before_one_is_chosen() {
+    let mut shell = shell();
+    let mut zoomed = core("tab_2", 2);
+    zoomed.tabs[0].zoomed = true;
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(zoomed));
+    let mut out = ClientShellInput::default();
+    let moved = crate::client::shell::tab_place::Moved::Tab("tab_2".into());
+    shell.open_place(moved, "tab_1".into(), &mut out);
+    let went = asked(&out);
+    let [Method::TabFocus(_), Method::PaneZoom(zoom)] = &went[..] else { panic!("{went:?}") };
+    assert_eq!(zoom.mode, crate::api::schema::PaneZoomMode::Off);
+    assert_eq!(zoom.pane_id.as_deref(), Some("pane_1"));
+}

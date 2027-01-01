@@ -299,6 +299,10 @@ impl ClientShellState {
                     let key = self.host_erase_key(key);
                     self.handle_key(key, &mut outcome)
                 }
+                RawInputEvent::Text(_) | RawInputEvent::Paste(_) if self.place_takes_text() => {
+                    outcome.repaint = true;
+                    self.reconcile_input_source();
+                }
                 RawInputEvent::Text(text) => {
                     let text = text.into_string();
                     if matches!(

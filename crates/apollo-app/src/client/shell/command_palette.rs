@@ -33,6 +33,7 @@ enum PaletteAction {
     },
     WorkspaceScope(bool),
     TabDetachClose,
+    GroupBy(crate::config::SidebarGroupByConfig),
     /// The list of tabs for it.
     Goals(super::tab_place::Moved),
     /// Marks the place in that tab.
@@ -419,6 +420,7 @@ impl ClientShellState {
                 self.open_place(moved.clone(), into.clone(), outcome);
                 return;
             }
+            PaletteAction::GroupBy(by) => self.set_group_by(*by, outcome),
             PaletteAction::About => self.open_about(),
             PaletteAction::RenameAgent(id) => {
                 self.open_agent_rename_for(&shown.endpoint, id, outcome);
@@ -466,6 +468,7 @@ impl ClientShellState {
                 shown.action,
                 PaletteAction::Binding(KeybindAction::ToggleSidebar)
                     | PaletteAction::WorkspaceScope(_)
+                    | PaletteAction::GroupBy(_)
                     | PaletteAction::TreeFold { .. }
                     | PaletteAction::FoldWorktrees { .. }
                     | PaletteAction::Apollo(
@@ -473,6 +476,7 @@ impl ClientShellState {
                             | ApolloCommand::Wider
                             | ApolloCommand::ResetWidth
                             | ApolloCommand::AgentOrder
+                            | ApolloCommand::GroupBy
                             | ApolloCommand::IndexNext
                             | ApolloCommand::IndexPrevious
                     )
@@ -526,6 +530,7 @@ impl ClientShellState {
             ResetWidth => self.keyboard_display_control(KeyCode::Home, out),
             IndexNext | IndexPrevious => self.preview_index_agent(a == IndexPrevious),
             AgentOrder => self.keyboard_display_control(KeyCode::F(6), out),
+            GroupBy => self.toggle_group_by(out),
             // Always off, with its reason: the notes are on the web page of the release.
             WhatsNew => {}
             CopyLink => self.open_copy_link(out),

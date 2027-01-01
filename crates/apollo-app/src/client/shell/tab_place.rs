@@ -5,7 +5,9 @@ use ratatui::layout::Direction;
 use ratatui::style::Color;
 
 use super::*;
-use crate::api::schema::{Method, PaneDirection, PaneStepParams, PaneTarget, TabJoinParams, TabTarget};
+use crate::api::schema::{
+    Method, PaneDirection, PaneStepParams, PaneTarget, PaneZoomMode, PaneZoomParams, TabJoinParams, TabTarget,
+};
 
 /// A tab that is held this long over another one brings that to the front.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
@@ -41,6 +43,8 @@ pub(super) struct PlaceOverlay {
     pub(super) place: Place,
     /// Where the focus was before the tab came to the front.
     pub(super) back: Option<String>,
+    /// The field was on the screen.
+    pub(super) shown: bool,
 }
 
 /// What the mouse moves, after the first cells.
@@ -188,12 +192,20 @@ impl ClientShellState {
         };
         let changes = snapshot.focused_tab_id.as_deref() != Some(into.as_str());
         let back = snapshot.focused_pane_id.clone().filter(|_| changes);
+        let is_zoomed = snapshot.tabs.iter().any(|tab| tab.tab_id == into && tab.zoomed);
+        let mut panes = snapshot.panes.iter().filter(|pane| is_zoomed && pane.tab_id == into);
+        let zoomed = panes.next().map(|pane| pane.pane_id.clone());
         if changes {
             let target = TabTarget { tab_id: into.clone() };
             self.push_endpoint_method(Method::TabFocus(target), outcome);
         }
+        if let Some(pane_id) = zoomed {
+            // Every pane of it can be chosen.
+            let zoom = PaneZoomParams { pane_id: Some(pane_id), mode: PaneZoomMode::Off };
+            self.push_endpoint_method(Method::PaneZoom(zoom), outcome);
+        }
         let place = Place { moved, into, beside: Beside::Focused, side: PaneDirection::Right };
-        self.overlay = Some(ClientShellOverlay::Place(PlaceOverlay { place, back }));
+        self.overlay = Some(ClientShellOverlay::Place(PlaceOverlay { place, back, shown: false }));
     }
 
     pub(super) fn say_why_not(&mut self, why: &str) {
@@ -245,6 +257,31 @@ impl ClientShellState {
             _ => panes.map(|hit| hit.rect).reduce(|one, other| one.union(other))?,
         };
         Some(half(area, place.side))
+    }
+
+    /// Somebody else can close what moves, or the tab, or go to another one. Then there is no place
+    /// any more, and the keys are for the program again.
+    pub(super) fn look_at_place(&mut self) {
+        let Some(ClientShellOverlay::Place(overlay)) = self.overlay.as_ref() else {
+            return;
+        };
+        let snapshot = self.snapshot.as_deref();
+        let has_tab = |id: &str| snapshot.is_some_and(|s| s.tabs.iter().any(|tab| tab.tab_id == id));
+        let has_pane = |id: &str| snapshot.is_some_and(|s| s.panes.iter().any(|p| p.pane_id == id));
+        let is_there = has_tab(&overlay.place.into)
+            && match &overlay.place.moved {
+                Moved::Tab(id) => has_tab(id),
+                Moved::Pane(id) => has_pane(id),
+            };
+        let is_marked = self.settled(&overlay.place).is_some();
+        if !is_there || (overlay.shown && !is_marked) {
+            self.overlay = None;
+            self.say_why_not("The place is not there any more");
+            return;
+        }
+        if let Some(ClientShellOverlay::Place(overlay)) = self.overlay.as_mut() {
+            overlay.shown |= is_marked;
+        }
     }
 
     /// The place that is marked now, and whether keys choose it.
@@ -394,6 +431,10 @@ impl ClientShellState {
         if goes_into_itself || !self.can_move(moved) {
             return None;
         }
+        if self.popup_terminal_id.is_some() {
+            // A card or a popup is in front of the panes.
+            return None;
+        }
         let bar = self.hits.tabs.first().map(|(rect, _)| rect.y);
         if matches!(moved, Moved::Tab(_)) && bar.is_some_and(|row| row.abs_diff(point.1) < ROWS_FROM_BAR) {
             return None;
@@ -487,19 +528,31 @@ impl ClientShellState {
         self.push_endpoint_method(method, outcome);
     }
 
-    /// Any key ends a drag of a tab or a pane, and `Esc` is only for that. The terminal may have
-    /// kept the release of the button for itself, so no more than one key goes this way.
-    pub(super) fn key_ends_drag(&mut self, key: &crate::input::TerminalKey) -> bool {
-        let drags = matches!(
-            self.chrome_drag,
-            Some(ClientChromeDrag::Tab { .. } | ClientChromeDrag::Pane { .. })
-        );
-        if !drags || matches!(key.code, KeyCode::Modifier(_)) {
+    /// Text that comes at once, such as a paste, is for no program while a place is marked. It ends
+    /// a drag, as a key does.
+    pub(super) fn place_takes_text(&mut self) -> bool {
+        matches!(self.overlay, Some(ClientShellOverlay::Place(_))) || self.end_drag()
+    }
+
+    /// Whether a tab or a pane is at the pointer.
+    pub(super) fn drags_a_program(&self) -> bool {
+        let drag = self.chrome_drag.as_ref();
+        matches!(drag, Some(ClientChromeDrag::Tab { .. } | ClientChromeDrag::Pane { .. }))
+    }
+
+    fn end_drag(&mut self) -> bool {
+        if !self.drags_a_program() {
             return false;
         }
         self.chrome_drag = None;
         (self.tab_press, self.row_press) = (None, None);
         true
+    }
+
+    /// Any key ends a drag of a tab or a pane, and `Esc` is only for that. The terminal may have
+    /// kept the release of the button for itself, so no more than one key goes this way.
+    pub(super) fn key_ends_drag(&mut self, key: &crate::input::TerminalKey) -> bool {
+        !matches!(key.code, KeyCode::Modifier(_)) && self.end_drag()
     }
 }
 
