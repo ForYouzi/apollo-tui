@@ -188,6 +188,7 @@ impl ClientShellState {
         if is_quiet && std::mem::take(&mut self.layout_writes.has_news) {
             self.keep_names_equal();
             self.join_kept(now);
+            self.stay_in_space();
         }
         let mut repaint = false;
         let writes = &mut self.layout_writes;

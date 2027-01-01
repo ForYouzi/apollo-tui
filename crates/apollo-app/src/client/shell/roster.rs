@@ -230,7 +230,7 @@ impl Roster {
             for tab in &s.tabs {
                 tabs.insert((i, tab.tab_id.as_str()), tab);
             }
-            let occupied: HashSet<_> = s.agents.iter().map(|a| a.pane_id.as_str()).collect();
+            let occupied = tree::no_terminals(e, s);
             for p in &s.panes {
                 if occupied.contains(p.pane_id.as_str())
                     || !in_scope(&e.endpoint_id, &p.workspace_id)

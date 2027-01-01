@@ -136,7 +136,7 @@ impl BySpace<'_> {
         for part in &space.parts {
             let e = self.endpoint(part.endpoint);
             let Some(s) = e.snapshot.as_deref() else { continue };
-            let occupied: HashSet<_> = s.agents.iter().map(|agent| agent.pane_id.as_str()).collect();
+            let occupied = tree::no_terminals(e, s);
             let panes = s.panes.iter().filter(|pane| {
                 let has_tab = |tab: &crate::protocol::ClientShellTab| {
                     tab.tab_id == pane.tab_id && tab.workspace_id == pane.workspace_id

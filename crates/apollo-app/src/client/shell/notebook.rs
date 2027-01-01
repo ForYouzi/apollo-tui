@@ -531,6 +531,9 @@ impl TreeView<'_> {
         } else {
             t.highlights.card
         };
+        if let Some(bg) = colors.row.bg {
+            buffer.set_style(rect, Style::default().bg(bg));
+        }
         // The edge at column 0, preview `>` at column 1, text from column 3.
         put_cells(
             buffer,
@@ -580,9 +583,13 @@ impl TreeView<'_> {
             ),
             _ => unreachable!(),
         }
-        // The workspace header before each group is the workspace click target.
-        if let Some(bg) = colors.row.bg {
-            buffer.set_style(rect, Style::default().bg(bg));
+        // A wide sign clears the cell after it, which has the ground of the sign then. The chip has
+        // one of its own. The workspace header before each group is the workspace click target.
+        for (x, y) in rect.positions().map(|at| (at.x, at.y)) {
+            if buffer[(x, y)].bg == Color::Reset {
+                let ground = buffer[(x.saturating_sub(1).max(rect.x), y)].bg;
+                buffer[(x, y)].bg = ground;
+            }
         }
         if let Some(ink) = pane.ink {
             let ink = colors.workspace_inks[ink];

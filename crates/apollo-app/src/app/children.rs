@@ -505,7 +505,7 @@ impl App {
             record.pid.is_some()
                 && !record.ends_with_parent
                 && record.label(POPUP_OF_APP).is_none()
-                && starter.is_some_and(|starter| !lives(starter))
+                && starter.is_some_and(|starter| !is_far(starter) && !lives(starter))
                 && !layout.closing.contains_key(*id)
         });
         let ids = candidates.map(|(id, _)| TerminalId::of_core(id));

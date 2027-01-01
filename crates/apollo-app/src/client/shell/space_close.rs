@@ -341,6 +341,8 @@ impl ClientShellState {
             (true, AgentStatus::Working, _) => "Was running".to_owned(),
             (true, ..) => "Away".to_owned(),
             (_, _, Some((age, _))) => format!("{} · {age}", detail.text),
+            // Nobody knows what runs there, and that helps nobody here.
+            _ if detail.status() == AgentStatus::Unknown => String::new(),
             _ => detail.text.clone(),
         };
         let found = panes.find(|one| one.pane_id == pane);

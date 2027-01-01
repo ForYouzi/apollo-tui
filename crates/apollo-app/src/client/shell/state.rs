@@ -1224,6 +1224,8 @@ pub(crate) struct ClientShellState {
     pub(super) ahead: super::typing_ahead::TypingAhead,
     pub(super) tab_bar: super::space_tabs::TabBar,
     pub(super) elsewhere: super::elsewhere::Elsewhere,
+    /// The workspace in front with its other parts, as they were when the last layouts came.
+    pub(super) front_space: Option<(super::joining::Home, Vec<super::joining::Home>)>,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
     // A prepared palette dialog is offered only until the next deliberate input.
@@ -1341,6 +1343,7 @@ impl ClientShellState {
             other_scroll: 0,
             tab_bar: Default::default(),
             elsewhere: Default::default(),
+            front_space: None,
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,
