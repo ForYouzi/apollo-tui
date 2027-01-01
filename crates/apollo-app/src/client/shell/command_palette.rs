@@ -15,6 +15,8 @@ pub(super) struct CommandPalette {
     pub anchor: Option<Box<PaletteRow>>,
     pub query: TextEditor,
     pub notice: Option<&'static str>,
+    /// The list has only the tabs where this can go.
+    pub goal: Option<super::tab_place::Moved>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +33,13 @@ enum PaletteAction {
     },
     WorkspaceScope(bool),
     TabDetachClose,
+    /// The list of tabs for it.
+    Goals(super::tab_place::Moved),
+    /// Marks the place in that tab.
+    Place {
+        moved: super::tab_place::Moved,
+        into: String,
+    },
     About,
     Apollo(ApolloCommand),
     /// The list of machines, with this search.
@@ -402,6 +411,14 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
+            PaletteAction::Goals(moved) => {
+                self.open_goals(moved.clone(), outcome);
+                return;
+            }
+            PaletteAction::Place { moved, into } => {
+                self.open_place(moved.clone(), into.clone(), outcome);
+                return;
+            }
             PaletteAction::About => self.open_about(),
             PaletteAction::RenameAgent(id) => {
                 self.open_agent_rename_for(&shown.endpoint, id, outcome);
@@ -495,6 +512,12 @@ impl ClientShellState {
             WorkspaceMenu => self.open_focused_context_menu(7),
             TabMenu => self.open_focused_context_menu(8),
             PaneMenu => self.open_focused_context_menu(9),
+            JoinTab => {
+                let tab = self.snapshot.as_deref().and_then(|s| s.focused_tab_id.clone());
+                if let Some(tab) = tab {
+                    self.open_goals(super::tab_place::Moved::Tab(tab), out);
+                }
+            }
             GlobalMenu if self.snapshot.is_some() => self.toggle_global_menu(),
             GlobalMenu => {}
             Earlier | Later => self.reorder_focused_workspace(a == Earlier, out),

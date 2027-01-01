@@ -59,6 +59,7 @@ mod start_agent;
 mod state;
 mod surface_patch;
 mod tab_look;
+mod tab_place;
 mod text_editor;
 mod typing_ahead;
 mod word_selection;

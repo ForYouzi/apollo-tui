@@ -283,6 +283,12 @@ impl TabLook {
         look
     }
 
+    /// Its name alone, without position and icon.
+    pub(super) fn name(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> String {
+        let cached = self.titles.as_deref().and_then(|titles| titles.names.get(&tab.tab_id));
+        cached.map_or_else(|| tab_title(tab, snapshot).1, |title| title.value.clone())
+    }
+
     /// The full label as pieces.
     pub(crate) fn pieces(
         &self,

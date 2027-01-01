@@ -387,10 +387,10 @@ pub struct Keybinds {
     pub focus_pane_down: ActionKeybinds,
     pub focus_pane_up: ActionKeybinds,
     pub focus_pane_right: ActionKeybinds,
-    pub swap_pane_left: ActionKeybinds,
-    pub swap_pane_down: ActionKeybinds,
-    pub swap_pane_up: ActionKeybinds,
-    pub swap_pane_right: ActionKeybinds,
+    pub move_pane_left: ActionKeybinds,
+    pub move_pane_down: ActionKeybinds,
+    pub move_pane_up: ActionKeybinds,
+    pub move_pane_right: ActionKeybinds,
     pub cycle_pane_next: ActionKeybinds,
     pub cycle_pane_previous: ActionKeybinds,
     pub last_pane: ActionKeybinds,
@@ -565,10 +565,10 @@ impl Config {
             focus_pane_down: empty_action!(),
             focus_pane_up: empty_action!(),
             focus_pane_right: empty_action!(),
-            swap_pane_left: empty_action!(),
-            swap_pane_down: empty_action!(),
-            swap_pane_up: empty_action!(),
-            swap_pane_right: empty_action!(),
+            move_pane_left: empty_action!(),
+            move_pane_down: empty_action!(),
+            move_pane_up: empty_action!(),
+            move_pane_right: empty_action!(),
             cycle_pane_next: empty_action!(),
             cycle_pane_previous: empty_action!(),
             last_pane: empty_action!(),
@@ -719,10 +719,10 @@ impl Config {
             apply_action!(keybinds.focus_pane_down, focus_pane_down, source);
             apply_action!(keybinds.focus_pane_up, focus_pane_up, source);
             apply_action!(keybinds.focus_pane_right, focus_pane_right, source);
-            apply_action!(keybinds.swap_pane_left, swap_pane_left, source);
-            apply_action!(keybinds.swap_pane_down, swap_pane_down, source);
-            apply_action!(keybinds.swap_pane_up, swap_pane_up, source);
-            apply_action!(keybinds.swap_pane_right, swap_pane_right, source);
+            apply_action!(keybinds.move_pane_left, move_pane_left, source);
+            apply_action!(keybinds.move_pane_down, move_pane_down, source);
+            apply_action!(keybinds.move_pane_up, move_pane_up, source);
+            apply_action!(keybinds.move_pane_right, move_pane_right, source);
             apply_action!(keybinds.last_pane, last_pane, source);
             apply_action!(keybinds.cycle_pane_next, cycle_pane_next, source);
             apply_action!(keybinds.cycle_pane_previous, cycle_pane_previous, source);
@@ -2405,28 +2405,28 @@ switch_tab = "prefix+?"
             .iter()
             .all(|binding| binding.trigger.is_prefix()));
         assert_eq!(
-            binding_triggers(&kb.swap_pane_left),
+            binding_triggers(&kb.move_pane_left),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('h'),
                 KeyModifiers::ALT
             ))]
         );
         assert_eq!(
-            binding_triggers(&kb.swap_pane_down),
+            binding_triggers(&kb.move_pane_down),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('j'),
                 KeyModifiers::ALT
             ))]
         );
         assert_eq!(
-            binding_triggers(&kb.swap_pane_up),
+            binding_triggers(&kb.move_pane_up),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('k'),
                 KeyModifiers::ALT
             ))]
         );
         assert_eq!(
-            binding_triggers(&kb.swap_pane_right),
+            binding_triggers(&kb.move_pane_right),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('l'),
                 KeyModifiers::ALT
@@ -2473,7 +2473,7 @@ previous_workspace = "prefix+alt+l"
                 KeyModifiers::ALT
             ))]
         );
-        assert!(kb.swap_pane_right.bindings.is_empty());
+        assert!(kb.move_pane_right.bindings.is_empty());
     }
 
     #[test]
@@ -2499,7 +2499,7 @@ prefix = "right"
             r#"
 [keys]
 previous_workspace = "prefix+shift+l"
-swap_pane_right = "prefix+shift+l"
+move_pane_right = "prefix+shift+l"
 "#,
         )
         .unwrap();
@@ -2514,11 +2514,25 @@ swap_pane_right = "prefix+shift+l"
                 KeyModifiers::SHIFT
             ))]
         );
-        assert!(kb.swap_pane_right.bindings.is_empty());
+        assert!(kb.move_pane_right.bindings.is_empty());
         assert!(diagnostics.iter().any(|diag| {
             diag.contains("kept keys.previous_workspace")
-                && diag.contains("disabled keys.swap_pane_right")
+                && diag.contains("disabled keys.move_pane_right")
         }));
+    }
+
+    #[test]
+    fn the_older_names_of_the_keys_that_move_a_pane_go_on_to_work() {
+        let config: Config = toml::from_str(
+            "[keys]\nswap_pane_left = \"prefix+y\"\nswap_pane_up = \"prefix+u\"\nmove_pane_up = \"prefix+i\"\n",
+        )
+        .unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        let keys = config.keybinds();
+        let prefix = |key| vec![BindingTrigger::Prefix((KeyCode::Char(key), KeyModifiers::empty()))];
+        assert_eq!(binding_triggers(&keys.move_pane_left), prefix('y'));
+        assert_eq!(binding_triggers(&keys.move_pane_up), prefix('i'), "the new name counts");
+        assert!(config.keys.key_field_is_user_configured("move_pane_left"));
     }
 
     #[test]

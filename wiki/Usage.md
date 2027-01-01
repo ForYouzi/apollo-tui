@@ -199,6 +199,28 @@ The same holds after core or the computer restarts. An empty shell is not an age
 
 The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+` new-tab button. Until core tells the name of a tab, Apollo shows the name of its agent, else `Tab`. See [Configuration](Configuration) for every tab key.
 
+## Move tabs and panes
+
+The programs run on while you move them.
+
+**One step.** `prefix+alt+h`, `j`, `k` and `l` move the focused pane one step left, down, up or right. It goes past the pane beside it, into the column or row beside it, or out of its own one. So two panes side by side can become one above the other. At the edge Apollo says so, such as `Already at the left`. A zoomed tab ends its zoom first.
+
+**A tab into another tab.** The whole tab goes there with all its splits. Its name goes away. A tab with one pane gives the name that you gave it to that pane. A workspace closes with its last tab, and the yellow field says so before.
+
+- With the keys: press `prefix+shift+t`, choose the tab, and press `Enter`. Apollo shows that tab with a yellow field where yours goes. The arrows choose the side and `Tab` chooses another pane, or all of the tab. `Enter` puts it there. `Esc` goes back to where you were.
+- With the mouse: drag the tab onto a pane. The field marks the side nearest to the pointer. Hold the tab for half a second over another one to bring that to the front. `Esc`, or a drop on no pane, leaves all as it was. A drag along the tab bar sorts the tabs.
+
+**A pane beside another pane.** Drag its row in the sidebar onto a side of the other pane. Or choose `Move pane...` in its menu or in the palette, then a tab and a side. `Move pane to new tab` gives it a tab of its own.
+
+In a script:
+
+```sh
+apollo tab join <tab-id> --into <tab-id> [--target-pane <pane-id>] [--side left|right|up|down]
+apollo pane move <pane-id> --direction left|right|up|down [--beside <pane-id>]
+```
+
+Without `--beside` the pane goes one step. When it can't, the answer has `"changed": false`.
+
 ## Start an agent
 
 Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list.

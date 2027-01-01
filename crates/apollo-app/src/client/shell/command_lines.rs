@@ -2,7 +2,8 @@
 use super::*;
 use crate::api::schema::{
     AgentReattachParams, AgentStatus, AgentTarget, PaneInputSetParams, PaneMoveDestination,
-    PaneMoveParams, PaneRenameParams, PaneRightClickTarget, PaneSwapParams, SplitDirection,
+    PaneDirection, PaneMoveParams, PaneRenameParams, PaneRightClickTarget, PaneSwapParams, SplitDirection,
+    TabJoinParams,
 };
 
 /// Other words for a row, which the search finds too.
@@ -27,6 +28,8 @@ pub(super) fn other_words(id: &str) -> &'static str {
         "stop_background_agent" => "end kill detached",
         "close_tab_keep_agents" => "background detach",
         "swap_pane" => "exchange",
+        "move_tab_to_tab" | "join_tab" => "merge join side by side split",
+        "move_pane_left" | "move_pane_down" | "move_pane_up" | "move_pane_right" => "swap arrange",
         "zoom" => "full size maximize",
         "worktree_group" => "fold unfold",
         _ => "",
@@ -39,6 +42,7 @@ pub(super) fn target_of(method: &Method) -> Option<&str> {
         Method::AgentReattach(params) => Some(&params.target),
         Method::AgentStop(target) => Some(&target.target),
         Method::PaneSwap(params) => params.target_pane_id.as_deref(),
+        Method::TabJoin(params) => Some(&params.into_tab_id),
         Method::PaneMove(params) => match &params.destination {
             PaneMoveDestination::Tab { tab_id, .. } => Some(tab_id),
             PaneMoveDestination::NewTab { workspace_id, .. } => workspace_id.as_deref(),
@@ -105,6 +109,7 @@ impl ClientShellState {
 
     pub(super) fn unbound_lines(&self, s: &ClientShellSnapshot) -> Vec<PaletteRow> {
         let mut rows = self.agent_lines(s);
+        rows.extend(self.join_lines(s));
         rows.extend(self.pane_lines(s));
         rows.push(self.worktree_group_line(s));
         rows
@@ -227,6 +232,29 @@ impl ClientShellState {
         row
     }
 
+    fn join_lines(&self, s: &ClientShellSnapshot) -> Vec<PaletteRow> {
+        let Some(tab_id) = s.focused_tab_id.clone() else {
+            return Vec::new();
+        };
+        let tabs = self.tabs_for(&super::super::tab_place::Moved::Tab(tab_id.clone()));
+        let row = |(into, workspace): (String, String)| {
+            let same = s.workspaces.iter().any(|space| {
+                Some(&space.workspace_id) == s.focused_workspace_id.as_ref() && space.label == workspace
+            });
+            let name = self.tab_name(&into);
+            let of = if same { String::new() } else { format!(" · {workspace}") };
+            let method = Method::TabJoin(TabJoinParams {
+                tab_id: tab_id.clone(),
+                into_tab_id: into,
+                target_pane_id: None,
+                side: PaneDirection::Right,
+                focus: true,
+            });
+            self.line("move_tab_to_tab", "Tabs", format!("Move tab to tab · {name}{of}"), Ok(method))
+        };
+        tabs.into_iter().map(row).collect()
+    }
+
     fn pane_lines(&self, s: &ClientShellSnapshot) -> Vec<PaletteRow> {
         let active = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
         let facts = active.and_then(|endpoint| endpoint.facts.as_deref());
@@ -271,6 +299,13 @@ impl ClientShellState {
             let label = format!("Move pane to tab · {}", tab.label);
             rows.push(self.line("move_pane_to_tab", GROUP, label, to(destination)));
         }
+        let mut place = self.line("move_pane_place", GROUP, "Move pane...", Err(NONE));
+        if let Some(pane) = pane {
+            place.action = PaletteAction::Goals(super::super::tab_place::Moved::Pane(pane.pane_id.clone()));
+            let alone = s.tabs.len() == 1 && only_in_tab;
+            place.disabled = if alone { Some("no other pane or tab") } else { None };
+        }
+        rows.push(place);
         let new_tab = to(PaneMoveDestination::NewTab {
             workspace_id: None,
             label: None,

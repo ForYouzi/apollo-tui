@@ -711,7 +711,7 @@ fn get_ratio_at(node: &Node, path: &[bool]) -> Option<f32> {
     }
 }
 
-fn split_rect(area: Rect, direction: Direction, ratio: f32) -> (Rect, Rect) {
+pub(crate) fn split_rect(area: Rect, direction: Direction, ratio: f32) -> (Rect, Rect) {
     match direction {
         Direction::Horizontal => {
             let first_w = ((area.width as f32) * ratio).round() as u16;

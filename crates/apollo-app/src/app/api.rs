@@ -7,6 +7,7 @@ mod env;
 mod integrations;
 mod layouts;
 mod mailbox;
+mod moves;
 mod panes;
 mod paths;
 pub(crate) mod plugins;
@@ -970,6 +971,10 @@ impl App {
             Method::TabFocus(target) => return self.handle_tab_focus(request.id, target),
             Method::TabRename(params) => return self.handle_tab_rename(request.id, params),
             Method::TabMove(params) => return self.handle_tab_move(request.id, params),
+            // With core these have their answer already.
+            Method::TabJoin(_) | Method::PaneStep(_) => {
+                return responses::encode_error(request.id, "no_core", "this needs apollo-core");
+            }
             Method::TabClose(target) => return self.handle_tab_close(request.id, target),
             Method::TabDetachClose(params) => {
                 return self.handle_tab_detach_close(request.id, params);

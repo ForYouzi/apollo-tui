@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use apollo_layout::{Intent, Made, Refused};
 use serde_json::{json, Value};
 
 use super::followed_agents::Agents;
@@ -724,6 +725,20 @@ impl App {
         self.settle(result)
     }
 
+    /// Changes the shared layout by a rule of the crate, which also moves what this program doesn't
+    /// show. What the state has and nobody wrote yet comes before it.
+    pub(super) fn change_by_rule(
+        &mut self,
+        intent: impl Fn(&Layout) -> Intent,
+    ) -> Result<Result<Made, Refused>, ChangeError> {
+        self.change_layout(|_| ())?;
+        let Some(shared) = self.on_core.as_ref().map(|on| on.shared.clone()) else {
+            return Err(ChangeError::Store("this needs apollo-core".into()));
+        };
+        let result = shared.intend(self, intent);
+        self.settle(result)
+    }
+
     /// The end of a change: its events count, or never happened.
     fn settle<R>(&mut self, result: Result<R, ChangeError>) -> Result<R, ChangeError> {
         self.settle_events(&result);
@@ -902,7 +917,13 @@ impl App {
         request: crate::api::schema::Request,
         mut answer: impl FnMut(&mut Self, crate::api::schema::Request) -> String,
     ) -> String {
-        if self.on_core.is_none() || !changes_layout(&request.method) {
+        if self.on_core.is_none() {
+            return answer(self, request);
+        }
+        if let Some(answer) = self.answer_move_by_rule(&request) {
+            return answer;
+        }
+        if !changes_layout(&request.method) {
             return answer(self, request);
         }
         let request = match self.bind_target(request) {

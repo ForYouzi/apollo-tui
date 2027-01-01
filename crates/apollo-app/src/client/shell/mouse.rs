@@ -1,3 +1,4 @@
+use super::tab_place::{Dragged, Moved};
 use super::*;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
@@ -346,6 +347,7 @@ impl ClientShellState {
         now: std::time::Instant,
     ) -> ClientShellInput {
         let mut outcome = ClientShellInput::default();
+        self.tick_held_tab(now, &mut outcome);
         if self
             .selection_repaint_deadline
             .is_some_and(|deadline| now >= deadline)
@@ -444,6 +446,16 @@ impl ClientShellState {
             }
         };
         ((pointer + grab_offset - origin) as f32 / f32::from(length.max(1))).clamp(0.1, 0.9)
+    }
+
+    /// The pane that this row can take along.
+    fn pane_of_row(&self, id: &tree::TreeId) -> Option<String> {
+        let ClientNavigatorTarget::Pane { endpoint_id, pane_id } = &id.target else {
+            return None;
+        };
+        let panes = &self.snapshot.as_deref()?.panes;
+        let here = *endpoint_id == self.active_endpoint_id && !id.detached;
+        (here && panes.iter().any(|pane| pane.pane_id == *pane_id)).then(|| pane_id.clone())
     }
 
     fn tab_drop_index_at(&self, point: (u16, u16)) -> Option<usize> {
@@ -700,6 +712,10 @@ impl ClientShellState {
         }
         if matches!(self.overlay, Some(ClientShellOverlay::StartAgent(_))) {
             self.start_agent_mouse(mouse, outcome);
+            return;
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::Place(_))) {
+            self.place_mouse(mouse, outcome);
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
@@ -1107,7 +1123,14 @@ impl ClientShellState {
                     }
                     return;
                 }
-                Some(ClientChromeDrag::Tab { .. }) => {
+                Some(ClientChromeDrag::Pane { pane_id, .. }) => {
+                    let moved = Moved::Pane(pane_id.clone());
+                    outcome.repaint |= self.drag_over(&moved, point, std::time::Instant::now());
+                    return;
+                }
+                Some(ClientChromeDrag::Tab { tab_id, .. }) => {
+                    let moved = Moved::Tab(tab_id.clone());
+                    outcome.repaint |= self.drag_over(&moved, point, std::time::Instant::now());
                     let insert_index = self.tab_drop_index_at(point);
                     if let Some(ClientChromeDrag::Tab {
                         insert_index: current,
@@ -1157,15 +1180,32 @@ impl ClientShellState {
                     .column
                     .abs_diff(press.start_column)
                     .max(mouse.row.abs_diff(press.start_row));
-                if delta >= 1 {
-                    if let Some(insert_index) = self.tab_drop_index_at(point) {
-                        self.chrome_drag = Some(ClientChromeDrag::Tab {
-                            tab_id: press.tab_id.clone(),
-                            workspace_id: press.workspace_id.clone(),
-                            insert_index: Some(insert_index),
-                        });
-                        outcome.repaint = true;
-                    }
+                let moved = Moved::Tab(press.tab_id.clone());
+                // A hand that only clicks can slip by a row.
+                let in_the_bar = self.tab_drop_index_at(point).is_some();
+                if delta >= 1 && in_the_bar || mouse.row.abs_diff(press.start_row) >= 2 {
+                    self.chrome_drag = Some(ClientChromeDrag::Tab {
+                        tab_id: press.tab_id.clone(),
+                        workspace_id: press.workspace_id.clone(),
+                        insert_index: self.tab_drop_index_at(point),
+                        dragged: Dragged::default(),
+                    });
+                    self.drag_over(&moved, point, std::time::Instant::now());
+                    outcome.repaint = true;
+                }
+                return;
+            }
+            if let Some(press) = self.row_press.as_ref() {
+                // A hand that only clicks can slip by a cell.
+                let slip = mouse.column.abs_diff(press.start.0).max(mouse.row.abs_diff(press.start.1));
+                if slip >= 2 {
+                    let moved = Moved::Pane(press.pane_id.clone());
+                    self.chrome_drag = Some(ClientChromeDrag::Pane {
+                        pane_id: press.pane_id.clone(),
+                        dragged: Dragged::default(),
+                    });
+                    self.drag_over(&moved, point, std::time::Instant::now());
+                    outcome.repaint = true;
                 }
                 return;
             }
@@ -1174,12 +1214,19 @@ impl ClientShellState {
             if let Some(drag) = self.chrome_drag.take() {
                 let press = self.workspace_press.take();
                 self.tab_press = None;
+                self.row_press = None;
                 match drag {
+                    ClientChromeDrag::Pane { pane_id, .. } => {
+                        self.drop_at(&Moved::Pane(pane_id), point, outcome);
+                    }
                     ClientChromeDrag::Tab {
                         tab_id,
                         workspace_id,
                         ..
                     } => {
+                        if self.drop_at(&Moved::Tab(tab_id.clone()), point, outcome) {
+                            return;
+                        }
                         let insert_index = self.tab_drop_index_at(point);
                         let valid_drop = self.snapshot.as_deref().is_some_and(|snapshot| {
                             snapshot.focused_workspace_id.as_deref() == Some(workspace_id.as_str())
@@ -1291,6 +1338,9 @@ impl ClientShellState {
                     | ClientChromeDrag::HelpScrollbar { .. }
                     | ClientChromeDrag::NavigatorScrollbar { .. } => {}
                 }
+                return;
+            }
+            if self.row_press.take().is_some() {
                 return;
             }
             if let Some(press) = self.workspace_press.take() {
@@ -1923,6 +1973,7 @@ impl ClientShellState {
                 let previous_pane_click = self.last_pane_click.take();
                 self.workspace_press = None;
                 self.tab_press = None;
+                self.row_press = None;
                 self.chrome_drag = None;
                 // The toggle is painted over the agent scrollbar's last cell.
                 if super::contains(self.hits.sidebar_toggle, point) {
@@ -2066,6 +2117,10 @@ impl ClientShellState {
                     }
                     if !matches!(id.target, ClientNavigatorTarget::Workspace { .. }) {
                         self.accept_tree(&id, outcome);
+                        self.row_press = self.pane_of_row(&id).map(|pane_id| ClientRowPress {
+                            pane_id,
+                            start: point,
+                        });
                         return;
                     }
                 }

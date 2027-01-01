@@ -108,9 +108,8 @@ dependencies = [
 
 [[package]]
 name = "apollo-layout"
-version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "876e7fc18e8c32e992d6045d5dcc0ac24fdf80090c2d2f9ed8a7e38705276aab"
+version = "0.0.5"
+source = "git+https://github.com/apollo-dev-tools/apollo-core?rev=5c2142357fb8828bb223bc225d64f3e00ab6d08e#5c2142357fb8828bb223bc225d64f3e00ab6d08e"
 dependencies = [
  "libc",
  "serde",

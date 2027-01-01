@@ -42,6 +42,19 @@ impl ClientShellState {
         }
     }
 
+    /// The tabs where it can go.
+    fn goal_rows(&self, moved: &super::super::tab_place::Moved, query: &str) -> Vec<PaletteRow> {
+        let query = query.to_lowercase();
+        let tabs = self.tabs_for(moved).into_iter().map(|(into, workspace)| {
+            let name = self.tab_name(&into);
+            let action = PaletteAction::Place { moved: moved.clone(), into };
+            let label = format!("{name} · {workspace}");
+            self.catalog_row("move_into_tab", "Tabs", label, String::new(), action)
+        });
+        tabs.filter(|row| query.split_whitespace().all(|word| row.label.to_lowercase().contains(word)))
+            .collect()
+    }
+
     pub(in crate::client::shell) fn palette_rows(
         &self,
         palette: &CommandPalette,
@@ -49,6 +62,9 @@ impl ClientShellState {
         let Some(s) = self.snapshot.as_deref() else {
             return Vec::new();
         };
+        if let Some(moved) = &palette.goal {
+            return self.goal_rows(moved, &palette.query);
+        }
         let keys = &self.config.keybinds.keybinds;
         let mut rows = Vec::new();
         for spec in crate::input::COMMANDS {
@@ -366,6 +382,10 @@ impl ClientShellState {
                 }
                 WorkspaceMenu if row.workspace.is_none() => Some(spec.context),
                 TabMenu if row.tab.is_none() => Some(spec.context),
+                JoinTab if s.tabs.len() < 2 => Some("no other tab"),
+                JoinTab if !self.supports_endpoint_method_name("tab.join") => {
+                    Some("not supported by endpoint")
+                }
                 PaneMenu if row.pane.is_none() => Some(spec.context),
                 _ => None,
             };

@@ -414,14 +414,14 @@ pub struct KeysConfig {
     pub focus_pane_up: BindingConfig,
     /// Focus the pane to the right. Default: "prefix+l".
     pub focus_pane_right: BindingConfig,
-    /// Swap the focused pane with the pane to the left. Default: "prefix+alt+h".
-    pub swap_pane_left: BindingConfig,
-    /// Swap the focused pane with the pane below. Default: "prefix+alt+j".
-    pub swap_pane_down: BindingConfig,
-    /// Swap the focused pane with the pane above. Default: "prefix+alt+k".
-    pub swap_pane_up: BindingConfig,
-    /// Swap the focused pane with the pane to the right. Default: "prefix+alt+l".
-    pub swap_pane_right: BindingConfig,
+    /// Move the focused pane one step left. `swap_pane_left` is the older name. Default: "prefix+alt+h".
+    pub move_pane_left: BindingConfig,
+    /// Move the focused pane one step down. `swap_pane_down` is the older name. Default: "prefix+alt+j".
+    pub move_pane_down: BindingConfig,
+    /// Move the focused pane one step up. `swap_pane_up` is the older name. Default: "prefix+alt+k".
+    pub move_pane_up: BindingConfig,
+    /// Move the focused pane one step right. `swap_pane_right` is the older name. Default: "prefix+alt+l".
+    pub move_pane_right: BindingConfig,
     /// Cycle to the next pane. Default: "prefix+o".
     pub cycle_pane_next: BindingConfig,
     /// Cycle to the previous pane. Default: "prefix+shift+tab".
@@ -556,12 +556,21 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_pane_right: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    move_pane_left: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    move_pane_down: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    move_pane_up: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    move_pane_right: Option<BindingConfig>,
+    // The names of `move_pane_*` before 1.1.0. They are read, and never written.
+    #[serde(skip_serializing)]
     swap_pane_left: Option<BindingConfig>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing)]
     swap_pane_down: Option<BindingConfig>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing)]
     swap_pane_up: Option<BindingConfig>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing)]
     swap_pane_right: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cycle_pane_next: Option<BindingConfig>,
@@ -611,8 +620,18 @@ impl<'de> Deserialize<'de> for KeysConfig {
     where
         D: Deserializer<'de>,
     {
-        let input = KeysConfigOverlay::deserialize(deserializer)?;
+        let mut input = KeysConfigOverlay::deserialize(deserializer)?;
         let mut keys = KeysConfig::default();
+
+        // With both names in the file, the new one counts.
+        for (new, old) in [
+            (&mut input.move_pane_left, input.swap_pane_left.take()),
+            (&mut input.move_pane_down, input.swap_pane_down.take()),
+            (&mut input.move_pane_up, input.swap_pane_up.take()),
+            (&mut input.move_pane_right, input.swap_pane_right.take()),
+        ] {
+            *new = new.take().or(old);
+        }
 
         let prefix_was_supplied = input.prefix.is_some() || input.extra_prefixes.is_some();
         let mut prefix_values = Vec::new();
@@ -686,10 +705,10 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(focus_pane_down);
         apply_field!(focus_pane_up);
         apply_field!(focus_pane_right);
-        apply_field!(swap_pane_left);
-        apply_field!(swap_pane_down);
-        apply_field!(swap_pane_up);
-        apply_field!(swap_pane_right);
+        apply_field!(move_pane_left);
+        apply_field!(move_pane_down);
+        apply_field!(move_pane_up);
+        apply_field!(move_pane_right);
         apply_field!(cycle_pane_next);
         apply_field!(cycle_pane_previous);
         apply_field!(last_pane);
@@ -793,10 +812,10 @@ impl KeysConfig {
         copy_effective_action_field!(focus_pane_down, keybinds.focus_pane_down);
         copy_effective_action_field!(focus_pane_up, keybinds.focus_pane_up);
         copy_effective_action_field!(focus_pane_right, keybinds.focus_pane_right);
-        copy_effective_action_field!(swap_pane_left, keybinds.swap_pane_left);
-        copy_effective_action_field!(swap_pane_down, keybinds.swap_pane_down);
-        copy_effective_action_field!(swap_pane_up, keybinds.swap_pane_up);
-        copy_effective_action_field!(swap_pane_right, keybinds.swap_pane_right);
+        copy_effective_action_field!(move_pane_left, keybinds.move_pane_left);
+        copy_effective_action_field!(move_pane_down, keybinds.move_pane_down);
+        copy_effective_action_field!(move_pane_up, keybinds.move_pane_up);
+        copy_effective_action_field!(move_pane_right, keybinds.move_pane_right);
         copy_effective_action_field!(cycle_pane_next, keybinds.cycle_pane_next);
         copy_effective_action_field!(cycle_pane_previous, keybinds.cycle_pane_previous);
         copy_effective_action_field!(last_pane, keybinds.last_pane);
@@ -1162,10 +1181,10 @@ impl Default for KeysConfig {
             focus_pane_down: BindingConfig::one("prefix+j"),
             focus_pane_up: BindingConfig::one("prefix+k"),
             focus_pane_right: BindingConfig::one("prefix+l"),
-            swap_pane_left: BindingConfig::one("prefix+alt+h"),
-            swap_pane_down: BindingConfig::one("prefix+alt+j"),
-            swap_pane_up: BindingConfig::one("prefix+alt+k"),
-            swap_pane_right: BindingConfig::one("prefix+alt+l"),
+            move_pane_left: BindingConfig::one("prefix+alt+h"),
+            move_pane_down: BindingConfig::one("prefix+alt+j"),
+            move_pane_up: BindingConfig::one("prefix+alt+k"),
+            move_pane_right: BindingConfig::one("prefix+alt+l"),
             cycle_pane_next: BindingConfig::one("prefix+o"),
             cycle_pane_previous: BindingConfig::one("prefix+shift+tab"),
             last_pane: BindingConfig::Many(vec!["prefix+tab".into(), "prefix+;".into()]),

@@ -841,7 +841,15 @@ impl ClientShellState {
             occlusion.cover(bar);
         }
         let mut about_max_scroll = None;
-        if let Some(overlay) = self.overlay.as_ref() {
+        if self.marked_place().is_some() {
+            let mut composed = frame.to_ratatui_buffer()?;
+            if let Some(field) = self.draw_place(&mut composed) {
+                occlusion.cover(field);
+                frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+            }
+        }
+        let overlay = self.overlay.as_ref();
+        if let Some(overlay) = overlay.filter(|one| !matches!(one, ClientShellOverlay::Place(_))) {
             let mut composed = frame.to_ratatui_buffer()?;
             let cursor = if let ClientShellOverlay::ContextMenu(menu) = overlay {
                 let rendered =

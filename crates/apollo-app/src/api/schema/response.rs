@@ -16,7 +16,7 @@ use super::plugins::{
     PluginPaneInfo,
 };
 use super::session::SessionSnapshot;
-use super::tabs::TabInfo;
+use super::tabs::{TabInfo, TabJoinResult};
 use super::workspaces::WorkspaceInfo;
 use super::worktrees::{WorktreeInfo, WorktreeSourceInfo};
 
@@ -132,6 +132,9 @@ pub enum ResponseResult {
     },
     PaneMove {
         move_result: PaneMoveResult,
+    },
+    TabJoin {
+        join: TabJoinResult,
     },
     PaneZoom {
         zoom: PaneZoomResult,

@@ -25,6 +25,7 @@ mod crash;
 mod document;
 mod hold;
 mod lease;
+mod moves;
 mod repair;
 
 type Hook = Box<dyn FnMut(&str, &str) + Send>;

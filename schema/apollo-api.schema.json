@@ -3430,6 +3430,35 @@
           ],
           "type": "object"
         },
+        "PaneStepParams": {
+          "description": "The pane goes one step to this side, which can change the splits.",
+          "properties": {
+            "beside_pane_id": {
+              "description": "It goes to this side of that pane instead, which can be in another tab.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "direction": {
+              "$ref": "#/schemas/request/$defs/PaneDirection"
+            },
+            "focus": {
+              "default": false,
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "direction"
+          ],
+          "type": "object"
+        },
         "PaneSwapParams": {
           "properties": {
             "direction": {
@@ -4426,6 +4455,37 @@
           ],
           "type": "object"
         },
+        "TabJoinParams": {
+          "description": "The whole tab goes into another one, as one side of a new split.",
+          "properties": {
+            "focus": {
+              "default": false,
+              "type": "boolean"
+            },
+            "into_tab_id": {
+              "type": "string"
+            },
+            "side": {
+              "$ref": "#/schemas/request/$defs/PaneDirection",
+              "default": "right"
+            },
+            "tab_id": {
+              "type": "string"
+            },
+            "target_pane_id": {
+              "description": "Beside this pane, and not beside all of the tab.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "tab_id",
+            "into_tab_id"
+          ],
+          "type": "object"
+        },
         "TabListParams": {
           "properties": {
             "workspace_id": {
@@ -5403,6 +5463,22 @@
         {
           "properties": {
             "method": {
+              "const": "tab.join",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TabJoinParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "tab.detach_close",
               "type": "string"
             },
@@ -5712,6 +5788,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneMoveParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.step",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneStepParams"
             }
           },
           "required": [
@@ -8813,11 +8905,25 @@
           "type": "object"
         },
         "PaneMoveReason": {
-          "enum": [
-            "same_tab",
-            "zoomed_tab"
-          ],
-          "type": "string"
+          "oneOf": [
+            {
+              "enum": [
+                "same_tab",
+                "zoomed_tab"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "edge",
+              "description": "The pane is at the edge of its tab on that side.",
+              "type": "string"
+            },
+            {
+              "const": "only_pane",
+              "description": "Its tab has no other pane.",
+              "type": "string"
+            }
+          ]
         },
         "PaneMoveResult": {
           "properties": {
@@ -10342,6 +10448,22 @@
             },
             {
               "properties": {
+                "join": {
+                  "$ref": "#/schemas/success_response/$defs/TabJoinResult"
+                },
+                "type": {
+                  "const": "tab_join",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "join"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "type": {
                   "const": "pane_zoom",
                   "type": "string"
@@ -11381,6 +11503,41 @@
             "focused",
             "pane_count",
             "agent_status"
+          ],
+          "type": "object"
+        },
+        "TabJoinResult": {
+          "properties": {
+            "closed_workspace_id": {
+              "description": "The workspace of the tab, when this was its last one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "layout": {
+              "$ref": "#/schemas/success_response/$defs/PaneLayoutSnapshot"
+            },
+            "pane": {
+              "$ref": "#/schemas/success_response/$defs/PaneInfo",
+              "description": "The pane that had the focus in the tab that went."
+            },
+            "previous_tab_id": {
+              "type": "string"
+            },
+            "previous_workspace_id": {
+              "type": "string"
+            },
+            "tab": {
+              "$ref": "#/schemas/success_response/$defs/TabInfo"
+            }
+          },
+          "required": [
+            "previous_tab_id",
+            "previous_workspace_id",
+            "pane",
+            "tab",
+            "layout"
           ],
           "type": "object"
         },

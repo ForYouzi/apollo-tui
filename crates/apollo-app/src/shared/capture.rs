@@ -223,6 +223,7 @@ fn capture_space(
             |old| same_name(&old.name, &workspace.custom_name),
         ),
         asked_for: old.and_then(|old| old.asked_for.clone()),
+        group: old.map(|old| old.group.clone()).unwrap_or_default(),
         cwd,
         worktree: workspace.worktree_space.as_ref().map(|space| Worktree {
             extra: old

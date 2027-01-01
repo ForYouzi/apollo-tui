@@ -12,6 +12,7 @@ pub(in crate::client::shell) use overlays::help_lines;
 
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
 pub(super) use overlays::{
+    wrap_words,
     render_client_overlay, render_command_palette, render_context_menu, render_global_menu,
     render_machine_overlay, render_start_agent_overlay,
     render_rename_overlay,

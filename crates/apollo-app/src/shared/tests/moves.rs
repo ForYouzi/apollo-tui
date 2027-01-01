@@ -1,0 +1,106 @@
+//! A whole tab goes into another tab, and a pane moves one step.
+use apollo_layout::{Intent, Refused, Side, What};
+
+use super::change::two;
+use super::*;
+
+/// The programs of each tab from left to right, and from top to bottom.
+fn tabs(process: &Process) -> Vec<Vec<String>> {
+    let tabs = process.app.state.workspaces.iter().flat_map(|space| &space.tabs);
+    let programs = |tab: &crate::workspace::Tab| {
+        let ids = tab.layout.pane_ids();
+        ids.iter().map(|id| tab.panes[id].attached_terminal_id.to_string()).collect()
+    };
+    tabs.map(programs).collect()
+}
+
+fn merge(tab: &str, into: What, before: bool) -> Intent {
+    Intent::MergeTab { tab: tab.into(), into, split: Split::Right, ratio: 0.5, before }
+}
+
+impl Process {
+    fn intend(&mut self, intent: impl Fn(&Layout) -> Intent) -> Result<apollo_layout::Made, Refused> {
+        let shared = self.shared.clone();
+        self.here(|process| shared.intend(process, intent)).unwrap()
+    }
+}
+
+#[test]
+fn a_tab_goes_into_another_with_its_programs_and_both_processes_see_it() {
+    let (fake, mut a, mut b) = two();
+    let one = a.new_workspace("one");
+    a.split(&one, Direction::Vertical, "below");
+    a.new_tab(&one, "second");
+    let two = a.new_workspace("two");
+    b.refresh();
+    assert_eq!(tabs(&b), [vec!["t1", "t2"], vec!["t3"], vec!["t4"]]);
+
+    let tab = fake.layout().space(&one).unwrap().tabs[0].id.clone();
+    let into = fake.layout().space(&one).unwrap().tabs[1].id.clone();
+    b.intend(|_| merge(&tab, What::Tab(into.clone()), true)).unwrap();
+    a.refresh();
+    for process in [&a, &b] {
+        assert_eq!(tabs(process), [vec!["t1", "t2", "t3"], vec!["t4"]]);
+    }
+
+    // Into another workspace: the panes get new ids, and the old ones find them.
+    let old = fake.layout().space(&one).unwrap().tabs[0].root.clone();
+    let there = fake.layout().space(&two).unwrap().tabs[0].root.clone();
+    let made = a.intend(|_| merge(&into, What::Pane(there.clone()), false)).unwrap();
+    b.refresh();
+    for process in [&a, &b] {
+        assert_eq!(tabs(process), [["t4", "t1", "t2", "t3"]]);
+        let (_, by_old) = process.app.parse_pane_id(&old).unwrap();
+        let (_, by_new) = process.app.parse_pane_id(fake.layout().resolve(&old)).unwrap();
+        assert_eq!(by_old, by_new);
+    }
+    assert_eq!(made.workspace, Some(two));
+    assert_eq!(fake.alive().len(), 4);
+    assert!(fake.layout().closing.is_empty() && fake.wrong_kills().is_empty());
+}
+
+#[test]
+fn a_step_past_what_only_the_app_shows_and_at_the_edge() {
+    let (fake, mut a, mut b) = two();
+    let one = a.new_workspace("one");
+    a.split(&one, Direction::Horizontal, "right");
+    let pane = fake.layout().space(&one).unwrap().tabs[0].root.clone();
+    let step = |to| {
+        let pane = pane.clone();
+        move |_: &Layout| Intent::StepPane { pane: pane.clone(), to, unseen: Vec::new() }
+    };
+    assert_eq!(b.intend(step(Side::Left)), Err(Refused::Edge));
+    b.intend(step(Side::Right)).unwrap();
+    a.refresh();
+    assert_eq!(tabs(&a), [["t2", "t1"]]);
+    a.intend(step(Side::Up)).unwrap();
+    b.refresh();
+    assert_eq!(tabs(&b), [["t1", "t2"]]);
+    assert_eq!(fake.alive().len(), 2);
+}
+
+/// The mark of a workspace that has parts on other machines. This version only keeps it.
+#[test]
+fn the_mark_of_a_workspace_stays_and_a_start_in_it_has_it() {
+    let (fake, mut a, _) = two();
+    let shop = a.new_workspace("shop");
+    let (value, _) = fake.doc(DOCUMENT);
+    let mut layout = Layout::read(value).unwrap();
+    let mark = serde_json::json!({"id": "g-4be1c09a7d2f6635", "name": "Shop", "named_ms": 7, "later": 1});
+    layout.space_mut(&shop).unwrap().group = mark.clone();
+    fake.put(DOCUMENT, serde_json::to_value(&layout).unwrap());
+    a.refresh();
+
+    let begun = Arc::new(Mutex::new(Vec::new()));
+    let (seen, core) = (begun.clone(), fake.clone());
+    fake.on_call(move |_, _| {
+        let pending = core.layout().pending;
+        seen.lock().unwrap().extend(pending.into_values().map(|entry| entry.group));
+    });
+    a.new_tab(&shop, "logs");
+    a.split(&shop, Direction::Horizontal, "beside");
+    *fake.hook.lock().unwrap() = None;
+    let begun = begun.lock().unwrap();
+    assert!(begun.len() >= 2 && begun.iter().all(|group| *group == mark), "{begun:?}");
+    assert_eq!(fake.layout().space(&shop).unwrap().group, mark);
+}

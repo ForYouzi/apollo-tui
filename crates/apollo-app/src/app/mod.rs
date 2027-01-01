@@ -1604,7 +1604,7 @@ mod tests {
             .keybinds
             .previous_workspace
             .matches_prefix(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT)));
-        assert!(app.state.keybinds.swap_pane_right.bindings.is_empty());
+        assert!(app.state.keybinds.move_pane_right.bindings.is_empty());
         assert!(report.diagnostics.is_empty());
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);

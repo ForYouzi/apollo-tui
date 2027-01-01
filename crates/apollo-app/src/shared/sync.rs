@@ -12,6 +12,8 @@ use serde_json::Value;
 use super::apply::{apply, pane_of_terminal, restore_view, view, Applied, Channels, Known, View};
 use super::capture::{capture, closing};
 use super::events::LayoutEvent;
+use apollo_layout::{Intent, Made, Refused};
+
 use super::layout::{Extra, Layout, Pane, Pending, Spot, DOCUMENT};
 use super::names;
 use super::lease::Owner;
@@ -427,6 +429,41 @@ impl Shared {
         )
     }
 
+    /// Changes the newest layout by a rule of the crate, for what the state can't say, such as panes
+    /// that only the app shows. `intent` is asked again when somebody else wrote in between.
+    pub(crate) fn intend<H: Host>(
+        &self,
+        host: &mut H,
+        intent: impl Fn(&Layout) -> Intent,
+    ) -> Result<Result<Made, Refused>, ChangeError> {
+        if self.core().changing {
+            return Err(ChangeError::Busy);
+        }
+        // A refusal writes nothing, so nobody would say that it is about an old layout.
+        let applied = self.refresh(host)?;
+        host.applied(applied);
+        self.cycle(
+            host,
+            |shared, host| {
+                let last = shared.core().layout.clone();
+                let done = match last.apply(&intent(&last)) {
+                    Ok(done) => done,
+                    Err(refused) => {
+                        let (result, kill) = (Err(refused), Vec::new());
+                        return Ok(Step { result, next: last, kill });
+                    }
+                };
+                let applied = shared.bring(host, Some(&last), &done.layout);
+                let events = applied.events.clone();
+                host.applied(applied);
+                host.publish(&events);
+                let kill = done.kill.iter().map(|id| TerminalId::from(id.as_str())).collect();
+                Ok(Step { result: Ok(done.made), next: done.layout, kill })
+            },
+            |_, _| {},
+        )
+    }
+
     /// From inside `change`: the programs of `panes` end, but the panes stay. `start` gives them
     /// new ones, or they are closed. They wait as long as `owner` lives.
     pub(crate) fn hold(&self, panes: &[String], owner: &Owner) {
@@ -448,6 +485,7 @@ impl Shared {
                         to: None,
                         by: None,
                         closed: false,
+                        group: Value::Null,
                         extra: Extra::from_iter([(OWNER.to_owned(), owner.clone())]),
                     },
                 );
@@ -539,6 +577,8 @@ impl Shared {
             let connection = core.connection;
             core.started_on.get_or_insert(connection);
             let mut next = core.layout.clone();
+            let home = pane.split_once(':').and_then(|(workspace, _)| next.space(workspace));
+            let group = home.map(|home| home.group.clone()).unwrap_or_default();
             next.reserve(pane);
             next.pending.insert(
                 op.clone(),
@@ -549,6 +589,7 @@ impl Shared {
                     to,
                     by: crate::engine::writer(),
                     closed: false,
+                    group,
                     extra: Extra::new(),
                 },
             );

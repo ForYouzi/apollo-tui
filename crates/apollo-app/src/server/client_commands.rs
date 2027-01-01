@@ -288,7 +288,9 @@ mod tests {
             ("agent.launch", "90dd5585b72f8ba5b020fb2e1b28c4ec4613baf194d3ae12647b2b8a64fe8661"),
             ("agent.message", "9134ebf6344acfc529b85a10e93a2c10a73c4ff682b4817d58b2db08b1f63027"),
             ("pane.move", "eaed63cf205db2dc043ecce9e1a79cdca7f6e2521b364226bbf3121affadce7c"),
+            ("pane.step", "9492910ce3fea160f3e420938412dc1034d778c82bb38b09771964118389f25f"),
             ("popup.close", "776d774a3cfd2da2ce9d937ac58549e6022f0c265832c67c7dd9bf300955d304"),
+            ("tab.join", "44e22e5a2efeb898a92faa5c47a3187ec24aa36c74ee0cd5259d991220159f62"),
         ] {
             assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");
         }

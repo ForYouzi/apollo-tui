@@ -332,6 +332,7 @@ impl Workspace {
                 worktree: None,
                 asked_for: None,
                 tab_asked_for: None,
+                group: None,
                 at: None,
             });
             coming.content.argv = argv.map(<[String]>::to_vec);

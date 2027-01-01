@@ -1,0 +1,579 @@
+//! A whole tab goes into another tab, or a pane goes beside another pane. A yellow field marks the
+//! place before anything moves, the same for the keys and for the mouse.
+
+use ratatui::layout::Direction;
+use ratatui::style::Color;
+
+use super::*;
+use crate::api::schema::{Method, PaneDirection, PaneStepParams, PaneTarget, TabJoinParams, TabTarget};
+
+/// A tab that is held this long over another one brings that to the front.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+/// So many rows from the tab bar the field begins, so a shaky hand that sorts tabs joins nothing.
+const ROWS_FROM_BAR: u16 = 2;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Moved {
+    Tab(String),
+    Pane(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Beside {
+    /// The pane with the focus, as soon as the tab is in front.
+    Focused,
+    Pane(String),
+    /// All of the tab. Only a tab goes there.
+    Tab,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Place {
+    pub(super) moved: Moved,
+    pub(super) into: String,
+    pub(super) beside: Beside,
+    pub(super) side: PaneDirection,
+}
+
+/// A place that the keys choose.
+#[derive(Debug)]
+pub(super) struct PlaceOverlay {
+    pub(super) place: Place,
+    /// Where the focus was before the tab came to the front.
+    pub(super) back: Option<String>,
+}
+
+/// What the mouse moves, after the first cells.
+#[derive(Debug, Default)]
+pub(super) struct Dragged {
+    pub(super) place: Option<Place>,
+    /// The tab below the pointer, and since when.
+    pub(super) over: Option<(String, std::time::Instant)>,
+}
+
+/// What the field says.
+struct Words {
+    name: String,
+    goes: String,
+    note: Option<String>,
+}
+
+fn words_of(side: PaneDirection) -> &'static str {
+    match side {
+        PaneDirection::Left => "at the left of",
+        PaneDirection::Right => "at the right of",
+        PaneDirection::Up => "above",
+        PaneDirection::Down => "below",
+    }
+}
+
+/// The side of `rect` that is nearest to `point`, each measured in its own length.
+fn nearest_side(rect: Rect, point: (u16, u16)) -> PaneDirection {
+    let part = |from: u16, to: u16, length: u16| f32::from(to.abs_diff(from)) / f32::from(length.max(1));
+    let (right, bottom) = (rect.right().saturating_sub(1), rect.bottom().saturating_sub(1));
+    [
+        (part(rect.x, point.0, rect.width), PaneDirection::Left),
+        (part(right, point.0, rect.width), PaneDirection::Right),
+        (part(rect.y, point.1, rect.height), PaneDirection::Up),
+        (part(bottom, point.1, rect.height), PaneDirection::Down),
+    ]
+    .into_iter()
+    .min_by(|one, other| one.0.total_cmp(&other.0))
+    .map_or(PaneDirection::Right, |(_, side)| side)
+}
+
+/// The half of `area` that the new split gives to what moves.
+fn half(area: Rect, side: PaneDirection) -> Rect {
+    let direction = match side {
+        PaneDirection::Left | PaneDirection::Right => Direction::Horizontal,
+        PaneDirection::Up | PaneDirection::Down => Direction::Vertical,
+    };
+    let (first, second) = crate::layout::split_rect(area, direction, 0.5);
+    match side {
+        PaneDirection::Left | PaneDirection::Up => first,
+        PaneDirection::Right | PaneDirection::Down => second,
+    }
+}
+
+impl ClientShellState {
+    fn can_move(&self, moved: &Moved) -> bool {
+        self.supports_endpoint_method_name(match moved {
+            Moved::Tab(_) => "tab.join",
+            Moved::Pane(_) => "pane.step",
+        })
+    }
+
+    pub(super) fn tab_name(&self, tab_id: &str) -> String {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return "Tab".into();
+        };
+        let tab = snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id);
+        tab.map_or_else(|| "Tab".into(), |tab| self.config.tab_look.name(tab, snapshot))
+    }
+
+    pub(super) fn pane_name(&self, pane_id: &str) -> String {
+        let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
+        let facts = endpoint.and_then(|endpoint| endpoint.facts.as_deref());
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return pane_id.to_owned();
+        };
+        let names = tree::names_of(facts, pane_id).map(|names| names.short.as_str());
+        let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id);
+        let agent = snapshot.agents.iter().find(|agent| agent.pane_id == pane_id);
+        names
+            .or_else(|| pane?.label.as_deref())
+            .or_else(|| agent.map(tree::agent_label))
+            .unwrap_or(pane_id)
+            .to_owned()
+    }
+
+    /// The tabs where it can go, those of its workspace first.
+    pub(super) fn tabs_for(&self, moved: &Moved) -> Vec<(String, String)> {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return Vec::new();
+        };
+        let (own, workspace) = match moved {
+            Moved::Tab(id) => {
+                let tab = snapshot.tabs.iter().find(|tab| tab.tab_id == *id);
+                (None, tab.map(|tab| &tab.workspace_id))
+            }
+            Moved::Pane(id) => {
+                let pane = snapshot.panes.iter().find(|pane| pane.pane_id == *id);
+                (pane.map(|pane| &pane.tab_id), pane.map(|pane| &pane.workspace_id))
+            }
+        };
+        let Some(workspace) = workspace else {
+            return Vec::new();
+        };
+        let mut tabs = snapshot.tabs.iter().collect::<Vec<_>>();
+        tabs.retain(|tab| match moved {
+            Moved::Tab(id) => tab.tab_id != *id,
+            Moved::Pane(_) => {
+                let panes = snapshot.panes.iter().filter(|pane| pane.tab_id == tab.tab_id);
+                own != Some(&tab.tab_id) || panes.count() > 1
+            }
+        });
+        tabs.sort_by_key(|tab| (tab.workspace_id != *workspace, own != Some(&tab.tab_id)));
+        let label = |id: &str| {
+            let mut all = snapshot.workspaces.iter();
+            let space = all.find(|space| space.workspace_id == id);
+            space.map_or_else(String::new, |space| space.label.clone())
+        };
+        tabs.iter().map(|tab| (tab.tab_id.clone(), label(&tab.workspace_id))).collect()
+    }
+
+    /// The list of tabs for it, where a search finds one of many.
+    pub(super) fn open_goals(&mut self, moved: Moved, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        if !self.can_move(&moved) {
+            self.say_why_not("This machine has an older Apollo that can't do this");
+            return;
+        }
+        if self.tabs_for(&moved).is_empty() {
+            self.say_why_not("There is no other tab");
+            return;
+        }
+        self.navigator_frame.reset_selection();
+        self.overlay = Some(ClientShellOverlay::CommandPalette(CommandPalette {
+            goal: Some(moved),
+            ..Default::default()
+        }));
+    }
+
+    /// Shows the tab with the place marked at the right of its pane with the focus.
+    pub(super) fn open_place(&mut self, moved: Moved, into: String, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let changes = snapshot.focused_tab_id.as_deref() != Some(into.as_str());
+        let back = snapshot.focused_pane_id.clone().filter(|_| changes);
+        if changes {
+            let target = TabTarget { tab_id: into.clone() };
+            self.push_endpoint_method(Method::TabFocus(target), outcome);
+        }
+        let place = Place { moved, into, beside: Beside::Focused, side: PaneDirection::Right };
+        self.overlay = Some(ClientShellOverlay::Place(PlaceOverlay { place, back }));
+    }
+
+    pub(super) fn say_why_not(&mut self, why: &str) {
+        self.push_endpoint_notice(ClientEndpointNoticeKind::Rejected, "not_moved", why, "");
+    }
+
+    /// The panes beside which it can go, in the order of the tab.
+    fn panes_for(&self, place: &Place) -> Vec<String> {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return Vec::new();
+        };
+        let panes = snapshot.panes.iter().filter(|pane| pane.tab_id == place.into);
+        let panes = panes.filter(|pane| !matches!(&place.moved, Moved::Pane(id) if *id == pane.pane_id));
+        panes.map(|pane| pane.pane_id.clone()).collect()
+    }
+
+    /// The same place with the name of its pane, as soon as its tab is in front.
+    fn settled(&self, place: &Place) -> Option<Place> {
+        let snapshot = self.snapshot.as_deref()?;
+        if snapshot.focused_tab_id.as_ref() != Some(&place.into) {
+            return None;
+        }
+        let gone = match &place.moved {
+            Moved::Tab(id) => !snapshot.tabs.iter().any(|tab| tab.tab_id == *id),
+            Moved::Pane(id) => !snapshot.panes.iter().any(|pane| pane.pane_id == *id),
+        };
+        if gone {
+            return None;
+        }
+        let panes = self.panes_for(place);
+        let focused = snapshot.focused_pane_id.as_ref();
+        let beside = match &place.beside {
+            Beside::Tab => Beside::Tab,
+            Beside::Pane(id) if panes.contains(id) => place.beside.clone(),
+            _ => {
+                let pane = focused.filter(|id| panes.contains(id)).or(panes.first())?;
+                Beside::Pane(pane.clone())
+            }
+        };
+        Some(Place { beside, ..place.clone() })
+    }
+
+    /// The cells that it gets. None while its tab is not in front.
+    fn place_rect(&self, place: &Place) -> Option<Rect> {
+        let place = self.settled(place)?;
+        let mut panes = self.hits.panes.iter().filter(|hit| !hit.popup);
+        let area = match &place.beside {
+            Beside::Pane(id) => panes.find(|hit| hit.pane_id == *id)?.rect,
+            _ => panes.map(|hit| hit.rect).reduce(|one, other| one.union(other))?,
+        };
+        Some(half(area, place.side))
+    }
+
+    /// The place that is marked now, and whether keys choose it.
+    pub(super) fn marked_place(&self) -> Option<(&Place, bool)> {
+        if let Some(ClientShellOverlay::Place(overlay)) = self.overlay.as_ref() {
+            return Some((&overlay.place, true));
+        }
+        match self.chrome_drag.as_ref()? {
+            ClientChromeDrag::Tab { dragged, .. } | ClientChromeDrag::Pane { dragged, .. } => {
+                Some((dragged.place.as_ref()?, false))
+            }
+            _ => None,
+        }
+    }
+
+    fn words(&self, place: &Place) -> Option<Words> {
+        let snapshot = self.snapshot.as_deref()?;
+        let name = match &place.moved {
+            Moved::Tab(id) => self.tab_name(id),
+            Moved::Pane(id) => self.pane_name(id),
+        };
+        let beside = match &place.beside {
+            Beside::Pane(id) => self.pane_name(id),
+            _ => "all of this tab".into(),
+        };
+        let goal = snapshot.tabs.iter().find(|tab| tab.tab_id == place.into)?;
+        let count = |id: &str| snapshot.tabs.iter().filter(|tab| tab.workspace_id == id).count();
+        let space = match &place.moved {
+            Moved::Tab(id) => snapshot.tabs.iter().find(|tab| tab.tab_id == *id).map(|tab| &tab.workspace_id),
+            Moved::Pane(id) => {
+                let pane = snapshot.panes.iter().find(|pane| pane.pane_id == *id)?;
+                let alone = snapshot.panes.iter().filter(|other| other.tab_id == pane.tab_id).count() == 1;
+                alone.then_some(&pane.workspace_id)
+            }
+        };
+        let space = space.filter(|id| **id != goal.workspace_id && count(id) == 1);
+        let note = space.and_then(|id| {
+            let space = snapshot.workspaces.iter().find(|space| space.workspace_id == *id)?;
+            Some(format!("{} closes, as this is its last tab", space.label))
+        });
+        Some(Words { name, goes: format!("goes here, {} {beside}", words_of(place.side)), note })
+    }
+
+    /// Draws the field and returns its cells, which hide what is below them.
+    pub(super) fn draw_place(&self, buffer: &mut Buffer) -> Option<Rect> {
+        let (place, by_keys) = self.marked_place()?;
+        let place = self.settled(place)?;
+        let rect = self.place_rect(&place)?.intersection(buffer.area);
+        let words = self.words(&place)?;
+        draw_field(buffer, rect, &words, by_keys, &self.config.palette);
+        if let Moved::Tab(id) = &place.moved {
+            if let Some((tab, _)) = self.hits.tabs.iter().find(|(_, tab)| tab == id) {
+                let style = Style::default().fg(self.config.palette.yellow);
+                buffer.set_style(tab.intersection(buffer.area), style.add_modifier(Modifier::BOLD));
+            }
+        }
+        Some(rect)
+    }
+
+    pub(super) fn place_key(&mut self, key: &crate::input::TerminalKey, outcome: &mut ClientShellInput) {
+        let Some(ClientShellOverlay::Place(overlay)) = self.overlay.as_ref() else {
+            return;
+        };
+        let place = overlay.place.clone();
+        outcome.repaint = true;
+        let mut next = self.settled(&place).unwrap_or(place);
+        match key.code {
+            KeyCode::Esc => return self.leave_place(outcome),
+            KeyCode::Enter => return self.accept_place(outcome),
+            KeyCode::Left | KeyCode::Char('h') => next.side = PaneDirection::Left,
+            KeyCode::Right | KeyCode::Char('l') => next.side = PaneDirection::Right,
+            KeyCode::Up | KeyCode::Char('k') => next.side = PaneDirection::Up,
+            KeyCode::Down | KeyCode::Char('j') => next.side = PaneDirection::Down,
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('o') => {
+                next.beside = self.other_beside(&next, key.code == KeyCode::BackTab);
+            }
+            _ => return,
+        }
+        if let Some(ClientShellOverlay::Place(overlay)) = self.overlay.as_mut() {
+            overlay.place = next;
+        }
+    }
+
+    /// The next pane of the tab; after the last one all of the tab, when a tab goes there.
+    fn other_beside(&self, place: &Place, backwards: bool) -> Beside {
+        let mut all = self.panes_for(place).into_iter().map(Beside::Pane).collect::<Vec<_>>();
+        if matches!(place.moved, Moved::Tab(_)) {
+            all.push(Beside::Tab);
+        }
+        if all.is_empty() {
+            return place.beside.clone();
+        }
+        let at = all.iter().position(|one| *one == place.beside).unwrap_or(0);
+        let step = if backwards { all.len() - 1 } else { 1 };
+        all.swap_remove((at + step) % all.len())
+    }
+
+    fn leave_place(&mut self, outcome: &mut ClientShellInput) {
+        if let Some(ClientShellOverlay::Place(overlay)) = self.overlay.take() {
+            if let Some(pane_id) = overlay.back {
+                self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id }), outcome);
+            }
+        }
+    }
+
+    fn accept_place(&mut self, outcome: &mut ClientShellInput) {
+        let Some(ClientShellOverlay::Place(overlay)) = self.overlay.as_ref() else {
+            return;
+        };
+        // Nothing goes to a place that nobody saw.
+        let Some(place) = self.settled(&overlay.place).filter(|place| self.place_rect(place).is_some())
+        else {
+            return;
+        };
+        self.overlay = None;
+        self.put(place, outcome);
+    }
+
+    pub(super) fn place_mouse(&mut self, mouse: crossterm::event::MouseEvent, outcome: &mut ClientShellInput) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return;
+        }
+        let Some(ClientShellOverlay::Place(overlay)) = self.overlay.as_ref() else {
+            return;
+        };
+        outcome.repaint = true;
+        let point = (mouse.column, mouse.row);
+        if self.place_rect(&overlay.place).is_some_and(|rect| super::contains(rect, point)) {
+            return self.accept_place(outcome);
+        }
+        match self.place_at(&overlay.place.moved, point) {
+            Some(place) => {
+                if let Some(ClientShellOverlay::Place(overlay)) = self.overlay.as_mut() {
+                    overlay.place = place;
+                }
+            }
+            None => self.leave_place(outcome),
+        }
+    }
+
+    /// The place below the pointer, in the tab in front.
+    pub(super) fn place_at(&self, moved: &Moved, point: (u16, u16)) -> Option<Place> {
+        let snapshot = self.snapshot.as_deref()?;
+        let into = snapshot.focused_tab_id.clone()?;
+        let goes_into_itself = matches!(moved, Moved::Tab(id) if *id == into);
+        if goes_into_itself || !self.can_move(moved) {
+            return None;
+        }
+        let bar = self.hits.tabs.first().map(|(rect, _)| rect.y);
+        if matches!(moved, Moved::Tab(_)) && bar.is_some_and(|row| row.abs_diff(point.1) < ROWS_FROM_BAR) {
+            return None;
+        }
+        let mut panes = self.hits.panes.iter().filter(|hit| !hit.popup);
+        let hit = panes.find(|hit| super::contains(hit.rect, point))?;
+        if matches!(moved, Moved::Pane(id) if *id == hit.pane_id) {
+            return None;
+        }
+        let side = nearest_side(hit.rect, point);
+        let beside = Beside::Pane(hit.pane_id.clone());
+        Some(Place { moved: moved.clone(), into, beside, side })
+    }
+
+    /// The pointer moved with a tab or a pane. Says whether the picture changes.
+    pub(super) fn drag_over(&mut self, moved: &Moved, point: (u16, u16), now: std::time::Instant) -> bool {
+        let place = self.place_at(moved, point);
+        let tab = self.hits.tabs.iter().find(|(rect, _)| super::contains(*rect, point));
+        let tab = tab.map(|(_, id)| id.clone()).filter(|id| !matches!(moved, Moved::Tab(own) if own == id));
+        let Some(
+            ClientChromeDrag::Tab { dragged, .. } | ClientChromeDrag::Pane { dragged, .. },
+        ) = self.chrome_drag.as_mut()
+        else {
+            return false;
+        };
+        if dragged.over.as_ref().map(|(id, _)| id) != tab.as_ref() {
+            dragged.over = tab.map(|id| (id, now));
+        }
+        let changed = dragged.place != place;
+        dragged.place = place;
+        changed
+    }
+
+    /// A tab that is held over another one brings that to the front.
+    pub(super) fn tick_held_tab(&mut self, now: std::time::Instant, outcome: &mut ClientShellInput) {
+        let Some(
+            ClientChromeDrag::Tab { dragged, .. } | ClientChromeDrag::Pane { dragged, .. },
+        ) = self.chrome_drag.as_mut()
+        else {
+            return;
+        };
+        if dragged.over.as_ref().is_none_or(|(_, since)| now.duration_since(*since) < HOLD) {
+            return;
+        }
+        let Some((tab_id, _)) = dragged.over.take() else {
+            return;
+        };
+        let front = self.snapshot.as_deref().and_then(|snapshot| snapshot.focused_tab_id.as_deref());
+        if front != Some(tab_id.as_str()) {
+            self.push_endpoint_method(Method::TabFocus(TabTarget { tab_id }), outcome);
+        }
+    }
+
+    /// A drop on a pane. Says whether it was one.
+    pub(super) fn drop_at(&mut self, moved: &Moved, point: (u16, u16), outcome: &mut ClientShellInput) -> bool {
+        outcome.repaint = true;
+        if let Some(place) = self.place_at(moved, point) {
+            self.put(place, outcome);
+            return true;
+        }
+        let snapshot = self.snapshot.as_deref();
+        let own = matches!(moved, Moved::Tab(id)
+            if snapshot.and_then(|s| s.focused_tab_id.as_ref()) == Some(id));
+        if own && self.hits.panes.iter().any(|hit| super::contains(hit.inner_rect, point)) {
+            self.say_why_not("Hold it over another tab first: a tab can't go into itself");
+        }
+        false
+    }
+
+    fn put(&mut self, place: Place, outcome: &mut ClientShellInput) {
+        let Place { moved, into, beside, side } = place;
+        let beside = match beside {
+            Beside::Pane(id) => Some(id),
+            _ => None,
+        };
+        let method = match moved {
+            Moved::Tab(tab_id) => Method::TabJoin(TabJoinParams {
+                tab_id,
+                into_tab_id: into,
+                target_pane_id: beside,
+                side,
+                focus: true,
+            }),
+            Moved::Pane(pane_id) => Method::PaneStep(PaneStepParams {
+                pane_id: Some(pane_id),
+                direction: side,
+                beside_pane_id: beside,
+                focus: true,
+            }),
+        };
+        self.push_endpoint_method(method, outcome);
+    }
+
+    /// Any key ends a drag of a tab or a pane, and `Esc` is only for that. The terminal may have
+    /// kept the release of the button for itself, so no more than one key goes this way.
+    pub(super) fn key_ends_drag(&mut self, key: &crate::input::TerminalKey) -> bool {
+        let drags = matches!(
+            self.chrome_drag,
+            Some(ClientChromeDrag::Tab { .. } | ClientChromeDrag::Pane { .. })
+        );
+        if !drags || matches!(key.code, KeyCode::Modifier(_)) {
+            return false;
+        }
+        self.chrome_drag = None;
+        (self.tab_press, self.row_press) = (None, None);
+        true
+    }
+}
+
+fn draw_field(b: &mut Buffer, rect: Rect, words: &Words, by_keys: bool, p: &Palette) {
+    if rect.is_empty() {
+        return;
+    }
+    let bg = match p.panel_bg {
+        color @ Color::Rgb(..) => tree_render::mix(color, p.yellow, 0.12),
+        _ => p.panel_bg,
+    };
+    let base = Style::default().fg(p.text).bg(bg);
+    for y in rect.top()..rect.bottom() {
+        for x in rect.left()..rect.right() {
+            b[(x, y)].reset();
+            b[(x, y)].set_style(base);
+        }
+    }
+    let inner = if rect.width >= 4 && rect.height >= 3 {
+        use ratatui::widgets::{Block, Widget};
+        let block = Block::bordered().border_style(Style::default().fg(p.yellow).bg(bg));
+        let inner = block.inner(rect);
+        block.render(rect, b);
+        inner
+    } else {
+        // Too small for a border: the field itself is the mark.
+        b.set_style(rect, on_yellow(p));
+        rect
+    };
+    let style = |color: Color| if inner == rect { on_yellow(p) } else { Style::default().fg(color).bg(bg) };
+    let center = |b: &mut Buffer, y: u16, text: &str, style: Style| {
+        let room = inner.width.saturating_sub(if inner.width > 8 { 2 } else { 0 });
+        let text = crate::ui::truncate_end(text, usize::from(room));
+        let width = render::display_width(&text);
+        render::put_text(b, inner.x + inner.width.saturating_sub(width) / 2, y, width, &text, style);
+    };
+    let bold = style(p.text).add_modifier(Modifier::BOLD);
+    if inner.height < 2 {
+        center(b, inner.y, &format!("{} {}", words.name, words.goes), bold);
+        return;
+    }
+    let room = usize::from(inner.width.saturating_sub(2)).max(1);
+    let goes = render::wrap_words(&words.goes, room);
+    let note = words.note.as_deref().map(|note| render::wrap_words(note, room));
+    let mut lines = vec![(words.name.clone(), bold)];
+    lines.extend(goes.into_iter().map(|line| (line, style(p.subtext0))));
+    lines.extend(note.into_iter().flatten().map(|line| (line, style(p.yellow))));
+    // The keys have the last rows when all fits.
+    let count = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let has_keys = by_keys && inner.height >= count.saturating_add(4);
+    let y = inner.y + inner.height.saturating_sub(count) / 2;
+    for (y, (line, style)) in (y..inner.bottom()).zip(&lines) {
+        center(b, y, line, *style);
+    }
+    if !has_keys {
+        return;
+    }
+    let long = [("← → ↑ ↓", " side   "), ("tab", " other pane   "), ("↵", " put it here   "), ("esc", " cancel")];
+    let short = [("←→↑↓ tab", " where  "), ("↵", " here  "), ("esc", "")];
+    let cells = |parts: &[(&str, &str)]| {
+        parts.iter().map(|(key, does)| render::display_width(key) + render::display_width(does)).sum::<u16>()
+    };
+    let parts: &[(&str, &str)] = if cells(&long) + 2 <= inner.width { &long } else { &short };
+    let width = cells(parts);
+    if width > inner.width {
+        return;
+    }
+    let (mut x, y) = (inner.x + (inner.width - width) / 2, inner.bottom() - 2);
+    for (key, does) in parts {
+        x = render::put_segment(b, x, y, inner.right(), key, style(p.yellow).add_modifier(Modifier::BOLD));
+        x = render::put_segment(b, x, y, inner.right(), does, style(p.text));
+    }
+}
+
+fn on_yellow(p: &Palette) -> Style {
+    Style::default().fg(Color::Black).bg(p.yellow)
+}

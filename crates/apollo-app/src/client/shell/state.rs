@@ -221,6 +221,12 @@ pub(super) struct ClientTabPress {
     pub(super) start_row: u16,
 }
 
+/// A press on the row of a pane in the sidebar.
+pub(super) struct ClientRowPress {
+    pub(super) pane_id: String,
+    pub(super) start: (u16, u16),
+}
+
 pub(super) enum ClientChromeDrag {
     SidebarWidth,
     SidebarSection,
@@ -240,6 +246,12 @@ pub(super) enum ClientChromeDrag {
         tab_id: String,
         workspace_id: String,
         insert_index: Option<usize>,
+        dragged: super::tab_place::Dragged,
+    },
+    /// A pane, by its row in the sidebar.
+    Pane {
+        pane_id: String,
+        dragged: super::tab_place::Dragged,
     },
     Workspace {
         source_workspace_id: String,
@@ -324,6 +336,7 @@ pub(super) enum ClientShellOverlayKind {
     Settings,
     Machine,
     StartAgent,
+    Place,
 }
 
 #[derive(Debug)]
@@ -661,6 +674,7 @@ pub(super) enum ClientContextMenuAction {
     RenamePane,
     ClearPaneName,
     SwapWithFocusedPane,
+    MoveInto,
     SplitRight,
     SplitDown,
     Zoom,
@@ -766,6 +780,8 @@ pub(super) enum ClientShellOverlay {
     Settings(ClientSettingsOverlay),
     Machine(Box<super::machine_box::MachineBox>),
     StartAgent(Box<super::start_agent::StartAgent>),
+    /// Where a tab or a pane goes.
+    Place(super::tab_place::PlaceOverlay),
 }
 
 impl ClientShellOverlay {
@@ -786,6 +802,7 @@ impl ClientShellOverlay {
             Self::Settings(_) => ClientShellOverlayKind::Settings,
             Self::Machine(_) => ClientShellOverlayKind::Machine,
             Self::StartAgent(_) => ClientShellOverlayKind::StartAgent,
+            Self::Place(_) => ClientShellOverlayKind::Place,
         }
     }
 }
@@ -864,6 +881,8 @@ pub(super) struct PendingEndpointRequest {
     pub(super) confirmation_workspace_id: Option<String>,
     pub(super) confirmation_detach_tab: Option<crate::api::schema::TabDetachCloseParams>,
     pub(super) kind: PendingEndpointKind,
+    /// The side to which a pane goes one step.
+    pub(super) step: Option<crate::api::schema::PaneDirection>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1080,6 +1099,7 @@ pub(crate) struct ClientShellState {
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
+    pub(super) row_press: Option<ClientRowPress>,
     pub(super) collapsed_groups: HashSet<String>,
     pub(super) remote_collapsed_groups: HashMap<ClientEndpointId, HashSet<String>>,
     pub(super) workspace_scroll: usize,
@@ -1263,6 +1283,7 @@ impl ClientShellState {
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,
+            row_press: None,
             collapsed_groups: preferences.collapsed_groups.into_iter().collect(),
             remote_collapsed_groups,
             workspace_scroll: 0,
@@ -1487,6 +1508,7 @@ impl ClientShellState {
         self.chrome_drag = None;
         self.workspace_press = None;
         self.tab_press = None;
+        self.row_press = None;
         self.workspace_scroll = 0;
         self.agent_scroll = 0;
         self.tab_scroll = 0;
@@ -1942,6 +1964,7 @@ impl ClientShellState {
             self.chrome_drag = None;
             self.workspace_press = None;
             self.tab_press = None;
+            self.row_press = None;
             if self.pane_mouse_gesture.as_ref().is_some_and(|gesture| {
                 gesture.hit.popup && previous_popup.as_deref() == Some(gesture.hit.pane_id.as_str())
             }) {

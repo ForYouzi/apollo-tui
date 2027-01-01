@@ -1,7 +1,7 @@
 use clap::Command;
 
 use crate::api::schema::tabs::{
-    tab_id, TabCreateProjection, TabListProjection, TabRenameProjection,
+    tab_id, TabCreateProjection, TabJoinProjection, TabListProjection, TabRenameProjection,
 };
 use crate::api::schema::{Method, Request, TabDetachCloseParams, TabTarget};
 
@@ -31,7 +31,7 @@ cli_projection! {
     }
 }
 
-const LEAVES: [Leaf; 6] = [
+const LEAVES: [Leaf; 7] = [
     Leaf {
         name: "list",
         about: "List tabs",
@@ -66,6 +66,13 @@ const LEAVES: [Leaf; 6] = [
         id: "cli:tab:rename",
         arguments: TabRenameProjection::arguments,
         method: |matches| TabRenameProjection::from_matches(matches).map(Method::TabRename),
+    },
+    Leaf {
+        name: "join",
+        about: "Put a whole tab into another one",
+        id: "cli:tab:join",
+        arguments: TabJoinProjection::arguments,
+        method: |matches| TabJoinProjection::from_matches(matches).map(Method::TabJoin),
     },
     Leaf {
         name: "close",

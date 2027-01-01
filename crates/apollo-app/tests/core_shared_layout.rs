@@ -313,6 +313,7 @@ fn a_person_closes_one_client_and_goes_on_in_the_other() {
             worktree: None,
             asked_for: None,
             tab_asked_for: None,
+            group: None,
             at: None,
         };
         let (shop, one) = app.starts("op-1", "one-of-app", &folder, new("shop"));
@@ -754,6 +755,7 @@ fn a_script_hears_what_the_app_changes() {
     app.does(&Intent::Close {
         what: What::Tab(tab.id),
         by: Writer::here("another"),
+        named: None,
         layout: None,
         now_ms: now_ms(),
     });
@@ -927,6 +929,7 @@ fn a_program_with_a_pane_stays_when_its_starter_ends() {
             worktree: None,
             asked_for: None,
             tab_asked_for: None,
+            group: None,
             at: None,
         },
     };

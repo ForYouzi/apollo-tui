@@ -59,6 +59,8 @@
 | `Go to newest alert` | 转到最近一个等你处理或完成后还没看过的智能体 |
 | `Move pane to tab · <tab>` / `Move pane to new tab` | 在工作区内移动当前窗格 |
 | `Move pane to workspace · <workspace>` / `Move pane to new workspace` | 把当前窗格移到那里的新标签页 |
+| `Move tab to tab · <tab>` | 把当前标签页[放进另一个标签页](Usage-zh-CN#移动标签页和窗格)的右侧 |
+| `Move pane...` | 选择[另一个窗格旁边的位置](Usage-zh-CN#移动标签页和窗格) |
 | `Swap pane with · <pane>` | 与标签页里的另一个窗格交换位置 |
 | `Clear pane name` | 去掉你给窗格起的名称 |
 | `Send right-clicks to pane` / `Use Apollo right-click menu` | 决定窗格里的右键点击交给谁 |
@@ -87,6 +89,8 @@
 
 下表列出内置 `[keys]` 配置项及其默认快捷键。破折号表示默认未绑定。用户配置的快捷键和自定义命令可能不同，可打开快捷键帮助（默认 `prefix+?`）查看。上文介绍的 Apollo 专用快捷键不属于 `[keys]` 配置项。
 
+`move_pane_left`、`move_pane_down`、`move_pane_up`、`move_pane_right` 以前叫 `swap_pane_left` 等。Apollo 仍会读取旧名称；两者都有时以新名称为准。
+
 旧版 `[keys.indexed]` 表使用修饰键，而不是完整的快捷键。例如，`tabs = "ctrl"` 会将切换标签页的快捷键从默认的 `prefix+1..9` 改为直接按 `ctrl+1` 至 `ctrl+9`。新配置建议使用 `[keys]` 中的 `switch_tab`、`switch_workspace` 和 `focus_agent`。
 
 <!-- BEGIN GENERATED: keybindings -->
@@ -112,6 +116,7 @@
 | Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |
 | Apollo (focused agent) | `rename_agent` | `prefix+a` |
 | Apollo (focused pane) | `pane_menu` | `prefix+f9` |
+| Apollo (focused tab) | `join_tab` | `prefix+shift+t` |
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
 | Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
 | Apollo (global menu, release notes) | `whats_new` | `Enter` |
@@ -149,6 +154,10 @@
 | Panes | `focus_pane_right` | `prefix+l` |
 | Panes | `focus_pane_up` | `prefix+k` |
 | Panes | `last_pane` | `prefix+tab` / `prefix+;` |
+| Panes | `move_pane_down` | `prefix+alt+j` |
+| Panes | `move_pane_left` | `prefix+alt+h` |
+| Panes | `move_pane_right` | `prefix+alt+l` |
+| Panes | `move_pane_up` | `prefix+alt+k` |
 | Panes | `rename_pane` | `prefix+shift+p` |
 | Panes | `resize_mode` | `prefix+shift+r` |
 | Panes | `resize_pane_down` | `prefix+shift+j` |
@@ -157,10 +166,6 @@
 | Panes | `resize_pane_up` | `prefix+shift+k` |
 | Panes | `split_horizontal` | `prefix+-` |
 | Panes | `split_vertical` | `prefix+|` |
-| Panes | `swap_pane_down` | `prefix+alt+j` |
-| Panes | `swap_pane_left` | `prefix+alt+h` |
-| Panes | `swap_pane_right` | `prefix+alt+l` |
-| Panes | `swap_pane_up` | `prefix+alt+k` |
 | Panes | `zoom` | `prefix+z` |
 | Remote | `remote_image_paste` | `ctrl+v` |
 | Sidebar | `toggle_sidebar` | `prefix+b` |

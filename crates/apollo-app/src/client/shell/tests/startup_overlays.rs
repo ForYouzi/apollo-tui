@@ -330,6 +330,7 @@ fn endpoint_reload_result_does_not_override_snapshot_diagnostic_authority() {
             method_name: "server.reload_config".into(),
             confirmation_workspace_id: None,
             confirmation_detach_tab: None,
+            step: None,
             kind: PendingEndpointKind::ReloadConfig,
         },
     );

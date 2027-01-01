@@ -115,7 +115,8 @@ pub(crate) fn render_client_overlay(
         | ClientShellOverlay::ContextMenu(_)
         | ClientShellOverlay::GlobalMenu(_)
         | ClientShellOverlay::Machine(_)
-        | ClientShellOverlay::StartAgent(_) => None,
+        | ClientShellOverlay::StartAgent(_)
+        | ClientShellOverlay::Place(_) => None,
     }
 }
 
@@ -922,7 +923,7 @@ fn render_navigator_overlay(
 
 /// Splits `text` into rows of at most `width` characters, breaking at spaces
 /// where it can and inside a word only when the word alone is too long.
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_words(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
     let mut row = String::new();
@@ -1259,7 +1260,11 @@ pub(crate) fn render_command_palette(
         inner.x,
         inner.y,
         inner.width,
-        "Command palette",
+        match palette.goal {
+            None => "Command palette",
+            Some(super::super::tab_place::Moved::Tab(_)) => "Move this tab into",
+            Some(super::super::tab_place::Moved::Pane(_)) => "Move this pane into",
+        },
         base.add_modifier(Modifier::BOLD),
     );
     rendered.cursor = text_editor::render(
@@ -1401,7 +1406,7 @@ pub(crate) fn render_command_palette(
             .unwrap_or(if selected.is_none() && palette.anchor.is_some() {
                 "Target changed; use arrows or search again"
             } else {
-                "Enter run"
+                if palette.goal.is_some() { "Enter show the place" } else { "Enter run" }
             });
         let available = control.x.saturating_sub(inner.x).saturating_sub(1);
         put_text(

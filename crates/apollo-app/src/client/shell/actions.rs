@@ -491,6 +491,12 @@ impl ClientShellState {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return false;
         };
+        let step = match &method {
+            crate::api::schema::Method::PaneStep(step) if step.beside_pane_id.is_none() => {
+                Some(step.direction)
+            }
+            _ => None,
+        };
         let (confirmation_workspace_id, confirmation_detach_tab) = match &method {
             crate::api::schema::Method::TabClose(target) => (
                 snapshot
@@ -533,6 +539,7 @@ impl ClientShellState {
                 method_name,
                 confirmation_workspace_id,
                 confirmation_detach_tab,
+                step,
                 kind,
             },
         );
@@ -1100,6 +1107,21 @@ impl ClientShellState {
             }
         }
         let repaint = match result {
+            Ok(crate::api::schema::ResponseResult::PaneMove { move_result })
+                if move_result.reason.is_some() =>
+            {
+                use crate::api::schema::{PaneDirection, PaneMoveReason};
+                let why = match (move_result.reason, pending.step) {
+                    (Some(PaneMoveReason::OnlyPane), _) => "The tab has no other pane",
+                    (_, Some(PaneDirection::Left)) => "Already at the left",
+                    (_, Some(PaneDirection::Right)) => "Already at the right",
+                    (_, Some(PaneDirection::Up)) => "Already at the top",
+                    (_, Some(PaneDirection::Down)) => "Already at the bottom",
+                    _ => return (false, Vec::new()),
+                };
+                self.say_why_not(why);
+                true
+            }
             Ok(_) => false,
             Err(error)
                 if self.config.confirm_close
@@ -1162,7 +1184,7 @@ impl ClientShellState {
     ) -> Option<crate::api::schema::Method> {
         use crate::api::schema::{
             Method, PaneDirection, PaneFocusDirectionParams, PaneResizeParams, PaneSplitParams,
-            PaneSwapParams, PaneTarget, PaneZoomMode, PaneZoomParams, SplitDirection,
+            PaneStepParams, PaneTarget, PaneZoomMode, PaneZoomParams, SplitDirection,
             TabCreateParams, TabMoveParams, TabTarget, WorkspaceTarget,
         };
         use crate::input::KeybindAction;
@@ -1173,16 +1195,16 @@ impl ClientShellState {
         let focused_pane = snapshot.focused_pane_id.clone();
         let direction = |action| match action {
             KeybindAction::FocusPaneLeft
-            | KeybindAction::SwapPaneLeft
+            | KeybindAction::MovePaneLeft
             | KeybindAction::ResizePaneLeft => Some(PaneDirection::Left),
             KeybindAction::FocusPaneDown
-            | KeybindAction::SwapPaneDown
+            | KeybindAction::MovePaneDown
             | KeybindAction::ResizePaneDown => Some(PaneDirection::Down),
             KeybindAction::FocusPaneUp
-            | KeybindAction::SwapPaneUp
+            | KeybindAction::MovePaneUp
             | KeybindAction::ResizePaneUp => Some(PaneDirection::Up),
             KeybindAction::FocusPaneRight
-            | KeybindAction::SwapPaneRight
+            | KeybindAction::MovePaneRight
             | KeybindAction::ResizePaneRight => Some(PaneDirection::Right),
             _ => None,
         };
@@ -1329,14 +1351,14 @@ impl ClientShellState {
                     direction: direction(action)?,
                 }))
             }
-            KeybindAction::SwapPaneLeft
-            | KeybindAction::SwapPaneDown
-            | KeybindAction::SwapPaneUp
-            | KeybindAction::SwapPaneRight => Some(Method::PaneSwap(PaneSwapParams {
+            KeybindAction::MovePaneLeft
+            | KeybindAction::MovePaneDown
+            | KeybindAction::MovePaneUp
+            | KeybindAction::MovePaneRight => Some(Method::PaneStep(PaneStepParams {
                 pane_id: focused_pane,
-                direction: Some(direction(action)?),
-                source_pane_id: None,
-                target_pane_id: None,
+                direction: direction(action)?,
+                beside_pane_id: None,
+                focus: false,
             })),
             KeybindAction::SplitVertical | KeybindAction::SplitHorizontal => {
                 Some(Method::PaneSplit(PaneSplitParams {

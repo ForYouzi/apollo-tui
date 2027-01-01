@@ -753,6 +753,16 @@ impl ClientShellState {
             }
             return None;
         }
+        if key.kind == KeyEventKind::Press && self.key_ends_drag(key) {
+            outcome.repaint = true;
+            return None;
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::Place(_))) {
+            if key.kind != KeyEventKind::Release {
+                self.place_key(key, outcome);
+            }
+            return None;
+        }
         let peeks = self.peeked().is_some();
         if let Some(target) = self.popup_target() {
             return Some(target);
@@ -1349,6 +1359,7 @@ impl ClientShellState {
                     | ClientShellOverlay::Inspection(_)
                     | ClientShellOverlay::Machine(_)
                     | ClientShellOverlay::StartAgent(_)
+                    | ClientShellOverlay::Place(_)
             )
         ) || self
             .copy_mode

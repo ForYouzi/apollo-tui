@@ -34,10 +34,10 @@ previous_tab = "prefix+p"
 next_tab = "prefix+n"
 close_tab = "prefix+shift+x"
 copy_mode = "prefix+["
-swap_pane_left = "prefix+shift+h"
-swap_pane_down = "prefix+shift+j"
-swap_pane_up = "prefix+shift+k"
-swap_pane_right = "prefix+shift+l"
+move_pane_left = "prefix+shift+h"
+move_pane_down = "prefix+shift+j"
+move_pane_up = "prefix+shift+k"
+move_pane_right = "prefix+shift+l"
 cycle_pane_next = "prefix+tab"
 last_pane = []
 split_vertical = "prefix+v"
@@ -398,4 +398,5 @@ mod start_agent;
 mod startup_overlays;
 mod tab_golden;
 mod tab_look;
+mod tab_place;
 mod typing_ahead;

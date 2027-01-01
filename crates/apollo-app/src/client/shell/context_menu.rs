@@ -71,6 +71,7 @@ impl ClientContextMenuOverlay {
                     item("New tab", Action::NewTab),
                     item("Start an agent...", Action::StartAgent),
                     item("Rename", Action::Rename),
+                    item("Move into a tab...", Action::MoveInto),
                     item("Close", Action::Close),
                 ];
                 if *can_keep_agents {
@@ -136,6 +137,7 @@ impl ClientContextMenuOverlay {
                 if source_pane_id.is_some() {
                     items.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
                 }
+                items.push(item("Move pane...", Action::MoveInto));
                 items.extend([
                     item("Split right", Action::SplitRight),
                     item("Split down", Action::SplitDown),
@@ -534,6 +536,9 @@ impl ClientShellState {
                     None
                 };
                 match action {
+                    ClientContextMenuAction::MoveInto => {
+                        return self.open_goals(super::tab_place::Moved::Pane(pane_id), outcome);
+                    }
                     ClientContextMenuAction::Interrupt => {
                         return self.interrupt_agent(pane_id, outcome);
                     }
@@ -723,6 +728,9 @@ impl ClientShellState {
                         target: ClientRenameTarget::Tab { tab_id },
                     }));
                 }
+            }
+            ClientContextMenuAction::MoveInto => {
+                self.open_goals(super::tab_place::Moved::Tab(tab_id), outcome);
             }
             ClientContextMenuAction::Close => {
                 self.request_tab_close(tab_id, outcome);
