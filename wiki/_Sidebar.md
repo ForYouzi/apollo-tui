@@ -9,6 +9,7 @@
 - [Configuration](Configuration)
 - [Keybindings](Keybindings)
 - [Remote](Remote)
+- [Several Machines](Several-Machines)
 - [Teams](Teams)
 
 **Build and contribute**
@@ -29,6 +30,7 @@
 - [配置](Configuration-zh-CN)
 - [快捷键](Keybindings-zh-CN)
 - [远程](Remote-zh-CN)
+- [多台机器](Several-Machines-zh-CN)
 - [团队](Teams-zh-CN)
 
 **构建与贡献**

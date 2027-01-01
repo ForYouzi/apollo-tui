@@ -343,6 +343,9 @@ impl ClientShellState {
             self.ahead.goes_on(&event, now);
             return None;
         }
+        if self.ahead.held.is_empty() && self.opening_ended(now) == Some(Ok(())) {
+            self.ahead.opening = None;
+        }
         if self.is_for_window(&event) {
             return Some(event);
         }

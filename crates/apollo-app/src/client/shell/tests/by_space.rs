@@ -8,15 +8,15 @@ use serde_json::json;
 const GROUP: &str = "g-4be1c09a7d2f6635";
 
 /// What a machine has: its workspaces, and in each what runs there, one in each tab.
-struct Machine {
+pub(super) struct Machine {
     core: &'static str,
-    spaces: Vec<(&'static str, Option<&'static str>, Vec<Program>)>,
+    pub(super) spaces: Vec<(&'static str, Option<&'static str>, Vec<Program>)>,
     /// Helpers that somebody on another machine started, and who.
     helpers: Vec<(Program, &'static str)>,
 }
 
 #[derive(Clone, Copy)]
-struct Program {
+pub(super) struct Program {
     name: &'static str,
     /// None for a terminal.
     agent: Option<(&'static str, AgentStatus)>,
@@ -32,7 +32,7 @@ fn terminal(name: &'static str) -> Program {
 }
 
 impl Machine {
-    fn facts(&self) -> EndpointSnapshot {
+    pub(super) fn facts(&self) -> EndpointSnapshot {
         let mut core = snapshot();
         core.boot_id = if self.core == "core-here" { "boot-1".into() } else { format!("boot-{}", self.core) };
         (core.workspaces, core.tabs, core.panes) = (Vec::new(), Vec::new(), Vec::new());
@@ -108,7 +108,7 @@ impl Program {
 }
 
 /// The world of the demo: `Shop` on three machines, `Docs` only here.
-fn shop() -> Vec<Machine> {
+pub(super) fn shop() -> Vec<Machine> {
     use AgentStatus::{Blocked, Idle, Working};
     vec![
         Machine {
@@ -140,7 +140,7 @@ fn shop() -> Vec<Machine> {
 
 const NAMES: [&str; 2] = ["devbox", "trainer"];
 
-fn id(at: usize) -> ClientEndpointId {
+pub(super) fn id(at: usize) -> ClientEndpointId {
     match at {
         0 => ClientEndpointId::Local,
         at => ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::parse(format!("{at:032x}")).unwrap()),
@@ -176,12 +176,12 @@ fn window(settings: &str, machines: &[Machine]) -> ClientShellState {
     shell
 }
 
-fn by_workspace(machines: &[Machine]) -> ClientShellState {
+pub(super) fn by_workspace(machines: &[Machine]) -> ClientShellState {
     window("[apollo.ui]\nsidebar_group_by = \"workspace\"\n", machines)
 }
 
 /// The lines of the sidebar without the signs of the shapes and icons.
-fn lines(shell: &mut ClientShellState) -> Vec<String> {
+pub(super) fn lines(shell: &mut ClientShellState) -> Vec<String> {
     let frame = shell.compose(120, 50).unwrap();
     let body = shell.hits.workspace_body;
     let buf = frame.to_ratatui_buffer().unwrap();
@@ -711,7 +711,7 @@ fn written(shell: &mut ClientShellState, machines: &[Machine]) -> Vec<apollo_lay
     layouts
 }
 
-fn gives(shell: &mut ClientShellState, machines: &[Machine], layouts: Vec<apollo_layout::Layout>) {
+pub(super) fn gives(shell: &mut ClientShellState, machines: &[Machine], layouts: Vec<apollo_layout::Layout>) {
     for (at, (machine, layout)) in machines.iter().zip(layouts).enumerate() {
         let mut facts = machine.facts();
         facts.core.revision += 1;
@@ -962,7 +962,7 @@ fn the_box_chooses_the_machine_with_the_arrows_and_the_mouse() {
 }
 
 /// The dialog in front, line by line, without icons and shapes.
-fn dialog(shell: &mut ClientShellState) -> Vec<String> {
+pub(super) fn dialog(shell: &mut ClientShellState) -> Vec<String> {
     let frame = shell.compose(120, 50).unwrap();
     let text: Vec<Vec<String>> = {
         let buf = frame.to_ratatui_buffer().unwrap();

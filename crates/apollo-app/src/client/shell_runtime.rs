@@ -26,7 +26,7 @@ pub(super) fn dispatch_client_shell_actions(
                 expected_generation,
                 mut request,
             } => {
-                let far = shell.as_ref().and_then(|shell| shell.far_request(&mut request));
+                let far = shell.as_deref_mut().and_then(|shell| shell.far_request(&mut request));
                 if let Some(way) = far {
                     endpoint_commands.enqueue(way.machine, way.generation, way.boot_id, request, false);
                     continue;

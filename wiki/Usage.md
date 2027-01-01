@@ -213,7 +213,7 @@ The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+
 
 ## Move tabs and panes
 
-The programs run on while you move them.
+The programs run on while you move them. Tabs and panes of [several machines](Several-Machines#panes-of-several-machines-in-one-tab) move the same way.
 
 **One step.** `prefix+alt+h`, `j`, `k` and `l` move the focused pane one step left, down, up or right. It goes past the pane beside it, into the column or row beside it, or out of its own one. So two panes side by side can become one above the other. At the edge Apollo says so, such as `Already at the left`. A zoomed tab ends its zoom first.
 
@@ -235,7 +235,7 @@ Without `--beside` the pane goes one step. When it can't, the answer has `"chang
 
 ## Start an agent
 
-Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list.
+Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list. With other machines, `Left` and `Right` choose [where it starts](Several-Machines#start-something-on-a-machine).
 
 ![The list of agents to start: three installed ones, then the others in gray](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/start-agent.png)
 

@@ -126,6 +126,15 @@ impl Mixed {
         std::thread::sleep(Duration::from_millis(400));
     }
 
+    /// A key of control mode, and back to typing.
+    fn command(&mut self, key: &str) {
+        for part in ["\x11", key, "\x1b"] {
+            self.window.press(part);
+            // An escape alone is one only after a while.
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
     /// Types it, and gives the time until its answer is there.
     fn says(&mut self, line: &str, answer: &str) -> Duration {
         self.window.press(&format!("{line}\r"));
@@ -643,6 +652,83 @@ fn the_wheel_and_a_selection_are_for_the_far_pane() {
     mixed.says("echo typed-$here", "typed-faraway");
 }
 
+/// What goes to a program goes to its machine, and the rest stays with the tab.
+#[test]
+fn all_that_a_person_does_with_a_far_pane_reaches_its_machine() {
+    let Some(mut mixed) = Mixed::new("all") else {
+        return;
+    };
+    mixed.goes_to("faraway>");
+    let (x, _) = mixed.at("faraway>");
+
+    // Its name.
+    mixed.window.press("\x11P");
+    std::thread::sleep(Duration::from_millis(300));
+    mixed.window.press("\x15Store\r");
+    mixed.sees(">_ Store");
+    mixed.window.press("\x1b");
+    std::thread::sleep(Duration::from_millis(300));
+    let named = |computer: &str| {
+        let layout = mixed.world.layout(computer).0;
+        let found = layout
+            .panes()
+            .any(|(.., pane)| pane.label.as_deref() == Some("Store"));
+        found
+    };
+    assert!(named("there") && !named("here"));
+
+    // The whole tab for it.
+    mixed.command("z");
+    mixed.misses("nearby>");
+    mixed.says("stty size", "28 199");
+    mixed.sees(">_ Store");
+    mixed.command("z");
+    mixed.sees("nearby>");
+    mixed.says("clear; stty size", "28 98");
+
+    // A link opens here.
+    mixed.says(
+        "printf '\\nhttps://example.invalid/%s\\n' page",
+        "https://example.invalid/page",
+    );
+    let (x_link, y) = mixed.at("https://example.invalid/page");
+    assert_eq!(x_link, x);
+    for end in ["M", "m"] {
+        mixed.window.press(&format!("\x1b[<16;{};{y}{end}", x + 3));
+    }
+    let begun = Instant::now();
+    while !own_folders::asked_of_the_desktop()
+        .iter()
+        .any(|line| line.contains("example.invalid/page"))
+    {
+        assert!(begun.elapsed() < SOON, "no browser: {}", mixed.shown());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Its history in the editor, over its place only.
+    mixed.says("clear; echo in-his''tory", "in-history");
+    mixed.command("e");
+    mixed.sees("│~");
+    mixed.sees("in-history");
+    mixed.sees("nearby>");
+    mixed.window.press(":q!\r");
+    mixed.misses("│~");
+    // The editor cleans its screen before it ends.
+    std::thread::sleep(Duration::from_millis(500));
+    mixed.says("echo again-$here", "again-faraway");
+
+    // A mark with keys, for the clipboard.
+    let after = mixed.bytes();
+    mixed.window.press("\x11v");
+    std::thread::sleep(Duration::from_millis(300));
+    for key in ["k", "0", "v", "$", "y"] {
+        mixed.window.press(key);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    mixed.writes("YWdhaW4tZmFyYXdheQ", after);
+    mixed.says("echo typed-$here", "typed-faraway");
+}
+
 #[test]
 fn a_person_goes_to_the_other_machine_and_back() {
     let Some(mut mixed) = Mixed::new("go") else {
@@ -747,6 +833,47 @@ fn a_tab_of_another_machine_has_panes_of_three() {
 }
 
 /// In its own tab the neighbours of a pane that is seen elsewhere have its room.
+/// The engine of the tab is gone then. Its picture stays, and the other programs go on.
+#[test]
+fn a_tab_whose_machine_is_away_goes_on_with_the_others() {
+    let Some(world) = World::new("own") else {
+        return;
+    };
+    world.add_machine();
+    let far = world.shell(&["--machine", "office"], None, "faraway");
+    let near = world.shell(&[], None, "nearby");
+    world.shows(("here", &near), ("there", beside(&far)));
+    world.select("office");
+    let window = world.window(&[]);
+    let mut mixed = Mixed {
+        world,
+        window,
+        size: (200, 30),
+        old: 0,
+    };
+    mixed.sees("faraway>");
+    mixed.sees("nearby>");
+    mixed.goes_to("nearby>");
+    mixed.says("echo before-$here", "before-nearby");
+    mixed.world.cuts_line(true);
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_secs(16) {
+        let number = begun.elapsed().as_millis();
+        mixed.says(&format!("echo {number}-$here"), &format!("{number}-nearby"));
+        std::thread::sleep(Duration::from_millis(700));
+        mixed.window.press("clear\r");
+    }
+    mixed.sees("office is away");
+    mixed.goes_to("nearby>");
+    mixed.says("echo after-$here", "after-nearby");
+    mixed.world.line_is_back();
+    mixed.misses("is away");
+    // Its new engine draws the tab first.
+    std::thread::sleep(Duration::from_secs(1));
+    mixed.goes_to("faraway>");
+    mixed.says("echo back-$here", "back-faraway");
+}
+
 #[test]
 fn a_real_pane_that_is_seen_elsewhere_has_no_room_in_its_own_tab() {
     let Some(world) = World::new("own") else {

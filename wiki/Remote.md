@@ -8,7 +8,7 @@
 
 ## Saved machines
 
-A saved machine shows its agents in the same window as your local ones. One tab always belongs to one machine.
+A saved machine shows its agents in the same window as your local ones. A workspace and a tab can have programs of several machines: see [Several Machines](Several-Machines).
 
 ### Add a machine
 
