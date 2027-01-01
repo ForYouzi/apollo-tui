@@ -685,6 +685,7 @@ impl App {
             .into_iter()
             .flat_map(|tab| tab.panes.values())
             .map(|pane| pane.attached_terminal_id.clone())
+            .filter(|terminal| !terminal.is_showing())
             .chain(self.peeked().cloned())
             .collect()
     }
@@ -705,6 +706,7 @@ impl App {
                 panes.filter(move |(pane, _)| shown.is_none_or(|shown| shown == **pane))
             })
             .map(|(_, pane)| pane.attached_terminal_id.clone())
+            .filter(|terminal| !terminal.is_showing())
             .collect()
     }
 

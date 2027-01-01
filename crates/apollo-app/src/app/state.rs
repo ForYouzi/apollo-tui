@@ -1070,6 +1070,11 @@ impl AppState {
 
     /// Returns true when the given (workspace, tab, pane) refers to the
     /// currently focused pane in the active workspace's active tab.
+    /// The terminals that core has. A pane with a program of another machine has none.
+    pub(crate) fn programs(&self) -> impl Iterator<Item = &crate::terminal::TerminalId> {
+        self.terminals.keys().filter(|terminal| !terminal.is_showing())
+    }
+
     pub(crate) fn workspace_of(&self, pane_id: PaneId) -> Option<usize> {
         let mut workspaces = self.workspaces.iter();
         workspaces.position(|workspace| workspace.terminal_id(pane_id).is_some())

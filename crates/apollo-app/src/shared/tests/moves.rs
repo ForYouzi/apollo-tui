@@ -19,7 +19,7 @@ fn merge(tab: &str, into: What, before: bool) -> Intent {
 }
 
 impl Process {
-    fn intend(&mut self, intent: impl Fn(&Layout) -> Intent) -> Result<apollo_layout::Made, Refused> {
+    pub(super) fn intend(&mut self, intent: impl Fn(&Layout) -> Intent) -> Result<apollo_layout::Made, Refused> {
         let shared = self.shared.clone();
         self.here(|process| shared.intend(process, intent)).unwrap()
     }

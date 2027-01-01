@@ -304,7 +304,7 @@ impl App {
     }
 
     pub(crate) fn status_times(&self) -> std::collections::BTreeMap<String, u64> {
-        let terminals = self.state.terminals.keys();
+        let terminals = self.state.programs();
         terminals.filter_map(|id| Some((id.to_string(), self.status_since(id.as_str())?))).collect()
     }
 
@@ -379,7 +379,7 @@ impl App {
     }
 
     pub(super) fn follow_all_agents(&mut self) {
-        let terminals: Vec<TerminalId> = self.state.terminals.keys().cloned().collect();
+        let terminals: Vec<TerminalId> = self.state.programs().cloned().collect();
         for terminal in terminals {
             self.follow_agent(&terminal);
         }
@@ -432,7 +432,7 @@ impl App {
                 }
             }
         }
-        for id in self.state.terminals.keys().cloned().collect::<Vec<_>>() {
+        for id in self.state.programs().cloned().collect::<Vec<_>>() {
             self.observe_command(&id);
         }
     }

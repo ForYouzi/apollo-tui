@@ -23,7 +23,7 @@ const TRIES: usize = 8;
 
 impl App {
     pub(super) fn hear_all_conversations(&mut self) {
-        let terminals: Vec<TerminalId> = self.state.terminals.keys().cloned().collect();
+        let terminals: Vec<TerminalId> = self.state.programs().cloned().collect();
         for terminal in terminals {
             self.hear_conversation(&terminal);
         }

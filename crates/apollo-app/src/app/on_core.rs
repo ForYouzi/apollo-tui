@@ -1160,8 +1160,7 @@ impl App {
     fn show_missing_terminals(&mut self) {
         let missing: Vec<_> = self
             .state
-            .terminals
-            .keys()
+            .programs()
             .filter(|terminal| self.terminal_runtimes.get(terminal).is_none())
             .filter_map(|terminal| {
                 let pane = crate::shared::apply::pane_of_terminal(&self.state, terminal)?;

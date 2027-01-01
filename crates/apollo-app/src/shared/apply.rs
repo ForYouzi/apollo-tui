@@ -176,7 +176,9 @@ pub(crate) fn apply(
         if !state.terminals.contains_key(&id) {
             let new = TerminalState::new(id.clone(), PathBuf::from(&cwd));
             state.terminals.insert(id.clone(), new);
-            applied.added.push((id.clone(), pane_id));
+            if !id.is_showing() {
+                applied.added.push((id.clone(), pane_id));
+            }
         }
         let Some(entry) = state.terminals.get_mut(&id) else {
             return;
