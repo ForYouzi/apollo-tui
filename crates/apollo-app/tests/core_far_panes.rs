@@ -1125,3 +1125,57 @@ fn a_workspace_is_on_two_machines() {
     mixed.has_spaces("here", &[]);
     std::thread::sleep(Duration::from_secs(1));
 }
+
+/// A person drags a tab of another machine onto a pane here, and takes it out again.
+#[test]
+fn a_tab_of_another_machine_is_dragged_into_a_tab_here_and_back() {
+    let Some(world) = World::new("drg") else {
+        return;
+    };
+    world.add_machine();
+    world.says(&["--machine", "office", "workspace", "list"]);
+    world.shell(&[], None, "nearby");
+    let window = world.window(&[]);
+    let mut mixed = Mixed { world, window, size: (200, 30), old: 0 };
+    mixed.sees("nearby>");
+    mixed.command("b");
+    mixed.command("m");
+    mixed.runs("New terminal on office");
+    mixed.sees("Folder");
+    mixed.window.press("\x15~\r");
+    mixed.sees("2 ~ #1");
+    mixed.types();
+    mixed.window.press("PS1='faraway> '; here=faraway; clear\r");
+    mixed.sees("faraway>");
+    mixed.command("1");
+    mixed.sees("nearby>");
+    std::thread::sleep(Duration::from_secs(1));
+    let (x, y) = mixed.at("2 ~ #1");
+    let drag = |mixed: &mut Mixed, from: (u16, u16), to: (u16, u16)| {
+        mixed.window.press(&format!("\x1b[<0;{};{}M", from.0, from.1));
+        for step in 1..=10u16 {
+            let at = |a: u16, b: u16| (i32::from(a) + (i32::from(b) - i32::from(a)) * i32::from(step) / 10) as u16;
+            let (x, y) = (at(from.0, to.0), at(from.1, to.1));
+            mixed.window.press(&format!("\x1b[<32;{x};{y}M"));
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    drag(&mut mixed, (x + 2, y), (140, 12));
+    mixed.sees("goes here, at the right of");
+    mixed.window.press("\x1b[<0;140;12m");
+    mixed.sees("faraway>");
+    mixed.sees("nearby>");
+    mixed.misses("2 ~ #1");
+    mixed.goes_to("faraway>");
+    mixed.says("echo together-$here", "together-faraway");
+    mixed.goes_to("nearby>");
+    mixed.says("echo together-$here", "together-nearby");
+    mixed.goes_to("faraway>");
+    mixed.runs("Move pane to new tab");
+    mixed.sees("2 ~ #1");
+    mixed.misses("nearby>");
+    mixed.types();
+    mixed.says("echo back-$here", "back-faraway");
+    mixed.command("1");
+    mixed.sees("nearby>");
+}
