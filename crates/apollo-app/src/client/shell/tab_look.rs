@@ -290,19 +290,21 @@ impl TabLook {
     }
 
     /// The full label as pieces.
+    #[cfg(test)]
     pub(crate) fn pieces(
         &self,
         tab: &ClientShellTab,
         snapshot: &ClientShellSnapshot,
     ) -> FittedLabel {
-        self.pieces_using(tab, snapshot, self.titles.as_deref())
+        self.pieces_using(tab, snapshot, self.titles.as_deref(), None)
     }
 
-    fn pieces_using(
+    pub(super) fn pieces_using(
         &self,
         tab: &ClientShellTab,
         snapshot: &ClientShellSnapshot,
         titles: Option<&TabTitles>,
+        place: Option<usize>,
     ) -> FittedLabel {
         let mut label = FittedLabel::default();
         let Some(template) = self.label.as_deref() else {
@@ -321,6 +323,7 @@ impl TabLook {
             None if titles.is_none() => tab_title(tab, snapshot),
             None => (tab.number, "Tab".into()),
         };
+        let position = place.unwrap_or(position);
         // `prefix+1` to `prefix+9` count positions. A template with a number of its own has that.
         let position = match template.contains("{number}") {
             true => String::new(),
@@ -349,14 +352,26 @@ impl TabLook {
     /// The label shrunk to `max` cells: the name part loses cells and gains
     /// `…`; the position, `{zoom}` and the rest always stay. `None` when even an
     /// empty name does not fit, or with no template (the stock label clips).
+    #[cfg(test)]
     pub(crate) fn fit_label(
         &self,
         tab: &ClientShellTab,
         snapshot: &ClientShellSnapshot,
         max: u16,
     ) -> Option<FittedLabel> {
+        self.fit_label_using(tab, snapshot, self.titles.as_deref(), None, max)
+    }
+
+    pub(super) fn fit_label_using(
+        &self,
+        tab: &ClientShellTab,
+        snapshot: &ClientShellSnapshot,
+        titles: Option<&TabTitles>,
+        number: Option<usize>,
+        max: u16,
+    ) -> Option<FittedLabel> {
         self.label.as_ref()?;
-        let mut label = self.pieces(tab, snapshot);
+        let mut label = self.pieces_using(tab, snapshot, titles, number);
         let width = label.width();
         if width <= max {
             return Some(label);
@@ -421,16 +436,17 @@ impl TabLook {
     /// Cells the tab takes, caps included. A template label takes exactly its
     /// display width (at least one cell); the stock label keeps its padding.
     pub(super) fn width(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> u16 {
-        self.width_using(tab, snapshot, self.titles.as_deref())
+        self.width_using(tab, snapshot, self.titles.as_deref(), None)
     }
     pub(super) fn width_using(
         &self,
         tab: &ClientShellTab,
         snapshot: &ClientShellSnapshot,
         titles: Option<&TabTitles>,
+        number: Option<usize>,
     ) -> u16 {
         let body = if self.label.is_some() {
-            self.pieces_using(tab, snapshot, titles).width().max(1)
+            self.pieces_using(tab, snapshot, titles, number).width().max(1)
         } else {
             // The v0.9.5 width, measured as upstream measures it.
             super::render::display_width(&stock_label(tab))

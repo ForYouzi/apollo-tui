@@ -110,3 +110,13 @@ pub(super) fn away_age(since: Instant, now: Instant) -> Option<(String, Instant)
     (minutes > 0).then(|| (tree_age::short_age(minutes), next))
 }
 
+
+/// The sign of a line that is lost, in place of anything in a color.
+pub(super) fn lost_sign(status: ClientEndpointStatus) -> &'static str {
+    match status {
+        ClientEndpointStatus::Online => "",
+        ClientEndpointStatus::Attention => "!",
+        ClientEndpointStatus::Disabled => "○",
+        _ => "◐",
+    }
+}

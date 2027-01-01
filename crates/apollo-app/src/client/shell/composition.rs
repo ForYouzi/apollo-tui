@@ -152,6 +152,7 @@ impl ClientShellState {
             workspace_scroll: &mut self.workspace_scroll,
             agent_scroll: &mut self.agent_scroll,
             tab_scroll: &mut self.tab_scroll,
+            tab_bar: &self.tab_bar,
             reveal_focused_workspace: &mut self.reveal_focused_workspace,
             reveal_focused_tab: &mut self.reveal_focused_tab,
             sidebar_collapsed: false,
@@ -297,7 +298,9 @@ impl ClientShellState {
         self.last_composed_size = Some((cols, rows));
         let selector = self.tree_selecting();
         self.tree.deadline = None;
-        if selector || (!self.sidebar_collapsed && !self.layout(cols, rows).sidebar.is_empty()) {
+        let has_list = !self.sidebar_collapsed && !self.layout(cols, rows).sidebar.is_empty();
+        // The bar has the tabs of all machines also without the list.
+        if selector || has_list || self.endpoints.len() > 1 {
             self.project_tree();
         }
         let valid_navigation_target = !self.tree_selecting()
@@ -389,6 +392,7 @@ impl ClientShellState {
                 workspace_scroll: &mut self.workspace_scroll,
                 agent_scroll: &mut self.agent_scroll,
                 tab_scroll: &mut self.tab_scroll,
+                tab_bar: &self.tab_bar,
                 reveal_focused_workspace: &mut self.reveal_focused_workspace,
                 reveal_focused_tab: &mut self.reveal_focused_tab,
                 sidebar_collapsed: self.sidebar_collapsed,
@@ -517,6 +521,7 @@ impl ClientShellState {
         };
         if mode_bar == Some(layout.tab_bar) {
             self.hits.tabs.clear();
+            self.hits.far_tabs.clear();
             self.hits.new_tab = Rect::default();
             self.hits.tab_scroll_left = Rect::default();
             self.hits.tab_scroll_right = Rect::default();

@@ -23,16 +23,6 @@ fn signal(
     }
 }
 
-/// The sign of a line that is lost, in place of anything in a color.
-pub(super) fn lost_sign(status: ClientEndpointStatus) -> &'static str {
-    match status {
-        ClientEndpointStatus::Online => "",
-        ClientEndpointStatus::Attention => "!",
-        ClientEndpointStatus::Disabled => "○",
-        _ => "◐",
-    }
-}
-
 fn joined(glyph: &str, word: &str) -> String {
     let gap = if glyph.is_empty() || word.is_empty() { "" } else { " " };
     format!("{glyph}{gap}{word}")

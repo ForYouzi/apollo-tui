@@ -937,9 +937,10 @@ impl ClientShellState {
         }
         self.tree.roster = roster;
         self.tree.spaces = spaces;
+        self.project_tab_bar(now);
         // By machine the ones that are away stand on one row, which says so at once.
         let out_of_reach = self.endpoints.iter().filter(|e| {
-            self.tree.roster.spaces.is_some() && e.status != ClientEndpointStatus::Online
+            (self.tree.roster.spaces.is_some() || self.has_far_tabs()) && e.status != ClientEndpointStatus::Online
         });
         self.tree.away_at = out_of_reach
             .filter_map(|e| Some(e.away_since? + spaces::BLINK))

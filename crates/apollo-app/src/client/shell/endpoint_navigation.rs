@@ -125,6 +125,16 @@ impl ClientShellState {
         if !self.multi_endpoint_active() {
             return false;
         }
+        if matches!(
+            action,
+            KeybindAction::SwitchTab(_) | KeybindAction::NextTab | KeybindAction::PreviousTab
+        ) {
+            self.project_tree();
+            let far = self.has_far_tabs().then(|| self.bar_target(action)).flatten();
+            let Some(target) = far else { return false };
+            self.focus_far_tab(target, outcome);
+            return true;
+        }
         if !matches!(
             action,
             KeybindAction::PreviousWorkspace
