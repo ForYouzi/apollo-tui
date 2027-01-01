@@ -83,9 +83,9 @@ dependencies = [
 
 [[package]]
 name = "apollo-agents"
-version = "0.0.1"
+version = "0.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d27db41b320717891585318bbd3e9cedacc89f56a331200cbded3631fcd8241"
+checksum = "df80e77ebbcbd24ed82a8ca607af497a320fd0a54f445b76fca6d705bf549a47"
 dependencies = [
  "jsonc-parser",
  "serde",
