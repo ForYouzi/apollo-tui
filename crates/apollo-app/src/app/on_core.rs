@@ -758,6 +758,8 @@ impl App {
         let on = self.on_core.as_ref()?;
         Some(crate::protocol::endpoint::SharedLayout {
             core: self.core()?.id().to_owned(),
+            name: self.core()?.name().to_owned(),
+            cores: super::children::known_cores(),
             ahead_ms: crate::app::core_is_ahead_ms(),
             layout: on.shared.for_windows(),
         })

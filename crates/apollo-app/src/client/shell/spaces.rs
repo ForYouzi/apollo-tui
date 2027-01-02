@@ -141,22 +141,23 @@ pub(super) struct FarHelper<'a> {
     /// The machine and the pane of the one that started it, or its terminal when it has no pane.
     /// None when this window can't see it: that one ended, or is on a machine that it doesn't have.
     pub(super) starter: Option<(usize, String)>,
+    /// Those that it can be when two machines have the name that core there says.
+    pub(super) either: Vec<(usize, String)>,
+}
+
+impl FarHelper<'_> {
+    /// Why it stands below nobody.
+    pub(super) fn no_starter(&self) -> &'static str {
+        match self.either.is_empty() {
+            true => "starter closed",
+            false => "starter unknown",
+        }
+    }
 }
 
 pub(super) fn far_helpers(endpoints: &[ClientShellEndpoint]) -> Vec<FarHelper<'_>> {
     let facts = |at: usize| endpoints[at].facts.as_deref();
-    let find = |starter: &str, here: usize| -> Option<(usize, String)> {
-        let Some((core, terminal)) = starter.split_once('/') else {
-            let mut beside = facts(here)?.from_far.iter();
-            return beside
-                .any(|other| other.agent.pane_id == starter)
-                .then(|| (here, starter.to_owned()));
-        };
-        let of_core = |at: &usize| {
-            let shared = facts(*at).and_then(|facts| facts.shared.as_ref());
-            shared.is_some_and(|shared| shared.core == core)
-        };
-        let at = (0..endpoints.len()).find(of_core)?;
+    let in_core = |at: usize, terminal: &str| -> Option<(usize, String)> {
         let shared = facts(at)?.shared.as_ref()?;
         let mut panes = shared.layout.panes();
         let pane = panes.find(|(_, _, _, pane)| pane.has(terminal));
@@ -165,16 +166,51 @@ pub(super) fn far_helpers(endpoints: &[ClientShellEndpoint]) -> Vec<FarHelper<'_
         let mut agents = agents.chain(facts(at)?.from_far.iter().map(|far| &far.agent));
         agents.any(|agent| agent.pane_id == id).then(|| (at, id.to_owned()))
     };
+    let find = |starter: &str, here: usize| -> Vec<(usize, String)> {
+        let Some((core, terminal)) = starter.split_once('/') else {
+            let mut beside = facts(here).into_iter().flat_map(|facts| &facts.from_far);
+            let found = beside.any(|other| other.agent.pane_id == starter);
+            return found.then(|| (here, starter.to_owned())).into_iter().collect();
+        };
+        let found = machines_of_core(endpoints, here, core).into_iter();
+        found.filter_map(|at| in_core(at, terminal)).collect()
+    };
     let all = endpoints.iter().enumerate().flat_map(|(at, endpoint)| {
         let facts = endpoint.facts.iter().filter(|_| endpoint.snapshot.is_some());
         facts.flat_map(move |facts| &facts.from_far).map(move |far| (at, far))
     });
-    all.map(|(endpoint, far)| FarHelper {
-        endpoint,
-        agent: &far.agent,
-        starter: find(&far.starter, endpoint),
+    all.map(|(endpoint, far)| {
+        let mut found = find(&far.starter, endpoint);
+        let starter = if found.len() == 1 { found.pop() } else { None };
+        FarHelper { endpoint, agent: &far.agent, starter, either: found }
     })
     .collect()
+}
+
+/// Which machines a core means that says a starter of `core`. It writes the id of that one, or a
+/// name: the one that it has itself for it, or else what that one calls itself. More than one when
+/// two have the same.
+fn machines_of_core(endpoints: &[ClientShellEndpoint], here: usize, core: &str) -> Vec<usize> {
+    let shared = |at: usize| endpoints[at].facts.as_deref()?.shared.as_ref();
+    let all = || 0..endpoints.len();
+    let with_id = |id: &str| all().filter(|at| shared(*at).is_some_and(|shared| shared.core == id)).collect();
+    let by_id: Vec<_> = with_id(core);
+    if !by_id.is_empty() {
+        return by_id;
+    }
+    if let Some(id) = shared(here).and_then(|shared| shared.cores.get(core)) {
+        return with_id(id);
+    }
+    all().filter(|at| *at != here && shared(*at).is_some_and(|shared| name_as_core(&shared.name) == core)).collect()
+}
+
+/// A name of a computer as core writes it in an address.
+fn name_as_core(name: &str) -> String {
+    let small = name.chars().map(|c| match c.to_ascii_lowercase() {
+        c if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') => c,
+        _ => '-',
+    });
+    small.skip_while(|c| !c.is_ascii_alphanumeric()).take(32).collect()
 }
 
 /// What a person calls the one that started a helper on another machine.

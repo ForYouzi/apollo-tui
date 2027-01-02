@@ -434,8 +434,8 @@ impl ClientShellState {
                 }
             }
             for helper in &far {
-                let Some(starter) = &helper.starter else { continue };
-                if ending.contains(starter) {
+                let can_be = helper.starter.iter().chain(&helper.either);
+                if let Some(starter) = can_be.into_iter().find(|starter| ending.contains(*starter)) {
                     let name = spaces::starter_name(&self.endpoints, starter).unwrap_or_default();
                     more.push((helper.endpoint, helper.agent.pane_id.clone(), name));
                 }

@@ -2,7 +2,8 @@
 //! finds the agents among them under the agent that started them, looks at one over the tab, and
 //! can give it a tab.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::json;
 
@@ -67,7 +68,28 @@ pub(crate) struct ChildAgent {
     pub is_from_far: bool,
 }
 
-/// Whether this terminal runs on the machine of another core: then its id comes first.
+/// The cores that the core of this process has names for. It says a starter on one of them with
+/// that name. Only a helper with such a starter makes it worth asking.
+static KNOWN_CORES: Mutex<KnownCores> = Mutex::new(KnownCores { ids: BTreeMap::new(), asked: BTreeSet::new() });
+
+struct KnownCores {
+    ids: BTreeMap<String, String>,
+    asked: BTreeSet<String>,
+}
+
+pub(super) fn known_cores() -> BTreeMap<String, String> {
+    KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner).ids.clone()
+}
+
+/// The name of a core in the address of a starter, if it is not its id.
+fn name_of_core(starter: &str) -> Option<&str> {
+    let (core, _) = starter.split_once('/')?;
+    let is_id = core.len() == 32 && core.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (!is_id).then_some(core)
+}
+
+/// Whether this terminal runs on the machine of another core: then its id comes first, or the name
+/// that the core here has for it.
 fn is_far(id: &str) -> bool {
     id.contains('/')
 }
@@ -159,11 +181,42 @@ impl App {
         given.or_else(|| self.name_from_starter(id))
     }
 
+    /// Asks core which machines have these names, once for each name.
+    fn ask_who_has(&self, names: BTreeSet<String>) {
+        let Some(core) = self.core().filter(|_| !names.is_empty()) else { return };
+        let mut known = KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner);
+        if names.is_subset(&known.asked) {
+            return;
+        }
+        known.asked.extend(names);
+        drop(known);
+        let (dirty, notify) = (self.render_dirty.clone(), self.render_notify.clone());
+        let asks = move || {
+            let Ok(answer) = core.call("machine.list", json!({})) else { return };
+            let machines = answer["machines"].as_array().into_iter().flatten();
+            let named = |machine: &serde_json::Value| {
+                let text = |key: &str| machine[key].as_str().map(str::to_owned);
+                Some((text("name")?, text("id").filter(|id| !id.is_empty())?))
+            };
+            let ids = machines.filter_map(named).collect();
+            KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner).ids = ids;
+            dirty.request_generic();
+            notify.notify_one();
+        };
+        if crate::thread_spawn::spawn_named("apollo-cores", asks).is_err() {
+            tracing::warn!("cannot ask core for the names of its machines");
+        }
+    }
+
     /// Finds the programs that the panes started, and forgets those that ended.
     pub(super) fn follow_children(&mut self) {
         let Some(on) = &mut self.on_core else { return };
         on.look_for_orphans = true;
         let next = children(&on.agents.records, &self.state);
+        let starters = next.iter().filter_map(|child| child.starters.last());
+        let names: BTreeSet<String> =
+            starters.filter_map(|id| name_of_core(id.as_str())).map(str::to_owned).collect();
+        self.ask_who_has(names);
         if next == self.state.children {
             return;
         }

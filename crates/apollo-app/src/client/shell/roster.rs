@@ -490,7 +490,7 @@ impl Roster {
             place: String::new(),
             ink,
             chip: space.map(|space| Chip::Space { name: space.name.clone(), ink }),
-            from: starter.map_or_else(|| "starter closed".into(), |name| format!("from {name}")),
+            from: starter.map_or_else(|| helper.no_starter().into(), |name| format!("from {name}")),
             away: spaces::away(e, now),
         };
         Some(RosterEntry::Agent(entry, cli_kind(a), a.agent_status, tree.age(&e.endpoint_id, &a.pane_id)))

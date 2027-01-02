@@ -536,6 +536,11 @@ impl Core {
         self.hello["core"]["id"].as_str().unwrap_or_default()
     }
 
+    /// What it calls itself, which is the name of its computer.
+    pub(crate) fn name(&self) -> &str {
+        self.hello["core"]["name"].as_str().unwrap_or_default()
+    }
+
     /// Core is about to end, and this process must not start it again.
     pub(crate) fn leave(&self) {
         lock(&self.shared).leaving = true;

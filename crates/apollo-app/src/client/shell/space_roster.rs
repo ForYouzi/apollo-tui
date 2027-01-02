@@ -33,7 +33,8 @@ struct One<'a> {
     starter: Option<Key>,
     recency: u64,
     /// Nobody in this window started it, as far as one can see.
-    orphan: bool,
+    /// Why it stands below nobody, if it was started by somebody.
+    orphan: Option<&'static str>,
 }
 
 impl BySpace<'_> {
@@ -86,7 +87,7 @@ impl BySpace<'_> {
                     agent: row.agent,
                     starter: starter.map(|starter| (at, starter.id.clone())),
                     recency: row.recency,
-                    orphan: false,
+                    orphan: None,
                 }
             })
             .collect();
@@ -95,7 +96,7 @@ impl BySpace<'_> {
             agent: helper.agent,
             starter: helper.starter.clone(),
             recency: helper.agent.state_change_seq,
-            orphan: helper.starter.is_none(),
+            orphan: helper.starter.is_none().then(|| helper.no_starter()),
         }));
         // What is out of reach can't be answered, so it is not urgent.
         let status = |one: &One| match away(self.endpoint(one.at), self.now) {
@@ -124,8 +125,8 @@ impl BySpace<'_> {
         let label = short_name(e.facts.as_deref(), one.agent).to_owned();
         let mut pane = self.pane(one.at, TreeId::agent(e, one.agent), label, space);
         pane.below = depth;
-        if one.orphan {
-            pane.from = "starter closed".into();
+        if let Some(why) = one.orphan {
+            pane.from = why.into();
         }
         let age = self.tree.age(&e.endpoint_id, &one.agent.pane_id);
         RosterEntry::Agent(pane, cli_kind(one.agent), one.agent.agent_status, age)
@@ -232,7 +233,7 @@ impl Roster {
                 home = of.spaces.position(one.at, &one.agent.workspace_id);
             }
             let space = home.map(|at| &of.spaces.all[at]);
-            let mut entry = of.agent(&one, if one.orphan { 0 } else { depth }, space);
+            let mut entry = of.agent(&one, if one.orphan.is_some() { 0 } else { depth }, space);
             match home {
                 Some(at) if of.only.is_none_or(|only| only == at) => {
                     if is_flat {

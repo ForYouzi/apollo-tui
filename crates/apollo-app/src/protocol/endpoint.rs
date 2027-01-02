@@ -257,6 +257,12 @@ pub(crate) struct FarAgent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SharedLayout {
     pub(crate) core: String,
+    /// What that core calls itself. Another core says a starter there with this name.
+    #[serde(default)]
+    pub(crate) name: String,
+    /// The cores that it knows by a name of its own, and their ids.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) cores: std::collections::BTreeMap<String, String>,
     /// How far the clock of that core is ahead of the one here.
     #[serde(default)]
     pub(crate) ahead_ms: i64,
@@ -268,7 +274,8 @@ impl PartialEq for SharedLayout {
     fn eq(&self, other: &Self) -> bool {
         // Two copies of one version are the same thing in the process that sends it.
         let same = std::sync::Arc::ptr_eq(&self.layout, &other.layout);
-        (&self.core, self.ahead_ms) == (&other.core, other.ahead_ms)
+        (&self.core, &self.name, self.ahead_ms) == (&other.core, &other.name, other.ahead_ms)
+            && self.cores == other.cores
             && (same || self.layout == other.layout)
     }
 }

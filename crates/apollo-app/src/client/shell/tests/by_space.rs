@@ -90,6 +90,8 @@ impl Machine {
         let layout = json!({"schema": 1, "next_ws": 9, "workspaces": spaces});
         facts.shared = Some(SharedLayout {
             core: self.core.into(),
+            name: String::new(),
+            cores: Default::default(),
             ahead_ms: 0,
             layout: std::sync::Arc::new(apollo_layout::Layout::read(layout).unwrap()),
         });
@@ -1678,4 +1680,60 @@ fn a_terminal_of_a_workspace_on_an_away_machine_says_so_by_machine() {
     cut(&mut shell, 1, 5);
     let shown = words(&mut shell);
     assert!(shown.contains(&"▎ Away · 5m".into()), "{shown:?}");
+}
+
+/// Core on another computer says a starter here by a name, not by the id of the core here.
+#[test]
+fn a_starter_is_known_by_the_name_that_the_core_there_has_for_its_machine() {
+    let world = |starter: &'static str, names: [&str; 3], known: &[(&str, &str)]| {
+        let mut machines = shop();
+        machines[1].helpers[0].1 = starter;
+        let mut shell = by_workspace(&machines);
+        for (at, machine) in machines.iter().enumerate() {
+            let mut facts = machine.facts();
+            facts.core.revision += 1;
+            let shared = facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap();
+            shared.name = names[at].into();
+            if at == 1 {
+                shared.cores = known.iter().map(|(name, id)| ((*name).into(), (*id).into())).collect();
+            }
+            let revision = facts.core.revision;
+            shell.install_endpoint_snapshot(&id(at), 1, facts, at == 0);
+            if at == 0 {
+                let mut surface = surface();
+                surface.projection_revision = revision;
+                shell.set_pane_surface(surface);
+            }
+        }
+        let shown = words(&mut shell);
+        let out = shell.handle_input_bytes(b"\x02x");
+        (shown, out.actions.is_empty() && dialog(&mut shell).iter().any(|line| line.starts_with("Load test")))
+    };
+    let stands_below = |shown: &[String]| {
+        let starter = shown.iter().position(|line| line.contains("Fix the login")).unwrap();
+        shown[starter + 2].contains("↳ Load test")
+    };
+    // What the computer here calls itself, as core writes it.
+    let (shown, asks) = world("anna-s-mac.local/t11", ["Anna's Mac.local", "devbox", "trainer"], &[]);
+    assert!(stands_below(&shown) && asks, "{shown:?}");
+    // The name that the core there gave it comes first.
+    let (shown, asks) = world("trainer/t11", ["Hawk", "devbox", "trainer"], &[("trainer", "core-here")]);
+    assert!(stands_below(&shown) && asks, "{shown:?}");
+    // It is on the other one with that name, or on a machine that nobody here knows.
+    for (starter, known) in [("trainer/t11", &[][..]), ("x/t11", &[][..]), ("x/t11", &[("x", "core-away")][..])] {
+        let (shown, asks) = world(starter, ["Hawk", "devbox", "trainer"], known);
+        assert!(!stands_below(&shown) && !asks, "{starter}: {shown:?}");
+    }
+    // Two have the name, and both have such an agent: nobody can know, so the question says it.
+    let twice = {
+        let mut machines = shop();
+        machines[1].helpers[0].1 = "hawk/t11";
+        machines
+    };
+    let here = twice[0].facts().session_facts.unwrap().shared.unwrap().layout;
+    let there = twice[2].facts().session_facts.unwrap().shared.unwrap().layout;
+    assert!(here.terminals().contains("t11") && there.terminals().contains("t11"));
+    let (shown, asks) = world("hawk/t11", ["hawk", "devbox", "Hawk"], &[]);
+    assert!(shown.iter().any(|line| line.contains("starter un")), "{shown:?}");
+    assert!(asks, "it never ends without a word");
 }
