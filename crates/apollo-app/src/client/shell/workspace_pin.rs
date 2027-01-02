@@ -46,7 +46,7 @@ impl ClientShellState {
     }
 
     pub(super) fn clear_workspace_pin(&mut self) {
-        self.tree.pin = None;
+        (self.tree.pin, self.tree.pin_group) = (None, None);
         self.tree.pending_pin = None;
         self.tree.workspace_only = false;
         self.tree.dirty = true;
@@ -76,11 +76,7 @@ impl ClientShellState {
             .as_ref()
             .is_some_and(|s| s.focused_workspace_id.as_ref() == Some(&target.workspace_id))
         {
-            self.tree.pending_pin = None;
-            self.tree.pin = Some(target);
-            self.tree.workspace_only = true;
-            self.tree.dirty = true;
-            self.workspace_scroll = 0;
+            self.set_pin(target);
             out.repaint = true;
             return;
         }
@@ -106,18 +102,29 @@ impl ClientShellState {
             }
         }
     }
+    fn set_pin(&mut self, target: WorkspaceNavigationTarget) {
+        self.tree.pin_group = spaces::group_of(&self.endpoints, (&target.endpoint_id, &target.workspace_id));
+        (self.tree.pin, self.tree.pending_pin) = (Some(target), None);
+        self.tree.workspace_only = true;
+        self.tree.dirty = true;
+        self.workspace_scroll = 0;
+    }
+
     pub(super) fn reconcile_workspace_pin(&mut self) {
         // The pin goes along to another part of the same workspace.
-        let front = self.focused_navigation_target().filter(|_| self.tree.pin.is_some());
-        if let Some(front) = front.filter(|front| self.pin_has(&front.endpoint_id, &front.workspace_id)) {
-            self.tree.dirty |= self.tree.pin.as_ref() != Some(&front);
-            self.tree.pin = Some(front);
+        if let (Some(front), Some(pin)) = (self.focused_navigation_target(), &self.tree.pin) {
+            let is_other = !pin.matches(&front.endpoint_id, &front.workspace_id);
+            if is_other && self.pin_has(&front.endpoint_id, &front.workspace_id) {
+                self.set_pin(front);
+            }
         }
         if let Some(pending) = self.tree.pending_pin.as_ref() {
             let target = &pending.target;
             let is_on_the_way = pending.request_id.is_none()
                 && self.navigation_target_valid(target)
-                && self.focused_navigation_target().as_ref() != Some(target);
+                && self.focused_navigation_target().is_none_or(|front| {
+                    !target.matches(&front.endpoint_id, &front.workspace_id)
+                });
             if is_on_the_way {
                 // Until the time is over.
             } else if target.endpoint_id != self.active_endpoint_id
@@ -133,10 +140,8 @@ impl ClientShellState {
                 .and_then(|s| s.focused_workspace_id.as_ref())
                 == Some(&target.workspace_id)
             {
-                self.tree.pin = self.tree.pending_pin.take().map(|p| p.target);
-                self.tree.workspace_only = true;
-                self.tree.dirty = true;
-                self.workspace_scroll = 0;
+                let target = target.clone();
+                self.set_pin(target);
             } else if pending.request_id.as_ref().is_none_or(|id| !self.pending_requests.contains_key(id)) {
                 // The reply arrived, but this client's next snapshot focused elsewhere.
                 self.cancel_workspace_selection("Workspace focus changed; showing all workspaces");
@@ -551,8 +556,10 @@ impl ClientShellState {
 
     /// Whether this workspace is the pinned one, or a part of it on another machine.
     pub(super) fn pin_has(&self, endpoint: &ClientEndpointId, workspace: &str) -> bool {
+        let group = &self.tree.pin_group;
         self.tree.pin.as_ref().is_none_or(|pin| {
-            spaces::is_one(&self.endpoints, (&pin.endpoint_id, &pin.workspace_id), (endpoint, workspace))
+            pin.matches(endpoint, workspace)
+                || group.is_some() && *group == spaces::group_of(&self.endpoints, (endpoint, workspace))
         })
     }
 
@@ -583,9 +590,14 @@ impl ClientShellState {
         }
     }
 
-    /// Looks for the workspace that the window was started with: here first, then on the machines that
-    /// answered. As long as one of them did not, it waits.
-    pub(crate) fn resolve_launch_workspace(&mut self) -> Result<ClientShellInput, String> {
+    /// The time to wait for machines is over, and a workspace was named at the start.
+    pub(crate) fn launch_is_due(&self, now: std::time::Instant) -> bool {
+        self.launch_workspace.as_ref().is_some_and(|(_, until)| now >= *until)
+    }
+
+    /// Looks for the workspace that the window was started with: here first, then on the others. Which
+    /// one it is must not depend on who answers first, so that waits for all of them, or for the time.
+    pub(crate) fn resolve_launch_workspace(&mut self, now: std::time::Instant) -> Result<ClientShellInput, String> {
         let mut out = ClientShellInput::default();
         if !self.active_endpoint_id.is_local() || self.active_snapshot_generation.is_none() {
             return Ok(out);
@@ -606,23 +618,25 @@ impl ClientShellState {
         };
         let by_id = only_one(here(&|w| w.workspace_id == selector), &format!("ID {selector:?}"))?;
         let by_name = format!("name {selector:?}; use its ID");
-        let home = match by_id {
+        let mut home = match by_id {
             Some(home) => Some(home),
             None => only_one(here(&|w| w.label == selector), &by_name)?,
         };
-        let home = match home {
-            Some(home) => Some(home),
-            None => only_one(self.parts_in_reach(&selector), &by_name)?,
-        };
-        let Some((endpoint_id, workspace)) = home else {
+        if home.is_none() {
             let is_silent = |e: &ClientShellEndpoint| {
                 !matches!(e.status, ClientEndpointStatus::Disabled | ClientEndpointStatus::Attention)
                     && e.reach() != ClientEndpointStatus::Online
             };
-            if self.endpoints.iter().any(is_silent) {
+            let waits = self.endpoints.iter().any(is_silent);
+            let found = self.parts_in_reach(&selector);
+            if waits && (now < until || found.is_empty()) {
+                // When nobody answered in time, the window says so and shows all.
                 self.launch_workspace = Some((selector, until));
                 return Ok(out);
             }
+            home = only_one(found, &by_name)?;
+        }
+        let Some((endpoint_id, workspace)) = home else {
             return Err(format!("No workspace named {selector:?}"));
         };
         let target = self
@@ -645,15 +659,14 @@ impl ClientShellState {
         Ok(out)
     }
 
-    /// The workspaces of all machines with this name, or the one with this group: of each its first part
-    /// that can be reached.
+    /// The workspaces with this name, or the one with this group: of each its first part. Only machines
+    /// that can be reached say what is called so.
     fn parts_in_reach(&self, selector: &str) -> Vec<Home> {
-        let spaces = spaces::Spaces::of(&self.endpoints);
+        let reached = self.endpoints.iter().filter(|one| one.reach() == ClientEndpointStatus::Online);
+        let reached: Vec<_> = reached.cloned().collect();
+        let spaces = spaces::Spaces::of(&reached);
         let found = spaces.all.iter().filter(|s| s.name == selector || s.group.as_deref() == Some(selector));
-        let first = found.filter_map(|space| {
-            let mut parts = space.parts.iter();
-            parts.find(|part| self.endpoints[part.endpoint].reach() == ClientEndpointStatus::Online)
-        });
-        first.map(|part| (self.endpoints[part.endpoint].endpoint_id.clone(), part.workspace.clone())).collect()
+        let first = found.filter_map(|space| space.parts.first());
+        first.map(|part| (reached[part.endpoint].endpoint_id.clone(), part.workspace.clone())).collect()
     }
 }

@@ -288,7 +288,6 @@ impl Roster {
             of.endpoints,
             of.tree,
             of.focus,
-            |_| true,
             |e, workspace| {
                 only.is_none_or(|only| {
                     only.parts.iter().any(|part| {

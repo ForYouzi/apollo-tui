@@ -16,6 +16,8 @@ use crate::api::schema::{
 const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 /// So long a change to another machine can take.
 const ON_THE_WAY: std::time::Duration = std::time::Duration::from_secs(10);
+/// What a person hears about a machine that was removed.
+pub(super) const GONE: &str = "Its machine is not there any more.";
 /// So many rows from the tab bar the field begins, so a shaky hand that sorts tabs joins nothing.
 const ROWS_FROM_BAR: u16 = 2;
 
@@ -715,7 +717,7 @@ impl ClientShellState {
                 let old = unknown.filter(|machine| self.endpoints.iter().any(|one| one.endpoint_id == ***machine));
                 let why = match old {
                     Some(old) => format!("{} has an older Apollo that can't do this.", self.machine_word(old)),
-                    None => "Its machine is not there any more.".to_owned(),
+                    None => GONE.to_owned(),
                 };
                 self.say_not_done("Not moved", &why);
                 return true;
@@ -811,24 +813,36 @@ impl ClientShellState {
         outcome.actions
     }
 
-    /// Another core answers for this machine: what its ids meant is not there any more.
-    pub(super) fn drop_moves_of(&mut self, machine: &ClientEndpointId) {
+    /// This machine is gone, or another core answers for it: what its ids meant is not there any more.
+    /// So nothing that a person began with them goes on.
+    pub(super) fn drop_moves_of(&mut self, machine: &ClientEndpointId, why: &str) {
         let is_of = |place: &Place| place.into.0 == *machine || place.moved.home().0 == *machine;
-        let is_marked = matches!(&self.overlay, Some(ClientShellOverlay::Place(one)) if is_of(&one.place));
+        let is_chosen = match &self.overlay {
+            Some(ClientShellOverlay::Place(one)) => is_of(&one.place),
+            Some(ClientShellOverlay::CommandPalette(palette)) => match &palette.goal {
+                Some(command_palette::Goal::Move(moved)) => moved.home().0 == *machine,
+                Some(command_palette::Goal::Join(home)) => home.0 == *machine,
+                None => false,
+            },
+            _ => false,
+        };
         let is_dragged = match &self.chrome_drag {
             Some(
                 ClientChromeDrag::Tab { machine: of, dragged, .. } | ClientChromeDrag::Pane { machine: of, dragged, .. },
             ) => of == machine || dragged.place.as_ref().is_some_and(is_of),
             _ => false,
         };
-        if is_marked {
+        if is_chosen {
             self.overlay = None;
         }
+        // The button can still be down. Without the press it begins no drag again, and chooses nothing.
         if is_dragged {
-            self.chrome_drag = None;
+            self.end_drag();
         }
-        if is_marked || is_dragged {
-            self.say_not_done("Not moved", "Another computer answers there now.");
+        self.tab_press.take_if(|press| press.machine == *machine);
+        self.row_press.take_if(|press| press.machine == *machine);
+        if is_chosen || is_dragged {
+            self.say_not_done("Not moved", why);
         }
     }
 

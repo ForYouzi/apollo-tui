@@ -153,7 +153,7 @@ apollo --workspace 'Build team'
 apollo --workspace w2
 ```
 
-Apollo looks for the name on this computer first, then on the other machines, and waits up to 8 seconds for those that did not answer yet. An ID is always one of this computer. A workspace with parts on several machines is shown with all of them, and you can go to each part.
+Apollo looks for the name on this computer first. When nothing has it there, it asks the other machines and waits up to 8 seconds until all have answered. When two different workspaces there have the name, Apollo says so and opens none. An ID is always one of this computer. A workspace with parts on several machines is shown with all of them, and you can go to each part.
 
 Press `prefix+w` or click `workspaces` to open the management view of the same sidebar. Each machine has a row with its name in the same pill and its state on the right. A folded machine shows `▸` in place of its icon. This computer has a row too, also when it is the only one. Machines contain workspace bands; agents and plain terminals use the same two-line entries as the everyday view. Workspace pills, cards, edges and the tint of the focused entry match the everyday view. The selected row has `>` and the selection highlight. Priority order affects siblings, not workspace order. In the everyday view, a custom view keeps its order: each run of agents from one workspace gets a header. Workspace headers fold without redirecting input. When space permits, headers show reported branch and ahead/behind counts. Folded groups summarize agent count and urgency. Offline machines remain visible without stale children; an agent with a missing workspace has a warning and cannot receive focus.
 

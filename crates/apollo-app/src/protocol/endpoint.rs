@@ -59,10 +59,16 @@ pub struct EndpointLayoutWrite {
     pub boot_id: String,
     pub id: u64,
     pub intents: Vec<apollo_layout::Intent>,
-    /// Workspaces with the group of each: a mark goes only to one that is still in it. The server
-    /// looks at that in each layout that it reads for this write.
+    /// The id of the core that the window saw there: another one writes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<String>,
+    /// Workspaces that get a mark, with the group that the window saw each of them in. The server looks
+    /// at that in each layout that it reads for this write. In another group nothing is written.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub only_in: std::collections::BTreeMap<String, String>,
+    pub groups: std::collections::BTreeMap<String, Option<String>>,
+    /// Those that are in another group now are left out, and the rest is written.
+    #[serde(default)]
+    pub skips: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

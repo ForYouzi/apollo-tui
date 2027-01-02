@@ -169,7 +169,7 @@ pub(super) fn profiles(machines: &[Machine]) -> Vec<crate::client::endpoint::Sav
         .collect()
 }
 
-fn window(settings: &str, machines: &[Machine]) -> ClientShellState {
+pub(super) fn window(settings: &str, machines: &[Machine]) -> ClientShellState {
     let config = ClientShellConfig::from_config(&super::legacy_shell_config_with(settings));
     let mut shell = starts(config, machines);
     give(&mut shell, machines);
@@ -237,7 +237,7 @@ fn group_by(shell: &mut ClientShellState, by: By) -> ClientShellInput {
     outcome
 }
 
-fn click(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
+pub(super) fn click(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
     shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column,
@@ -246,7 +246,7 @@ fn click(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShell
     })])
 }
 
-fn release(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
+pub(super) fn release(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
     shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
         column,
@@ -255,7 +255,7 @@ fn release(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShe
     })])
 }
 
-fn drag(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
+pub(super) fn drag(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
     shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
         column,
@@ -570,7 +570,7 @@ fn by_machine_the_chip_of_the_machine_in_front_is_the_bright_one() {
 }
 
 /// The tab bar without the signs of shapes and icons; `#` is the sign of another machine.
-fn bar(shell: &mut ClientShellState) -> String {
+pub(super) fn bar(shell: &mut ClientShellState) -> String {
     let frame = shell.compose(200, 50).unwrap();
     let y = shell.layout(200, 50).tab_bar.y;
     let first = shell.layout(200, 50).tab_bar.x;

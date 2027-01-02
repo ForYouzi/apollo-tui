@@ -60,18 +60,23 @@ pub(super) fn sources(endpoints: &[ClientShellEndpoint]) -> (Vec<Source<'_>>, Ve
     known.unzip()
 }
 
-/// Whether these are one workspace for a person, each given by its machine and its id there.
+/// The group of a workspace, given by its machine and its id there.
+pub(super) fn group_of(
+    endpoints: &[ClientShellEndpoint],
+    (machine, workspace): (&ClientEndpointId, &str),
+) -> Option<String> {
+    let endpoint = endpoints.iter().find(|endpoint| endpoint.endpoint_id == *machine)?;
+    let shared = endpoint.facts.as_deref()?.shared.as_ref()?;
+    Some(shared.layout.space(workspace)?.group()?.id)
+}
+
+/// Whether these are one workspace for a person.
 pub(super) fn is_one(
     endpoints: &[ClientShellEndpoint],
     one: (&ClientEndpointId, &str),
     other: (&ClientEndpointId, &str),
 ) -> bool {
-    let group = |(machine, workspace): (&ClientEndpointId, &str)| {
-        let endpoint = endpoints.iter().find(|endpoint| endpoint.endpoint_id == *machine)?;
-        let shared = endpoint.facts.as_deref()?.shared.as_ref()?;
-        Some(shared.layout.space(workspace)?.group()?.id)
-    };
-    one == other || group(one).is_some_and(|id| group(other) == Some(id))
+    one == other || group_of(endpoints, one).is_some_and(|id| group_of(endpoints, other) == Some(id))
 }
 
 impl Spaces {

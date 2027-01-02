@@ -2620,7 +2620,7 @@ fn workspace_launch_refuses_missing_and_ambiguous_names_without_focus() {
     ] {
         s.set_launch_workspace(selector.into());
         assert!(s
-            .resolve_launch_workspace()
+            .resolve_launch_workspace(std::time::Instant::now())
             .err()
             .is_some_and(|e| e.contains(why)));
         assert!(s.tree.pin.is_none() && s.tree.pending_pin.is_none());

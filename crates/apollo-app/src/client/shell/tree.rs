@@ -417,6 +417,8 @@ pub(super) struct Tree {
     pub focus: Option<FocusPane>,
     pub workspace_only: bool,
     pub(super) pin: Option<WorkspaceNavigationTarget>,
+    /// The group of the pinned workspace: its parts on other machines belong to the pin.
+    pub(super) pin_group: Option<String>,
     pub(super) pending_pin: Option<workspace_pin::PendingPin>,
     pub roster: Roster,
     pub(super) index_preview: Option<TreeId>,
@@ -942,8 +944,12 @@ impl ClientShellState {
             roster.add_fold_controls(
                 &rows,
                 &heights,
-                scoped_endpoint,
-                scope.map(|w| w.workspace_id.as_str()),
+                in_scope,
+                |machine| {
+                    let mut all = self.endpoints.iter().filter(|one| one.endpoint_id == *machine);
+                    let mut all = all.by_ref().flat_map(|one| &one.snapshot).flat_map(|there| &there.workspaces);
+                    machine == scoped_endpoint || all.any(|one| in_scope(machine, &one.workspace_id))
+                },
                 scope
                     .and_then(|w| w.worktree.as_ref())
                     .map(|g| g.key.as_str()),

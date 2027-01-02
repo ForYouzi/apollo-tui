@@ -385,6 +385,9 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
 }
 
 /// With the one who is responsible here, and his time.
+/// What a window hears that wants something of a core that is not there any more.
+pub(crate) const ANOTHER_CORE: &str = "Another computer answers there now.";
+
 fn signed(mut intent: Intent, me: &apollo_layout::Writer, now: u64) -> Intent {
     match &mut intent {
         Intent::Begin { by, now_ms, .. }
@@ -787,13 +790,17 @@ impl App {
     /// The same for what a window wants here as its part of a change to several machines.
     pub(crate) fn write_layout(
         &mut self,
-        intents: &[Intent],
-        only_in: &std::collections::BTreeMap<String, String>,
+        wanted: &crate::protocol::endpoint::EndpointLayoutWrite,
     ) -> Result<Vec<Made>, EndpointLayoutError> {
         let failed = |error: &dyn std::fmt::Display| EndpointLayoutError {
             refused: None,
             message: error.to_string(),
         };
+        let core = self.core().map(|core| core.id().to_owned());
+        if wanted.core.is_some() && wanted.core != core {
+            let message = ANOTHER_CORE.to_owned();
+            return Err(EndpointLayoutError { refused: Some((0, Refused::Changed)), message });
+        }
         self.change_layout(|_| ()).map_err(|error| failed(&error))?;
         let shared = self.on_core.as_ref().map(|on| on.shared.clone());
         let (Some(shared), Some(me)) = (shared, crate::engine::writer()) else {
@@ -801,8 +808,8 @@ impl App {
         };
         let result = shared.intend_all(self, |layout| {
             let now = crate::app::current_unix_ms();
-            let wanted = intents.iter().filter(|intent| crate::shared::sync::still_in(layout, intent, only_in));
-            wanted.map(|intent| signed(intent.clone(), &me, now)).collect()
+            let intents = crate::shared::sync::as_seen(layout, wanted)?;
+            Ok(intents.into_iter().map(|intent| signed(intent.clone(), &me, now)).collect())
         });
         match self.settle(result) {
             Ok(Ok(made)) => Ok(made),

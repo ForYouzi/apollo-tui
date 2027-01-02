@@ -28,14 +28,23 @@ const TRIES: usize = 8;
 /// A change of a person or a script goes on for this long when others write at the same time.
 const PATIENCE_MS: u64 = 3_000;
 
-/// Whether this workspace can still get this mark. Somebody can have taken it out of its group since
-/// the one that wants it looked, and then it stays out.
-pub(crate) fn still_in(layout: &Layout, intent: &Intent, only_in: &BTreeMap<String, String>) -> bool {
-    let Intent::Group { workspace, group: Some(_) } = intent else { return true };
-    only_in.get(workspace).is_none_or(|group| {
-        let now = layout.space(workspace).and_then(|space| space.group());
-        now.is_some_and(|now| now.id == *group)
-    })
+/// What of a write still counts in this layout. Somebody can have taken a workspace out of its group, or
+/// put it into another one, since the window looked that wants to give it a mark.
+pub(crate) fn as_seen<'a>(
+    layout: &Layout,
+    wanted: &'a crate::protocol::endpoint::EndpointLayoutWrite,
+) -> Result<Vec<&'a Intent>, (usize, Refused)> {
+    let is_as_seen = |intent: &Intent| {
+        let Intent::Group { workspace, group: Some(_) } = intent else { return true };
+        wanted.groups.get(workspace).is_none_or(|group| {
+            *group == layout.space(workspace).and_then(|space| space.group()).map(|now| now.id)
+        })
+    };
+    let other = wanted.intents.iter().position(|intent| !is_as_seen(intent));
+    match other.filter(|_| !wanted.skips) {
+        Some(at) => Err((at, Refused::Changed)),
+        None => Ok(wanted.intents.iter().filter(|intent| is_as_seen(intent)).collect()),
+    }
 }
 
 /// A topic that goes out with a write, so nobody sees one without the other.
@@ -465,7 +474,7 @@ impl Shared {
         host: &mut H,
         intent: impl Fn(&Layout) -> Intent,
     ) -> Result<Result<Made, Refused>, ChangeError> {
-        let made = self.intend_all(host, |layout| vec![intent(layout)])?;
+        let made = self.intend_all(host, |layout| Ok(vec![intent(layout)]))?;
         Ok(made.map(|mut made| made.pop().unwrap_or_default()).map_err(|(_, refused)| refused))
     }
 
@@ -474,7 +483,7 @@ impl Shared {
     pub(crate) fn intend_all<H: Host>(
         &self,
         host: &mut H,
-        intents: impl Fn(&Layout) -> Vec<Intent>,
+        intents: impl Fn(&Layout) -> Result<Vec<Intent>, (usize, Refused)>,
     ) -> Result<Result<Vec<Made>, (usize, Refused)>, ChangeError> {
         if self.core().changing {
             return Err(ChangeError::Busy);
@@ -487,7 +496,11 @@ impl Shared {
             |shared, host| {
                 let last = shared.core().layout.clone();
                 let (mut next, mut made, mut kill) = (last.clone(), Vec::new(), Vec::new());
-                for (at, intent) in intents(&last).iter().enumerate() {
+                let wanted = match intents(&last) {
+                    Ok(wanted) => wanted,
+                    Err(refused) => return Ok(Step { result: Err(refused), next: last, kill: Vec::new() }),
+                };
+                for (at, intent) in wanted.iter().enumerate() {
                     match next.apply(intent) {
                         Ok(done) => {
                             next = done.layout;

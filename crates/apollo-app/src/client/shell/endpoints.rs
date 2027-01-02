@@ -154,6 +154,11 @@ impl ClientShellState {
         {
             self.select_unavailable_local();
         }
+        let is_gone = |id: &&ClientEndpointId| next.iter().all(|endpoint| endpoint.endpoint_id != **id);
+        let gone: Vec<_> = self.endpoints.iter().map(|one| &one.endpoint_id).filter(is_gone).cloned().collect();
+        for endpoint_id in gone {
+            self.drop_moves_of(&endpoint_id, super::tab_place::GONE);
+        }
         self.collapsed_endpoints.retain(|endpoint_id| {
             next.iter()
                 .any(|endpoint| &endpoint.endpoint_id == endpoint_id)
@@ -201,6 +206,7 @@ impl ClientShellState {
 
     pub(crate) fn retire_endpoint(&mut self, endpoint_id: &ClientEndpointId) {
         self.retire_navigator_endpoint(endpoint_id);
+        self.drop_moves_of(endpoint_id, super::tab_place::GONE);
         self.tree.dirty = true;
         self.tree.times.remove(endpoint_id);
         self.clear_machine_diagnostic(endpoint_id);
@@ -767,7 +773,7 @@ impl ClientShellState {
         let core = |facts: Option<&crate::protocol::endpoint::SessionFacts>| Some(facts?.shared.as_ref()?.core.clone());
         let before = core(self.endpoints[index].facts.as_deref());
         if before.is_some() && core(facts.as_ref()).is_some_and(|now| Some(now) != before) {
-            self.drop_moves_of(endpoint_id);
+            self.drop_moves_of(endpoint_id, crate::app::on_core::ANOTHER_CORE);
         }
         self.endpoints[index]
             .agent_presentation

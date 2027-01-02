@@ -44,7 +44,7 @@ impl HeadlessServer {
         if wanted.boot_id != self.client_shell_boot_id {
             return false;
         }
-        let result = self.app.write_layout(&wanted.intents, &wanted.only_in);
+        let result = self.app.write_layout(&wanted);
         let is_written = result.is_ok();
         let layout = self.app.layout_for_windows().filter(|_| is_written && wanted.intents.is_empty());
         let (made, error) = match result {

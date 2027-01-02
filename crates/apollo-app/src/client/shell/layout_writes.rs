@@ -8,9 +8,10 @@ use apollo_layout::{tidy, Intent, Made, Refused, Source};
 
 use super::far_panes::control;
 use super::*;
+use crate::app::on_core::ANOTHER_CORE;
 use crate::client::endpoint::EndpointRegistry;
 use crate::protocol::endpoint::{
-    EndpointLayoutWrite, EndpointLayoutWritten, SharedLayout, LAYOUT_WRITE_CAPABILITY,
+    EndpointLayoutError, EndpointLayoutWrite, EndpointLayoutWritten, SharedLayout, LAYOUT_WRITE_CAPABILITY,
     LAYOUT_WRITE_KIND,
 };
 
@@ -47,13 +48,6 @@ impl Look {
     /// The number of a machine.
     pub(super) fn at(&self, machine: &ClientEndpointId) -> Option<usize> {
         self.machines.iter().position(|(one, ..)| one == machine)
-    }
-
-    /// The newest name of this group in the layouts that are fresh, or in the others: since when.
-    pub(super) fn named_ms(&self, group: &str, is_fresh: bool) -> Option<u64> {
-        let layouts = self.machines.iter().filter(|(.., fresh)| *fresh == is_fresh);
-        let marks = layouts.flat_map(|(_, shared, _)| &shared.layout.workspaces).filter_map(|space| space.group());
-        marks.filter(|mark| mark.id == group).map(|mark| mark.named_ms).max()
     }
 
     /// Those that can be read and have a pane that shows a program of another one, or a program that is
@@ -94,6 +88,9 @@ pub(super) enum Then {
     Say(&'static str),
 }
 
+/// For each machine its workspaces, with the group of each.
+type Groups = HashMap<ClientEndpointId, BTreeMap<String, Option<String>>>;
+
 /// Parts that are written one after the other. The next one is for after the one before it, so the
 /// first that fails is the last.
 struct Job {
@@ -101,18 +98,15 @@ struct Job {
     made: Vec<Vec<Made>>,
     /// What the parts without intents read.
     read: Vec<(ClientEndpointId, SharedLayout)>,
-    /// For each machine, which workspaces get a mark only while they are in this group.
-    only_in: HashMap<ClientEndpointId, BTreeMap<String, String>>,
+    /// The core of each machine when this was decided. Another one has other things with the same ids.
+    cores: HashMap<ClientEndpointId, String>,
+    /// The workspaces that get a mark, with the group of each at that time.
+    groups: Groups,
+    /// Those that are in another group by then are left out. Else nothing is written there.
+    skips: bool,
     /// What is not there any more needs no change, so this goes on with the next part.
     gone_is_fine: bool,
     then: Then,
-}
-
-impl Job {
-    fn new(parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) -> Self {
-        let (made, read, only_in) = Default::default();
-        Self { parts: parts.into(), made, read, only_in, gone_is_fine: false, then }
-    }
 }
 
 struct Sent {
@@ -155,9 +149,9 @@ impl LayoutWrites {
         self.waiting.drain(..).flat_map(|job| job.parts).collect()
     }
 
-    /// Which workspaces get their marks only while they are in this group.
-    pub(super) fn expected_groups(&self) -> HashMap<ClientEndpointId, BTreeMap<String, String>> {
-        self.waiting.iter().flat_map(|job| job.only_in.clone()).collect()
+    /// The group that each job expects of the workspaces that get a mark, and whether it skips others.
+    pub(super) fn expected(&self) -> Vec<(Groups, bool)> {
+        self.waiting.iter().map(|job| (job.groups.clone(), job.skips)).collect()
     }
 }
 
@@ -185,33 +179,47 @@ impl ClientShellState {
         Look { machines: machines.collect(), now_ms: now.map_or(0, |now| now.as_millis() as i64) }
     }
 
-    /// Changes the layouts of these machines, one part after the other.
-    pub(super) fn write_layouts(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) {
-        self.layout_writes.waiting.push_back(Job::new(parts, then));
+    fn job(&self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) -> Job {
+        let cores = parts.iter().filter_map(|(machine, _)| Some((machine.clone(), self.core_of(machine)?)));
+        let cores = cores.collect();
+        let (made, read, groups) = Default::default();
+        Job { parts: parts.into(), made, read, cores, groups, skips: false, gone_is_fine: false, then }
     }
 
-    /// The same for marks. A part that is in the group now gets its new mark only if it still is then:
-    /// somebody can take it out until the write is there.
+    /// The id of the core that answers for this machine.
+    pub(super) fn core_of(&self, machine: &ClientEndpointId) -> Option<String> {
+        let endpoint = self.endpoints.iter().find(|endpoint| endpoint.endpoint_id == *machine)?;
+        Some(endpoint.facts.as_deref()?.shared.as_ref()?.core.clone())
+    }
+
+    /// Changes the layouts of these machines, one part after the other.
+    pub(super) fn write_layouts(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) {
+        let job = self.job(parts, then);
+        self.layout_writes.waiting.push_back(job);
+    }
+
+    /// The same for marks, decided from this look. Somebody can take a workspace out of its group until
+    /// the write is there. A name is then not for that one (`skips`), and a join stops.
     pub(super) fn write_marks(
         &mut self,
         look: &Look,
         parts: Vec<(ClientEndpointId, Vec<Intent>)>,
+        skips: bool,
         then: Then,
     ) {
-        let mut job = Job::new(parts, then);
-        for (machine, intents) in &job.parts {
-            let Some(at) = look.at(machine) else { continue };
-            let layout = &look.machines[at].1.layout;
-            let marks = intents.iter().filter_map(|intent| match intent {
-                Intent::Group { workspace, group: Some(group) } => Some((workspace, &group.id)),
+        let groups = parts.iter().filter_map(|(machine, intents)| {
+            let layout = &look.machines[look.at(machine)?].1.layout;
+            let marked = intents.iter().filter_map(|intent| match intent {
+                Intent::Group { workspace, group: Some(_) } => {
+                    let now = layout.space(workspace)?.group().map(|group| group.id);
+                    Some((workspace.clone(), now))
+                }
                 _ => None,
             });
-            let same = marks.filter(|(workspace, group)| {
-                layout.space(workspace).and_then(|space| space.group()).is_some_and(|now| now.id == **group)
-            });
-            let same = same.map(|(workspace, group)| (workspace.clone(), group.clone())).collect();
-            job.only_in.insert(machine.clone(), same);
-        }
+            Some((machine.clone(), marked.collect()))
+        });
+        let groups = groups.collect();
+        let job = Job { groups, skips, ..self.job(parts, then) };
         self.layout_writes.waiting.push_back(job);
     }
 
@@ -271,8 +279,10 @@ impl ClientShellState {
             let connection = endpoints.connection(machine);
             connection.is_some_and(|one| one.negotiation.supports_capability(LAYOUT_WRITE_CAPABILITY))
         });
-        // What is being written is not in the layouts yet.
-        let is_quiet = self.layout_writes.sent.is_empty() && self.layout_writes.waiting.is_empty();
+        // What is being written is not in the layouts yet. A machine that is only read can take long.
+        let writes = &self.layout_writes;
+        let mut jobs = writes.sent.values().map(|sent| &sent.job).chain(&writes.waiting);
+        let is_quiet = jobs.all(|job| job.then == Then::Tidy);
         if !self.layout_writes.has_news {
             self.note_front_space(now);
         }
@@ -298,6 +308,13 @@ impl ClientShellState {
                 repaint |= self.layouts_are_written(job.then, Ok(job.made));
                 continue;
             };
+            let core = job.cores.get(&machine).cloned();
+            if core.is_some() && core != self.core_of(&machine) {
+                let message = ANOTHER_CORE.to_owned();
+                let changed = EndpointLayoutError { refused: Some((0, Refused::Changed)), message };
+                repaint |= self.layout_write_failed(machine, job, false, Some(changed));
+                continue;
+            }
             let connection = endpoints.connection(&machine).filter(|connection| {
                 connection.negotiation.supports_capability(LAYOUT_WRITE_CAPABILITY)
                     && self.endpoint_is_online(&machine)
@@ -313,8 +330,8 @@ impl ClientShellState {
             };
             self.layout_writes.last += 1;
             let id = self.layout_writes.last;
-            let only_in = job.only_in.get(&machine).cloned().unwrap_or_default();
-            let write = EndpointLayoutWrite { boot_id, id, intents, only_in };
+            let groups = job.groups.get(&machine).cloned().unwrap_or_default();
+            let write = EndpointLayoutWrite { boot_id, id, intents, core, groups, skips: job.skips };
             messages.push((machine.clone(), control(LAYOUT_WRITE_KIND, &write)));
             self.layout_writes.sent.insert(id, Sent { machine, generation, job });
         }
@@ -353,7 +370,7 @@ impl ClientShellState {
         machine: ClientEndpointId,
         job: Job,
         is_unknown: bool,
-        error: Option<crate::protocol::endpoint::EndpointLayoutError>,
+        error: Option<EndpointLayoutError>,
     ) -> bool {
         if job.then == Then::Tidy {
             self.layout_writes.first_look = None;
@@ -372,7 +389,7 @@ impl ClientShellState {
 
     /// The same, and a part that finds nothing to change any more is done.
     pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) {
-        let job = Job { gone_is_fine: true, ..Job::new(parts, then) };
+        let job = Job { gone_is_fine: true, ..self.job(parts, then) };
         self.layout_writes.waiting.push_back(job);
     }
 

@@ -1,7 +1,9 @@
 //! Names, moves and the pin of a workspace with parts on several machines: an old fact writes nothing,
 //! and what means one machine never does something on another one.
 
-use super::by_space::{apart, by_workspace, cut, gives, id, lines, seen_in, shop, written, Machine, GROUP};
+use super::by_space::{
+    apart, bar, by_workspace, click, cut, drag, gives, id, lines, release, seen_in, shop, window, words, Machine, GROUP,
+};
 use super::super::joining::Home;
 use super::super::tab_place::{Beside, Moved, Place};
 use super::*;
@@ -52,19 +54,28 @@ fn a_machine_that_is_away_names_nothing_until_it_is_back() {
     shell.keep_names_equal();
     assert_eq!(shell.layout_writes.take_waiting(), []);
 
-    // A program without marks gave another name here. Nobody knows which of both is the newer one.
+    // A person gives another name here: the machines that are there get it, and it is the newest one.
     now[0] = changed(&now[0], |layout| layout["workspaces"][0]["name"] = "Store".into());
     gives(&mut shell, &machines, now.clone());
     cut(&mut shell, 1, 1);
     shell.keep_names_equal();
-    assert_eq!(shell.layout_writes.take_waiting(), []);
+    for (machine, intents) in shell.layout_writes.take_waiting() {
+        assert_ne!(machine, id(1));
+        let at = if machine == id(0) { 0 } else { 2 };
+        now[at] = now[at].apply(&intents[0]).unwrap().layout;
+    }
+    let names = |now: &[Layout]| -> Vec<_> {
+        now.iter().map(|layout| layout.workspaces[0].name.clone().unwrap()).collect()
+    };
+    assert_eq!(names(&now), ["Store", "Market", "Store"]);
 
-    gives(&mut shell, &machines, now);
+    gives(&mut shell, &machines, now.clone());
     shell.set_endpoint_status(&id(1), ClientEndpointStatus::Online);
     shell.keep_names_equal();
-    let after = written(&mut shell, &machines);
-    let names: Vec<_> = after.iter().map(|layout| layout.workspaces[0].name.as_deref().unwrap()).collect();
-    assert_eq!(names, ["Market", "Shop", "Market"], "those that had the older one");
+    for (_, intents) in shell.layout_writes.take_waiting() {
+        now[1] = now[1].apply(&intents[0]).unwrap().layout;
+    }
+    assert_eq!(names(&now), ["Store", "Store", "Store"]);
 }
 
 #[test]
@@ -76,11 +87,25 @@ fn a_name_for_a_group_is_only_for_parts_that_are_still_in_it() {
     now[1] = named(&now[1], "Market", 50);
     gives(&mut shell, &machines, now);
     shell.keep_names_equal();
-    let expected = shell.layout_writes.expected_groups();
+    let expected = shell.layout_writes.expected();
     assert_eq!(expected.len(), 2);
-    for at in [0, 2] {
-        assert_eq!(expected[&id(at)]["w1"], GROUP);
+    for ((groups, skips), at) in expected.iter().zip([0, 2]) {
+        assert_eq!(groups[&id(at)]["w1"].as_deref(), Some(GROUP));
+        assert!(skips);
     }
+}
+
+#[test]
+fn a_join_stops_when_one_of_them_is_in_another_group_by_then() {
+    let mut machines = shop();
+    machines[2].spaces[0].1 = None;
+    let mut shell = by_workspace(&machines);
+    shell.layout_writes.take_waiting();
+    shell.join_spaces(&home(0, "w1"), &home(2, "w1"), &mut ClientShellInput::default());
+    let [(groups, skips)] = &shell.layout_writes.expected()[..] else { panic!() };
+    assert!(!skips);
+    let expected: Vec<_> = (0..3).map(|at| groups[&id(at)]["w1"].as_deref()).collect();
+    assert_eq!(expected, [Some(GROUP), Some(GROUP), None]);
 }
 
 #[test]
@@ -150,6 +175,31 @@ fn a_place_goes_when_another_core_answers_for_its_machine() {
     gives(&mut shell, &machines, layouts(&machines));
     assert!(shell.overlay.is_none());
     assert_eq!(notice(&shell).1, "Another computer answers there now.");
+
+    // A tab that is held: the button is still down, and the hand goes on.
+    let (machines, other) = (shop(), machines);
+    for gone in [false, true] {
+        let mut shell = by_workspace(&machines);
+        let mut big = surface();
+        big.panes[0].pane_id = "w1:p1".into();
+        shell.set_pane_surface(big);
+        bar(&mut shell);
+        let (tab, ..) = shell.hits.far_tabs[2].clone();
+        let pane = shell.hits.panes[0].rect;
+        let point = (pane.right() - 1, pane.y + pane.height / 2);
+        click(&mut shell, (tab.x + 4, tab.y));
+        drag(&mut shell, point);
+        assert!(shell.marked_place().is_some());
+        if gone {
+            shell.retire_endpoint(&id(2));
+            shell.set_endpoint_status(&id(2), ClientEndpointStatus::Online);
+        }
+        shell.install_endpoint_snapshot(&id(2), 1, other[2].facts(), false);
+        drag(&mut shell, point);
+        assert!(shell.marked_place().is_none() && !shell.drags_a_program());
+        let out = release(&mut shell, point);
+        assert!(out.actions.is_empty() && shell.layout_writes.take_waiting().is_empty());
+    }
 }
 
 /// `Orders API` of devbox is seen beside `Fix the login` here.
@@ -236,7 +286,7 @@ fn what_looks_left_behind_goes_only_when_all_layouts_were_read_again() {
 /// Starts with `apollo --workspace <selector>`.
 fn launched(shell: &mut ClientShellState, selector: &str) -> Result<ClientShellInput, String> {
     shell.set_launch_workspace(selector.into());
-    shell.resolve_launch_workspace()
+    shell.resolve_launch_workspace(Instant::now())
 }
 
 #[test]
@@ -271,7 +321,7 @@ fn a_workspace_that_is_only_on_another_machine_is_found_when_that_answers() {
     assert!(launched(&mut shell, "Build farm").unwrap().actions.is_empty());
     assert!(shell.awaiting_workspace(), "devbox did not answer yet");
     shell.set_endpoint_status(&id(1), ClientEndpointStatus::Online);
-    let out = shell.resolve_launch_workspace().unwrap();
+    let out = shell.resolve_launch_workspace(Instant::now()).unwrap();
     assert!(matches!(&out.actions[..], [ClientShellAction::ActivateEndpoint { endpoint_id, target: Some(ClientEndpointFocusTarget::Workspace(one)), .. }]
         if *endpoint_id == id(1) && one == "w1"));
     assert!(shell.activate_endpoint_projection(&id(1)));
@@ -280,4 +330,156 @@ fn a_workspace_that_is_only_on_another_machine_is_found_when_that_answers() {
 
     let mut shell = by_workspace(&machines);
     assert!(launched(&mut shell, "nobody").err().unwrap().contains("No workspace named"));
+}
+
+#[test]
+fn which_workspace_a_window_starts_with_does_not_depend_on_who_answers_first() {
+    // No `Shop` here, and two on other machines that nobody joined.
+    let mut machines = apart();
+    (machines[0].spaces[0].0, machines[1].spaces[0].0, machines[2].spaces[0].0) = ("Home", "Shop", "Shop");
+    for late in [1, 2] {
+        let mut shell = by_workspace(&machines);
+        shell.set_endpoint_status(&id(late), ClientEndpointStatus::Connecting);
+        assert!(launched(&mut shell, "Shop").unwrap().actions.is_empty());
+        shell.set_endpoint_status(&id(late), ClientEndpointStatus::Online);
+        let refused = shell.resolve_launch_workspace(Instant::now()).err().unwrap();
+        assert!(refused.contains("Ambiguous"), "{refused}");
+    }
+    // One of them doesn't answer in time: then it is the one that did.
+    let mut shell = by_workspace(&machines);
+    shell.set_endpoint_status(&id(2), ClientEndpointStatus::Connecting);
+    assert!(launched(&mut shell, "Shop").unwrap().actions.is_empty());
+    let later = Instant::now() + Duration::from_secs(9);
+    assert!(!shell.launch_is_due(Instant::now()) && shell.launch_is_due(later));
+    let out = shell.resolve_launch_workspace(later).unwrap();
+    assert!(matches!(&out.actions[..], [ClientShellAction::ActivateEndpoint { endpoint_id, .. }] if *endpoint_id == id(1)));
+}
+
+#[test]
+fn a_machine_that_is_away_says_no_name_for_a_start() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    let mut now = layouts(&machines);
+    now[1] = named(&now[1], "Market", 50);
+    gives(&mut shell, &machines, now);
+    cut(&mut shell, 1, 1);
+    shell.set_launch_workspace("Market".into());
+    let out = shell.resolve_launch_workspace(Instant::now() + Duration::from_secs(9)).unwrap();
+    assert!(out.actions.is_empty() && shell.tree.pin.is_none() && shell.tree.pending_pin.is_none());
+}
+
+#[test]
+fn by_machine_the_list_of_one_workspace_has_what_the_keys_go_to() {
+    let mut shell = window("", &shop());
+    lines(&mut shell);
+    launched(&mut shell, "Shop").unwrap();
+    let shown = words(&mut shell);
+    for name in ["Fix the login", "Orders API", "api logs", "Rank products"] {
+        assert!(shown.iter().any(|line| line.contains(name)), "{name}: {shown:?}");
+    }
+    assert!(!shown.iter().any(|line| line.contains("Write the guide")), "{shown:?}");
+    for machine in ["devbox", "trainer"] {
+        assert!(shown.iter().any(|line| line.contains(machine)), "{machine}: {shown:?}");
+    }
+    let rows: HashSet<_> = shell.tree.roster.rows.iter().filter_map(|row| match &row.pane()?.id.target {
+        ClientNavigatorTarget::Pane { endpoint_id, pane_id } => Some((endpoint_id.clone(), pane_id.clone())),
+        _ => None,
+    }).collect();
+    let keys: HashSet<_> = shell.sidebar_cycle_targets(true).into_iter().collect();
+    assert_eq!(rows, keys);
+
+    // The navigator says which machine each row is on.
+    shell.open_navigator_overlay();
+    let Some(ClientShellOverlay::Navigator(navigator)) = &shell.overlay else { panic!() };
+    let rows = render::client_navigator_rows(&shell.endpoints, &shell.active_endpoint_id, navigator);
+    let machines: Vec<_> = rows.iter().filter(|row| row.depth == 0).map(|row| row.label.as_str()).collect();
+    assert_eq!(machines.len(), 3, "{machines:?}");
+}
+
+#[test]
+fn a_pin_is_not_for_another_core_with_the_same_ids() {
+    let mut machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    launched(&mut shell, "Shop").unwrap();
+    assert!(shell.tree.pin.is_some());
+    machines[0].core = "core-other";
+    let mut facts = machines[0].facts();
+    facts.core.revision += 1;
+    shell.install_endpoint_snapshot(&id(0), 1, facts, true);
+    assert!(shell.tree.pin.is_none());
+}
+
+/// Engines that only hear: what goes to them comes back from `send_layout_writes`.
+fn engines() -> crate::client::endpoint::EndpointRegistry {
+    use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry, EndpointTransport};
+    struct Hears;
+    impl EndpointTransport for Hears {
+        fn send(&mut self, _: &crate::protocol::ClientMessage) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let can = EndpointNegotiation::new(Vec::new(), vec!["layout_write".into()]);
+    let mut engines = EndpointRegistry::empty();
+    for at in 0..3 {
+        engines.insert(id(at), Hears, 1, can.clone(), at == 0);
+    }
+    engines
+}
+
+type Write = crate::protocol::endpoint::EndpointLayoutWrite;
+
+fn sent(shell: &mut ClientShellState, engines: &crate::client::endpoint::EndpointRegistry, now: Instant) -> Vec<(ClientEndpointId, Write)> {
+    let (messages, _) = shell.send_layout_writes(engines, now);
+    let writes = messages.into_iter().map(|(machine, message)| match message {
+        ClientMessage::EndpointControl { data, .. } => (machine, serde_json::from_str(&data).unwrap()),
+        other => panic!("{other:?}"),
+    });
+    writes.collect()
+}
+
+fn is_written(shell: &mut ClientShellState, (machine, write): &(ClientEndpointId, Write)) {
+    let boot_id = write.boot_id.clone();
+    let written = crate::protocol::endpoint::EndpointLayoutWritten { boot_id, id: write.id, made: Vec::new(), layout: None, error: None };
+    shell.receive_layout_written(machine, 1, written);
+}
+
+#[test]
+fn what_waits_for_another_write_is_not_for_another_core() {
+    let (mut machines, engines) = (shop(), engines());
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let now = Instant::now();
+    shell.layout_writes.take_waiting();
+    let moved = Moved::Pane(home(1, "w1:p1"));
+    shell.put(place(moved, home(0, "w1:t1"), Beside::Pane("w1:p1".into())), &mut ClientShellInput::default());
+    let first = sent(&mut shell, &engines, now);
+    let [one] = &first[..] else { panic!("{first:?}") };
+    assert_eq!((&one.0, one.1.core.as_deref()), (&id(0), Some("core-here")));
+    machines[1].core = "core-other";
+    let mut facts = machines[1].facts();
+    facts.core.revision += 1;
+    shell.install_endpoint_snapshot(&id(1), 1, facts, false);
+    is_written(&mut shell, one);
+    assert!(sent(&mut shell, &engines, now).is_empty(), "nothing is switched there");
+    assert_eq!(notice(&shell), ("Not moved".into(), "Another computer answers there now.".into()));
+}
+
+#[test]
+fn a_layout_that_is_only_read_holds_up_nothing() {
+    let (machines, engines) = (shop(), engines());
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    shell.layout_writes.take_waiting();
+    let mut now = mixed(&machines);
+    now[1] = layouts(&machines).remove(1);
+    gives(&mut shell, &machines, now.clone());
+    let start = Instant::now() + Duration::from_secs(600);
+    let reads = sent(&mut shell, &engines, start);
+    assert!(!reads.is_empty() && reads.iter().all(|(_, write)| write.intents.is_empty()), "{reads:?}");
+    now[2] = named(&now[2], "Market", 50);
+    gives(&mut shell, &machines, now);
+    let names = sent(&mut shell, &engines, start);
+    let machines: Vec<_> = names.iter().map(|(machine, _)| machine.clone()).collect();
+    assert_eq!(machines, [id(0), id(1)], "{names:?}");
 }
