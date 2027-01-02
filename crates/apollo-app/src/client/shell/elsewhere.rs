@@ -7,7 +7,7 @@ use super::joining::Home;
 use super::layout_writes::{Failed, Then};
 use super::*;
 use crate::api::schema::{
-    AgentLaunchParams, Method, Request, ResponseResult, TabCreateParams, WorkspaceAddPartParams,
+    AgentLaunchParams, Method, PaneInfo, Request, ResponseResult, TabCreateParams, WorkspaceAddPartParams,
     WorkspaceCreateParams,
 };
 use crate::detect::{agent_label, Agent};
@@ -30,8 +30,8 @@ pub(super) struct StartThere {
 enum Step {
     /// The tab or workspace for it.
     Place(StartThere),
-    /// The agent in it, in this tab.
-    Launch { agent: Agent, tab: String, wait: String },
+    /// The agent in it, in this pane.
+    Launch { agent: Agent, pane: Box<PaneInfo>, wait: String },
     Nothing,
 }
 
@@ -211,28 +211,28 @@ impl ClientShellState {
         let mut outcome = ClientShellInput::default();
         match (step, result) {
             (Step::Nothing, _) => return (false, Vec::new()),
-            (Step::Launch { tab, wait, .. }, Ok(_)) => self.go_to_start(machine, tab, &wait, &mut outcome),
+            (Step::Launch { pane, wait, .. }, Ok(_)) => self.go_to_start(machine, *pane, &wait, &mut outcome),
             (Step::Launch { agent, wait, .. }, Err(error)) => {
                 self.say_no_start(Some(agent), &machine, &wait, &error.message);
             }
             (
                 Step::Place(start),
                 Ok(
-                    ResponseResult::TabCreated { tab, root_pane }
-                    | ResponseResult::WorkspaceCreated { tab, root_pane, .. },
+                    ResponseResult::TabCreated { root_pane, .. }
+                    | ResponseResult::WorkspaceCreated { root_pane, .. },
                 ),
             ) => {
-                let (tab, wait) = (tab.tab_id, start.wait);
+                let wait = start.wait;
                 // The change to that machine would end the request for the agent.
                 let Some(agent) = start.agent else {
-                    self.go_to_start(machine, tab, &wait, &mut outcome);
+                    self.go_to_start(machine, root_pane, &wait, &mut outcome);
                     return (true, outcome.actions);
                 };
                 let launch = AgentLaunchParams {
-                    pane_id: root_pane.pane_id,
+                    pane_id: root_pane.pane_id.clone(),
                     kind: agent_label(agent).to_owned(),
                 };
-                let step = Step::Launch { agent, tab, wait };
+                let step = Step::Launch { agent, pane: Box::new(root_pane), wait };
                 self.ask_elsewhere(machine, Method::AgentLaunch(launch), step, &mut outcome);
             }
             (Step::Place(start), Ok(_)) => self.start_failed(&start, "It did not say where it is."),
@@ -262,18 +262,18 @@ impl ClientShellState {
     fn go_to_start(
         &mut self,
         machine: ClientEndpointId,
-        tab: String,
+        pane: PaneInfo,
         wait: &str,
         outcome: &mut ClientShellInput,
     ) {
         if !self.still_waits(wait) {
             return;
         }
-        self.started_in(wait, &tab);
+        self.started_in(wait, &pane);
         outcome.actions.push(ClientShellAction::ActivateEndpoint {
             expected: None,
             endpoint_id: machine,
-            target: Some(ClientEndpointFocusTarget::Tab(tab)),
+            target: Some(ClientEndpointFocusTarget::Pane(pane.pane_id)),
         });
     }
 

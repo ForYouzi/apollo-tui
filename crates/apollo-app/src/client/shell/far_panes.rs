@@ -63,8 +63,8 @@ pub(crate) struct Modes {
 #[derive(Default)]
 struct Engine {
     asked: Option<Asked>,
-    /// Its last answer to that.
-    placed: Option<EndpointSurfacePlaced>,
+    /// Its last answer to that or to an earlier one, and on which connection.
+    placed: Option<(u64, EndpointSurfacePlaced)>,
     /// The last picture. It stays while its machine is away.
     surface: Option<Arc<PaneSurfaceFrame>>,
     /// Which places that picture is for, if the engine said so.
@@ -73,8 +73,6 @@ struct Engine {
     older: HashMap<String, Arc<PaneSurfaceFrame>>,
     graphics: Graphics,
     modes: Modes,
-    /// A part of a line was dropped, and the rest of it goes the same way.
-    dropped_line: Option<Instant>,
     /// A person knows that it does not take keys yet.
     told_early: bool,
     /// Which panes it was told to leave out of its tabs, and on which connection.
@@ -102,8 +100,7 @@ pub(super) struct FarPanes {
     popup_of: Option<ClientEndpointId>,
     /// How often engines were asked for places.
     serial: u64,
-    /// The same as in an engine, for places without a program. And the one that a person knows of.
-    dropped_line: Option<Instant>,
+    /// The place without a program that a person knows of.
     told_empty: Option<String>,
     /// Requests for panes of the tab that went to other machines.
     routed: HashMap<String, Routed>,
@@ -165,7 +162,7 @@ impl Engine {
     /// For which places a picture with this revision is, if it is known.
     fn places_of(&self, revision: u64) -> Option<u64> {
         let asked = self.asked.as_ref()?.places.serial;
-        let placed = self.placed.as_ref()?;
+        let (_, placed) = self.placed.as_ref()?;
         (placed.serial == asked && revision > placed.surface_revision).then_some(asked)
     }
 
@@ -175,10 +172,14 @@ impl Engine {
             return false;
         };
         let Some(pane) = pane else { return true };
-        let refused = self.placed.as_ref().is_some_and(|placed| {
-            placed.serial == asked.places.serial && placed.panes.iter().all(|one| one != pane)
-        });
-        !refused && asked.places.places.iter().any(|place| place.pane_id == pane)
+        // Its word counts, and not only that it was asked.
+        let placed = self.placed.as_ref().filter(|(on, _)| *on == generation);
+        placed.is_some_and(|(_, placed)| placed.panes.iter().any(|one| one == pane))
+            && asked.places.places.iter().any(|place| place.pane_id == pane)
+    }
+
+    fn confirms(&self, pane: &str) -> bool {
+        self.asked.as_ref().is_some_and(|asked| self.takes_keys(asked.generation, Some(pane)))
     }
 
     fn take(&mut self, mut surface: PaneSurfaceFrame) {
@@ -792,17 +793,26 @@ impl ClientShellState {
                 && asked.places.serial == placed.serial
         });
         if is_last {
-            engine.placed = Some(placed);
+            engine.placed = Some((generation, placed));
         }
     }
 
-    /// Whether the picture of this pane of the tab is the one of its program now. One of a machine
-    /// that is away never will be.
+    /// Whether the engine of a far program in this pane of the tab said that it has it. Nobody waits for
+    /// one that is away.
+    pub(super) fn is_confirmed_there(&self, place: &str) -> bool {
+        let Some(Content::Program { machine, pane }) = self.far_content(place) else { return true };
+        let mut all = self.endpoints.iter();
+        let is_away = !all.any(|one| one.endpoint_id == *machine && one.reach() == ClientEndpointStatus::Online);
+        is_away || self.far.engines.get(machine).is_some_and(|engine| engine.confirms(pane))
+    }
+
+    /// The same, and whether the picture of it is the one of its program now.
     pub(super) fn is_drawn_there(&self, place: &str) -> bool {
         let Some(Content::Program { machine, .. }) = self.far_content(place) else { return true };
         let mut all = self.endpoints.iter();
         let is_away = !all.any(|one| one.endpoint_id == *machine && one.reach() == ClientEndpointStatus::Online);
-        is_away || self.far.engines.get(machine).is_some_and(Engine::is_current)
+        is_away
+            || self.is_confirmed_there(place) && self.far.engines.get(machine).is_some_and(Engine::is_current)
     }
 
     fn show_far_pictures(&mut self) -> bool {
@@ -957,14 +967,6 @@ impl ClientShellState {
     /// Whether that program gets what is typed now.
     pub(crate) fn far_takes_keys(&self, machine: &ClientEndpointId, generation: u64, pane: Option<&str>) -> bool {
         self.far.engines.get(machine).is_some_and(|engine| engine.takes_keys(generation, pane))
-    }
-
-    /// What was dropped of the last line there, or in a place without a program.
-    pub(crate) fn far_dropped_line(&mut self, machine: Option<&ClientEndpointId>) -> &mut Option<Instant> {
-        match machine {
-            Some(machine) => &mut self.far.engines.entry(machine.clone()).or_default().dropped_line,
-            None => &mut self.far.dropped_line,
-        }
     }
 
     /// Says once that a machine with a line does not take keys yet.

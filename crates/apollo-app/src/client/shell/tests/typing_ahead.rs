@@ -185,6 +185,8 @@ fn who_goes_elsewhere_drops_the_old_keys_and_types_there_whole() {
     };
     assert_eq!(window.out(click), [Out::Asks("pane.focus")]);
     let clicked = std::mem::replace(&mut window.request, opened);
+    assert_eq!(window.keys("er\r"), [], "the rest of the old line is not for the new pane either");
+    assert!(window.shell.ahead.is_empty());
     assert_eq!(window.keys("ls\r"), [], "not for the old one");
     let new = window.makes();
     window.in_front(&new);
@@ -203,6 +205,7 @@ fn who_goes_elsewhere_drops_the_old_keys_and_types_there_whole() {
     }));
     let target = ClientEndpointFocusTarget::Pane("pane_1".into());
     window.shell.focus_endpoint_target(target, None);
+    assert_eq!(window.keys("er\r"), []);
     assert_eq!(window.keys("ls\r"), [types("pane_1", "ls\n")]);
 }
 
@@ -223,7 +226,7 @@ fn the_enter_of_a_line_that_was_dropped_runs_nothing_where_the_person_went() {
     window.answers(Err(ClientShellEndpointError { code: None, message: "no".into() }));
     let target = ClientEndpointFocusTarget::Pane("pane_1".into());
     window.shell.focus_endpoint_target(target, None);
-    assert_eq!(window.keys("\r"), [], "it runs nothing alone");
+    assert_eq!(window.keys("y\r"), [], "the rest of it runs nothing");
     assert_eq!(window.keys("\r"), [types("pane_1", "\n")], "the next one is meant so");
 }
 
@@ -234,7 +237,7 @@ fn keys_wait_ten_seconds_at_most_and_then_none_of_them_goes_in() {
     assert_eq!(window.later(Duration::from_secs(9)), []);
     assert_eq!(window.later(Duration::from_secs(10)), []);
     // From now on keys do what they always do.
-    window.shell.begin_early_line();
+    window.shell.pauses();
     assert_eq!(window.keys("ok"), [types("pane_1", "ok")]);
     let pane = window.makes();
     window.in_front(&pane);

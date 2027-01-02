@@ -137,11 +137,12 @@ impl ClientShellState {
         let workspace_id = ids.first().cloned().unwrap_or_default();
         let plan = match self.close_plan(&scope) {
             Ok(plan) => Some(plan),
-            Err(no @ (NoPlan::Away(_) | NoPlan::Unnamed)) => {
+            // That engine names nothing. It closes what it has, as always.
+            Err(NoPlan::Older) => None,
+            Err(no) => {
                 let why = self.why_no_plan(&no);
                 return self.say_not_done("The worktree was not removed", &why);
             }
-            Err(_) => None,
         };
         let said = plan.as_ref().map(|plan| plan.said.clone());
         if let Some(plan) = plan.filter(|plan| plan.needs_list && told != Some(&plan.said)) {

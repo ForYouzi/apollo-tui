@@ -4,16 +4,16 @@ use crate::api::schema::Method;
 use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts, Starter};
 use crate::protocol::{ClientShellPeek, PeekState};
 
-const CHILD: &str = "t7";
+pub(super) const CHILD: &str = "t7";
 
-struct Window {
-    shell: ClientShellState,
+pub(super) struct Window {
+    pub(super) shell: ClientShellState,
     size: (u16, u16),
     boot: &'static str,
 }
 
 impl Window {
-    fn new(status: AgentStatus) -> Self {
+    pub(super) fn new(status: AgentStatus) -> Self {
         let config = ClientShellConfig::from_config(&legacy_shell_config());
         let mut window = Self {
             shell: ClientShellState::new(config),
@@ -59,7 +59,7 @@ impl Window {
     }
 
     /// The picture of the card comes with what the window says about its program.
-    fn shows(&mut self, state: PeekState) {
+    pub(super) fn shows(&mut self, state: PeekState) {
         self.shows_child(CHILD, state);
     }
 
@@ -371,6 +371,8 @@ fn the_keys_of_the_commands_reach_the_agent_in_the_card() {
         panic!("its own tab: {kept:?}");
     };
     assert_eq!(place.target, CHILD);
+    assert!(requests(window.keys("\x02x")).is_empty(), "it waits for that tab");
+    let mut window = Window::new(AgentStatus::Working);
     let closed = requests(window.keys("\x02x"));
     assert!(
         matches!(closed[..], [(_, Method::PopupClose(_))]),

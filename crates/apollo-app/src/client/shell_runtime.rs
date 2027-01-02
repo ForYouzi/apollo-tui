@@ -1098,6 +1098,8 @@ pub(super) fn finish_client_shell_input(
         .is_none_or(|shell| shell.endpoint_is_online(endpoints.active_id()))
         && endpoints.active_surface_available();
     let mut says = false;
+    // What is dropped here takes the rest of its line along, also for another program.
+    let mut dropped_line = None;
     for request in outcome.requests {
         if let ClientMessage::ClientShellHostTheme { update } = &request {
             state.record_host_theme_update(update);
@@ -1143,7 +1145,10 @@ pub(super) fn finish_client_shell_input(
         let arrives = active_endpoint_online && pending_activation.is_none();
         let now = std::time::Instant::now();
         let sent = match state.shell.as_mut() {
-            Some(shell) => send_far(shell, endpoints, request, pending_activation.is_none(), now),
+            Some(shell) => {
+                let is_open = pending_activation.is_none();
+                send_far(shell, endpoints, request, is_open, &mut dropped_line, now)
+            }
             None => Sent::Front(request),
         };
         let request = match sent {
@@ -1160,19 +1165,22 @@ pub(super) fn finish_client_shell_input(
         if let Some(shell) = state.shell.as_mut().filter(|_| pending_activation.is_none()) {
             says |= shell.note_typing(&active, what_is_typed(&request), active_endpoint_online);
         }
-        let Some(request) = without_dropped_line(&mut state.dropped_line, request, arrives, now)
+        let Some(request) = without_dropped_line(&mut dropped_line, request, arrives, now)
         else {
             continue;
         };
         if endpoints.send(&request) != endpoint::EndpointSendOutcome::Sent {
             let typed = what_is_typed(&request);
-            without_dropped_line(&mut state.dropped_line, request, false, now);
+            without_dropped_line(&mut dropped_line, request, false, now);
             if let Some(shell) = state.shell.as_mut() {
                 says |= shell.note_typing(&active, typed, false);
             }
             continue;
         }
         tell_tab_used(state, endpoints, &active, now);
+    }
+    if let (Some(shell), Some(_)) = (state.shell.as_mut(), dropped_line) {
+        shell.line_is_lost(std::time::Instant::now());
     }
     let (cols, rows) = state.reported_size;
     let notice = state.shell.as_mut().filter(|_| says).and_then(|shell| shell.compose(cols, rows));
@@ -1202,6 +1210,7 @@ pub(super) fn send_far(
     endpoints: &mut endpoint::EndpointRegistry,
     mut request: ClientMessage,
     is_open: bool,
+    dropped_line: &mut Option<std::time::Instant>,
     now: std::time::Instant,
 ) -> Sent {
     let Some(far) = shell.far_input(&mut request) else {
@@ -1209,12 +1218,11 @@ pub(super) fn send_far(
     };
     let typed = what_is_typed(&request);
     let Some((machine, pane)) = far.to else {
-        without_dropped_line(shell.far_dropped_line(None), request, false, now);
+        without_dropped_line(dropped_line, request, false, now);
         return Sent::Far { to: None, is_told: typed.is_some() && shell.far_is_empty() };
     };
     let generation = endpoints.connection(&machine).map(|connection| connection.generation);
     let takes = generation.is_some_and(|generation| shell.far_takes_keys(&machine, generation, pane.as_deref()));
-    let dropped_line = shell.far_dropped_line(Some(&machine));
     let request = without_dropped_line(dropped_line, request, is_open && takes, now);
     let mut is_there = generation.is_some();
     let mut to = None;
@@ -1222,7 +1230,7 @@ pub(super) fn send_far(
         if endpoints.send_to(&machine, &request) == endpoint::EndpointSendOutcome::Sent {
             to = Some(machine.clone());
         } else {
-            without_dropped_line(shell.far_dropped_line(Some(&machine)), request, false, now);
+            without_dropped_line(dropped_line, request, false, now);
             is_there = false;
         }
     }

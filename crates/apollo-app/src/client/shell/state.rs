@@ -1194,6 +1194,8 @@ pub(crate) struct ClientShellState {
     pub(super) reveal_navigation_workspace: bool,
     pub(super) overlay: Option<ClientShellOverlay>,
     pub(super) previous_pane_id: Option<String>,
+    /// The pane to which a drag without a drop goes back, and the one before that.
+    pub(super) goes_back: Option<(String, Option<String>)>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
     pub(super) url_click_consumes_until_up: bool,
@@ -1395,6 +1397,7 @@ impl ClientShellState {
             reveal_navigation_workspace: false,
             overlay,
             previous_pane_id: None,
+            goes_back: None,
             pane_mouse_gesture: None,
             link_hover: None,
             url_click_consumes_until_up: false,
@@ -1632,6 +1635,7 @@ impl ClientShellState {
                 .then_some(ClientShellOverlay::Onboarding);
         }
         self.previous_pane_id = None;
+        self.goes_back = None;
         self.pane_mouse_gesture = None;
         self.link_hover = None;
         self.url_click_consumes_until_up = false;
@@ -1759,7 +1763,8 @@ impl ClientShellState {
             .and_then(|current| current.focused_pane_id.as_ref())
             .filter(|previous| Some(previous.as_str()) != snapshot.focused_pane_id.as_deref())
         {
-            self.previous_pane_id = Some(previous.clone());
+            let previous = previous.clone();
+            self.note_previous_pane(previous, snapshot.focused_pane_id.as_ref());
         }
         if snapshot_keybindings_changed {
             if let Err(err) = self.config.apply_snapshot_keybindings(

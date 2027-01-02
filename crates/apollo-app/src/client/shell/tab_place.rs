@@ -74,6 +74,17 @@ pub(super) struct Dragged {
     pub(super) place: Option<Place>,
     /// The tab below the pointer, and since when.
     pub(super) over: Option<(Home, std::time::Instant)>,
+    /// What was in front before another tab was only shown for the drag.
+    pub(super) back: Option<Back>,
+}
+
+/// To show a tab, its engine has to have it in front. Nothing else may come of that, so all is as it
+/// was when the drag ends without a place.
+#[derive(Clone, Debug)]
+pub(super) struct Back {
+    pane: Home,
+    previous_pane: Option<String>,
+    moved_at: Option<std::time::Instant>,
 }
 
 /// What moves while the window changes to another machine.
@@ -628,6 +639,16 @@ impl ClientShellState {
 
     /// A tab that is held over another one brings that to the front.
     pub(super) fn tick_held_tab(&mut self, now: std::time::Instant, outcome: &mut ClientShellInput) {
+        // What the person waits for comes first.
+        if self.types_ahead() {
+            return;
+        }
+        let moved_at = self.moved_at;
+        let back = self.looked_at_id().map(|pane| Back {
+            pane: (self.active_endpoint_id.clone(), pane),
+            previous_pane: self.previous_pane_id.clone(),
+            moved_at,
+        });
         let Some(
             ClientChromeDrag::Tab { dragged, .. } | ClientChromeDrag::Pane { dragged, .. },
         ) = self.chrome_drag.as_mut()
@@ -640,25 +661,67 @@ impl ClientShellState {
         let Some((home, _)) = dragged.over.take() else {
             return;
         };
-        if !self.is_here(&home) {
-            // The drag goes on there.
-            self.focus_far_tab(home, outcome);
+        let begun = dragged.back.take();
+        let is_far = home.0 != self.active_endpoint_id;
+        let front = self.snapshot.as_deref().and_then(|snapshot| snapshot.focused_tab_id.as_deref());
+        let is_shown = match is_far {
+            true => self.endpoint_is_online(&home.0),
+            false => front != Some(home.1.as_str()),
+        };
+        if let Some(
+            ClientChromeDrag::Tab { dragged, .. } | ClientChromeDrag::Pane { dragged, .. },
+        ) = self.chrome_drag.as_mut()
+        {
+            dragged.back = begun.or(back.filter(|_| is_shown));
+        }
+        if !is_shown {
             return;
         }
-        let tab_id = home.1;
-        let front = self.snapshot.as_deref().and_then(|snapshot| snapshot.focused_tab_id.as_deref());
-        if front != Some(tab_id.as_str()) {
-            self.push_endpoint_method(Method::TabFocus(TabTarget { tab_id }), outcome);
+        if is_far {
+            // The drag goes on there.
+            self.focus_far_tab(home, outcome);
+        } else {
+            self.push_endpoint_method(Method::TabFocus(TabTarget { tab_id: home.1 }), outcome);
+        }
+        self.moved_at = moved_at;
+    }
+
+    /// The drag is over and nothing was put anywhere.
+    pub(super) fn go_back(&mut self, back: Option<Back>, outcome: &mut ClientShellInput) {
+        let Some(Back { pane: (machine, pane), previous_pane, moved_at }) = back else { return };
+        self.focus_or_activate(machine, ClientEndpointFocusTarget::Pane(pane.clone()), outcome);
+        self.moved_at = moved_at;
+        self.goes_back = Some((pane, previous_pane));
+    }
+
+    /// The pane that had the focus before this one. A tab that is only shown for a drag is none.
+    pub(super) fn note_previous_pane(&mut self, previous: String, now: Option<&String>) {
+        if self.drags_a_program() {
+            return;
+        }
+        match self.goes_back.take() {
+            Some((pane, previous)) if now == Some(&pane) => self.previous_pane_id = previous,
+            _ => self.previous_pane_id = Some(previous),
         }
     }
 
     /// A drop on a pane. Says whether it was one.
-    pub(super) fn drop_at(&mut self, moved: &Moved, point: (u16, u16), outcome: &mut ClientShellInput) -> bool {
+    pub(super) fn drop_at(
+        &mut self,
+        moved: &Moved,
+        point: (u16, u16),
+        back: Option<Back>,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
         outcome.repaint = true;
         if let Some(place) = self.place_at(moved, point) {
+            if let Some(Back { pane: (machine, pane), .. }) = back {
+                self.previous_pane_id = (machine == self.active_endpoint_id).then_some(pane);
+            }
             self.put(place, outcome);
             return true;
         }
+        self.go_back(back, outcome);
         let snapshot = self.snapshot.as_deref();
         let own = matches!(moved, Moved::Tab((machine, id)) if *machine == self.active_endpoint_id
             && snapshot.and_then(|s| s.focused_tab_id.as_ref()) == Some(id));
@@ -855,7 +918,7 @@ impl ClientShellState {
         }
         // The button can still be down. Without the press it begins no drag again, and chooses nothing.
         if is_dragged {
-            self.end_drag();
+            self.end_drag(&mut ClientShellInput::default());
         }
         self.tab_press.take_if(|press| press.machine == *machine);
         self.row_press.take_if(|press| press.machine == *machine);
@@ -887,7 +950,7 @@ impl ClientShellState {
     pub(super) fn moves_on(&mut self, moving: Moving) {
         let Moving { overlay, mut drag, row } = moving;
         if let Some(ClientChromeDrag::Tab { dragged, .. } | ClientChromeDrag::Pane { dragged, .. }) = &mut drag {
-            *dragged = Dragged::default();
+            *dragged = Dragged { back: dragged.back.take(), ..Dragged::default() };
         }
         if overlay.is_some() && self.overlay.is_none() {
             self.overlay = overlay;
@@ -898,8 +961,8 @@ impl ClientShellState {
 
     /// Text that comes at once, such as a paste, is for no program while a place is marked. It ends
     /// a drag, as a key does.
-    pub(super) fn place_takes_text(&mut self, event: &RawInputEvent) -> bool {
-        let takes = matches!(self.overlay, Some(ClientShellOverlay::Place(_))) || self.end_drag();
+    pub(super) fn place_takes_text(&mut self, event: &RawInputEvent, outcome: &mut ClientShellInput) -> bool {
+        let takes = matches!(self.overlay, Some(ClientShellOverlay::Place(_))) || self.end_drag(outcome);
         if takes {
             self.drop_typed(event, IN_HAND);
         }
@@ -912,19 +975,23 @@ impl ClientShellState {
         matches!(drag, Some(ClientChromeDrag::Tab { .. } | ClientChromeDrag::Pane { .. }))
     }
 
-    fn end_drag(&mut self) -> bool {
+    fn end_drag(&mut self, outcome: &mut ClientShellInput) -> bool {
         if !self.drags_a_program() {
             return false;
         }
-        self.chrome_drag = None;
+        let back = match self.chrome_drag.take() {
+            Some(ClientChromeDrag::Tab { dragged, .. } | ClientChromeDrag::Pane { dragged, .. }) => dragged.back,
+            _ => None,
+        };
         (self.tab_press, self.row_press) = (None, None);
+        self.go_back(back, outcome);
         true
     }
 
     /// Any key ends a drag of a tab or a pane, and `Esc` is only for that. Another one begins a line
     /// that nobody gets.
-    pub(super) fn key_ends_drag(&mut self, key: &crate::input::TerminalKey) -> bool {
-        if matches!(key.code, KeyCode::Modifier(_)) || !self.end_drag() {
+    pub(super) fn key_ends_drag(&mut self, key: &crate::input::TerminalKey, outcome: &mut ClientShellInput) -> bool {
+        if matches!(key.code, KeyCode::Modifier(_)) || !self.end_drag(outcome) {
             return false;
         }
         if key.code != KeyCode::Esc {

@@ -729,3 +729,37 @@ fn each_engine_gets_what_the_person_read() {
     assert_eq!(plan(Keep::Agents).approved(CORES[0]), here);
     assert!(plan(Keep::Agents).approved(CORES[2]).programs.is_empty());
 }
+
+#[test]
+fn a_worktree_goes_only_after_a_list_that_could_be_made() {
+    let machines = shop();
+    let mut all = layouts(&machines);
+    show(&mut all, (1, "w1:p1"), (0, "w1:t1"), 1);
+    let mut shell = window(&machines, all.clone());
+    let scope = || CloseScope::Workspaces(id(0), vec!["w1".into()], Keep::Nothing);
+    shell.retire_endpoint(&id(1));
+    shell.set_endpoint_status(&id(1), ClientEndpointStatus::Connecting);
+    lines(&mut shell);
+    shell.ask_worktree_remove(scope(), "/repo/w".into(), None);
+    assert!(shell.overlay.is_none(), "nobody can say what it shows");
+    assert_eq!(notice(&shell).0, "The worktree was not removed");
+
+    // A question that is open from before says nothing about what is there now.
+    shell.set_endpoint_status(&id(1), ClientEndpointStatus::Online);
+    gives(&mut shell, &machines, all);
+    lines(&mut shell);
+    shell.overlay = Some(ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
+        origin: None,
+        workspace_id: "w1".into(),
+        path: "/repo/w".into(),
+        error: None,
+        removing: false,
+        force_confirmation: false,
+        asked: None,
+    }));
+    let mut out = ClientShellInput::default();
+    shell.submit_worktree_remove(&mut out);
+    assert!(out.actions.is_empty());
+    let shown = dialog(&mut shell);
+    assert!(shown.iter().any(|line| line.starts_with("Fix the login")), "{shown:?}");
+}
