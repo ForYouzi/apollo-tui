@@ -662,7 +662,8 @@ fn the_wheel_and_a_selection_are_for_the_far_pane() {
         mixed.window.press(&format!("\x1b[<64;{x};{y}M"));
         std::thread::sleep(Duration::from_millis(50));
     }
-    mixed.sees("row-50");
+    // The first row after all ten: before, the rows still move below the click.
+    mixed.sees("row-43");
     assert!(!mixed.shown().contains("row-99"), "{}", mixed.shown());
     let (x, y) = mixed.at("row-50");
     let after = mixed.bytes();
