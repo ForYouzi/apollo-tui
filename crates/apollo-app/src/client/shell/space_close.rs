@@ -16,7 +16,11 @@ use crate::api::schema::AgentStatus;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Ends {
     pub(super) cli: Option<crate::detect::Agent>,
+    /// What its engine calls this kind of agent.
+    pub(super) agent: Option<String>,
     pub(super) name: String,
+    /// A person gave it that name.
+    pub(super) is_given: bool,
     pub(super) status: AgentStatus,
     /// What it does, or who started it.
     pub(super) says: String,
@@ -39,8 +43,8 @@ pub(super) struct CloseQuestion {
     removes: Option<String>,
     /// The first line that one sees, in a list that is longer than the window.
     pub(super) scroll: usize,
-    /// Nobody can say yes to what was not on the screen.
-    pub(super) is_read: bool,
+    /// So many lines were on the screen, without a gap, and so many there are.
+    read: (usize, usize),
 }
 
 impl CloseQuestion {
@@ -50,7 +54,34 @@ impl CloseQuestion {
 
     pub(super) fn new(scope: CloseScope, title: String, about: String, plan: ClosePlan) -> Self {
         let button = "close".into();
-        Self { scope, title, about, plan, note: None, button, again: false, removes: None, scroll: 0, is_read: false }
+        Self { scope, title, about, plan, note: None, button, again: false, removes: None, scroll: 0, read: (0, 0) }
+    }
+
+    /// Nobody can say yes to what was not on the screen.
+    pub(super) fn is_read(&self) -> bool {
+        self.read.1 > 0 && self.read.0 >= self.read.1
+    }
+
+    /// These lines are on the screen now, of so many.
+    pub(super) fn note_drawn(&mut self, rows: usize, all: usize) {
+        if self.read.1 != all {
+            self.read = (0, all);
+            self.scroll = 0;
+        }
+        self.scroll = self.scroll.min(all.saturating_sub(rows));
+        if self.scroll <= self.read.0 {
+            self.read.0 = self.read.0.max(self.scroll + rows);
+        }
+    }
+
+    /// Whether these lines are the last ones that were not on the screen.
+    pub(super) fn is_next_read(&self, rows: usize, all: usize) -> bool {
+        self.read.1 == all && self.scroll <= self.read.0 && self.scroll + rows >= all
+    }
+
+    /// Never past a line that was not on the screen yet.
+    pub(super) fn scroll_by(&mut self, lines: isize) {
+        self.scroll = self.scroll.saturating_add_signed(lines).min(self.read.0);
     }
 }
 
@@ -232,6 +263,8 @@ impl ClientShellState {
         let snapshot = endpoint.snapshot.as_deref();
         let now = std::time::Instant::now();
         let is_away = spaces::away(endpoint, now).is_some();
+        let names = facts.and_then(|facts| facts.names.get(pane));
+        let is_given = |label: Option<&String>| names.map_or(label.is_some(), |names| names.given);
         let machine = (!endpoint.endpoint_id.is_local()).then(|| endpoint.endpoint_id.clone());
         let agents = snapshot.into_iter().flat_map(|snapshot| &snapshot.agents);
         let far = facts.into_iter().flat_map(|facts| &facts.from_far).map(|far| &far.agent);
@@ -243,7 +276,9 @@ impl ClientShellState {
             let age = self.tree.age(&endpoint.endpoint_id, pane).filter(|_| !is_away);
             return Ends {
                 cli: tree::cli_kind(agent),
+                agent: agent.agent.clone(),
                 name: tree::short_name(facts, agent).to_owned(),
+                is_given: is_given(agent.name.as_ref()),
                 status: if is_away { AgentStatus::Unknown } else { agent.agent_status },
                 says: age.map_or_else(|| word.to_owned(), |age| format!("{word} · {}", age.label(now))),
                 machine,
@@ -262,7 +297,9 @@ impl ClientShellState {
         let found = panes.find(|one| one.pane_id == pane);
         Ends {
             cli: None,
+            agent: None,
             name: found.map_or_else(|| pane.to_owned(), |one| tree::terminal_name(endpoint, one)),
+            is_given: is_given(found.and_then(|one| one.label.as_ref())),
             status: AgentStatus::Unknown,
             says,
             machine,

@@ -23,7 +23,7 @@ pub(super) struct Program {
     minutes: u64,
 }
 
-fn runs(name: &'static str, cli: &'static str, status: AgentStatus, minutes: u64) -> Program {
+pub(super) fn runs(name: &'static str, cli: &'static str, status: AgentStatus, minutes: u64) -> Program {
     Program { name, agent: Some((cli, status)), minutes }
 }
 
@@ -1183,6 +1183,8 @@ fn a_workspace_on_one_machine_asks_again_too_when_something_started_meanwhile() 
     assert!(!close(&shell.handle_input_bytes(b"\r")));
     assert!(matches!(shell.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
     assert_eq!(shell.visible_endpoint_notice.as_ref().unwrap().title, "Nothing was closed yet");
+    assert!(!close(&shell.handle_input_bytes(b"\r")), "nobody saw the new list yet");
+    assert!(dialog(&mut shell).iter().any(|line| line.starts_with("Deploy")));
     assert!(close(&shell.handle_input_bytes(b"\r")));
 }
 

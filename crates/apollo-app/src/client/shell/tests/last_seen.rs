@@ -432,13 +432,19 @@ fn a_window_that_did_not_get_the_last_change_does_not_save_its_old_rows_over_it(
     let newest = saved();
     old.keep_last_seen(std::time::Instant::now(), true);
     assert_eq!(saved(), newest, "both are there, and one has what came later");
-    // Long after that the other one would have it too: nothing changed, and it saw the machine last.
-    edit(&folder.files()[0], |file| {
+    // Also long after that: it can have been stopped. But it says that the machine was there.
+    let ago = |file: &mut serde_json::Value| {
         file["seen_ms"] = (file["seen_ms"].as_u64().unwrap() - 20_000).into();
         file["came_ms"] = (file["came_ms"].as_u64().unwrap() - 20_000).into();
-    });
+    };
+    edit(&folder.files()[0], ago);
+    let seen = || {
+        let file = std::fs::read(&folder.files()[0]).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&file).unwrap()["seen_ms"].as_u64().unwrap()
+    };
+    let before = seen();
     old.keep_last_seen(std::time::Instant::now(), true);
-    assert!(saved() < newest - 20_000);
+    assert!(saved() == newest - 20_000 && seen() >= before + 20_000);
 }
 
 #[test]

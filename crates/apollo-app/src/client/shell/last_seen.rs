@@ -21,8 +21,6 @@ const VERSION: u32 = 3;
 const MAX_BYTES: u64 = 8 << 20;
 /// What changes meanwhile waits for so long.
 const PAUSE: Duration = Duration::from_secs(60);
-/// So long after a change each window has it, or its line is lost.
-const EVERYONE_KNOWS: Duration = Duration::from_secs(10);
 /// After a write that did not work, twice as long each time.
 const TRY_AGAIN: Duration = Duration::from_secs(10);
 const LOCK: &str = ".lock";
@@ -48,13 +46,11 @@ struct About {
 }
 
 impl About {
-    /// Whether another window has later rows. One that still had the line long after that saw all
-    /// that they have.
-    fn is_better_than(&self, own: &Self) -> bool {
+    /// Whether another window has later rows.
+    fn is_later_than(&self, own: &Self) -> bool {
         // One from a time to come is from a clock that was wrong.
         let is_sane = self.version == VERSION && self.seen_ms.max(self.came_ms) <= crate::app::local_unix_ms();
-        let was_long_there = own.seen_ms >= self.seen_ms.saturating_add(EVERYONE_KNOWS.as_millis() as u64);
-        is_sane && !was_long_there && (self.came_ms, self.seen_ms) > (own.came_ms, own.seen_ms)
+        is_sane && (self.came_ms, self.seen_ms) > (own.came_ms, own.seen_ms)
     }
 }
 
@@ -112,16 +108,22 @@ pub(super) fn read(preferences: &Path, profile: &SavedSshEndpoint) -> Option<See
 /// Whole or not at all. One window writes at a time, and none replaces what another saw later. What
 /// is lost when the power goes is a damaged file, so nobody waits for the disk.
 fn write(path: &Path, kept: &Kept, waits: bool) -> std::io::Result<()> {
-    let text = serde_json::to_vec(kept)?;
+    let mut text = serde_json::to_vec(kept)?;
     if text.len() as u64 > MAX_BYTES {
         return Err(std::io::ErrorKind::FileTooLarge.into());
     }
     let folder = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(folder)?;
     let _turn = turn(&folder.join(LOCK), waits)?;
-    let there = content(path).and_then(|there| serde_json::from_slice::<About>(&there).ok());
-    if there.is_some_and(|there| there.is_better_than(&kept.about)) {
-        return Ok(());
+    let there = content(path).and_then(|there| serde_json::from_slice::<Kept>(&there).ok());
+    let there = there.filter(|there| (&there.target, &there.session) == (&kept.target, &kept.session));
+    if let Some(mut there) = there.filter(|there| there.about.is_later_than(&kept.about)) {
+        if there.about.seen_ms >= kept.about.seen_ms {
+            return Ok(());
+        }
+        // Its rows are the later ones, and this window saw the machine last.
+        there.about.seen_ms = kept.about.seen_ms;
+        text = serde_json::to_vec(&there)?;
     }
     let beside = path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&beside);

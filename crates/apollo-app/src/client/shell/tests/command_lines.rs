@@ -153,7 +153,6 @@ fn clicks() -> Vec<(&'static str, Way)> {
         help_scrollbar => SCROLLING,
         help_scroll_metrics => SCROLLING,
         help_max_scroll => SCROLLING,
-        close_list_max_scroll => SCROLLING,
         settings_popup => DRAWN,
         settings_tabs => Line("settings"),
         settings_choices => Line("settings"),
