@@ -199,6 +199,63 @@ fn a_click_on_the_first_picture_of_another_machine_waits_in_order_with_the_keys(
     assert!(state.typed_ahead(now).is_none());
 }
 
+/// Two panes side by side on the other machine, in a window with so many columns.
+fn shows_two(state: &mut ClientShellState, cols: u16) {
+    let mut wide = surface();
+    (wide.boot_id, wide.surface_revision) = ("remote-boot".into(), u64::from(cols));
+    let size = state.surface_size(cols, 40);
+    let blank = Buffer::empty(Rect::new(0, 0, size.cols, size.rows));
+    wide.frame = FrameData::from_ratatui_buffer(&blank, None);
+    let half = size.cols / 2;
+    wide.panes = [("pane_left", 0, half), ("pane_there", half, size.cols - half)]
+        .map(|(id, x, width)| {
+            let rect = SurfaceRect { x, y: 0, width, height: size.rows };
+            PaneSurfacePane { pane_id: id.into(), rect, inner_rect: rect, ..surface().panes.remove(0) }
+        })
+        .into();
+    state.set_pane_surface(wide);
+    state.compose(cols, 40).unwrap();
+}
+
+#[test]
+fn a_click_that_waits_is_for_its_pane_also_in_a_window_of_another_size() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let now = std::time::Instant::now();
+    let begins = || {
+        let (mut state, remote, _) = goes_to_remote(b"");
+        assert!(state.activate_endpoint_projection(&remote));
+        shows_two(&mut state, 120);
+        let right = state.hits.panes[1].inner_rect;
+        let (column, row) = (right.x + 2, right.y + 3);
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            let modifiers = crossterm::event::KeyModifiers::NONE;
+            state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent { kind, column, row, modifiers })]);
+        }
+        state.handle_input_bytes(b"ls");
+        state.invalidate_pane_surface();
+        state.machine_change(false, true, now);
+        assert!(state.typed_ahead(now).is_none(), "nothing is drawn");
+        state
+    };
+    let mut state = begins();
+    shows_two(&mut state, 200);
+    let right = state.hits.panes[1].inner_rect;
+    let waited = state.typed_ahead(now).unwrap();
+    let RawInputEvent::Mouse(click) = &waited[0] else { panic!("{waited:?}") };
+    assert_eq!((click.column, click.row, waited.len()), (right.x + 2, right.y + 3, 4));
+
+    // That pane is gone: nobody gets the keys.
+    let mut state = begins();
+    shows_remote(&mut state, &ClientEndpointId::Ssh(remote_profile().id));
+    let mut other = state.pane_surface.clone().unwrap();
+    (other.panes[0].pane_id, other.surface_revision) = ("pane_left".into(), 300);
+    state.set_pane_surface(other);
+    state.compose(120, 40).unwrap();
+    assert!(state.typed_ahead(now).is_none());
+    assert_eq!(state.visible_endpoint_notice.as_ref().unwrap().title, "Your keys were not sent");
+    assert_eq!(typed(&state.handle_input_bytes(b"\r")), [], "the rest of that line");
+}
+
 #[test]
 fn a_change_that_fails_drops_the_line_and_says_so() {
     let now = std::time::Instant::now();
@@ -248,7 +305,8 @@ fn who_goes_to_a_third_machine_drops_what_was_for_the_second() {
     let all: String = out.iter().map(|(_, text)| text.as_str()).collect();
     assert_eq!(all, "pwd", "{out:?}");
     assert!(out.iter().all(|(pane, _)| pane != "pane_there"));
-    assert!(state.visible_endpoint_notice.is_none(), "a person chose it");
+    let notice = state.visible_endpoint_notice.as_ref().unwrap();
+    assert_eq!((notice.title.as_str(), notice.body.as_str()), ("Your keys were not sent", "You went elsewhere."));
     assert_ne!(state.active_endpoint_id, remote);
 }
 

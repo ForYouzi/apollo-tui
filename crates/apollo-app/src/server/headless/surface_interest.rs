@@ -1,6 +1,7 @@
 use super::*;
 use crate::protocol::endpoint::{
-    EndpointLayoutWrite, EndpointLayoutWritten, EndpointSurfacePlaces, LAYOUT_WRITTEN_KIND,
+    EndpointLayoutWrite, EndpointLayoutWritten, EndpointSurfacePlaced, EndpointSurfacePlaces,
+    LAYOUT_WRITTEN_KIND, SURFACE_PLACED_KIND,
 };
 use crate::server::client_transport::Together;
 
@@ -59,6 +60,23 @@ impl HeadlessServer {
         is_written
     }
 
+    /// Says which pictures are for these places. One of other places can be on its way, and the same
+    /// room had another program then.
+    fn tell_placed(&mut self, client_id: u64, wanted: &EndpointSurfacePlaces) {
+        let Some(client) = self.clients.get(&client_id) else { return };
+        let known = wanted.places.iter().map(|place| &place.pane_id);
+        let known = known.filter(|pane| self.app.parse_pane_id(pane).is_some());
+        let placed = EndpointSurfacePlaced {
+            boot_id: wanted.boot_id.clone(),
+            serial: wanted.serial,
+            surface_revision: client.render_state.surface_revision(),
+            panes: known.cloned().collect(),
+        };
+        let data = serde_json::to_string(&placed).unwrap_or_default();
+        let kind = SURFACE_PLACED_KIND.into();
+        self.send_to_client(client_id, ServerMessage::EndpointControl { kind, data });
+    }
+
     /// Draws only these panes from now on, each in the room that the client has for it, and gives
     /// them that size. Which tab is in front here stays as it is.
     fn set_places(&mut self, client_id: u64, wanted: EndpointSurfacePlaces) -> bool {
@@ -73,6 +91,7 @@ impl HeadlessServer {
             })
         };
         let places: Vec<_> = wanted.places.iter().filter_map(place).collect();
+        self.tell_placed(client_id, &wanted);
         if places.is_empty() {
             if std::mem::take(&mut self.app.state.places).is_empty() {
                 return false;

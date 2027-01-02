@@ -310,7 +310,7 @@ fn a_pane_goes_by_its_row_and_a_click_on_the_row_does_what_it_did() {
 
 #[test]
 fn a_key_ends_the_drag_and_reaches_no_program() {
-    for key in [&b"\x1b[27u"[..], b"x"] {
+    for (key, next) in [(&b"\x1b[27u"[..], &b"y"[..]), (b"x", b"y\rls")] {
         let mut shell = shell();
         let (from, at) = (middle(tab(&shell, "tab_2")), middle(area(&shell, "pane_2")));
         mouse(&mut shell, DOWN, from);
@@ -319,7 +319,11 @@ fn a_key_ends_the_drag_and_reaches_no_program() {
         assert_eq!(asked(&shell.handle_input_bytes(key)), []);
         assert_eq!(field(&compose_shown(&mut shell, 120, 30)), None);
         assert_eq!(asked(&mouse(&mut shell, UP, at)), []);
-        assert!(!shell.handle_input_bytes(b"y").requests.is_empty(), "the next key is for the program");
+        let told = shell.visible_endpoint_notice.is_some();
+        assert_eq!(told, key == b"x", "Esc is only for the drag");
+        let typed = shell.handle_input_bytes(next).requests;
+        let [ClientMessage::ClientShellPaneInput { events, .. }] = &typed[..] else { panic!("{typed:?}") };
+        assert_eq!(events.len(), if told { 2 } else { 1 }, "the next line is for the program");
     }
 }
 

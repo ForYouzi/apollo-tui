@@ -423,6 +423,8 @@ impl ClientShellState {
             crate::api::schema::Method::PaneSplit(params) => params.focus,
             crate::api::schema::Method::AgentReattach(params) => params.focus,
             crate::api::schema::Method::PaneMove(params) => params.focus,
+            crate::api::schema::Method::TabJoin(params) => params.focus,
+            crate::api::schema::Method::PaneStep(params) => params.focus,
             _ => false,
         };
         if let Some(pin) = self.tree.pin.as_ref() {
@@ -650,6 +652,13 @@ impl ClientShellState {
             }
         }
         outcome.actions
+    }
+
+    /// Nobody can do this now.
+    pub(crate) fn refuse_endpoint_request(&mut self, request: &str, why: String) -> bool {
+        let boot_id = self.pending_requests.get(request).map(|pending| pending.boot_id.clone());
+        let error = ClientShellEndpointError { code: Some("server_unavailable".into()), message: why };
+        boot_id.is_some_and(|boot_id| self.handle_endpoint_result(&boot_id, request, Err(error)).0)
     }
 
     pub(crate) fn cancel_endpoint_request(&mut self, request_id: &str) -> bool {

@@ -11,6 +11,7 @@ pub(crate) enum EndpointControlMessage {
     AgentViewProjection(DecodedAgentViewProjection),
     AgentCompletions(crate::protocol::endpoint::EndpointAgentCompletions),
     LayoutWritten(crate::protocol::endpoint::EndpointLayoutWritten),
+    Placed(crate::protocol::endpoint::EndpointSurfacePlaced),
     Snapshot(Box<crate::protocol::endpoint::EndpointSnapshot>),
     Ignored,
 }
@@ -30,6 +31,11 @@ pub(crate) fn decode_endpoint_control(
     if kind == crate::protocol::endpoint::LAYOUT_WRITTEN_KIND {
         return Ok(serde_json::from_str(data)
             .map(EndpointControlMessage::LayoutWritten)
+            .unwrap_or(EndpointControlMessage::Ignored));
+    }
+    if kind == crate::protocol::endpoint::SURFACE_PLACED_KIND {
+        return Ok(serde_json::from_str(data)
+            .map(EndpointControlMessage::Placed)
             .unwrap_or(EndpointControlMessage::Ignored));
     }
     if kind == crate::protocol::endpoint::AGENT_VIEW_PROJECTION_KIND {

@@ -207,6 +207,27 @@ fn who_goes_elsewhere_drops_the_old_keys_and_types_there_whole() {
 }
 
 #[test]
+fn the_enter_of_a_line_that_was_dropped_runs_nothing_where_the_person_went() {
+    let mut window = Window::new();
+    window.keys("\x14rm x");
+    let target = ClientEndpointFocusTarget::Pane("pane_1".into());
+    window.shell.focus_endpoint_target(target, None);
+    window.answers(Ok(ResponseResult::Ok {}));
+    assert_eq!(window.now(), []);
+    let told = window.shell.visible_endpoint_notice.take().unwrap();
+    assert_eq!((told.title.as_str(), told.body.as_str()), ("Your keys were not sent", "You went elsewhere."));
+    window.shell.ahead = Default::default();
+
+    let mut window = Window::new();
+    window.keys("\x14rm x");
+    window.answers(Err(ClientShellEndpointError { code: None, message: "no".into() }));
+    let target = ClientEndpointFocusTarget::Pane("pane_1".into());
+    window.shell.focus_endpoint_target(target, None);
+    assert_eq!(window.keys("\r"), [], "it runs nothing alone");
+    assert_eq!(window.keys("\r"), [types("pane_1", "\n")], "the next one is meant so");
+}
+
+#[test]
 fn keys_wait_ten_seconds_at_most_and_then_none_of_them_goes_in() {
     let mut window = Window::new();
     window.keys("\x14ls");

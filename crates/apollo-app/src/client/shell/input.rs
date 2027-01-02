@@ -299,7 +299,7 @@ impl ClientShellState {
                     let key = self.host_erase_key(key);
                     self.handle_key(key, &mut outcome)
                 }
-                RawInputEvent::Text(_) | RawInputEvent::Paste(_) if self.place_takes_text() => {
+                RawInputEvent::Text(_) | RawInputEvent::Paste(_) if self.place_takes_text(&event) => {
                     outcome.repaint = true;
                     self.reconcile_input_source();
                 }
@@ -438,6 +438,7 @@ impl ClientShellState {
             self.reconcile_input_source();
         }
         self.note_machine_change(&outcome.actions);
+        outcome.repaint |= self.say_unsent();
         if host_palette_changed {
             outcome.repaint |= self.refresh_host_palette();
         }
@@ -1355,7 +1356,11 @@ impl ClientShellState {
     pub(crate) fn clipboard_image_target(
         &self,
     ) -> Option<crate::protocol::ClientClipboardImageTarget> {
-        if self.awaiting_workspace() || self.types_ahead() || self.ends_early_line() {
+        if self.awaiting_workspace()
+            || self.types_ahead()
+            || self.ends_early_line()
+            || self.drags_a_program()
+        {
             return None;
         }
         if matches!(

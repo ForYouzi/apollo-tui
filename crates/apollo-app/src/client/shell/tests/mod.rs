@@ -371,6 +371,7 @@ mod agents_worktrees_notifications;
 mod settings_file;
 mod by_space;
 mod far_close;
+mod far_input;
 mod chrome_context;
 mod close_pane;
 mod close_tab;

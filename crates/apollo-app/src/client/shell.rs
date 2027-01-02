@@ -39,7 +39,7 @@ mod families;
 mod far_chrome;
 mod far_close;
 mod far_panes;
-pub(crate) use far_panes::Modes as FarModes;
+pub(crate) use far_panes::{Modes as FarModes, Way as FarWay};
 pub(crate) use typing_ahead::Keys;
 pub(super) use endpoints::*;
 mod global_menu;

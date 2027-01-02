@@ -62,8 +62,8 @@ pub(super) enum Then {
     Close(String),
     /// The workspace has its mark, so this starts as a part of it.
     AddPart(Box<super::elsewhere::StartThere>),
-    /// What moved into a tab of this machine.
-    Moved(ClientEndpointId),
+    /// What moved into a tab of this machine, and the wait of the keys for it.
+    Moved(ClientEndpointId, String),
     /// What a person closed of a workspace with parts on several machines.
     SpaceClosed(super::space_close::CloseScope),
     /// A notice with this title says why it is not done.
@@ -117,6 +117,11 @@ impl LayoutWrites {
     pub(super) fn take_waiting(&mut self) -> Vec<(ClientEndpointId, Vec<Intent>)> {
         self.waiting.drain(..).flat_map(|job| job.parts).collect()
     }
+
+    /// What goes on after the only job.
+    pub(super) fn take_then(&mut self) -> Then {
+        self.waiting.pop_front().expect("a job").then
+    }
 }
 
 impl ClientShellState {
@@ -165,10 +170,10 @@ impl ClientShellState {
                 self.layout_writes.actions.extend(actions);
                 true
             }
-            Then::Moved(into) => {
+            Then::Moved(into, wait) => {
                 // The first write for that machine puts it there.
                 let pane = result.map(|made| made.into_iter().flatten().find_map(|made| made.pane));
-                let actions = self.is_moved(&into, pane);
+                let actions = self.is_moved(&into, &wait, pane);
                 self.layout_writes.actions.extend(actions);
                 true
             }
