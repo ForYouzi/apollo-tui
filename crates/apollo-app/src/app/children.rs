@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -70,11 +71,51 @@ pub(crate) struct ChildAgent {
 
 /// The cores that the core of this process has names for. It says a starter on one of them with
 /// that name. Only a helper with such a starter makes it worth asking.
-static KNOWN_CORES: Mutex<KnownCores> = Mutex::new(KnownCores { ids: BTreeMap::new(), asked: BTreeSet::new() });
+static KNOWN_CORES: Mutex<KnownCores> = Mutex::new(KnownCores::new());
 
 struct KnownCores {
     ids: BTreeMap<String, String>,
-    asked: BTreeSet<String>,
+    /// The names that core was asked about, and answered.
+    answered: BTreeSet<String>,
+    /// Those that somebody asks about now.
+    asking: BTreeSet<String>,
+}
+
+impl KnownCores {
+    const fn new() -> Self {
+        Self { ids: BTreeMap::new(), answered: BTreeSet::new(), asking: BTreeSet::new() }
+    }
+
+    /// Whether one of these is new. Then whoever asked here asks core.
+    fn takes(&mut self, names: &BTreeSet<String>) -> bool {
+        let is_new = names.iter().any(|name| !self.answered.contains(name) && !self.asking.contains(name));
+        if is_new {
+            self.asking.extend(names.iter().cloned());
+        }
+        is_new
+    }
+}
+
+/// Asks until there is an answer, with a longer and longer pause: without it a helper would stand
+/// below nobody, and a close of its starter would not name it.
+fn learn_cores(
+    known: &Mutex<KnownCores>,
+    names: BTreeSet<String>,
+    mut ask: impl FnMut() -> Option<BTreeMap<String, String>>,
+    mut pause: impl FnMut(Duration),
+) {
+    let mut wait = Duration::from_secs(1);
+    let ids = loop {
+        match ask() {
+            Some(ids) => break ids,
+            None => pause(wait),
+        }
+        wait = (wait * 2).min(Duration::from_secs(30));
+    };
+    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    known.ids = ids;
+    known.asking.retain(|name| !names.contains(name));
+    known.answered.extend(names);
 }
 
 pub(super) fn known_cores() -> BTreeMap<String, String> {
@@ -181,30 +222,31 @@ impl App {
         given.or_else(|| self.name_from_starter(id))
     }
 
-    /// Asks core which machines have these names, once for each name.
+    /// Asks core which machines have these names, until it says so once for each name.
     fn ask_who_has(&self, names: BTreeSet<String>) {
         let Some(core) = self.core().filter(|_| !names.is_empty()) else { return };
-        let mut known = KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner);
-        if names.is_subset(&known.asked) {
+        if !KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner).takes(&names) {
             return;
         }
-        known.asked.extend(names);
-        drop(known);
         let (dirty, notify) = (self.render_dirty.clone(), self.render_notify.clone());
+        let given_back = names.clone();
         let asks = move || {
-            let Ok(answer) = core.call("machine.list", json!({})) else { return };
-            let machines = answer["machines"].as_array().into_iter().flatten();
-            let named = |machine: &serde_json::Value| {
-                let text = |key: &str| machine[key].as_str().map(str::to_owned);
-                Some((text("name")?, text("id").filter(|id| !id.is_empty())?))
+            let ask = || {
+                let answer = core.call("machine.list", json!({})).ok()?;
+                let machines = answer["machines"].as_array()?.iter();
+                let named = |machine: &serde_json::Value| {
+                    let text = |key: &str| machine[key].as_str().map(str::to_owned);
+                    Some((text("name")?, text("id").filter(|id| !id.is_empty())?))
+                };
+                Some(machines.filter_map(named).collect())
             };
-            let ids = machines.filter_map(named).collect();
-            KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner).ids = ids;
+            learn_cores(&KNOWN_CORES, names, ask, std::thread::sleep);
             dirty.request_generic();
             notify.notify_one();
         };
         if crate::thread_spawn::spawn_named("apollo-cores", asks).is_err() {
-            tracing::warn!("cannot ask core for the names of its machines");
+            let mut known = KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner);
+            known.asking.retain(|name| !given_back.contains(name));
         }
     }
 
@@ -750,5 +792,37 @@ fn without_pane(child: Child, home: Option<String>) -> DetachedTerminalState {
         seen: true,
         detached_at_unix_ms: super::agents::current_unix_ms(),
         was: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_of_a_machine_is_asked_about_until_core_answers() {
+        let known = Mutex::new(KnownCores::new());
+        let names = BTreeSet::from(["hawk".to_owned()]);
+        let takes = || known.lock().unwrap().takes(&names);
+        assert!(takes());
+        assert!(!takes(), "somebody asks already");
+        let (mut left, mut pauses) = (2, Vec::new());
+        let ask = || {
+            assert!(!takes());
+            left -= 1;
+            (left < 0).then(|| BTreeMap::from([("hawk".into(), "1f".into())]))
+        };
+        learn_cores(&known, names.clone(), ask, |pause| pauses.push(pause.as_secs()));
+        assert_eq!(pauses, [1, 2], "a call that failed is no answer");
+        assert_eq!(known.lock().unwrap().ids["hawk"], "1f");
+        assert!(!takes(), "it is known");
+        assert!(known.lock().unwrap().takes(&BTreeSet::from(["owl".to_owned()])));
+    }
+
+    #[test]
+    fn a_name_is_told_from_an_id() {
+        assert_eq!(name_of_core("hawk/t1"), Some("hawk"));
+        assert_eq!(name_of_core("fc6c89df8ae41e0bab925af581f66e6c/t1"), None);
+        assert_eq!(name_of_core("t1"), None);
     }
 }
