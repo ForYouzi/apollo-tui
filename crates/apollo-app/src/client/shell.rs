@@ -17,6 +17,7 @@ mod tree_render;
 mod workspace_navigation;
 mod workspace_pin;
 use workspace_navigation::{PendingWorkspaceHighlight, WorkspaceNavigationTarget};
+mod close_plan;
 mod command_palette;
 use command_palette::{CommandPalette, PaletteRow};
 mod composition;

@@ -214,7 +214,7 @@ pub(super) fn lines(shell: &mut ClientShellState) -> Vec<String> {
         .collect()
 }
 
-fn cut(shell: &mut ClientShellState, at: usize, minutes: u64) {
+pub(super) fn cut(shell: &mut ClientShellState, at: usize, minutes: u64) {
     shell.set_endpoint_status(&id(at), ClientEndpointStatus::Reconnecting);
     let since = std::time::Instant::now() - std::time::Duration::from_secs(minutes * 60 + 5);
     shell.endpoints[at].away_since = Some(since);
@@ -1002,8 +1002,8 @@ pub(super) fn dialog(shell: &mut ClientShellState) -> Vec<String> {
     rows.map(clean).filter(|line| !line.is_empty()).collect()
 }
 
-fn scope(whole: bool, machine: usize) -> super::space_close::CloseScope {
-    use super::space_close::CloseScope::{Machine, Space};
+fn scope(whole: bool, machine: usize) -> super::close_plan::CloseScope {
+    use super::close_plan::CloseScope::{Machine, Space};
     let home = (id(machine), "w1".to_owned());
     if whole { Space(home) } else { Machine(home) }
 }
@@ -1080,7 +1080,7 @@ fn something_new_since_the_question_is_asked_about_again() {
     shell.handle_input_bytes(b"\r");
     assert!(shell.layout_writes.take_waiting().is_empty(), "nothing closes");
     let shown = dialog(&mut shell);
-    assert_eq!(shown[1], "Something new runs there. Nothing was closed yet.");
+    assert_eq!(shown[1], "Something changed there. Look again.");
     assert!(shown.iter().any(|line| line.starts_with("Deploy")), "{shown:?}");
     shell.handle_input_bytes(b"\r");
     assert_eq!(shell.layout_writes.take_waiting().len(), 3);
@@ -1096,7 +1096,7 @@ fn something_new_since_the_question_is_asked_about_again() {
         message: String::new(),
     };
     shell.space_is_closed(scope(true, 0), failed);
-    assert_eq!(dialog(&mut shell)[1], "Something new runs there. Nothing was closed yet.");
+    assert_eq!(dialog(&mut shell)[1], "Something changed there. Look again.");
 }
 
 #[test]
@@ -1539,7 +1539,7 @@ fn closing_a_pane_says_what_ends_on_other_machines() {
     lines(&mut shell);
     assert!(shell.handle_input_bytes(b"\r").actions.is_empty());
     let shown = dialog(&mut shell);
-    assert!(shown.contains(&"Something new runs there. Nothing was closed yet.".into()), "{shown:?}");
+    assert!(shown.contains(&"Something changed there. Look again.".into()), "{shown:?}");
     assert!(shown.iter().any(|line| line.starts_with("Smoke test Working")), "{shown:?}");
     assert!(!shell.handle_input_bytes(b"\r").actions.is_empty());
 

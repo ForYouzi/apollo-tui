@@ -58,6 +58,10 @@ pub struct EndpointLayoutWrite {
     pub boot_id: String,
     pub id: u64,
     pub intents: Vec<apollo_layout::Intent>,
+    /// The agents in what these close go on without a pane, and with `true` all programs. Only the
+    /// server knows at that moment what is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_agents: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

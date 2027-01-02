@@ -52,7 +52,7 @@ enum PaletteAction {
         other: super::joining::Home,
     },
     Separate(super::joining::Home),
-    CloseSpace(super::space_close::CloseScope),
+    CloseSpace(super::close_plan::CloseScope),
     /// The box with the agents of another machine.
     StartOn(ClientEndpointId),
     TerminalOn(super::elsewhere::StartThere),

@@ -123,7 +123,7 @@ impl ClientShellState {
         let space = self.space_of(&home).filter(|space| space.parts.len() > 1);
         let close = |id, label: String, scope| line(id, label, PaletteAction::CloseSpace(scope));
         if let Some(space) = space {
-            use super::super::space_close::CloseScope;
+            use super::super::close_plan::CloseScope;
             let all = format!("Close {} on all machines...", space.name);
             rows.push(close("close_workspace", all, CloseScope::Space(home.clone())));
             rows.extend(space.parts.iter().map(|part| {

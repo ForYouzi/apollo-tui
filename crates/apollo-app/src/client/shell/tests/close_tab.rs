@@ -105,7 +105,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
         ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
             space: None,
             list: None,
-            named: Default::default(),
+            asked: None,
             origin: None,
             workspace_id: "ws_1".into(),
             close_group: false,
@@ -122,7 +122,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
             path: "path".into(),
             error: None,
             removing: false,
-            force_confirmation: false,
+            force_confirmation: false, asked: None,
         }),
     ] {
         let mut state = close_state(true, 1);

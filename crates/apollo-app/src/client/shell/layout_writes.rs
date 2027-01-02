@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use apollo_layout::{tidy, Intent, Layout, Made, Refused, Source};
 
+use super::close_plan::Keep;
 use super::far_panes::control;
 use super::*;
 use crate::client::endpoint::EndpointRegistry;
@@ -65,7 +66,7 @@ pub(super) enum Then {
     /// What moved into a tab of this machine.
     Moved(ClientEndpointId),
     /// What a person closed of a workspace with parts on several machines.
-    SpaceClosed(super::space_close::CloseScope),
+    SpaceClosed(super::close_plan::CloseScope),
     /// A notice with this title says why it is not done.
     Say(&'static str),
 }
@@ -75,9 +76,14 @@ pub(super) enum Then {
 struct Job {
     parts: VecDeque<(ClientEndpointId, Vec<Intent>)>,
     made: Vec<Vec<Made>>,
-    /// What is not there any more needs no change, so this goes on with the next part.
-    gone_is_fine: bool,
+    close: Option<Closing>,
     then: Then,
+}
+
+struct Closing {
+    /// How often the line to each machine was lost when the person said yes.
+    lines: HashMap<ClientEndpointId, Option<u64>>,
+    keep: Keep,
 }
 
 struct Sent {
@@ -145,7 +151,7 @@ impl ClientShellState {
 
     /// Changes the layouts of these machines, one part after the other.
     pub(super) fn write_layouts(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) {
-        let job = Job { parts: parts.into(), made: Vec::new(), gone_is_fine: false, then };
+        let job = Job { parts: parts.into(), made: Vec::new(), close: None, then };
         self.layout_writes.waiting.push_back(job);
     }
 
@@ -219,6 +225,13 @@ impl ClientShellState {
                 repaint |= self.layouts_are_written(job.then, Ok(job.made));
                 continue;
             };
+            let line = job.close.as_ref().and_then(|close| close.lines.get(&machine));
+            if line.is_some_and(|line| line.is_none() || *line != self.losses_of(&machine)) {
+                let message = format!("{} went away meanwhile.", self.endpoint_label(&machine));
+                let failed = Failed { written: job.made.len(), machine, is_unknown: false, refused: None, message };
+                repaint |= self.layouts_are_written(job.then, Err(failed));
+                continue;
+            }
             let connection = endpoints.connection(&machine).filter(|connection| {
                 connection.negotiation.supports_capability(LAYOUT_WRITE_CAPABILITY)
                     && self.endpoint_is_online(&machine)
@@ -234,7 +247,8 @@ impl ClientShellState {
             };
             self.layout_writes.last += 1;
             let id = self.layout_writes.last;
-            let write = EndpointLayoutWrite { boot_id, id, intents };
+            let keep_agents = job.close.as_ref().and_then(|close| close.keep.wire());
+            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents };
             messages.push((machine.clone(), control(LAYOUT_WRITE_KIND, &write)));
             self.layout_writes.sent.insert(id, Sent { machine, generation, job });
         }
@@ -256,7 +270,8 @@ impl ClientShellState {
         let refused = written.error.as_ref().and_then(|error| error.refused.as_ref());
         let is_gone = matches!(refused, Some((_, Refused::NotFound(_))));
         match written.error {
-            Some(error) if !(job.gone_is_fine && is_gone) => {
+            // What is not there any more needs no close.
+            Some(error) if !(job.close.is_some() && is_gone) => {
                 self.layout_write_failed(machine.clone(), job, false, Some(error))
             }
             _ => {
@@ -286,10 +301,17 @@ impl ClientShellState {
         self.layouts_are_written(job.then, Err(failed))
     }
 
-    /// The same, and a part that finds nothing to change any more is done.
-    pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) {
-        let job = Job { parts: parts.into(), made: Vec::new(), gone_is_fine: true, then };
-        self.layout_writes.waiting.push_back(job);
+    /// The same for what a person closed. A part that finds nothing to change any more is done. One whose
+    /// machine was away since is not written later.
+    pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, keep: Keep, then: Then) {
+        let lines = parts.iter().map(|(machine, _)| (machine.clone(), self.losses_of(machine))).collect();
+        let close = Some(Closing { lines, keep });
+        self.layout_writes.waiting.push_back(Job { parts: parts.into(), made: Vec::new(), close, then });
+    }
+
+    fn losses_of(&self, machine: &ClientEndpointId) -> Option<u64> {
+        let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == *machine)?;
+        (endpoint.reach() == ClientEndpointStatus::Online).then_some(endpoint.losses)
     }
 
     /// Requests that waited, for the main loop.

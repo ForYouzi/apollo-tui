@@ -180,6 +180,7 @@ pub(super) struct ShellHitMap {
     pub(super) help_scrollbar: Rect,
     pub(super) help_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) help_max_scroll: usize,
+    pub(super) close_list_max_scroll: usize,
     pub(super) settings_popup: Rect,
     pub(super) settings_tabs: Vec<(Rect, ClientSettingsSection)>,
     pub(super) settings_choices: Vec<(Rect, usize)>,
@@ -671,6 +672,8 @@ pub(super) struct ClientWorktreeRemoveOverlay {
     pub(super) error: Option<String>,
     pub(super) removing: bool,
     pub(super) force_confirmation: bool,
+    /// What the person was told that ends with it.
+    pub(super) asked: Option<super::close_plan::Said>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -807,8 +810,8 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) space: Option<Box<super::space_close::CloseQuestion>>,
     /// The programs of a tab or a pane with something on another machine, in place of `detail`.
     pub(super) list: Option<Box<super::space_close::CloseQuestion>>,
-    /// The programs that were there when it asked. None where that does not matter.
-    pub(super) named: Option<Box<super::far_close::Approval>>,
+    /// What the person was told. None where the engine there says nothing about it.
+    pub(super) asked: Option<Box<(super::close_plan::CloseScope, super::close_plan::Said)>>,
 }
 
 #[derive(Debug)]

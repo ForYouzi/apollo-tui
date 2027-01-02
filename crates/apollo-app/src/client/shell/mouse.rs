@@ -1739,6 +1739,12 @@ impl ClientShellState {
         }
         if self.overlay.is_some() {
             if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+                let lines = match mouse.kind {
+                    MouseEventKind::ScrollUp => -3,
+                    MouseEventKind::ScrollDown => 3,
+                    _ => return,
+                };
+                outcome.repaint |= self.scroll_close_question(lines);
                 return;
             }
             if super::contains(self.hits.overlay_primary, point) {

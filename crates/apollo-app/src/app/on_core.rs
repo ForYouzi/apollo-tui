@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use apollo_layout::{Intent, Made, Refused};
+use apollo_layout::{Intent, Made, Refused, What};
 use serde_json::{json, Value};
 
 use super::followed_agents::Agents;
@@ -783,12 +783,17 @@ impl App {
     pub(crate) fn write_layout(
         &mut self,
         intents: Vec<Intent>,
+        keep_agents: Option<bool>,
     ) -> Result<Vec<Made>, EndpointLayoutError> {
         let failed = |error: &dyn std::fmt::Display| EndpointLayoutError {
             refused: None,
             message: error.to_string(),
         };
         self.change_layout(|_| ()).map_err(|error| failed(&error))?;
+        let intents = match keep_agents {
+            Some(all) => self.without_agents(intents, all),
+            None => intents,
+        };
         let shared = self.on_core.as_ref().map(|on| on.shared.clone());
         let (Some(shared), Some(me)) = (shared, crate::engine::writer()) else {
             return Err(failed(&"this needs apollo-core"));
@@ -805,6 +810,42 @@ impl App {
             }
             Err(error) => Err(failed(&error)),
         }
+    }
+
+    /// The same closes, and before them each agent in there leaves its pane. What is not known to be
+    /// none goes on too.
+    fn without_agents(&mut self, intents: Vec<Intent>, all: bool) -> Vec<Intent> {
+        let Some(layout) = self.on_core.as_ref().map(|on| on.shared.for_windows()) else { return intents };
+        let until = Instant::now() + super::api::LOOK_FOR_AGENTS;
+        let mut kept = Vec::new();
+        for intent in intents {
+            let Intent::Close { what, .. } = &intent else {
+                kept.push(intent);
+                continue;
+            };
+            let is_in = |space: &apollo_layout::Space, tab: &apollo_layout::Tab, pane: &str| match what {
+                What::Workspace(id) => space.id == *id,
+                What::Tab(id) => tab.id == *id,
+                What::Pane(id) => pane == layout.resolve(id),
+                What::Detached(_) => false,
+            };
+            let panes = layout.panes().filter(|(space, tab, id, _)| is_in(space, tab, id));
+            let mut is_left = false;
+            for (_, _, id, pane) in panes {
+                let goes_on = pane.terminal.as_deref().is_some_and(|terminal| {
+                    all || self.has_to_go_on(&TerminalId::of_core(terminal), until)
+                });
+                if goes_on {
+                    kept.push(Intent::Detach { pane: id.to_owned(), now_ms: 0 });
+                }
+                is_left |= !goes_on;
+            }
+            // With its last pane a tab is gone by itself.
+            if is_left {
+                kept.push(intent);
+            }
+        }
+        kept
     }
 
     /// The end of a change: its events count, or never happened.

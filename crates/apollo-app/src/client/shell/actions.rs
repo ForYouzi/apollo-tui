@@ -685,7 +685,6 @@ impl ClientShellState {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };
-        let result = self.note_places_closed(request_id, result);
         self.note_opening_answer(request_id, result.as_ref().map_err(|_| ()));
         let owns_dialog = self
             .command_dialog_request

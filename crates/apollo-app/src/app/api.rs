@@ -16,6 +16,7 @@ mod scrolled;
 pub(crate) use scrolled::ScrolledRead;
 mod session;
 mod tabs;
+pub(super) use tabs::LOOK_FOR_AGENTS;
 mod workspaces;
 mod worktrees;
 

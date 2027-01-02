@@ -1,74 +1,28 @@
-//! Closing a pane or a tab with programs of other machines. These end first, then their places go with
-//! the tab. A tab with programs of this machine only goes the same way once a person was asked. Each
-//! machine gets its part with what the person was asked about: when another program is
-//! there by then, nothing ends there and the person is asked again. When one of the machines is away,
-//! nothing is closed, and nothing is closed later either.
+//! A close that the engine in front can't do alone, or that a person said yes to. Programs of other
+//! machines end first, then the tab goes. Each machine gets its part with what the person was told: when
+//! another program is there by then, nothing ends there and the person is asked again. What the line to
+//! a machine lost is not closed later.
 
-use apollo_layout::{shown_panes, Intent, Named, Refused, Spot, What, Writer};
+use apollo_layout::Refused;
 
+use super::close_plan::{CloseScope, Keep, NoPlan, Said};
 use super::layout_writes::{Failed, Then};
 use super::*;
 use crate::api::schema::{Method, ResponseResult};
 
-/// What a person said may end: programs by their terminals, and programs that are still being
-/// started, each on its machine.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Approval {
-    pub(super) programs: HashSet<(ClientEndpointId, String)>,
-    pub(super) starts: HashSet<(ClientEndpointId, String)>,
-    /// Agents without a pane, which end with the one that started them.
-    pub(super) helpers: HashSet<(ClientEndpointId, String)>,
-}
-
-impl Approval {
-    /// Whether nothing is there now that was not there when it was asked.
-    pub(super) fn covers(&self, now: &Self) -> bool {
-        now.programs.is_subset(&self.programs)
-            && now.starts.is_subset(&self.starts)
-            && now.helpers.is_subset(&self.helpers)
-    }
-
-    pub(super) fn named(&self, machine: &ClientEndpointId) -> Named {
-        let of = |all: &HashSet<(ClientEndpointId, String)>| {
-            all.iter().filter(|(one, _)| one == machine).map(|(_, id)| id.clone()).collect()
-        };
-        Named { programs: of(&self.programs), starts: of(&self.starts) }
-    }
-}
-
-/// What is closed in the layout of the machine in front.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Closed<'a> {
-    Workspace(&'a str),
-    Tab(&'a str),
-    Pane(&'a str),
-}
-
-impl Closed<'_> {
-    pub(super) fn has(self, space: &str, tab: &str, pane: &str) -> bool {
-        match self {
-            Self::Workspace(one) => one == space,
-            Self::Tab(one) => one == tab,
-            Self::Pane(one) => one == pane,
-        }
-    }
-}
-
 struct HeldClose {
+    machine: ClientEndpointId,
+    generation: Option<u64>,
     boot_id: String,
     method: Method,
-    /// The engine of the tab does the rest by this request. Without it the last write does.
-    then: Option<ClientShellAction>,
     places: Vec<(ClientEndpointId, String)>,
 }
 
 #[derive(Default)]
 pub(super) struct Closes {
-    /// By the ids of their requests, until the question for them is dispatched.
-    approved: HashMap<String, Approval>,
+    /// What the person was told, by the ids of the requests, until these are dispatched.
+    approved: HashMap<String, Said>,
     held: HashMap<String, HeldClose>,
-    /// Requests whose programs on other machines are closed.
-    closed_first: HashSet<String>,
 }
 
 impl Closes {
@@ -78,134 +32,91 @@ impl Closes {
     }
 }
 
-fn close(what: What, named: Named) -> Intent {
-    Intent::Close { what, layout: None, named: Some(named), by: Writer::here(""), now_ms: 0 }
-}
-
 impl ClientShellState {
-    /// What would end now, here and on the machines whose programs are shown there.
-    pub(super) fn approval_for(&self, closed: Closed<'_>) -> Approval {
-        let look = self.look_to_show();
-        let sources = look.sources();
-        let Some(here) = look.at(&self.active_endpoint_id) else {
-            return Approval::default();
-        };
-        let shown = shown_panes(&sources);
-        let mut approval = Approval::default();
-        // Each pane that goes, by its machine.
-        let mut panes: HashSet<(usize, &str)> = HashSet::new();
-        for (space, tab, id, _) in sources[here].layout.panes() {
-            if closed.has(&space.id, &tab.id, id) {
-                panes.insert((here, id));
-                let mut real = shown.iter().filter(|(_, (at, place))| (*at, place.as_str()) == (here, id));
-                panes.extend(real.next().map(|((at, pane), _)| (*at, pane.as_str())));
-            }
-        }
-        for (at, source) in sources.iter().enumerate() {
-            let machine = look.machine(at);
-            let goes = |id: &str| panes.contains(&(at, source.layout.resolve(id)));
-            for (_, _, id, pane) in source.layout.panes() {
-                if let Some(program) = pane.terminal.as_ref().filter(|_| goes(id)) {
-                    approval.programs.insert((machine.clone(), program.clone()));
-                }
-            }
-            for (op, start) in &source.layout.pending {
-                let ends = match &start.to {
-                    Some(Spot::Again { pane }) => goes(pane),
-                    Some(Spot::Beside { pane, .. }) => !matches!(closed, Closed::Pane(_)) && goes(pane),
-                    Some(Spot::NewTab { workspace, .. }) => {
-                        at == here && matches!(closed, Closed::Workspace(one) if one == workspace)
-                    }
-                    Some(Spot::NewWorkspace { .. }) | None => false,
-                };
-                if ends && !start.closed {
-                    approval.starts.insert((machine.clone(), op.clone()));
-                }
-            }
-        }
-        approval
-    }
-
     /// This request closes what a person said yes to, and nothing else.
-    pub(super) fn approve(&mut self, actions: &[ClientShellAction], approval: Approval) {
+    pub(super) fn approve(&mut self, actions: &[ClientShellAction], said: &Said) {
         for action in actions {
-            let ClientShellAction::Endpoint { request, .. } = action else { continue };
-            if matches!(request.method, Method::PaneClose(_) | Method::TabClose(_)) {
-                self.layout_writes.closes.approved.insert(request.id.clone(), approval.clone());
+            let ClientShellAction::Endpoint { endpoint_id, request, .. } = action else { continue };
+            if self.close_scope_of(endpoint_id, &request.method).is_some() {
+                self.layout_writes.closes.approved.insert(request.id.clone(), said.clone());
             }
         }
     }
 
-    /// Keeps a close of places where programs of other machines are. Gives back what does not wait.
+    /// Takes a close that is more than one machine does, or that has to name what it closes. Gives back
+    /// what goes to the engine in front as it is.
     pub(crate) fn hold_close(&mut self, action: ClientShellAction) -> Option<ClientShellAction> {
         let ClientShellAction::Endpoint { endpoint_id, boot_id, request, .. } = &action else {
             return Some(action);
         };
-        let (closed, keeps) = match &request.method {
-            Method::PaneClose(params) => (Closed::Pane(&params.pane_id), None),
-            Method::TabClose(params) => (Closed::Tab(&params.tab_id), None),
-            Method::TabDetachClose(params) => (Closed::Tab(&params.tab_id), Some(params.all_panes)),
-            _ => return Some(action),
+        let Some(scope) = self.close_scope_of(endpoint_id, &request.method) else {
+            return Some(action);
         };
-        if self.layout_writes.closes.closed_first.contains(&request.id) {
+        let asked = self.layout_writes.closes.approved.remove(&request.id);
+        let keep = match &scope {
+            CloseScope::Tab(_, keep) | CloseScope::Workspaces(.., keep) => *keep,
+            _ => Keep::Nothing,
+        };
+        let (machine, id, boot_id) = (endpoint_id.clone(), request.id.clone(), boot_id.clone());
+        let plan = match self.close_plan(&scope) {
+            Ok(plan) => plan,
+            // That engine says itself what it thinks of it.
+            Err(NoPlan::Older | NoPlan::Gone) => return Some(action),
+            Err(no) => {
+                let why = format!("{} Nothing was closed.", self.why_no_plan(&no));
+                self.end_request(&boot_id, &id, "program_not_closed", why);
+                return None;
+            }
+        };
+        // An engine from before these writes knows only the request.
+        let can_name = keep == Keep::Nothing && self.methods_of(&machine, "workspace.add_part");
+        if !plan.is_mixed && !(asked.is_some() && can_name) {
             return Some(action);
         }
-        let now = self.approval_for(closed);
-        let approval = self.layout_writes.closes.approved.remove(&request.id);
-        let (id, boot_id, method) = (request.id.clone(), boot_id.clone(), request.method.clone());
-        let look = self.look_to_show();
-        let sources = look.sources();
-        let Some(here) = look.at(endpoint_id) else { return Some(action) };
-        let (mut places, mut parts, mut away) = (Vec::new(), Vec::new(), None);
-        let approved = approval.as_ref().unwrap_or(&now);
-        for ((at, real), (seen_at, place)) in shown_panes(&sources) {
-            let mut panes = sources[here].layout.panes();
-            let is_closed = |(space, tab, id, _): (&apollo_layout::Space, &apollo_layout::Tab, &str, _)| {
-                id == place && closed.has(&space.id, &tab.id, id)
-            };
-            if seen_at != here || !panes.any(is_closed) {
-                continue;
-            }
-            let machine = look.machine(at);
-            if !sources[at].fresh {
-                away = Some(machine.clone());
-            }
-            let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == *machine);
-            let agents = endpoint.and_then(|one| one.snapshot.as_deref()).map(|one| &one.agents);
-            let is_agent = || agents.is_some_and(|agents| agents.iter().any(|agent| agent.pane_id == real));
-            let intent = match keeps {
-                Some(all) if all || is_agent() => Intent::Detach { pane: real, now_ms: 0 },
-                _ => close(What::Pane(real), approved.named(machine)),
-            };
-            places.push((endpoint_id.clone(), place));
-            parts.push((machine.clone(), vec![intent]));
+        if matches!(scope, CloseScope::Tab(..)) && self.closes_a_group(&machine, &request.method) {
+            // The engine asks the same when such a tab is its alone.
+            self.end_request(&boot_id, &id, "confirmation_required", String::new());
+            return None;
         }
-        // What a person was asked about is closed by what the question named, also without another
-        // machine. An engine from before that knows only the request.
-        let is_asked = approval.is_some() && self.methods_of(endpoint_id, "workspace.add_part");
-        if parts.is_empty() && !(is_asked && keeps.is_none()) {
-            return Some(action);
-        }
-        let own = match closed {
-            _ if keeps.is_some() => None,
-            Closed::Pane(pane) => Some(What::Pane(pane.to_owned())),
-            Closed::Tab(tab) | Closed::Workspace(tab) => Some(What::Tab(tab.to_owned())),
+        let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == machine);
+        let held = HeldClose {
+            generation: endpoint.and_then(|one| one.snapshot_generation),
+            machine: machine.clone(),
+            boot_id,
+            method: request.method.clone(),
+            places: plan.places,
         };
-        let then = own.is_none();
-        if let Some(what) = own {
-            parts.push((endpoint_id.clone(), vec![close(what, approved.named(endpoint_id))]));
-        }
-        let is_same = approved.covers(&now);
-        let held = HeldClose { boot_id, method, then: then.then_some(action), places };
         self.layout_writes.closes.held.insert(id.clone(), held);
-        let refused = (!is_same).then_some(Refused::Changed);
-        if let Some(machine) = away.or_else(|| refused.as_ref().map(|_| self.active_endpoint_id.clone())) {
-            let message = format!("{} is away.", self.endpoint_label(&machine));
-            self.far_is_closed(&id, Some(Failed { machine, written: 0, is_unknown: false, refused, message }));
-        } else {
-            self.write_closes(parts, Then::Close(id));
+        if asked.is_some_and(|asked| asked != plan.said) {
+            let refused = Some(Refused::Changed);
+            let failed = Failed { machine, written: 0, is_unknown: false, refused, message: String::new() };
+            self.far_is_closed(&id, Some(failed));
+            return None;
         }
+        let parts = plan.jobs.into_iter().flatten().collect();
+        self.write_closes(parts, keep, Then::Close(id));
         None
+    }
+
+    /// Whether the last tab of a workspace goes that others were made from.
+    fn closes_a_group(&self, machine: &ClientEndpointId, method: &Method) -> bool {
+        let (Method::TabClose(crate::api::schema::TabTarget { tab_id })
+        | Method::TabDetachClose(crate::api::schema::TabDetachCloseParams { tab_id, .. })) = method
+        else {
+            return false;
+        };
+        let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == *machine);
+        let Some(snapshot) = endpoint.and_then(|one| one.snapshot.as_deref()) else { return false };
+        let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id == *tab_id) else { return false };
+        let is_last = snapshot.tabs.iter().filter(|one| one.workspace_id == tab.workspace_id).count() == 1;
+        let mut workspaces = snapshot.workspaces.iter();
+        let workspace = workspaces.find(|one| one.workspace_id == tab.workspace_id);
+        is_last && workspace.is_some_and(|one| sidebar::workspace_close_is_group(snapshot, one))
+    }
+
+    fn end_request(&mut self, boot_id: &str, request: &str, code: &str, message: String) -> bool {
+        let error = ClientShellEndpointError { code: Some(code.into()), message };
+        self.handle_endpoint_result(boot_id, request, Err(error)).0
     }
 
     /// Everything is closed, or the close went no further than this.
@@ -214,51 +125,45 @@ impl ClientShellState {
             return false;
         };
         let Some(failed) = failed else {
-            let Some(action) = held.then else {
-                return self.handle_endpoint_result(&held.boot_id, request, Ok(ResponseResult::Ok {})).0;
-            };
-            self.layout_writes.closes.closed_first.insert(request.to_owned());
-            self.layout_writes.actions.push(action);
-            return false;
+            return self.handle_endpoint_result(&held.boot_id, request, Ok(ResponseResult::Ok {})).0;
         };
-        let end = |shell: &mut Self, code: &str, message: String| {
-            let error = ClientShellEndpointError { code: Some(code.into()), message };
-            shell.handle_endpoint_result(&held.boot_id, request, Err(error)).0
-        };
-        if failed.refused == Some(Refused::Changed) && self.overlay.is_none() && self.ask_close_again(&held.method) {
-            end(self, "stale_target", String::new());
-            let title = match failed.written {
-                0 => "Nothing was closed yet",
-                _ => "Not all was closed yet",
-            };
-            self.say_not_done(title, "Something new runs there. Look again.");
-            return true;
+        // The same tab of another machine, or of an engine that started since, is not what was meant.
+        let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == held.machine);
+        let is_same = self.active_endpoint_id == held.machine
+            && endpoint.is_some_and(|one| {
+                one.snapshot_generation == held.generation
+                    && one.snapshot.as_deref().is_some_and(|snapshot| snapshot.boot_id == held.boot_id)
+            });
+        if failed.refused == Some(Refused::Changed)
+            && is_same
+            && self.overlay.is_none()
+            && self.pending_requests.contains_key(request)
+        {
+            self.end_request(&held.boot_id, request, "stale_target", String::new());
+            if self.ask_close_again(&held.method) {
+                let title = match failed.written {
+                    0 => "Nothing was closed yet",
+                    _ => "Not all was closed yet",
+                };
+                self.say_not_done(title, "Something changed there. Look again.");
+                return true;
+            }
         }
         let label = self.endpoint_label(&failed.machine);
         let message = match (&failed.refused, failed.is_unknown) {
             (_, true) => format!("{label} went away meanwhile. See what still runs there."),
-            (Some(Refused::Changed), _) => "Something else runs there now.".to_owned(),
+            (Some(Refused::Changed), _) => format!("Something else runs there now, on {label}."),
             _ => failed.message,
         };
         let message = match failed.written {
             0 if !failed.is_unknown => format!("{message} Nothing was closed."),
             _ => message,
         };
-        end(self, "program_not_closed", message)
-    }
-
-    /// The answer to a request that closes places. Another window can have hidden them already.
-    pub(super) fn note_places_closed(
-        &mut self,
-        request: &str,
-        result: Result<ResponseResult, ClientShellEndpointError>,
-    ) -> Result<ResponseResult, ClientShellEndpointError> {
-        if !self.layout_writes.closes.closed_first.remove(request) {
-            return result;
+        if self.pending_requests.contains_key(request) && is_same {
+            return self.end_request(&held.boot_id, request, "program_not_closed", message);
         }
-        result.or_else(|error| match error.code.as_deref() {
-            Some("pane_not_found" | "tab_not_found") => Ok(ResponseResult::Ok {}),
-            _ => Err(error),
-        })
+        self.pending_requests.remove(request);
+        self.say_not_done("Not closed", &message);
+        true
     }
 }
