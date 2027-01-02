@@ -388,6 +388,10 @@ fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 type Dialed = (Child, Line, BufReader<ChildStdout>, Value);
 
 fn dial(command: &mut Command, is_far: bool) -> Result<Dialed, CoreError> {
+    // A terminal that closes hangs up on all in its group. This line has to live longer than the
+    // process that it serves, whose last words go over it. It asks nobody anything.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

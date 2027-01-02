@@ -364,6 +364,7 @@ impl Mixed {
         shown.contains(&format!("#{size} ")) && rows.into_iter().all(whole)
     }
 
+    #[track_caller]
     fn whole_after(&self, size: &str) -> Duration {
         let begun = Instant::now();
         while !self.is_whole(size) {
@@ -443,6 +444,30 @@ fn two_windows_show_the_same_program_in_two_sizes() {
         (!mixed.far_size().starts_with("28 99 ")).then_some(())
     });
     drop(whole);
+    mixed.whole_after("28 99");
+}
+
+/// The hangup reaches the engine for that machine as well as the window.
+#[test]
+fn a_closed_terminal_gives_the_size_of_a_far_program_back() {
+    let Some(mut mixed) = Mixed::new("hup") else {
+        return;
+    };
+    mixed.draws_sizes();
+    mixed.world.select("office");
+    let mut whole = mixed.world.window(&[]);
+    whole.sees("#29 200");
+    std::thread::sleep(Duration::from_millis(500));
+    mixed.window.press("x");
+    mixed.whole_after("28 99");
+    whole.press("x");
+    wait("the size of the other window", || {
+        (!mixed.far_size().starts_with("28 99 ")).then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let group = -(whole.child.process_id().unwrap() as i32);
+    // SAFETY: the window that this test started leads this group.
+    assert_eq!(unsafe { libc::kill(group, libc::SIGHUP) }, 0);
     mixed.whole_after("28 99");
 }
 
