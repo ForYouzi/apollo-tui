@@ -1821,14 +1821,15 @@ fn a_machine_that_hangs_does_not_hold_up_this_one() {
     all.extend(world.signal_bridges(libc::SIGSTOP));
     let stopped = GoOn(all);
     window.goes_to("nearby", SOON);
-    window.sees_within("reconnecting", Duration::from_secs(40));
+    // What runs there stays in the list, so only the sign says it.
+    window.sees_within("office ◐", Duration::from_secs(40));
     window.types_until("echo still-he''llo", "still-hello", SOON);
 
     // It answers again: the shell there is the same.
     world.program("here/bin/ssh", &ssh);
     drop(stopped);
     let end = Instant::now() + PATIENCE;
-    while window.shown().contains("reconnecting") {
+    while window.shown().contains("◐") {
         assert!(Instant::now() < end, "{}", window.shown());
         std::thread::sleep(Duration::from_millis(100));
     }

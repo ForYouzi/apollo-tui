@@ -240,3 +240,79 @@ fn a_far_pane_scrolls_again_after_a_request_got_no_answer() {
     assert!(shell.pending_requests.is_empty());
     assert!(scrolls(&mut shell, 7).is_some());
 }
+
+/// `Shop` on three machines, and what is being started in its part on devbox.
+fn shop_with(starts: &[&str]) -> Vec<Layout> {
+    let all = shop().into_iter().map(|machine| {
+        let shared = machine.facts().session_facts.unwrap().shared.unwrap();
+        (*shared.layout).clone()
+    });
+    let mut all: Vec<_> = all.collect();
+    for op in starts {
+        let begin = Intent::Begin {
+            op: (*op).into(),
+            content: Box::default(),
+            to: apollo_layout::Spot::NewTab {
+                workspace: "w1".into(),
+                name: None,
+                automatic: false,
+                asked_for: None,
+                at: None,
+            },
+            by: apollo_layout::Writer::here("core-dev"),
+            now_ms: 1,
+        };
+        all[1] = all[1].apply(&begin).unwrap().layout;
+    }
+    all
+}
+
+fn asks_to_close_shop(starts: &[&str]) -> ClientShellState {
+    let mut shell = by_workspace(&shop());
+    gives(&mut shell, &shop(), shop_with(starts));
+    lines(&mut shell);
+    let all = super::space_close::CloseScope::Space((id(0), "w1".into()));
+    shell.request_space_close(all, &mut ClientShellInput::default());
+    assert!(dialog(&mut shell)[0].starts_with("Close workspace? Shop"));
+    shell
+}
+
+/// What devbox is asked to write.
+fn for_devbox(shell: &mut ClientShellState) -> Option<Vec<Intent>> {
+    let parts = shell.layout_writes.take_waiting();
+    parts.into_iter().find(|(machine, _)| *machine == id(1)).map(|(_, intents)| intents)
+}
+
+#[test]
+fn a_start_that_began_while_the_workspace_question_was_open_is_asked_about() {
+    let mut shell = asks_to_close_shop(&[]);
+    gives(&mut shell, &shop(), shop_with(&["op-1"]));
+    lines(&mut shell);
+    shell.handle_input_bytes(b"\r");
+    assert!(shell.layout_writes.take_waiting().is_empty(), "nothing closes");
+    let again = dialog(&mut shell);
+    assert_eq!(again[1], "Something new runs there. Nothing was closed yet.", "{again:?}");
+
+    // Now the person knows it. What begins after that is not in this yes.
+    shell.handle_input_bytes(b"\r");
+    let closes = for_devbox(&mut shell).unwrap();
+    assert!(shop_with(&["op-1"])[1].apply(&closes[0]).is_ok());
+    assert!(shop_with(&[])[1].apply(&closes[0]).is_ok(), "it can be there by now, or gone");
+    let later = shop_with(&["op-1", "op-2"]);
+    assert_eq!(later[1].apply(&closes[0]).unwrap_err(), Refused::Changed);
+}
+
+#[test]
+fn a_start_that_the_question_had_does_not_stop_the_close() {
+    let mut shell = asks_to_close_shop(&["op-1"]);
+    // It did not start meanwhile.
+    gives(&mut shell, &shop(), shop_with(&[]));
+    lines(&mut shell);
+    shell.handle_input_bytes(b"\r");
+    let closes = for_devbox(&mut shell).unwrap();
+    let Intent::Close { named: Some(named), .. } = &closes[0] else { panic!("{closes:?}") };
+    let mut programs = named.programs.clone();
+    programs.sort();
+    assert_eq!(programs, ["t11", "t12"]);
+    assert!(named.starts.iter().all(|op| op == "op-1"), "{:?}", named.starts);
+}
