@@ -805,41 +805,59 @@ impl App {
             refused: None,
             message: error.to_string(),
         };
-        let core = self.core().map(|core| core.id().to_owned());
-        if wanted.core.is_some() && wanted.core != core {
-            let message = ANOTHER_CORE.to_owned();
-            return Err(EndpointLayoutError { refused: Some((0, Refused::Changed)), message });
-        }
         self.change_layout(|_| ()).map_err(|error| failed(&error))?;
-        let mut wanted = wanted.clone();
-        if let Some(all) = wanted.keep_agents {
-            wanted.intents = self.without_agents(std::mem::take(&mut wanted.intents), all);
-        }
         let shared = self.on_core.as_ref().map(|on| on.shared.clone());
         let (Some(shared), Some(me)) = (shared, crate::engine::writer()) else {
             return Err(failed(&"this needs apollo-core"));
         };
-        let result = shared.intend_all(self, |layout| {
+        let until = Instant::now() + super::api::LOOK_FOR_AGENTS;
+        let mut is_another_core = false;
+        // All of this is asked again for each layout that the write is tried on.
+        let result = shared.intend_all(self, |app, layout| {
+            is_another_core = wanted.core.is_some() && wanted.core.as_deref() != app.core().as_ref().map(|core| core.id());
+            if is_another_core {
+                return Err((0, Refused::Changed));
+            }
             let now = crate::app::current_unix_ms();
-            let intents = crate::shared::sync::as_seen(layout, &wanted)?;
-            Ok(intents.into_iter().map(|intent| signed(intent.clone(), &me, now)).collect())
+            let intents = crate::shared::sync::as_seen(layout, wanted)?;
+            let intents = intents.into_iter().map(|intent| signed(intent.clone(), &me, now)).collect();
+            let intents = match wanted.keep_agents {
+                Some(all) => sparing(layout, intents, |id| all || app.has_to_go_on(&TerminalId::of_core(id), until)),
+                None => intents,
+            };
+            if let Some(approved) = &wanted.approved {
+                for (at, intent) in intents.iter().enumerate() {
+                    let mut ends = members(layout, &intents[..at], intent).into_iter();
+                    if !ends.all(|id| app.is_approved(id, approved, until)) {
+                        return Err((at, Refused::Changed));
+                    }
+                }
+            }
+            Ok(intents)
         });
         match self.settle(result) {
             Ok(Ok(made)) => Ok(made),
             Ok(Err((at, refused))) => {
-                let message = refused.to_string();
+                let message = if is_another_core { ANOTHER_CORE.to_owned() } else { refused.to_string() };
                 Err(EndpointLayoutError { refused: Some((at, refused)), message })
             }
             Err(error) => Err(failed(&error)),
         }
     }
 
-    /// The same closes, but each agent in there leaves its pane and goes on. So does what is not known to
-    /// be none.
-    fn without_agents(&mut self, intents: Vec<Intent>, all: bool) -> Vec<Intent> {
-        let Some(layout) = self.on_core.as_ref().map(|on| on.shared.for_windows()) else { return intents };
-        let until = Instant::now() + super::api::LOOK_FOR_AGENTS;
-        sparing(&layout, intents, |terminal| all || self.has_to_go_on(&TerminalId::of_core(terminal), until))
+    /// Whether this is the program that somebody read about before the yes. In a terminal that was a shell
+    /// an agent can run by now.
+    pub(super) fn is_approved(&mut self, id: &str, approved: &crate::api::schema::ApprovedClose, until: Instant) -> bool {
+        let Some(said) = approved.programs.get(id) else { return false };
+        let id = TerminalId::of_core(id);
+        if said.agent.is_none() && self.runs_agent(&id, until) == Some(true) {
+            return false;
+        }
+        self.state.terminals.get(&id).is_none_or(|terminal| {
+            let given = terminal.shown_names().filter(|names| names.given).map(|names| names.short);
+            let agent = terminal.effective_agent_label();
+            (agent, given.as_deref()) == (said.agent.as_deref(), said.name.as_deref())
+        })
     }
 
     /// The end of a change: its events count, or never happened.
@@ -1671,6 +1689,31 @@ impl Host for App {
     }
 }
 
+fn is_in(layout: &Layout, what: &What, (space, tab, pane): (&apollo_layout::Space, &apollo_layout::Tab, &str)) -> bool {
+    match what {
+        What::Workspace(id) => space.id == *id,
+        What::Tab(id) => tab.id == *id,
+        What::Pane(id) => pane == layout.resolve(id),
+        What::Detached(_) => false,
+    }
+}
+
+/// The programs that this ends, or takes out of their panes. What the same write moved before is not
+/// in a tab or a workspace any more.
+fn members<'a>(layout: &'a Layout, before: &[Intent], intent: &Intent) -> Vec<&'a str> {
+    let what = match intent {
+        Intent::Close { what, .. } => what.clone(),
+        Intent::Detach { pane, .. } => What::Pane(pane.clone()),
+        _ => return Vec::new(),
+    };
+    let is_moved = |pane: &str| {
+        let mut moves = before.iter();
+        moves.any(|one| matches!(one, Intent::MovePane { pane: moved, .. } if layout.resolve(moved) == pane))
+    };
+    let all = layout.panes().filter(|(space, tab, id, _)| is_in(layout, &what, (space, tab, id)) && !is_moved(id));
+    all.filter_map(|(.., pane)| pane.terminal.as_deref()).collect()
+}
+
 /// Each close goes pane by pane: a program that goes on leaves its pane, and a start that is not done
 /// keeps its place or finds one in the same workspace.
 fn sparing(layout: &Layout, intents: Vec<Intent>, mut goes_on: impl FnMut(&str) -> bool) -> Vec<Intent> {
@@ -1685,17 +1728,11 @@ fn sparing(layout: &Layout, intents: Vec<Intent>, mut goes_on: impl FnMut(&str) 
             spared.push(intent);
             continue;
         };
-        let is_in = |space: &apollo_layout::Space, tab: &apollo_layout::Tab, pane: &str| match what {
-            What::Workspace(id) => space.id == *id,
-            What::Tab(id) => tab.id == *id,
-            What::Pane(id) => pane == layout.resolve(id),
-            What::Detached(_) => false,
-        };
         for (space, tab, id, pane) in layout.panes() {
             let starts = layout.pending.values().any(|start| {
                 matches!(&start.to, Some(apollo_layout::Spot::Again { pane }) if layout.resolve(pane) == id)
             });
-            if !is_in(space, tab, id) || moved.contains(id) || starts {
+            if !is_in(layout, what, (space, tab, id)) || moved.contains(id) || starts {
                 continue;
             }
             let pane_id = id.to_owned();
@@ -1717,6 +1754,27 @@ fn sparing(layout: &Layout, intents: Vec<Intent>, mut goes_on: impl FnMut(&str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_write_moved_before_is_no_member_of_what_it_closes() {
+        let pane = |terminal: &str| json!({"terminal": terminal, "number": 1});
+        let value = json!({"schema": 1, "next_ws": 2, "workspaces": [{
+            "id": "w1", "cwd": "/repo", "next_tab": 3, "next_pane": 9, "tabs": [{
+                "id": "w1:t1", "root": "w1:p1",
+                "layout": {"split": "right", "ratio": 0.5, "first": {"pane": "w1:p1"}, "second": {"pane": "w1:p2"}},
+                "panes": {"w1:p1": pane("t1"), "w1:p2": pane("t2")},
+            }],
+        }]});
+        let layout = Layout::read(value).unwrap();
+        let to = apollo_layout::Spot::NewTab { workspace: "w1".into(), name: None, automatic: false, asked_for: None, at: None };
+        let leaves = Intent::MovePane { pane: "w1:p2".into(), to };
+        let by = apollo_layout::Writer::here("core");
+        let close = |what| Intent::Close { what, layout: None, named: None, by: by.clone(), now_ms: 0 };
+        let tab = close(What::Tab("w1:t1".into()));
+        assert_eq!(members(&layout, &[], &tab), ["t1", "t2"]);
+        assert_eq!(members(&layout, &[leaves], &tab), ["t1"]);
+        assert_eq!(members(&layout, &[], &Intent::Detach { pane: "w1:p2".into(), now_ms: 0 }), ["t2"]);
+    }
 
     #[test]
     fn a_close_that_spares_agents_keeps_them_and_what_still_starts() {

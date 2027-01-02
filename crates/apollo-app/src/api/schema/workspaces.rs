@@ -47,8 +47,29 @@ cli_params! {
         /// The group that the workspace was in when somebody decided this, and empty for none. In another
         /// one by then it gets no name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub seen_group: Option<String> => Field::new(None),
+        pub seen_group: Option<String> => Field::new(None::<String>),
     }
+}
+
+/// What may end by a close: what the person who said yes had read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ApprovedClose {
+    /// By the id of the terminal.
+    #[serde(default)]
+    pub programs: std::collections::BTreeMap<String, ApprovedProgram>,
+    /// The ids of starts that are not done yet.
+    #[serde(default)]
+    pub starts: Vec<String>,
+}
+
+/// A program as its machine said it. An agent that began in the same terminal since is another one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ApprovedProgram {
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// Only one that a person gave.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// A workspace of another machine gets a part here, with a shell in its first tab.

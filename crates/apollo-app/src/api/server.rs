@@ -275,6 +275,19 @@ fn handle_connection(
     let request_id = request.id.clone();
     let method = api_method_name(&request.method);
 
+    let limit = match limit_of(&request.method, line) {
+        Ok(limit) => limit,
+        Err(()) => {
+            let message = "`named` is a list of terminal ids".into();
+            let error = ErrorBody { code: "invalid_request".into(), message };
+            return write_json_line_allow_disconnect(&mut stream, &ErrorResponse { id: request_id, error });
+        }
+    };
+    if limit.is_some() {
+        let response = dispatch_to_app(request, limit, api_tx, None, None);
+        return finish_wait_response(&mut stream, Some(response), method);
+    }
+
     if matches!(request.method, Method::EventsSubscribe(_) | Method::EventsWait(_))
         && crate::engine::role() == Some(crate::engine::Role::Command)
     {
@@ -395,7 +408,31 @@ fn handle_request(request: Request, api_tx: &ApiRequestSender) -> String {
                 }
             }
         }
-        _ => dispatch_to_app(request, api_tx, None, None),
+        _ => dispatch_to_app(request, None, api_tx, None, None),
+    }
+}
+
+/// The ids of the terminals that may end by this close, when the one who asks names them. `Err` when
+/// that is no list of ids: then nobody knows what was meant.
+fn limit_of(method: &Method, line: &str) -> Result<Option<Vec<String>>, ()> {
+    #[derive(serde::Deserialize)]
+    struct Limited {
+        params: Limit,
+    }
+    #[derive(serde::Deserialize)]
+    struct Limit {
+        #[serde(default, deserialize_with = "some")]
+        named: Option<Vec<String>>,
+    }
+    /// `null` is no list.
+    fn some<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Vec<String>>, D::Error> {
+        serde::Deserialize::deserialize(value).map(Some)
+    }
+    match method {
+        Method::PaneClose(_) | Method::TabClose(_) | Method::TabDetachClose(_) | Method::WorkspaceClose(_) => {
+            serde_json::from_str::<Limited>(line).map(|limited| limited.params.named).map_err(|_| ())
+        }
+        _ => Ok(None),
     }
 }
 
@@ -737,7 +774,7 @@ pub(super) fn dispatch_to_app_with_timeout(
     api_tx: &ApiRequestSender,
     timeout: Option<Duration>,
 ) -> String {
-    dispatch_to_app(request, api_tx, timeout, None)
+    dispatch_to_app(request, None, api_tx, timeout, None)
 }
 
 pub(super) fn dispatch_to_app_with_caller_timeout(
@@ -747,6 +784,7 @@ pub(super) fn dispatch_to_app_with_caller_timeout(
 ) -> String {
     dispatch_to_app(
         request,
+        None,
         api_tx,
         timeout,
         Some(("timeout", "timed out waiting for agent status")),
@@ -755,6 +793,7 @@ pub(super) fn dispatch_to_app_with_caller_timeout(
 
 fn dispatch_to_app(
     request: Request,
+    limit: Option<Vec<String>>,
     api_tx: &ApiRequestSender,
     timeout: Option<Duration>,
     timeout_response: Option<(&str, &str)>,
@@ -762,6 +801,7 @@ fn dispatch_to_app(
     let request_id = request.id.clone();
     let (respond_to, response_rx) = std::sync::mpsc::channel();
     if let Err(err) = api_tx.send(ApiRequestMessage {
+        limit,
         request,
         respond_to,
     }) {
@@ -1451,5 +1491,20 @@ mod tests {
         let result = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(result.is_ok());
         server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_limit_of_a_close_is_a_list_of_ids_or_the_request_is_wrong() {
+        let limit = |params: &str| {
+            let line = format!(r#"{{"id":"r","method":"tab.close","params":{{"tab_id":"w1:t1"{params}}}}}"#);
+            let request: Request = serde_json::from_str(&line).unwrap();
+            limit_of(&request.method, &line)
+        };
+        assert_eq!(limit(""), Ok(None));
+        assert_eq!(limit(r#","named":[]"#), Ok(Some(Vec::new())));
+        assert_eq!(limit(r#","named":["t1"]"#), Ok(Some(vec!["t1".into()])));
+        for wrong in ["null", "true", "\"t1\"", "[1]", "{}"] {
+            assert_eq!(limit(&format!(r#","named":{wrong}"#)), Err(()), "{wrong}");
+        }
     }
 }

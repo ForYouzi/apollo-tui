@@ -431,6 +431,8 @@ impl ClientShellState {
                 workspace_id,
                 force: forced,
                 trust_repository: false,
+                approved: None,
+                named: None,
             }),
             PendingEndpointKind::WorktreeRemove { forced },
             outcome,

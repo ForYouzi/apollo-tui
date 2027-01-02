@@ -2570,6 +2570,7 @@ impl HeadlessServer {
             _ => {}
         }
 
+        self.app.close_rules = crate::app::closes::Rules { by_window: client_local, limit: msg.limit.clone() };
         let mut changed = metadata_expired | api::request_changes_ui(&msg.request);
         changed |= self.drain_all_internal_events_with_forwarding();
 

@@ -927,6 +927,7 @@ impl App {
         self.ask(
             &window,
             crate::api::ApiRequestMessage {
+                limit: None,
                 request: Request {
                     id: "follow".into(),
                     method: Method::PaneFocus(PaneTarget { pane_id }),
@@ -1018,6 +1019,7 @@ impl App {
         })
         .ok()?;
         Some(crate::api::ApiRequestMessage {
+            limit: None,
             request,
             respond_to,
         })

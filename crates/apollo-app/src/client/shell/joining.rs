@@ -121,8 +121,8 @@ impl ClientShellState {
         let writes = writes_of(&self.look_to_show()).and_then(|_| writes_of(&look));
         match writes {
             Ok(writes) => {
-                let parts = by_machine(&look, writes);
-                self.write_marks(&look, parts, false, Then::Say("The workspaces were not joined"));
+                let steps = join_steps(&look, one, other, writes);
+                self.write_steps(steps, Then::Say("The workspaces were not joined"));
             }
             Err(why) => self.say_not_done("The workspaces were not joined", &why),
         }
@@ -231,6 +231,36 @@ impl ClientShellState {
             self.write_marks(&look, vec![part], true, Then::Nothing);
         }
     }
+}
+
+/// The two that the person chose come first. All others, and the second one, get the mark only while
+/// those before are still in that group: somebody can take one out again in between.
+fn join_steps(
+    look: &layout_writes::Look,
+    one: &Home,
+    other: &Home,
+    writes: Vec<(usize, Intent)>,
+) -> Vec<(ClientEndpointId, Vec<Intent>, layout_writes::Groups)> {
+    let chosen = [one, other].map(|(machine, workspace)| (look.at(machine), workspace.as_str()));
+    let place = |(at, intent): &(usize, Intent)| match intent {
+        Intent::Group { workspace, .. } => chosen.iter().position(|one| *one == (Some(*at), workspace.as_str())),
+        _ => None,
+    };
+    let mut writes = writes;
+    writes.sort_by_key(|write| place(write).unwrap_or(chosen.len()));
+    let (mut steps, mut checks) = (Vec::new(), Vec::new());
+    for write in writes {
+        let is_chosen = place(&write).is_some();
+        let (at, Intent::Group { workspace, group }) = &write else { continue };
+        let machine = look.machine(*at).clone();
+        steps.extend(checks.iter().cloned());
+        steps.push((machine.clone(), vec![write.1.clone()], [(workspace.clone(), look.group_of(*at, workspace))].into()));
+        if is_chosen {
+            let joined = group.as_ref().map(|group| group.id.clone());
+            checks.push((machine, Vec::new(), [(workspace.clone(), joined)].into()));
+        }
+    }
+    steps
 }
 
 /// What goes into the layout of one machine is one write.

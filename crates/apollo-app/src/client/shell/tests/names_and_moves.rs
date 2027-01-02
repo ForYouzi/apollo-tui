@@ -89,8 +89,8 @@ fn a_name_for_a_group_is_only_for_parts_that_are_still_in_it() {
     shell.keep_names_equal();
     let expected = shell.layout_writes.expected();
     assert_eq!(expected.len(), 2);
-    for ((groups, skips), at) in expected.iter().zip([0, 2]) {
-        assert_eq!(groups[&id(at)]["w1"].as_deref(), Some(GROUP));
+    for (groups, skips) in expected {
+        assert_eq!(groups[0]["w1"].as_deref(), Some(GROUP));
         assert!(skips);
     }
 }
@@ -101,11 +101,22 @@ fn a_join_stops_when_one_of_them_is_in_another_group_by_then() {
     machines[2].spaces[0].1 = None;
     let mut shell = by_workspace(&machines);
     shell.layout_writes.take_waiting();
-    shell.join_spaces(&home(0, "w1"), &home(2, "w1"), &mut ClientShellInput::default());
+    shell.join_spaces(&home(2, "w1"), &home(1, "w1"), &mut ClientShellInput::default());
     let [(groups, skips)] = &shell.layout_writes.expected()[..] else { panic!() };
     assert!(!skips);
-    let expected: Vec<_> = (0..3).map(|at| groups[&id(at)]["w1"].as_deref()).collect();
-    assert_eq!(expected, [Some(GROUP), Some(GROUP), None]);
+    let expected: Vec<_> = groups.iter().map(|groups| groups["w1"].as_deref()).collect();
+    let steps = shell.layout_writes.take_waiting();
+    let steps: Vec<_> = steps.into_iter().map(|(machine, intents)| (machine, intents.len())).zip(expected).collect();
+    // The two that were chosen first, and each step only while those before are still in it.
+    let (joined, apart) = (Some(GROUP), None);
+    assert_eq!(steps, [
+        ((id(2), 1), apart),
+        ((id(2), 0), joined),
+        ((id(1), 1), joined),
+        ((id(2), 0), joined),
+        ((id(1), 0), joined),
+        ((id(0), 1), joined),
+    ]);
 }
 
 #[test]
@@ -117,7 +128,8 @@ fn a_join_of_a_workspace_without_a_name_gives_both_what_is_shown() {
     gives(&mut shell, &machines, now.clone());
     shell.layout_writes.take_waiting();
     shell.join_spaces(&home(0, "w1"), &home(1, "w1"), &mut ClientShellInput::default());
-    let parts = shell.layout_writes.take_waiting();
+    let mut parts = shell.layout_writes.take_waiting();
+    parts.retain(|(_, intents)| !intents.is_empty());
     assert_eq!(parts.len(), 2);
     for (_, intents) in parts {
         let [Intent::Group { group: Some(group), .. }] = &intents[..] else { panic!("{intents:?}") };
@@ -482,4 +494,61 @@ fn a_layout_that_is_only_read_holds_up_nothing() {
     let names = sent(&mut shell, &engines, start);
     let machines: Vec<_> = names.iter().map(|(machine, _)| machine.clone()).collect();
     assert_eq!(machines, [id(0), id(1)], "{names:?}");
+}
+
+#[test]
+fn a_tab_that_is_held_over_another_machine_goes_nowhere_when_that_is_another_one() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    bar(&mut shell);
+    let (held, ..) = shell.hits.far_tabs[2].clone();
+    let (over, ..) = shell.hits.far_tabs[0].clone();
+    click(&mut shell, (held.x + 4, held.y));
+    drag(&mut shell, (held.x + 4, held.y + 3));
+    drag(&mut shell, (over.x + 4, over.y));
+    assert!(shell.drags_a_program() && shell.marked_place().is_none());
+    let mut other = shop();
+    other[1].core = "core-other";
+    shell.install_endpoint_snapshot(&id(1), 1, other[1].facts(), false);
+    assert!(!shell.drags_a_program());
+    let mut out = ClientShellInput::default();
+    shell.tick_held_tab(Instant::now() + Duration::from_secs(2), &mut out);
+    assert!(out.actions.is_empty());
+}
+
+#[test]
+fn a_pin_has_the_parts_that_its_workspace_has_now() {
+    let machines = apart();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    launched(&mut shell, "Shop").unwrap();
+    let there = ClientEndpointFocusTarget::Tab("w1:t1".into());
+    assert!(!shell.pin_allows_target(&id(1), &there), "nobody joined them yet");
+    let joined = layouts(&shop());
+    gives(&mut shell, &shop(), joined.clone());
+    lines(&mut shell);
+    assert!(shell.pin_allows_target(&id(1), &there));
+    let helper = ClientEndpointFocusTarget::Pane("far-Load test".into());
+    assert!(shell.pin_allows_target(&id(1), &helper), "its starter is in Shop");
+    assert!(shell.tree.rows.iter().any(|row| matches!(&row.id.target,
+        ClientNavigatorTarget::Workspace { endpoint_id, .. } if *endpoint_id == id(1))), "also where all is managed");
+
+    // The engine there answers, but not its core.
+    std::sync::Arc::make_mut(shell.endpoints[1].facts.as_mut().unwrap()).line_lost = true;
+    assert!(!shell.pin_allows_target(&id(1), &there));
+    let mut left = joined;
+    left[0] = changed(&left[0], |layout| layout["workspaces"][0]["group"] = Value::Null);
+    gives(&mut shell, &shop(), left);
+    assert!(!shell.pin_allows_target(&id(1), &there), "it left the others");
+}
+
+#[test]
+fn names_are_compared_when_a_machine_is_back_with_what_it_said_before() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    shell.layout_writes.has_news = false;
+    shell.install_endpoint_snapshot(&id(1), 1, machines[1].facts(), false);
+    assert!(!shell.layout_writes.has_news);
+    shell.install_endpoint_snapshot(&id(1), 2, machines[1].facts(), false);
+    assert!(shell.layout_writes.has_news);
 }

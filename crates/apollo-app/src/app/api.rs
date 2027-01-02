@@ -880,8 +880,11 @@ impl App {
         &mut self,
         request: crate::api::schema::Request,
     ) -> String {
-        let notes = self.notes_of_close(&request.method);
-        close_notes::with_notes(self.answer_changing_layout(request, Self::answer_api_request), notes)
+        // The layout can be another one in each round, and the last one counts.
+        self.answer_changing_layout(request, |app, request| {
+            let notes = app.notes_of_close(&request.method);
+            close_notes::with_notes(app.answer_api_request(request), notes)
+        })
     }
 
     fn answer_api_request(&mut self, request: crate::api::schema::Request) -> String {

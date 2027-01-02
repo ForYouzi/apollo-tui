@@ -65,6 +65,11 @@ impl Look {
         mixed.map(|(machine, ..)| machine.clone()).collect()
     }
 
+    /// The group of a workspace there.
+    pub(super) fn group_of(&self, at: usize, workspace: &str) -> Option<String> {
+        Some(self.machines[at].1.layout.space(workspace)?.group()?.id)
+    }
+
     /// By the clock of this computer.
     pub(super) fn now_ms(&self) -> u64 {
         self.now_ms.max(0) as u64
@@ -89,8 +94,8 @@ pub(super) enum Then {
     Say(&'static str),
 }
 
-/// For each machine its workspaces, with the group of each.
-type Groups = HashMap<ClientEndpointId, BTreeMap<String, Option<String>>>;
+/// Workspaces of one machine, with the group of each.
+pub(super) type Groups = BTreeMap<String, Option<String>>;
 
 /// Parts that are written one after the other. The next one is for after the one before it, so the
 /// first that fails is the last.
@@ -101,9 +106,10 @@ struct Job {
     read: Vec<(ClientEndpointId, SharedLayout)>,
     /// The core of each machine when this was decided. Another one has other things with the same ids.
     cores: HashMap<ClientEndpointId, String>,
-    /// The workspaces that get a mark, with the group of each at that time.
-    groups: Groups,
-    /// Those that are in another group by then are left out. Else nothing is written there.
+    /// For each part the groups in which its workspaces have to be by then. Empty for one without marks.
+    groups: VecDeque<Groups>,
+    /// Those that are in another group by then are left out. Else nothing is written there, and nothing
+    /// after it.
     skips: bool,
     close: Option<Closing>,
     then: Then,
@@ -156,8 +162,8 @@ impl LayoutWrites {
     }
 
     /// The group that each job expects of the workspaces that get a mark, and whether it skips others.
-    pub(super) fn expected(&self) -> Vec<(Groups, bool)> {
-        self.waiting.iter().map(|job| (job.groups.clone(), job.skips)).collect()
+    pub(super) fn expected(&self) -> Vec<(Vec<Groups>, bool)> {
+        self.waiting.iter().map(|job| (job.groups.iter().cloned().collect(), job.skips)).collect()
     }
 
     /// What goes on after the only job.
@@ -218,19 +224,24 @@ impl ClientShellState {
         skips: bool,
         then: Then,
     ) {
-        let groups = parts.iter().filter_map(|(machine, intents)| {
-            let layout = &look.machines[look.at(machine)?].1.layout;
+        let groups = parts.iter().map(|(machine, intents)| {
             let marked = intents.iter().filter_map(|intent| match intent {
                 Intent::Group { workspace, group: Some(_) } => {
-                    let now = layout.space(workspace)?.group().map(|group| group.id);
-                    Some((workspace.clone(), now))
+                    Some((workspace.clone(), look.group_of(look.at(machine)?, workspace)))
                 }
                 _ => None,
             });
-            Some((machine.clone(), marked.collect()))
+            marked.collect()
         });
         let groups = groups.collect();
         let job = Job { groups, skips, ..self.job(parts, then) };
+        self.layout_writes.waiting.push_back(job);
+    }
+
+    /// Steps that go on only while each workspace in them is in the group that it says.
+    pub(super) fn write_steps(&mut self, steps: Vec<(ClientEndpointId, Vec<Intent>, Groups)>, then: Then) {
+        let (parts, groups) = steps.into_iter().map(|(machine, intents, groups)| ((machine, intents), groups)).unzip();
+        let job = Job { groups, ..self.job(parts, then) };
         self.layout_writes.waiting.push_back(job);
     }
 
@@ -349,8 +360,9 @@ impl ClientShellState {
             self.layout_writes.last += 1;
             let id = self.layout_writes.last;
             let keep_agents = job.close.as_ref().and_then(|close| close.keep.wire());
-            let groups = job.groups.get(&machine).cloned().unwrap_or_default();
-            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents, core, groups, skips: job.skips };
+            let groups = job.groups.pop_front().unwrap_or_default();
+            let approved = None;
+            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents, approved, core, groups, skips: job.skips };
             messages.push((machine.clone(), control(LAYOUT_WRITE_KIND, &write)));
             self.layout_writes.sent.insert(id, Sent { machine, generation, job });
         }

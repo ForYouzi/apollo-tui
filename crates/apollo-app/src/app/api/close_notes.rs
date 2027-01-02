@@ -7,7 +7,7 @@ use crate::app::App;
 
 impl App {
     /// A sentence for each program that ends elsewhere with this, and for those that run on.
-    pub(super) fn notes_of_close(&self, method: &Method) -> Vec<String> {
+    pub(in crate::app) fn notes_of_close(&self, method: &Method) -> Vec<String> {
         let workspaces: Vec<String> = match method {
             Method::WorkspaceClose(params) => match self.parse_workspace_id(&params.workspace_id) {
                 Some(at) if params.close_group => self.state.workspace_group_close_indices(at),
@@ -35,6 +35,7 @@ impl App {
         }
         let Some(shared) = self.layout_for_windows() else { return Vec::new() };
         let layout = shared.layout;
+        let elsewhere = self.seen_elsewhere();
         let pane_id = pane_id.map(|id| layout.resolve(id));
         let is_in = |(space, tab, id, _): &(&Space, &Tab, &str, &Pane)| {
             workspaces.contains(&space.id) || tab_id.as_ref() == Some(&tab.id) || pane_id == Some(*id)
@@ -45,9 +46,10 @@ impl App {
         };
         let notes = layout.panes().filter(is_in).filter_map(|(_, _, id, pane)| {
             if let Some(shown) = pane.shown() {
-                let goes_on = matches!(method, Method::TabDetachClose(_));
-                let what = if goes_on { "was closed too, or goes on without a tab" } else { "ended too" };
-                return Some(format!("The program of {id} {what}. It was shown on {}.", machine(&shown.core)));
+                let terminal = pane.terminal.as_deref().map(crate::terminal::TerminalId::of_core);
+                let stays = tab_id.is_some() && terminal.is_some_and(|id| elsewhere.contains(&id));
+                let (what, is) = if stays { ("runs on", "is") } else { ("ended too", "was") };
+                return Some(format!("The program of {id} {what}. It {is} shown on {}.", machine(&shown.core)));
             }
             let shows = pane.shows()?;
             Some(format!("{id} showed a program of {}. That runs on there.", machine(&shows.core)))
@@ -57,7 +59,7 @@ impl App {
 }
 
 /// The same answer with these sentences, when it worked.
-pub(super) fn with_notes(answer: String, notes: Vec<String>) -> String {
+pub(in crate::app) fn with_notes(answer: String, notes: Vec<String>) -> String {
     if notes.is_empty() {
         return answer;
     }

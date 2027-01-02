@@ -360,6 +360,13 @@ impl App {
     }
 
     /// The agents among the children. Each comes after the one that started it.
+    /// The programs without a pane that end when these do.
+    pub(crate) fn children_that_end_with(&self, ends: &HashSet<TerminalId>) -> Vec<TerminalId> {
+        let children = self.state.children.iter().filter(|child| !self.goes_on(child));
+        let below = children.filter(|child| child.starters.iter().any(|starter| ends.contains(starter)));
+        below.map(|child| child.terminal_id.clone()).collect()
+    }
+
     pub(crate) fn child_agents(&self) -> Vec<ChildAgent> {
         let children = self.state.children.iter();
         children

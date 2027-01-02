@@ -23,6 +23,8 @@ pub(crate) fn request_changes_ui(request: &Request) -> bool {
 
 pub struct ApiRequestMessage {
     pub request: Request,
+    /// For a close: the ids of the terminals that may end.
+    pub limit: Option<Vec<String>>,
     pub respond_to: std::sync::mpsc::Sender<String>,
 }
 

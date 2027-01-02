@@ -132,7 +132,7 @@ fn several_intents_are_one_write_or_none() {
     let renamed = |name: &str| Intent::Rename { what: What::Pane(place.clone()), name: Some(name.into()) };
     let write = |mut a: Process, intents: Vec<Intent>| {
         let shared = a.shared.clone();
-        let made = a.here(|process| shared.intend_all(process, |_| Ok(intents.clone()))).unwrap();
+        let made = a.here(|process| shared.intend_all(process, |_, _| Ok(intents.clone()))).unwrap();
         (a, made)
     };
     let (before, writes) = (fake.layout(), || fake.log().iter().filter(|line| line.contains("set")).count());

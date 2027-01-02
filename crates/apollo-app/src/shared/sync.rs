@@ -34,17 +34,18 @@ pub(crate) fn as_seen<'a>(
     layout: &Layout,
     wanted: &'a crate::protocol::endpoint::EndpointLayoutWrite,
 ) -> Result<Vec<&'a Intent>, (usize, Refused)> {
+    let is_in = |workspace: &str, group: &Option<String>| {
+        *group == layout.space(workspace).and_then(|space| space.group()).map(|now| now.id)
+    };
+    // Also what this write does not change can have to be as it was.
+    if !wanted.skips && !wanted.groups.iter().all(|(workspace, group)| is_in(workspace, group)) {
+        return Err((0, Refused::Changed));
+    }
     let is_as_seen = |intent: &Intent| {
         let Intent::Group { workspace, group: Some(_) } = intent else { return true };
-        wanted.groups.get(workspace).is_none_or(|group| {
-            *group == layout.space(workspace).and_then(|space| space.group()).map(|now| now.id)
-        })
+        wanted.groups.get(workspace).is_none_or(|group| is_in(workspace, group))
     };
-    let other = wanted.intents.iter().position(|intent| !is_as_seen(intent));
-    match other.filter(|_| !wanted.skips) {
-        Some(at) => Err((at, Refused::Changed)),
-        None => Ok(wanted.intents.iter().filter(|intent| is_as_seen(intent)).collect()),
-    }
+    Ok(wanted.intents.iter().filter(|intent| is_as_seen(intent)).collect())
 }
 
 /// A topic that goes out with a write, so nobody sees one without the other.
@@ -474,7 +475,7 @@ impl Shared {
         host: &mut H,
         intent: impl Fn(&Layout) -> Intent,
     ) -> Result<Result<Made, Refused>, ChangeError> {
-        let made = self.intend_all(host, |layout| Ok(vec![intent(layout)]))?;
+        let made = self.intend_all(host, |_, layout| Ok(vec![intent(layout)]))?;
         Ok(made.map(|mut made| made.pop().unwrap_or_default()).map_err(|(_, refused)| refused))
     }
 
@@ -483,7 +484,7 @@ impl Shared {
     pub(crate) fn intend_all<H: Host>(
         &self,
         host: &mut H,
-        intents: impl Fn(&Layout) -> Result<Vec<Intent>, (usize, Refused)>,
+        mut intents: impl FnMut(&mut H, &Layout) -> Result<Vec<Intent>, (usize, Refused)>,
     ) -> Result<Result<Vec<Made>, (usize, Refused)>, ChangeError> {
         if self.core().changing {
             return Err(ChangeError::Busy);
@@ -496,7 +497,7 @@ impl Shared {
             |shared, host| {
                 let last = shared.core().layout.clone();
                 let (mut next, mut made, mut kill) = (last.clone(), Vec::new(), Vec::new());
-                let wanted = match intents(&last) {
+                let wanted = match intents(host, &last) {
                     Ok(wanted) => wanted,
                     Err(refused) => return Ok(Step { result: Err(refused), next: last, kill: Vec::new() }),
                 };

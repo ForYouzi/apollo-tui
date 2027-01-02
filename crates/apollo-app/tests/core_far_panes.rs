@@ -1159,6 +1159,60 @@ fn a_script_hears_what_its_close_means_elsewhere() {
         .json(&["--machine", "office", "pane", "close", &second]);
     let notes = closed["result"]["notes"].to_string();
     assert!(notes.contains("ended too. It was shown on"), "{closed}");
+
+    // Of a tab it closes only what one sees in it.
+    let office = ["--machine", "office"];
+    let tab_of = |pane: &str| {
+        let layout = mixed.world.layout("there").0;
+        let (_, tab, _, one) = layout.panes().find(|(_, _, id, _)| *id == pane).unwrap();
+        (tab.id.clone(), one.terminal.clone().unwrap())
+    };
+    for keep in [false, true] {
+        let moved = mixed.world.shell(&office, None, "moved");
+        let split = [&office[..], &["pane", "split", &moved, "--direction", "right"]].concat();
+        let made = mixed.world.json(&split);
+        let stays_not = text(&made["result"]["pane"]["pane_id"]);
+        mixed.world.shows(("there", &moved), ("here", beside(&near)));
+        let ((tab, goes_on), (_, ends)) = (tab_of(&moved), tab_of(&stays_not));
+        let how: &[&str] = if keep { &["--keep-agents"] } else { &[] };
+        let close = [&office[..], &["tab", "close", &tab], how].concat();
+        let closed = mixed.world.json(&close);
+        let notes = closed["result"]["notes"].to_string();
+        assert!(notes.contains("runs on. It is shown on"), "{closed}");
+        let after = mixed.world.layout("there").0;
+        assert!(after.panes().any(|(_, _, id, pane)| id == moved && pane.has(&goes_on)), "{after:?}");
+        assert!(after.panes().all(|(.., pane)| !pane.has(&ends)) && !after.closing.contains_key(&goes_on));
+        let refused = mixed.world.fails(&close);
+        assert!(refused.contains("close them there"), "{refused}");
+    }
+}
+
+/// Somebody puts the workspace into another group while a person writes its new name.
+#[test]
+fn a_name_is_only_for_the_group_that_the_person_saw() {
+    let Some(mut mixed) = Mixed::new("name") else {
+        return;
+    };
+    let id = mixed.world.layout("here").0.workspaces[0].id.clone();
+    let group = |id: &str, name: &str| {
+        serde_json::from_value(json!({"id": format!("g-{id}"), "name": name, "named_ms": 5})).unwrap()
+    };
+    let puts = |mixed: &Mixed, mark| {
+        let intent = Intent::Group { workspace: id.clone(), group: Some(mark) };
+        mixed.world.intends("here", &intent);
+    };
+    puts(&mixed, group("4be1c09a7d2f6635", "Shop"));
+    // The window hears it from its engine.
+    std::thread::sleep(Duration::from_secs(1));
+    mixed.runs("rename workspace");
+    mixed.sees("Shop");
+    puts(&mixed, group("00000000000000aa", "Docs"));
+    std::thread::sleep(Duration::from_secs(1));
+    mixed.window.press("\x15Market\r");
+    mixed.sees("another group");
+    let space = &mixed.world.layout("here").0.workspaces[0];
+    assert_eq!(space.name.as_deref(), Some("Docs"));
+    assert_eq!(space.group().unwrap().name.as_deref(), Some("Docs"));
 }
 
 impl Mixed {
