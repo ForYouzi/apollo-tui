@@ -38,19 +38,13 @@ impl App {
             Method::WorktreeRemove(params) => params.named.as_ref(),
             _ => self.close_rules.limit.as_ref(),
         }?;
-        let mut ends = match method {
-            Method::WorkspaceClose(params) if params.close_group => {
-                let at = self.parse_workspace_id(&params.workspace_id)?;
-                let all = self.state.workspace_group_close_indices(at).into_iter();
-                let tabs = all.filter_map(|at| self.state.workspaces.get(at)).flat_map(|space| &space.tabs);
+        let spaces = self.spaces_that_close(method);
+        let mut ends = match spaces.is_empty() {
+            true => self.closes(method)?,
+            false => {
+                let tabs = spaces.iter().filter_map(|at| self.state.workspaces.get(*at)).flat_map(|space| &space.tabs);
                 tabs.flat_map(|tab| tab.panes.values()).map(|pane| pane.attached_terminal_id.clone()).collect()
             }
-            Method::WorktreeRemove(params) => {
-                let at = self.parse_workspace_id(&params.workspace_id)?;
-                let tabs = self.state.workspaces.get(at)?.tabs.iter();
-                tabs.flat_map(|tab| tab.panes.values()).map(|pane| pane.attached_terminal_id.clone()).collect()
-            }
-            _ => self.closes(method)?,
         };
         ends.retain(|id| !id.is_showing());
         if let Method::TabDetachClose(params) = method {
@@ -63,16 +57,43 @@ impl App {
         if let Some(other) = others.first() {
             return Some(format!("{other} would end too, and `named` does not have it"));
         }
-        let starts = self.starts_in(method);
+        // What starts goes on when agents do.
+        let starts = if matches!(method, Method::TabDetachClose(_)) { Vec::new() } else { self.starts_in(method) };
         (!starts.is_empty()).then(|| "a program starts there right now, and `named` can't have it".to_owned())
+    }
+
+    /// The workspaces that go as a whole by this: what it may end is asked for the same ones.
+    pub(crate) fn spaces_that_close(&self, method: &Method) -> Vec<usize> {
+        let with_group = |at: usize, group: bool| match group {
+            true => self.state.workspace_group_close_indices(at),
+            false => self.state.workspace_close_indices(at),
+        };
+        let only_tab = |id: &str| {
+            let (at, tab) = self.parse_tab_id(id)?;
+            let space = self.state.workspaces.get(at)?;
+            let elsewhere = self.seen_elsewhere();
+            let mut panes = space.tabs.get(tab)?.panes.values();
+            let is_whole = space.tabs.len() == 1 && !panes.any(|pane| elsewhere.contains(&pane.attached_terminal_id));
+            is_whole.then_some(at)
+        };
+        let all = match method {
+            Method::WorkspaceClose(params) => {
+                self.parse_workspace_id(&params.workspace_id).map(|at| with_group(at, params.close_group))
+            }
+            Method::WorktreeRemove(params) => self.parse_workspace_id(&params.workspace_id).map(|at| vec![at]),
+            Method::TabClose(params) => only_tab(&params.tab_id).map(|at| with_group(at, false)),
+            Method::TabDetachClose(params) => only_tab(&params.tab_id).map(|at| with_group(at, params.close_group)),
+            _ => None,
+        };
+        all.unwrap_or_default()
     }
 
     /// The ids of the starts in what this closes that are not done yet.
     pub(crate) fn starts_in(&self, method: &Method) -> Vec<String> {
         let Some(layout) = self.on_core.as_ref().map(|on| on.shared.for_windows()) else { return Vec::new() };
+        let spaces: Vec<_> = self.spaces_that_close(method).into_iter().map(|at| self.public_workspace_id(at)).collect();
         let is_in = |workspace: &str, tab: Option<&str>, pane: Option<&str>| match method {
-            Method::WorkspaceClose(params) => workspace == params.workspace_id,
-            Method::WorktreeRemove(params) => workspace == params.workspace_id,
+            _ if spaces.iter().any(|id| id == workspace) => true,
             Method::TabClose(params) => tab == Some(&*params.tab_id),
             Method::TabDetachClose(params) => tab == Some(&*params.tab_id),
             Method::PaneClose(params) => pane == Some(layout.resolve(&params.pane_id)),
@@ -180,5 +201,33 @@ mod tests {
         assert!(refused.contains("not_named") && refused.contains(&agent), "{refused}");
         assert_eq!(answer(&keep, Some(&[&shell])), "closed", "the agent goes on");
         assert!(answer(&keep, Some(&[&agent])).contains("not_named"));
+    }
+
+    #[test]
+    fn a_limit_counts_all_worktrees_that_close_with_the_last_tab() {
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(&Default::default(), crate::app::AppPolicy::TEST, rx, Default::default());
+        let space = |is_linked: bool| crate::workspace::WorktreeSpaceMembership {
+            key: "repo".into(),
+            label: "repo".into(),
+            repo_root: "/repo".into(),
+            checkout_path: if is_linked { "/repo-login" } else { "/repo" }.into(),
+            is_linked_worktree: is_linked,
+        };
+        let (mut parent, mut linked) = (Workspace::test_new("repo"), Workspace::test_new("login"));
+        (parent.worktree_space, linked.worktree_space) = (Some(space(false)), Some(space(true)));
+        app.state.workspaces = vec![parent, linked];
+        app.state.ensure_test_terminals();
+        let shell = |at: usize| {
+            let space = &app.state.workspaces[at];
+            space.terminal_id(space.tabs[0].root_pane).unwrap().to_string()
+        };
+        let (own, other) = (shell(0), shell(1));
+        let tab_id = app.public_tab_id(0, 0).unwrap();
+        let close = Method::TabDetachClose(TabDetachCloseParams { tab_id, all_panes: false, close_group: true });
+        app.close_rules.limit = Some(vec![own.clone()]);
+        assert!(app.beyond_limit(&close).unwrap().contains(&other));
+        app.close_rules.limit = Some(vec![own, other]);
+        assert_eq!(app.beyond_limit(&close), None);
     }
 }

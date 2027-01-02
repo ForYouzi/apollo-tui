@@ -5349,6 +5349,7 @@ fn terminal_attach_client_exits_when_worktree_remove_succeeds() {
                     operation_id: 7,
                     checkout_key,
                     panes: vec![pane_id],
+                    programs: Default::default(),
                     shutdown_panes: vec![pane_id],
                     notes: Vec::new(),
                     respond_to,

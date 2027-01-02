@@ -1169,10 +1169,16 @@ fn a_script_hears_what_its_close_means_elsewhere() {
     };
     for keep in [false, true] {
         let moved = mixed.world.shell(&office, None, "moved");
-        let split = [&office[..], &["pane", "split", &moved, "--direction", "right"]].concat();
+        let split = [
+            &office[..],
+            &["pane", "split", &moved, "--direction", "right"],
+        ]
+        .concat();
         let made = mixed.world.json(&split);
         let stays_not = text(&made["result"]["pane"]["pane_id"]);
-        mixed.world.shows(("there", &moved), ("here", beside(&near)));
+        mixed
+            .world
+            .shows(("there", &moved), ("here", beside(&near)));
         let ((tab, goes_on), (_, ends)) = (tab_of(&moved), tab_of(&stays_not));
         let how: &[&str] = if keep { &["--keep-agents"] } else { &[] };
         let close = [&office[..], &["tab", "close", &tab], how].concat();
@@ -1180,8 +1186,16 @@ fn a_script_hears_what_its_close_means_elsewhere() {
         let notes = closed["result"]["notes"].to_string();
         assert!(notes.contains("runs on. It is shown on"), "{closed}");
         let after = mixed.world.layout("there").0;
-        assert!(after.panes().any(|(_, _, id, pane)| id == moved && pane.has(&goes_on)), "{after:?}");
-        assert!(after.panes().all(|(.., pane)| !pane.has(&ends)) && !after.closing.contains_key(&goes_on));
+        assert!(
+            after
+                .panes()
+                .any(|(_, _, id, pane)| id == moved && pane.has(&goes_on)),
+            "{after:?}"
+        );
+        assert!(
+            after.panes().all(|(.., pane)| !pane.has(&ends))
+                && !after.closing.contains_key(&goes_on)
+        );
         let refused = mixed.world.fails(&close);
         assert!(refused.contains("close them there"), "{refused}");
     }
@@ -1195,10 +1209,14 @@ fn a_name_is_only_for_the_group_that_the_person_saw() {
     };
     let id = mixed.world.layout("here").0.workspaces[0].id.clone();
     let group = |id: &str, name: &str| {
-        serde_json::from_value(json!({"id": format!("g-{id}"), "name": name, "named_ms": 5})).unwrap()
+        serde_json::from_value(json!({"id": format!("g-{id}"), "name": name, "named_ms": 5}))
+            .unwrap()
     };
     let puts = |mixed: &Mixed, mark| {
-        let intent = Intent::Group { workspace: id.clone(), group: Some(mark) };
+        let intent = Intent::Group {
+            workspace: id.clone(),
+            group: Some(mark),
+        };
         mixed.world.intends("here", &intent);
     };
     puts(&mixed, group("4be1c09a7d2f6635", "Shop"));

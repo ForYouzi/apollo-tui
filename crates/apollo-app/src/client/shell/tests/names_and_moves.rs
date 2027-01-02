@@ -110,6 +110,7 @@ fn a_join_stops_when_one_of_them_is_in_another_group_by_then() {
     // The two that were chosen first, and each step only while those before are still in it.
     let (joined, apart) = (Some(GROUP), None);
     assert_eq!(steps, [
+        ((id(1), 0), joined),
         ((id(2), 1), apart),
         ((id(2), 0), joined),
         ((id(1), 1), joined),

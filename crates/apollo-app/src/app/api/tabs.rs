@@ -438,6 +438,8 @@ impl App {
             }
         }
 
+        // It can be an agent, and nobody knows yet.
+        self.state.keeps_starts = true;
         for detached in &newly_detached {
             self.state.detached_terminals.push(detached.clone());
         }
