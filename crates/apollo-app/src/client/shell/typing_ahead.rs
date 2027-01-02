@@ -162,6 +162,8 @@ pub(super) struct TypingAhead {
     late: bool,
     /// When something of a line was dropped whose end did not come yet.
     lost: Option<Instant>,
+    /// When a part of a line went out whose end did not come yet, and to which machine.
+    sent: Option<(Instant, ClientEndpointId)>,
     /// That was a choice which led nowhere, and nothing was typed since.
     refused: bool,
     /// The person went elsewhere with a part of a line. Later a new line can begin there, but not
@@ -220,6 +222,21 @@ impl ClientShellState {
     /// A part of a line did not reach its program.
     pub(crate) fn line_is_lost(&mut self, now: Instant) {
         self.ahead.lost = Some(now);
+    }
+
+    /// The process for this machine kept what was typed while its line was lost, and ended with it.
+    pub(super) fn kept_is_lost(&mut self, machine: &ClientEndpointId) {
+        if let Some((last, _)) = self.ahead.sent.take_if(|(_, to)| to == machine) {
+            self.line_is_lost(last);
+        }
+    }
+
+    /// A command with a popup begins. Keys are for that now, and for nothing older.
+    pub(super) fn waits_for_popup(&mut self) {
+        self.ahead.opening = None;
+        self.drop_early(Why::elsewhere(), Instant::now());
+        self.note_wait();
+        self.ahead.late = false;
     }
 
     /// Nobody gets this, nor the rest of its line.
@@ -581,6 +598,11 @@ impl ClientShellState {
         }
         if self.mode != ClientShellMode::Prefix {
             self.ahead.lost = None;
+        }
+        if let Some(ends) = ends_line(&event).filter(|_| !is_command) {
+            let machine = self.focused_pane_id().and_then(|pane| self.far_target(&pane)).map(|(machine, _)| machine);
+            let machine = machine.unwrap_or_else(|| self.active_endpoint_id.clone());
+            self.ahead.sent = (!ends).then_some((now, machine));
         }
         Some(event)
     }

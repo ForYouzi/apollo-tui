@@ -160,6 +160,101 @@ fn a_line_that_was_lost_there_does_not_end_here() {
     assert_eq!(desk.here.typed().concat_text(), "ls\n");
 }
 
+/// The focus goes to a pane of this computer, and no person did that.
+fn falls_back_here(desk: &mut Desk, revision: u64) {
+    let mut here = shop()[0].facts();
+    here.core.revision = revision;
+    here.core.focused_pane_id = Some("w1:p1".into());
+    desk.shell().install_endpoint_snapshot(&id(0), 1, here, true);
+    let mut tab = picture("w1:p1", revision);
+    tab.boot_id = "boot-1".into();
+    desk.shell().set_pane_surface(tab);
+}
+
+#[test]
+fn of_a_second_line_that_is_refused_no_part_arrives_elsewhere_either() {
+    let mut desk = Desk::new();
+    desk.draws("w1:p1");
+    desk.endpoints.disconnect(&id(1));
+    desk.shell().set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
+    desk.types("one\r");
+    assert!(desk.told().unwrap().starts_with(NOT_SENT));
+    desk.types("rm -rf ");
+    assert_eq!(desk.told(), None, "a person knows it");
+    falls_back_here(&mut desk, 60);
+    desk.types("x\r");
+    assert_eq!(desk.here.typed(), []);
+    desk.types("ls\r");
+    assert_eq!(desk.here.typed().concat_text(), "ls\n");
+}
+
+/// The process for a machine keeps what is typed while its line is lost, and then it ends.
+#[test]
+fn a_line_that_was_kept_and_then_lost_does_not_end_elsewhere() {
+    let mut desk = Desk::new();
+    desk.draws("w1:p1");
+    let mut lost = shop()[1].facts();
+    lost.core.revision = 40;
+    let facts = lost.session_facts.as_mut().unwrap();
+    facts.line_lost = true;
+    let known = desk.shell().endpoints[1].facts.as_ref().unwrap().shared.clone();
+    facts.shared = known;
+    desk.shell().install_endpoint_snapshot(&id(1), 1, lost, false);
+    desk.types("rm -rf ");
+    assert_eq!(desk.there.typed().concat_text(), "rm -rf ", "its process has it");
+    desk.shell().set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
+    assert!(desk.told().unwrap().starts_with(NOT_SENT));
+    falls_back_here(&mut desk, 60);
+    desk.types("x\r");
+    assert_eq!(desk.here.typed(), []);
+    desk.types("ls\r");
+    assert_eq!(desk.here.typed().concat_text(), "ls\n");
+}
+
+/// The start is slow, and a command with a popup begins after it.
+#[test]
+fn what_is_typed_for_a_popup_is_not_for_an_older_start() {
+    let mut shell = by_workspace(&shop());
+    in_front(&mut shell, "w1:t1", "w1:p1", 30);
+    let mut out = ClientShellInput::default();
+    shell.start_there(start(1, "w1"), &mut out);
+    let mut core = shop()[0].facts();
+    core.core.revision = 31;
+    core.core.commands.push(crate::protocol::ClientShellCommand {
+        command_id: "cmd_popup".into(),
+        binding_label: "prefix+t".into(),
+        binding_labels: vec!["prefix+t".into()],
+        action: crate::protocol::ClientShellCommandAction::Popup,
+        description: None,
+    });
+    shell.install_endpoint_snapshot(&id(0), 1, core, true);
+    let binding = crate::config::CustomCommandKeybind {
+        bindings: crate::config::ActionKeybinds::prefix("t"),
+        label: "prefix+t".into(),
+        command: "pick".into(),
+        action: crate::config::CustomCommandAction::Popup,
+        description: None,
+        width: None,
+        height: None,
+    };
+    shell.record_binding(crate::input::KeybindMatch::Command(binding), &mut ClientShellInput::default());
+    assert!(shell.popup_pending);
+    goes_nowhere(&mut shell, b"secret\r");
+    let place = asks_elsewhere(&out.actions)[0].1.clone();
+    let (_, actions) = shell.elsewhere_answered(&place, Ok(made("w1:t9", "w1:p9")));
+    let launch = asks_elsewhere(&actions)[0].1.clone();
+    let (_, actions) = shell.elsewhere_answered(&launch, Ok(ResponseResult::Ok {}));
+    assert!(actions.is_empty(), "the window stays: {actions:?}");
+    let mut shown = surface_with_popup();
+    (shown.boot_id, shown.projection_revision, shown.surface_revision) = ("boot-1".into(), 31, 31);
+    shown.panes[0].pane_id = "w1:p1".into();
+    shell.set_pane_surface(shown);
+    let keys = shell.typed_ahead(Instant::now()).expect("the popup is there");
+    let out = shell.handle_raw_events(keys);
+    let all = out.requests.iter().all(|request| matches!(request, ClientMessage::ClientShellPopupInput { .. }));
+    assert!(all && !out.requests.is_empty(), "{:?}", out.requests);
+}
+
 #[test]
 fn keys_wait_until_the_engine_there_has_their_pane() {
     let mut desk = Desk::new();

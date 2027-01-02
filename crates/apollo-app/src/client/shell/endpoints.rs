@@ -284,6 +284,7 @@ impl ClientShellState {
             let waited = endpoint.unsent == Some(super::typing_ahead::Unsent::Wait);
             if waited && status != ClientEndpointStatus::Online {
                 self.tell_unsent(endpoint_id);
+                self.kept_is_lost(endpoint_id);
             }
             if status == ClientEndpointStatus::Online {
                 self.sync_sidebar_memory_for_endpoint(index);

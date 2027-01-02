@@ -260,6 +260,7 @@ impl ClientShellState {
                     selection,
                 };
                 if action == crate::protocol::ClientShellCommandAction::Popup {
+                    self.waits_for_popup();
                     self.popup_pending = true;
                     self.popup_pending_deadline = None;
                     if !self.push_endpoint_method_with_kind(
