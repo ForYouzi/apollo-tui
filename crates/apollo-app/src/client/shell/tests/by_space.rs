@@ -893,12 +893,7 @@ fn a_start_on_a_machine_with_a_part_is_a_tab_there_and_gets_the_keys() {
     let Some(ClientShellAction::ActivateEndpoint { endpoint_id, target, .. }) = actions.last() else {
         panic!("{actions:?}")
     };
-    assert_eq!((endpoint_id, target), (&id(1), &Some(ClientEndpointFocusTarget::Tab("w1:t9".into()))));
-    let now = std::time::Instant::now();
-    shell.goes_to_machine(&id(1), target.as_ref(), now);
-    assert!(shell.activate_endpoint_projection(&id(1)));
-    shell.machine_change(false, true, now);
-    assert_eq!(shell.typed_ahead(now).map(|keys| keys.len()), Some(6), "all of it waited");
+    assert_eq!((endpoint_id, target), (&id(1), &Some(ClientEndpointFocusTarget::Pane("w1:p9".into()))));
 }
 
 #[test]

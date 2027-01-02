@@ -91,6 +91,7 @@ fn what_waits_for_a_new_pane_never_goes_to_another_machine_and_the_next_line_goe
     let left = state.typed_ahead(std::time::Instant::now()).unwrap();
     assert!(state.handle_raw_events(left).requests.is_empty());
     assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert!(state.handle_input_bytes(b"er\r").requests.is_empty(), "the rest of that line");
     let typed = state.handle_input_bytes(b"ls\r");
     let [ClientMessage::ClientShellPaneInput { events, .. }] = &typed.requests[..] else {
         panic!("one line: {:?}", typed.requests);
@@ -252,6 +253,7 @@ fn a_click_that_waits_is_for_its_pane_also_in_a_window_of_another_size() {
     state.set_pane_surface(other);
     state.compose(120, 40).unwrap();
     assert!(state.typed_ahead(now).is_none());
+    assert!(state.typed_ahead(now + std::time::Duration::from_secs(2)).is_none());
     assert_eq!(state.visible_endpoint_notice.as_ref().unwrap().title, "Your keys were not sent");
     assert_eq!(typed(&state.handle_input_bytes(b"\r")), [], "the rest of that line");
 }
@@ -296,6 +298,7 @@ fn who_goes_to_a_third_machine_drops_what_was_for_the_second() {
     let now = std::time::Instant::now();
     let (mut state, remote, _) = goes_to_remote(b"ls");
     state.goes_to_machine(&ClientEndpointId::Local, None, now);
+    state.pauses();
     assert_eq!(typed(&state.handle_input_bytes(b"pwd")), []);
     // The same change, seen again in the next round, keeps what was typed since.
     state.goes_to_machine(&ClientEndpointId::Local, None, now);
@@ -344,7 +347,8 @@ fn a_popup_there_gets_all_keys_in_order_once_it_is_in_front() {
 #[test]
 fn what_is_typed_before_the_first_picture_goes_to_the_machine_that_the_window_starts_with() {
     let now = std::time::Instant::now();
-    let (mut state, remote) = state_with_remote();
+    let (mut state, remote, _) = goes_to_remote(b"");
+    state.machine_change(false, true, now);
     state.pane_surface = None;
     state.expects_picture(now);
     assert_eq!(typed(&state.handle_input_bytes(b"l")), []);

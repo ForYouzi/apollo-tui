@@ -1245,9 +1245,12 @@ fn a_workspace_is_on_two_machines() {
     mixed.command("1");
     mixed.sees("nearby>");
     mixed.runs("New terminal on office");
+    // What is typed meanwhile is for that one.
+    mixed.window.press("\x1b[27uecho early-$((40+2)) $(pwd)\r");
     mixed.sees("3 shop #2");
+    mixed.sees("early-42 ");
+    assert!(mixed.shown().contains("there/h/shop"), "{}", mixed.shown());
     mixed.types();
-    mixed.says("echo $((40+2))", "42");
 
     // One name for both.
     mixed.window.press("\x11");

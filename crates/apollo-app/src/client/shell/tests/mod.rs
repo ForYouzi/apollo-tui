@@ -405,4 +405,5 @@ mod startup_overlays;
 mod tab_golden;
 mod tab_look;
 mod tab_place;
+mod typed_owner;
 mod typing_ahead;

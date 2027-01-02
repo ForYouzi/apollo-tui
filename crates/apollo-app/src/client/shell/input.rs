@@ -299,7 +299,7 @@ impl ClientShellState {
                     let key = self.host_erase_key(key);
                     self.handle_key(key, &mut outcome)
                 }
-                RawInputEvent::Text(_) | RawInputEvent::Paste(_) if self.place_takes_text(&event) => {
+                RawInputEvent::Text(_) | RawInputEvent::Paste(_) if self.place_takes_text(&event, &mut outcome) => {
                     outcome.repaint = true;
                     self.reconcile_input_source();
                 }
@@ -760,7 +760,7 @@ impl ClientShellState {
             }
             return None;
         }
-        if key.kind == KeyEventKind::Press && self.key_ends_drag(key) {
+        if key.kind == KeyEventKind::Press && self.key_ends_drag(key, outcome) {
             outcome.repaint = true;
             return None;
         }
@@ -1394,7 +1394,9 @@ impl ClientShellState {
         if self.popup_pending || self.overlay.is_some() || self.mode != ClientShellMode::Terminal {
             return None;
         }
+        // It waits like the keys when the engine there does not have the pane yet.
         self.focused_pane_id()
+            .filter(|pane| self.is_confirmed_there(pane))
             .map(crate::protocol::ClientClipboardImageTarget::Pane)
     }
 
