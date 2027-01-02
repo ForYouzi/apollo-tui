@@ -763,3 +763,35 @@ fn a_worktree_goes_only_after_a_list_that_could_be_made() {
     let shown = dialog(&mut shell);
     assert!(shown.iter().any(|line| line.starts_with("Fix the login")), "{shown:?}");
 }
+
+#[test]
+fn a_tab_without_anything_to_see_does_not_stay_in_front() {
+    let mut machines = shop();
+    machines[1].spaces[0].1 = None;
+    let mut all = layouts(&machines);
+    // `Cart tests` has the second tab here, and one sees it on devbox.
+    let place = show(&mut all, (0, "w1:p2"), (1, "w1:t1"), 1);
+    let goes = |chosen: bool| {
+        let mut shell = window(&machines, all.clone());
+        let endpoints = crate::client::endpoint::EndpointRegistry::empty();
+        shell.send_layout_writes(&endpoints, std::time::Instant::now());
+        assert!(shell.take_written_actions().is_empty());
+        // The first tab is closed.
+        let mut facts = machines[0].facts();
+        facts.core.revision += 20;
+        facts.core.tabs.remove(0);
+        facts.core.focused_tab_id = Some("w1:t2".into());
+        facts.core.focused_pane_id = Some("w1:p2".into());
+        facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap().layout = Arc::new(all[0].clone());
+        if chosen {
+            shell.moved_at = Some(std::time::Instant::now());
+        }
+        in_front(&mut shell, facts);
+        shell.send_layout_writes(&endpoints, std::time::Instant::now());
+        shell.take_written_actions()
+    };
+    let actions = goes(false);
+    let [ClientShellAction::ActivateEndpoint { endpoint_id, target, .. }] = &actions[..] else { panic!("{actions:?}") };
+    assert_eq!((endpoint_id, target), (&id(1), &Some(ClientEndpointFocusTarget::Pane(place))));
+    assert!(goes(true).is_empty(), "the person went there");
+}

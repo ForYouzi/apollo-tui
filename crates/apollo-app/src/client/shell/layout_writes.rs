@@ -330,6 +330,9 @@ impl ClientShellState {
             self.join_kept(now);
             self.stay_in_space(now);
         }
+        if is_quiet {
+            self.leave_empty_tab(now);
+        }
         let mut repaint = false;
         let writes = &mut self.layout_writes;
         let lost = writes.sent.iter().filter(|(_, sent)| !endpoints.accepts(&sent.machine, sent.generation));

@@ -1235,6 +1235,8 @@ pub(crate) struct ClientShellState {
     pub(super) elsewhere: super::elsewhere::Elsewhere,
     /// The workspace in front with its other parts, as they were when the last layouts came.
     pub(super) front_space: Option<super::joining::FrontSpace>,
+    /// The tab in front, and since when.
+    pub(super) front_tab: Option<(ClientEndpointId, String, std::time::Instant)>,
     /// The one before, for a moment: the next one can come in front before the layout says why.
     pub(super) left_space: Option<(super::joining::FrontSpace, std::time::Instant)>,
     /// When this window last asked for another pane, tab or workspace.
@@ -1358,6 +1360,7 @@ impl ClientShellState {
             tab_bar: Default::default(),
             elsewhere: Default::default(),
             front_space: None,
+            front_tab: None,
             left_space: None,
             moved_at: None,
             last_sidebar_divider_click: None,

@@ -199,6 +199,40 @@ impl ClientShellState {
         }
     }
 
+    /// A tab came to the front that nobody chose, and all in it is seen in a tab of another machine: the
+    /// last one that one saw here was closed. The person goes there, as that tab is in no bar.
+    pub(super) fn leave_empty_tab(&mut self, now: std::time::Instant) {
+        let front = self.snapshot.as_deref().and_then(|snapshot| snapshot.focused_tab_id.clone());
+        let Some(tab) = front else { return };
+        let machine = self.active_endpoint_id.clone();
+        let since = match &self.front_tab {
+            Some((one, id, since)) if (one, id) == (&machine, &tab) => *since,
+            before => {
+                let is_first = before.as_ref().is_none_or(|(one, ..)| *one != machine);
+                // The first one of a machine is what the person went to.
+                let since = if is_first { now.checked_sub(SOON_AFTER).unwrap_or(now) } else { now };
+                self.front_tab = Some((machine.clone(), tab.clone(), since));
+                since
+            }
+        };
+        let asked = self.moved_at.is_some_and(|at| now.saturating_duration_since(at) < SOON_AFTER);
+        if asked || now.saturating_duration_since(since) >= SOON_AFTER {
+            return;
+        }
+        let at = self.endpoints.iter().position(|one| one.endpoint_id == machine);
+        let Some((there, pane)) = at.and_then(|at| space_tabs::seen_instead(&self.endpoints, at, &tab)) else {
+            return;
+        };
+        if self.endpoints[there].reach() == ClientEndpointStatus::Online {
+            self.front_tab = None;
+            self.layout_writes.actions.push(ClientShellAction::ActivateEndpoint {
+                expected: None,
+                endpoint_id: self.endpoints[there].endpoint_id.clone(),
+                target: Some(ClientEndpointFocusTarget::Pane(pane)),
+            });
+        }
+    }
+
     /// The same, and whether keys that were for it are lost.
     pub(super) fn say_not_done_and(&mut self, title: &str, why: &str, unsent: bool) {
         if !unsent {

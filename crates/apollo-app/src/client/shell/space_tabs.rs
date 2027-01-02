@@ -56,6 +56,18 @@ pub(super) fn empty_tabs(endpoints: &[ClientShellEndpoint]) -> HashSet<(usize, S
     empty
 }
 
+/// Where one sees a program of this tab, when it has nothing to see itself.
+pub(super) fn seen_instead(endpoints: &[ClientShellEndpoint], at: usize, tab: &str) -> Option<(usize, String)> {
+    if !empty_tabs(endpoints).contains(&(at, tab.to_owned())) {
+        return None;
+    }
+    let layout = &endpoints[at].facts.as_deref()?.shared.as_ref()?.layout;
+    let tab = layout.workspaces.iter().flat_map(|space| &space.tabs).find(|one| one.id == tab)?;
+    let shown = shown_by_endpoint(endpoints).into_iter();
+    let mut of_it = shown.filter(|((one, pane), _)| *one == at && tab.panes.contains_key(pane));
+    of_it.next().map(|(_, seen)| seen)
+}
+
 /// Which programs one sees in a tab, by their machines.
 fn machines_of(
     shown: &[(Place, Place)],
