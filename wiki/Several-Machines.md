@@ -74,7 +74,14 @@ Panes of other machines in the same tab go on all the time, also when the machin
 
 ## Close
 
-Closing a pane ends its program on its machine, then its place goes. When the program ends by itself, its place goes too. Closing a tab does the same for every program in it, and Apollo asks first and lists them with their machines. When one of these machines is away, nothing is closed. When another program runs in one of these places by the time you say yes, nothing ends either, and Apollo asks again.
+| You close | Ends | Stays |
+| --- | --- | --- |
+| A pane | The program that you see there, also one of another machine | |
+| A tab | The programs that you see in it, also those of other machines | A program of this tab that you moved into another tab |
+| A tab, and keep its agents | The other programs in it | Agents, and what Apollo can't check in time |
+| A workspace, its part on one machine, or a worktree | What belongs to it, also when you see it elsewhere | Programs of other workspaces that are only shown in it. They go back to their own tabs |
+
+Before it closes a tab or a workspace with programs of several machines, Apollo asks and lists them. A list that is longer than the window scrolls with the arrow keys or the wheel, and `Enter` works once you saw its end. Programs of a machine that is away run on, and only their panes here go. Nothing closes while the machine that has the tab is away, or while nobody can say what one of its panes shows. When something changed by the time you say yes, nothing ends, and Apollo asks again.
 
 An agent can start others on another machine. They stand below it in the sidebar and end with it. A click on one goes to its machine and opens it over the tab, where you can type to it. `prefix+t` gives it a tab of its own in the same workspace, and then it runs on without its starter. The question before a close lists those that end with it.
 
@@ -87,6 +94,6 @@ The question lists every program:
 
 - **Ends now**: it is in reach.
 - **Ends when devbox is back**: an agent there that an agent in this list started. It ends with its starter.
-- **Runs on**: its machine is away. It is not closed later either.
+- **Runs on**: its machine is away, it only stood here, or you keep it. It is not closed later either.
 
-When something new started while the question was open, nothing ends, and Apollo asks again with the new list.
+What is still being started is in the list too.

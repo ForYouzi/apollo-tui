@@ -255,7 +255,7 @@ apollo pane move <pane-id> --direction left|right|up|down [--beside <pane-id>]
 apollo tab close <tab-id> --keep-agents
 ```
 
-该标签页中的普通 shell 窗格会照常关闭，智能体终端则在 core 中继续运行。关闭之前，Apollo 会再次查找智能体。来不及检查的终端也会转入后台。也可以直接分离单个智能体：
+该标签页中的普通 shell 窗格会照常关闭，智能体终端则在 core 中继续运行。关闭之前，Apollo 会再次查找智能体。来不及检查的终端也会转入后台。如果脚本的关闭操作结束了显示在另一台机器上的程序，或让那里的程序继续运行，回答中的 `notes` 会说明。也可以直接分离单个智能体：
 
 ```sh
 apollo agent detach <target>

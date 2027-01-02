@@ -255,7 +255,7 @@ Closing a tab normally stops every terminal in it. To close a tab while keeping 
 apollo tab close <tab-id> --keep-agents
 ```
 
-Plain shell panes in the closed tab shut down as usual, while each agent terminal keeps running in core. Apollo looks for agents again before it closes anything. A terminal that it can't check in time goes to the background too. You can also detach a single agent directly:
+Plain shell panes in the closed tab shut down as usual, while each agent terminal keeps running in core. Apollo looks for agents again before it closes anything. A terminal that it can't check in time goes to the background too. When a close from a script ends a program that was shown on another machine, or leaves one running there, `notes` in the answer says so. You can also detach a single agent directly:
 
 ```sh
 apollo agent detach <target>

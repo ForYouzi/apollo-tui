@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 mod agent_view;
 pub(super) use agent_view::AGENT_VIEW;
 mod agents;
+mod close_notes;
 mod env;
 mod integrations;
 mod layouts;
@@ -879,7 +880,8 @@ impl App {
         &mut self,
         request: crate::api::schema::Request,
     ) -> String {
-        self.answer_changing_layout(request, Self::answer_api_request)
+        let notes = self.notes_of_close(&request.method);
+        close_notes::with_notes(self.answer_changing_layout(request, Self::answer_api_request), notes)
     }
 
     fn answer_api_request(&mut self, request: crate::api::schema::Request) -> String {
