@@ -51,22 +51,30 @@ pub const LAYOUT_WRITE_KIND: &str = "endpoint.layout.write.v1";
 /// The answer, as [`EndpointLayoutWritten`].
 pub const LAYOUT_WRITTEN_KIND: &str = "endpoint.layout.written.v1";
 
-/// All of it goes into one write, one after the other, or none of it. The server puts itself and its
+/// All of it goes into one write, one after the other, or none of it. Without intents it only reads,
+/// and the answer has the layout. The server puts itself and its
 /// time into each intent that has such fields: only it knows its clock and who is responsible there.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EndpointLayoutWrite {
     pub boot_id: String,
     pub id: u64,
     pub intents: Vec<apollo_layout::Intent>,
+    /// Workspaces with the group of each: a mark goes only to one that is still in it. The server
+    /// looks at that in each layout that it reads for this write.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub only_in: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EndpointLayoutWritten {
     pub boot_id: String,
     pub id: u64,
     /// What each intent made.
     #[serde(default)]
     pub made: Vec<apollo_layout::Made>,
+    /// What was read for a write without intents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layout: Option<SharedLayout>,
     /// Then nothing was written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<EndpointLayoutError>,

@@ -104,3 +104,40 @@ fn the_mark_of_a_workspace_stays_and_a_start_in_it_has_it() {
     assert!(begun.len() >= 2 && begun.iter().all(|group| *group == mark), "{begun:?}");
     assert_eq!(fake.layout().space(&shop).unwrap().group, mark);
 }
+
+#[test]
+fn a_new_name_does_not_bring_back_a_part_that_left_its_group() {
+    let (fake, mut a, mut b) = two();
+    let one = a.new_workspace("one");
+    let group = |name: &str, at: u64| {
+        let group = json!({"id": "g-4be1c09a7d2f6635", "name": name, "named_ms": at});
+        Intent::Group { workspace: one.clone(), group: serde_json::from_value(group).unwrap() }
+    };
+    a.intend(|_| group("Shop", 1)).unwrap();
+    b.refresh();
+    let only_in = [(one.clone(), "g-4be1c09a7d2f6635".to_owned())].into();
+    let rename = |process: &mut Process, name: &str, at: u64| {
+        let (shared, wanted) = (process.shared.clone(), group(name, at));
+        process.here(|process| {
+            shared.intend_all(process, |layout| {
+                let wanted = [&wanted].into_iter().filter(|one| crate::shared::sync::still_in(layout, one, &only_in));
+                wanted.cloned().collect()
+            })
+        }).unwrap().unwrap()
+    };
+    assert_eq!(rename(&mut a, "Market", 2).len(), 1);
+    assert_eq!(fake.layout().space(&one).unwrap().name.as_deref(), Some("Market"));
+
+    // Another window takes the part out while this write is on its way.
+    b.refresh();
+    let (b, left) = (Mutex::new(b), one.clone());
+    fake.on_call(move |call, _| {
+        if call == "set" {
+            b.lock().unwrap().intend(|_| Intent::Group { workspace: left.clone(), group: None }).unwrap();
+        }
+    });
+    assert_eq!(rename(&mut a, "Store", 3).len(), 0);
+    let layout = fake.layout();
+    assert!(layout.space(&one).unwrap().group().is_none(), "{layout:?}");
+    assert_eq!(layout.space(&one).unwrap().name.as_deref(), Some("Market"));
+}

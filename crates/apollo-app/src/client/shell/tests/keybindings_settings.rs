@@ -1345,6 +1345,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
                 workspace_id: "ws_1".into(),
                 number: 1,
                 label: "private label".into(),
+                group_id: None,
                 focused: true,
                 pane_count: 1,
                 tab_count: 1,

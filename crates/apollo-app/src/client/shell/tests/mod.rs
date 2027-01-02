@@ -395,6 +395,7 @@ mod link_hover;
 mod machines;
 mod mobile;
 mod mouse_selection;
+mod names_and_moves;
 mod peek;
 mod popup_focus_projection;
 mod start_agent;

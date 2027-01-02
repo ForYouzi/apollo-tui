@@ -28,6 +28,16 @@ const TRIES: usize = 8;
 /// A change of a person or a script goes on for this long when others write at the same time.
 const PATIENCE_MS: u64 = 3_000;
 
+/// Whether this workspace can still get this mark. Somebody can have taken it out of its group since
+/// the one that wants it looked, and then it stays out.
+pub(crate) fn still_in(layout: &Layout, intent: &Intent, only_in: &BTreeMap<String, String>) -> bool {
+    let Intent::Group { workspace, group: Some(_) } = intent else { return true };
+    only_in.get(workspace).is_none_or(|group| {
+        let now = layout.space(workspace).and_then(|space| space.group());
+        now.is_some_and(|now| now.id == *group)
+    })
+}
+
 /// A topic that goes out with a write, so nobody sees one without the other.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Emit {

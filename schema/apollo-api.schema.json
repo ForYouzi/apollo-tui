@@ -1085,6 +1085,13 @@
             "focused": {
               "type": "boolean"
             },
+            "group_id": {
+              "description": "The same in all parts of a workspace that several machines have.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "label": {
               "type": "string"
             },
@@ -11602,6 +11609,13 @@
             },
             "focused": {
               "type": "boolean"
+            },
+            "group_id": {
+              "description": "The same in all parts of a workspace that several machines have.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "label": {
               "type": "string"

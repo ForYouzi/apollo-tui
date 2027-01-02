@@ -29,7 +29,7 @@ pub(super) fn json_requested(matches: &ArgMatches) -> bool {
 struct Table {
     kind: &'static str,
     rows: &'static str,
-    columns: [(&'static str, &'static str); 4],
+    columns: Vec<(&'static str, &'static str)>,
 }
 
 impl Table {
@@ -38,7 +38,7 @@ impl Table {
             Method::AgentList(_) | Method::AgentListScoped(_) => (
                 "agent_list",
                 "agents",
-                [
+                vec![
                     ("PANE ID", "pane_id"),
                     ("NAME", "name"),
                     ("AGENT", "agent"),
@@ -48,17 +48,18 @@ impl Table {
             Method::WorkspaceList(_) => (
                 "workspace_list",
                 "workspaces",
-                [
+                vec![
                     ("WORKSPACE ID", "workspace_id"),
                     ("LABEL", "label"),
                     ("TABS", "tab_count"),
                     ("PANES", "pane_count"),
+                    ("GROUP", "group_id"),
                 ],
             ),
             Method::TabList(_) => (
                 "tab_list",
                 "tabs",
-                [
+                vec![
                     ("TAB ID", "tab_id"),
                     ("WORKSPACE ID", "workspace_id"),
                     ("LABEL", "label"),
@@ -68,7 +69,7 @@ impl Table {
             Method::PaneList(_) => (
                 "pane_list",
                 "panes",
-                [
+                vec![
                     ("PANE ID", "pane_id"),
                     ("TAB ID", "tab_id"),
                     ("LABEL", "label"),
@@ -113,16 +114,16 @@ impl Table {
         // Validate and measure everything before printing; never present a partial malformed response as a list.
         let mut lines = Vec::with_capacity(rows.len() + 1);
         if !rows.is_empty() {
-            lines.push(self.columns.map(|(title, _)| title.to_owned()));
+            lines.push(self.columns.iter().map(|(title, _)| (*title).to_owned()).collect());
             for row in rows {
-                let mut cells: [String; 4] = Default::default();
-                for (i, (_, key)) in self.columns.iter().enumerate() {
+                let mut cells = Vec::with_capacity(self.columns.len());
+                for (_, key) in &self.columns {
                     let field = if *key == "name" { shown_name(row) } else { &row[key] };
-                    cells[i] = match *key {
+                    cells.push(match *key {
                         "tab_count" | "pane_count" => {
                             field.as_u64().ok_or_else(invalid)?.to_string()
                         }
-                        "label" | "name" | "agent" | "cwd"
+                        "label" | "name" | "agent" | "cwd" | "group_id"
                             if field.is_null() || field.as_str() == Some("") =>
                         {
                             "-".into()
@@ -130,14 +131,14 @@ impl Table {
                         _ => sanitize_cell(
                             field.as_str().filter(|s| !s.is_empty()).ok_or_else(invalid)?,
                         ),
-                    };
+                    });
                 }
                 lines.push(cells);
             }
         }
         let mut detached_lines = Vec::new();
         if !detached_rows.is_empty() {
-            detached_lines.push([
+            detached_lines.push(vec![
                 "TERMINAL ID".to_owned(),
                 "NAME".to_owned(),
                 "AGENT".to_owned(),
@@ -166,12 +167,12 @@ impl Table {
                         .filter(|s| !s.is_empty())
                         .ok_or_else(invalid)?,
                 );
-                detached_lines.push([terminal_id, name, agent, format!("detached ({status})")]);
+                detached_lines.push(vec![terminal_id, name, agent, format!("detached ({status})")]);
             }
         }
         let mut child_lines = Vec::new();
         if !children.is_empty() {
-            child_lines.push(["TERMINAL ID", "NAME", "FROM", "STATUS"].map(str::to_owned));
+            child_lines.push(["TERMINAL ID", "NAME", "FROM", "STATUS"].map(str::to_owned).into());
         }
         for child in children {
             let agent = &child["agent"];
@@ -181,7 +182,7 @@ impl Table {
                 .into_iter()
                 .map(|cell| cell.as_str().map(sanitize_cell).ok_or_else(invalid));
             let mut next = || cells.next().unwrap_or_else(|| Err(invalid()));
-            child_lines.push([next()?, sanitize_cell(name), next()?, next()?]);
+            child_lines.push(vec![next()?, sanitize_cell(name), next()?, next()?]);
         }
         let titled = [
             ("STARTED BY AGENTS", child_lines),
@@ -222,15 +223,15 @@ pub(super) fn sanitize_cell(raw: &str) -> String {
         .collect()
 }
 
-fn write_table_lines(lines: &[[String; 4]], out: &mut impl io::Write) -> io::Result<()> {
-    let widths: [usize; 3] =
-        std::array::from_fn(|i| lines.iter().map(|r| r[i].width()).max().unwrap_or(0));
+fn write_table_lines(lines: &[Vec<String>], out: &mut impl io::Write) -> io::Result<()> {
     for row in lines {
-        for (cell, width) in row.iter().zip(widths) {
+        let Some((last, cells)) = row.split_last() else { continue };
+        for (i, cell) in cells.iter().enumerate() {
+            let width = lines.iter().map(|row| row[i].width()).max().unwrap_or(0);
             let pad = width - cell.width() + 2;
             write!(out, "{cell}{:pad$}", "")?;
         }
-        writeln!(out, "{}", row[3])?;
+        writeln!(out, "{last}")?;
     }
     Ok(())
 }
@@ -260,28 +261,28 @@ mod tests {
                 "agent_list",
                 "agents",
                 json!({"pane_id":"w1:p1","agent_status":"working"}),
-                ["w1:p1", "-", "-", "working"],
+                vec!["w1:p1", "-", "-", "working"],
             ),
             (
                 Method::WorkspaceList(Default::default()),
                 "workspace_list",
                 "workspaces",
-                json!({"workspace_id":"w1","label":"Build","tab_count":3,"pane_count":12}),
-                ["w1", "Build", "3", "12"],
+                json!({"workspace_id":"w1","label":"Build","tab_count":3,"pane_count":12,"group_id":"g-4be1"}),
+                vec!["w1", "Build", "3", "12", "g-4be1"],
             ),
             (
                 Method::TabList(Default::default()),
                 "tab_list",
                 "tabs",
                 json!({"tab_id":"w1:t2","workspace_id":"w1","label":"Docs","pane_count":4}),
-                ["w1:t2", "w1", "Docs", "4"],
+                vec!["w1:t2", "w1", "Docs", "4"],
             ),
             (
                 Method::PaneList(Default::default()),
                 "pane_list",
                 "panes",
                 json!({"pane_id":"w1:p3","tab_id":"w1:t2","cwd":"/work/cli"}),
-                ["w1:p3", "w1:t2", "-", "/work/cli"],
+                vec!["w1:p3", "w1:t2", "-", "/work/cli"],
             ),
         ] {
             let table = Table::for_method(&method).unwrap();

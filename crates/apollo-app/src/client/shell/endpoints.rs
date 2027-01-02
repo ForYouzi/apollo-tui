@@ -764,6 +764,11 @@ impl ClientShellState {
         if boot_changed {
             self.retire_endpoint_notifications(endpoint_id);
         }
+        let core = |facts: Option<&crate::protocol::endpoint::SessionFacts>| Some(facts?.shared.as_ref()?.core.clone());
+        let before = core(self.endpoints[index].facts.as_deref());
+        if before.is_some() && core(facts.as_ref()).is_some_and(|now| Some(now) != before) {
+            self.drop_moves_of(endpoint_id);
+        }
         self.endpoints[index]
             .agent_presentation
             .project_snapshot_for_generation(&mut snapshot, generation);

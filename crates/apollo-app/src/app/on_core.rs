@@ -765,6 +765,11 @@ impl App {
         })
     }
 
+    /// The group of this workspace, when it has parts on several machines.
+    pub(super) fn group_of(&self, workspace: &str) -> Option<String> {
+        Some(self.on_core.as_ref()?.shared.for_windows().space(workspace)?.group()?.id)
+    }
+
     /// Changes the shared layout by a rule of the crate, which also moves what this program doesn't
     /// show. What the state has and nobody wrote yet comes before it.
     pub(super) fn change_by_rule(
@@ -782,7 +787,8 @@ impl App {
     /// The same for what a window wants here as its part of a change to several machines.
     pub(crate) fn write_layout(
         &mut self,
-        intents: Vec<Intent>,
+        intents: &[Intent],
+        only_in: &std::collections::BTreeMap<String, String>,
     ) -> Result<Vec<Made>, EndpointLayoutError> {
         let failed = |error: &dyn std::fmt::Display| EndpointLayoutError {
             refused: None,
@@ -793,9 +799,10 @@ impl App {
         let (Some(shared), Some(me)) = (shared, crate::engine::writer()) else {
             return Err(failed(&"this needs apollo-core"));
         };
-        let result = shared.intend_all(self, |_| {
+        let result = shared.intend_all(self, |layout| {
             let now = crate::app::current_unix_ms();
-            intents.iter().map(|intent| signed(intent.clone(), &me, now)).collect()
+            let wanted = intents.iter().filter(|intent| crate::shared::sync::still_in(layout, intent, only_in));
+            wanted.map(|intent| signed(intent.clone(), &me, now)).collect()
         });
         match self.settle(result) {
             Ok(Ok(made)) => Ok(made),

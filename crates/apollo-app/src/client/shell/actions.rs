@@ -425,10 +425,10 @@ impl ClientShellState {
             crate::api::schema::Method::PaneMove(params) => params.focus,
             _ => false,
         };
-        if let Some(pin) = self.tree.pin.as_ref() {
+        if self.tree.pin.is_some() {
             use crate::api::schema::Method;
             let allowed = match &method {
-                Method::WorkspaceFocus(t) => pin.matches(&self.active_endpoint_id, &t.workspace_id),
+                Method::WorkspaceFocus(t) => self.pin_has(&self.active_endpoint_id, &t.workspace_id),
                 Method::TabFocus(t) => self.pin_allows_target(
                     &self.active_endpoint_id,
                     &ClientEndpointFocusTarget::Tab(t.tab_id.clone()),
@@ -450,7 +450,7 @@ impl ClientShellState {
                             ),
                             NewTab { workspace_id, .. } => workspace_id
                                 .as_deref()
-                                .is_none_or(|id| pin.matches(&self.active_endpoint_id, id)),
+                                .is_none_or(|id| self.pin_has(&self.active_endpoint_id, id)),
                             NewWorkspace { .. } => false,
                         }
                 }
@@ -459,7 +459,7 @@ impl ClientShellState {
                         || params
                             .workspace_id
                             .as_deref()
-                            .is_some_and(|ws_id| pin.matches(&self.active_endpoint_id, ws_id))
+                            .is_some_and(|ws_id| self.pin_has(&self.active_endpoint_id, ws_id))
                         || params.tab_id.as_deref().is_some_and(|tab_id| {
                             self.pin_allows_target(
                                 &self.active_endpoint_id,
@@ -792,7 +792,7 @@ impl ClientShellState {
                         .tree
                         .pending_pin
                         .as_ref()
-                        .is_some_and(|p| p.request_id == request_id)
+                        .is_some_and(|p| p.request_id.as_deref() == Some(request_id))
                 {
                     self.tree.pending_pin = None;
                 }

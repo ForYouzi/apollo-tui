@@ -98,21 +98,31 @@ impl ClientShellState {
     pub(super) fn join_spaces(&mut self, one: &Home, other: &Home, outcome: &mut ClientShellInput) {
         outcome.repaint = true;
         let random = SystemClock.random();
+        let endpoint = self.endpoints.iter().find(|endpoint| endpoint.endpoint_id == one.0);
+        let workspaces = endpoint.and_then(|endpoint| endpoint.snapshot.as_deref()).map(|there| &there.workspaces);
+        let shown = workspaces.into_iter().flatten().find(|space| space.workspace_id == one.1);
+        let shown = shown.map(|space| space.label.as_str());
         let writes_of = |look: &layout_writes::Look| {
             let Some((at, there)) = look.at(&one.0).zip(look.at(&other.0)) else {
                 return Err("A machine is away.".to_owned());
             };
             let (one, other) = ((at, one.1.as_str()), (there, other.1.as_str()));
-            apollo_layout::join(&look.sources(), one, other, None, random, look.now_ms())
+            let sources = look.sources();
+            let has_name = apollo_layout::joined(&sources).into_iter().any(|space| {
+                space.name.is_some() && space.parts.iter().any(|(part, space)| (*part, space.id.as_str()) == one)
+            });
+            // Without one each part would go on with the name that its own folder gives it.
+            let name = shown.filter(|_| !has_name);
+            apollo_layout::join(&sources, one, other, name, random, look.now_ms())
                 .map_err(|refused| refused.to_string())
         };
-        let look = self.look_at_layouts();
+        let look = self.look_at_reachable();
         // What was seen before this window says at most that both have a part on one machine.
         let writes = writes_of(&self.look_to_show()).and_then(|_| writes_of(&look));
         match writes {
             Ok(writes) => {
                 let parts = by_machine(&look, writes);
-                self.write_layouts(parts, Then::Say("The workspaces were not joined"));
+                self.write_marks(&look, parts, Then::Say("The workspaces were not joined"));
             }
             Err(why) => self.say_not_done("The workspaces were not joined", &why),
         }
@@ -194,16 +204,24 @@ impl ClientShellState {
     }
 
     /// Gives a part its name that was away when the others got it, or that a program without marks
-    /// named anew. Only what was just read says such a name.
+    /// named anew. Only machines that can be reached say such a name.
     pub(super) fn keep_names_equal(&mut self) {
         if self.endpoints.len() < 2 {
             return;
         }
-        let look = self.look_at_layouts();
-        let writes = apollo_layout::late_names(&look.sources(), look.now_ms());
+        let look = self.look_at_reachable();
+        let known = self.look_to_show();
+        let mut writes = apollo_layout::late_names(&look.sources(), look.now_ms());
+        // A program without marks gave this name, and nobody knows when. A machine that is away has a
+        // newer one than all that are here, so it can be newer than this too: that waits for it.
+        writes.retain(|(_, intent)| {
+            let Intent::Group { group: Some(group), .. } = intent else { return true };
+            let here = look.named_ms(&group.id, true);
+            Some(group.named_ms) <= here || known.named_ms(&group.id, false) <= here
+        });
         for part in by_machine(&look, writes) {
             // One that can't be written keeps none of the others from it.
-            self.write_layouts(vec![part], Then::Nothing);
+            self.write_marks(&look, vec![part], Then::Nothing);
         }
     }
 }

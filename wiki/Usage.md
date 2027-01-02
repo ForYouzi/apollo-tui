@@ -18,7 +18,7 @@ The report shows the client version, build, channel, the version of core as `Ser
 
 ## List agents and panes
 
-`apollo agent list`, `apollo workspace list`, `apollo tab list`, and `apollo pane list` print tables when stdout is a terminal. The first column is the ID you can use in another command. A missing label or folder is shown as `-`.
+`apollo agent list`, `apollo workspace list`, `apollo tab list`, and `apollo pane list` print tables when stdout is a terminal. The first column is the ID you can use in another command. A missing label or folder is shown as `-`. `workspace list` also shows the group of a workspace that [several machines](Several-Machines) have: it is the same on each of them.
 
 Use `--json` on any of these lists for the full response. Piping or redirecting stdout also keeps the original JSON. `tab list` and `pane list` still accept `--workspace`. `apollo session list` is unchanged.
 
@@ -152,6 +152,8 @@ To open two windows on the same session, run one command in each terminal, using
 apollo --workspace 'Build team'
 apollo --workspace w2
 ```
+
+Apollo looks for the name on this computer first, then on the other machines, and waits up to 8 seconds for those that did not answer yet. An ID is always one of this computer. A workspace with parts on several machines is shown with all of them, and you can go to each part.
 
 Press `prefix+w` or click `workspaces` to open the management view of the same sidebar. Each machine has a row with its name in the same pill and its state on the right. A folded machine shows `▸` in place of its icon. This computer has a row too, also when it is the only one. Machines contain workspace bands; agents and plain terminals use the same two-line entries as the everyday view. Workspace pills, cards, edges and the tint of the focused entry match the everyday view. The selected row has `>` and the selection highlight. Priority order affects siblings, not workspace order. In the everyday view, a custom view keeps its order: each run of agents from one workspace gets a header. Workspace headers fold without redirecting input. When space permits, headers show reported branch and ahead/behind counts. Folded groups summarize agent count and urgency. Offline machines remain visible without stale children; an agent with a missing workspace has a warning and cannot receive focus.
 

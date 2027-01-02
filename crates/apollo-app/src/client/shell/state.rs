@@ -1524,9 +1524,9 @@ impl ClientShellState {
                     .unwrap_or(&empty_collapsed_groups),
             )
         };
-        if let Some(pin) = &self.tree.pin {
+        if self.tree.pin.is_some() {
             entries.retain(|e| {
-                pin.matches(
+                self.pin_has(
                     &self.active_endpoint_id,
                     &snapshot.workspaces[e.index].workspace_id,
                 )

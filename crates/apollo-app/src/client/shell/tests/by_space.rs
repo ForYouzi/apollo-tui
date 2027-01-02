@@ -5,11 +5,11 @@ use crate::config::{AgentPanelSortConfig as Sort, SidebarGroupByConfig as By};
 use crate::protocol::endpoint::{EndpointSnapshot, FarAgent, SessionFacts, SharedLayout};
 use serde_json::json;
 
-const GROUP: &str = "g-4be1c09a7d2f6635";
+pub(super) const GROUP: &str = "g-4be1c09a7d2f6635";
 
 /// What a machine has: its workspaces, and in each what runs there, one in each tab.
 pub(super) struct Machine {
-    core: &'static str,
+    pub(super) core: &'static str,
     pub(super) spaces: Vec<(&'static str, Option<&'static str>, Vec<Program>)>,
     /// Helpers that somebody on another machine started, and who.
     helpers: Vec<(Program, &'static str)>,
@@ -214,7 +214,7 @@ pub(super) fn lines(shell: &mut ClientShellState) -> Vec<String> {
         .collect()
 }
 
-fn cut(shell: &mut ClientShellState, at: usize, minutes: u64) {
+pub(super) fn cut(shell: &mut ClientShellState, at: usize, minutes: u64) {
     shell.set_endpoint_status(&id(at), ClientEndpointStatus::Reconnecting);
     let since = std::time::Instant::now() - std::time::Duration::from_secs(minutes * 60 + 5);
     shell.endpoints[at].away_since = Some(since);
@@ -747,7 +747,7 @@ pub(super) fn gives(shell: &mut ClientShellState, machines: &[Machine], layouts:
 }
 
 /// `Shop` here and `shop-api` on devbox, which nobody joined yet.
-fn apart() -> Vec<Machine> {
+pub(super) fn apart() -> Vec<Machine> {
     let mut machines = shop();
     for machine in &mut machines {
         for space in &mut machine.spaces {
@@ -1184,7 +1184,7 @@ fn a_workspace_on_one_machine_asks_again_too_when_something_started_meanwhile() 
 }
 
 /// What every machine shows after the writes, by the real panes: where each is seen.
-fn seen_in(machines: &[Machine], layouts: &[apollo_layout::Layout]) -> Vec<((usize, String), (usize, String))> {
+pub(super) fn seen_in(machines: &[Machine], layouts: &[apollo_layout::Layout]) -> Vec<((usize, String), (usize, String))> {
     let sources: Vec<_> = layouts.iter().zip(machines).map(|(layout, machine)| apollo_layout::Source {
         core: machine.core,
         layout,
