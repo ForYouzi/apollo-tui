@@ -553,3 +553,22 @@ fn names_are_compared_when_a_machine_is_back_with_what_it_said_before() {
     shell.install_endpoint_snapshot(&id(1), 2, machines[1].facts(), false);
     assert!(shell.layout_writes.has_news);
 }
+
+#[test]
+fn the_only_pane_goes_to_a_tab_of_another_machine() {
+    let mut machines = shop();
+    machines[0].spaces.truncate(1);
+    machines[0].spaces[0].2.truncate(1);
+    let can_go = |shell: &mut ClientShellState| {
+        lines(shell);
+        let rows = shell.palette_rows(&super::super::command_palette::CommandPalette::default());
+        let row = rows.iter().find(|row| row.label == "Move pane...").unwrap();
+        row.disabled
+    };
+    let mut shell = by_workspace(&machines);
+    assert_eq!(can_go(&mut shell), None);
+    for at in [1, 2] {
+        cut(&mut shell, at, 1);
+    }
+    assert_eq!(can_go(&mut shell), Some("no other pane or tab"));
+}

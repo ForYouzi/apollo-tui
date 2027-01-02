@@ -302,11 +302,12 @@ impl ClientShellState {
         }
         let mut place = self.line("move_pane_place", GROUP, "Move pane...", Err(NONE));
         if let Some(pane) = pane {
-            place.action = PaletteAction::Goals(super::super::tab_place::Moved::Pane((
+            let moved = super::super::tab_place::Moved::Pane((
                 self.active_endpoint_id.clone(),
                 pane.pane_id.clone(),
-            )));
-            let alone = s.tabs.len() == 1 && only_in_tab;
+            ));
+            let alone = s.tabs.len() == 1 && only_in_tab && self.far_tabs_for(&moved).is_empty();
+            place.action = PaletteAction::Goals(moved);
             place.disabled = if alone { Some("no other pane or tab") } else { None };
         }
         rows.push(place);
