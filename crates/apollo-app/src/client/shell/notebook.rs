@@ -575,7 +575,7 @@ impl TreeView<'_> {
             RosterEntry::Terminal(_, detail) => Note {
                 name: &pane.label,
                 terminal: Some(detail),
-                says_below: t.roster.spaces.is_some() || pane.chip.is_some(),
+                says_below: t.roster.spaces.is_some() || pane.chip.is_some() || pane.away.is_some(),
                 mark: self.mark_of(pane),
                 away: pane.away,
                 ..Note::default()

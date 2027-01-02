@@ -1668,3 +1668,14 @@ fn the_layout_and_the_next_workspace_can_come_in_any_order() {
         assert_eq!(goes.count(), 1, "layout first: {layout_first}");
     }
 }
+
+#[test]
+fn a_terminal_of_a_workspace_on_an_away_machine_says_so_by_machine() {
+    let mut machines = shop();
+    machines[1].spaces = vec![("Tools", None, vec![terminal("logs")])];
+    let mut shell = window("", &machines);
+    lines(&mut shell);
+    cut(&mut shell, 1, 5);
+    let shown = words(&mut shell);
+    assert!(shown.contains(&"▎ Away · 5m".into()), "{shown:?}");
+}
