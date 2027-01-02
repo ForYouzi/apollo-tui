@@ -122,7 +122,7 @@ impl ClientShellState {
         match writes {
             Ok(writes) => {
                 let parts = by_machine(&look, writes);
-                self.write_marks(&look, parts, Then::Say("The workspaces were not joined"));
+                self.write_marks(&look, parts, false, Then::Say("The workspaces were not joined"));
             }
             Err(why) => self.say_not_done("The workspaces were not joined", &why),
         }
@@ -219,18 +219,10 @@ impl ClientShellState {
             return;
         }
         let look = self.look_at_reachable();
-        let known = self.look_to_show();
-        let mut writes = apollo_layout::late_names(&look.sources(), look.now_ms());
-        // A program without marks gave this name, and nobody knows when. A machine that is away has a
-        // newer one than all that are here, so it can be newer than this too: that waits for it.
-        writes.retain(|(_, intent)| {
-            let Intent::Group { group: Some(group), .. } = intent else { return true };
-            let here = look.named_ms(&group.id, true);
-            Some(group.named_ms) <= here || known.named_ms(&group.id, false) <= here
-        });
+        let writes = apollo_layout::late_names(&look.sources(), look.now_ms());
         for part in by_machine(&look, writes) {
             // One that can't be written keeps none of the others from it.
-            self.write_marks(&look, vec![part], Then::Nothing);
+            self.write_marks(&look, vec![part], true, Then::Nothing);
         }
     }
 }

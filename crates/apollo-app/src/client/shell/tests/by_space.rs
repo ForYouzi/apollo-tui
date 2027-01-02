@@ -169,7 +169,7 @@ pub(super) fn profiles(machines: &[Machine]) -> Vec<crate::client::endpoint::Sav
         .collect()
 }
 
-fn window(settings: &str, machines: &[Machine]) -> ClientShellState {
+pub(super) fn window(settings: &str, machines: &[Machine]) -> ClientShellState {
     let config = ClientShellConfig::from_config(&super::legacy_shell_config_with(settings));
     let mut shell = starts(config, machines);
     give(&mut shell, machines);
@@ -255,7 +255,7 @@ pub(super) fn release(shell: &mut ClientShellState, (column, row): (u16, u16)) -
     })])
 }
 
-fn drag(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
+pub(super) fn drag(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
     shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
         column,

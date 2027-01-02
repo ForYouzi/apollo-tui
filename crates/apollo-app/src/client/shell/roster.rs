@@ -223,7 +223,8 @@ impl Roster {
                     workspaces.insert(key, (ws, ink));
                 }
             }
-            if scoped && &e.endpoint_id != active {
+            let is_part = || s.workspaces.iter().any(|ws| in_scope(&e.endpoint_id, &ws.workspace_id));
+            if scoped && &e.endpoint_id != active && !is_part() {
                 continue;
             }
             online = true;
@@ -375,7 +376,7 @@ impl Roster {
                 out.rows.push(RosterEntry::Empty("No terminals"));
             }
             out.rows.extend(terminals);
-            out.add_background(endpoints, tree, focus, |e: &ClientShellEndpoint| !scoped || &e.endpoint_id == active, |e: &ClientShellEndpoint, ws: Option<&str>| {
+            out.add_background(endpoints, tree, focus, |e: &ClientShellEndpoint, ws: Option<&str>| {
                 !scoped || ws.is_some_and(|ws| in_scope(&e.endpoint_id, ws))
             });
         }
@@ -388,12 +389,11 @@ impl Roster {
         endpoints: &[ClientShellEndpoint],
         tree: &Tree,
         focus: Option<&FocusPane>,
-        in_view: impl Fn(&ClientShellEndpoint) -> bool,
         in_scope: impl Fn(&ClientShellEndpoint, Option<&str>) -> bool,
     ) {
             let mut detached = Vec::new();
             for e in endpoints {
-                if e.status != ClientEndpointStatus::Online || !in_view(e) {
+                if e.status != ClientEndpointStatus::Online {
                     continue;
                 }
                 let Some(facts) = e.facts.as_deref() else {
@@ -499,13 +499,13 @@ impl Roster {
         &mut self,
         management: &[TreeRow],
         heights: &[u16],
-        active: &ClientEndpointId,
-        scope: Option<&str>,
+        in_scope: impl Fn(&ClientEndpointId, &str) -> bool,
+        has_part: impl Fn(&ClientEndpointId) -> bool,
         scoped_group: Option<&str>,
         scoped: bool,
         collapsed: &HashSet<TreeId>,
     ) {
-        let in_view = |row: &TreeRow| !scoped || row.id.target.endpoint() == active;
+        let in_view = |row: &TreeRow| !scoped || has_part(row.id.target.endpoint());
         let is_machine = |row: &TreeRow| matches!(row.kind, RowKind::Machine { .. });
         let machines: Vec<_> = management.iter().filter(|row| is_machine(row)).collect();
         // A computer on its own that is offline keeps its row, which says so.
@@ -530,7 +530,7 @@ impl Roster {
                 RowKind::Workspace { group, .. } if r.folded == Some(true) => {
                     if let ClientNavigatorTarget::Workspace { workspace_id, .. } = &r.id.target {
                         if !scoped
-                            || Some(workspace_id.as_str()) == scope
+                            || in_scope(r.id.target.endpoint(), workspace_id)
                             || (group.is_some() && group.as_deref() == scoped_group)
                         {
                             folded.entry(machine).or_default().push(RosterEntry::Management(i));

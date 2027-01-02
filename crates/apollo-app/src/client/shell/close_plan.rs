@@ -220,7 +220,7 @@ impl ClientShellState {
         if let CloseScope::Agent((machine, agent)) = scope {
             let at = self.place_of_endpoint(machine).ok_or(NoPlan::Gone)?;
             let mut plan = ClosePlan::default();
-            plan.said.ends.insert(Told::new(self.core_of(at), agent, &self.ends_of(at, agent), None));
+            plan.said.ends.insert(Told::new(self.core_key(at), agent, &self.ends_of(at, agent), None));
             self.add_helpers(&mut plan, &mut HashSet::from([(at, agent.clone())]), at);
             return Ok(plan);
         }
@@ -563,7 +563,7 @@ impl ClientShellState {
     }
 
     /// The id of the core there, or something else that no other machine has.
-    fn core_of(&self, endpoint: usize) -> String {
+    fn core_key(&self, endpoint: usize) -> String {
         let endpoint = &self.endpoints[endpoint];
         let shared = endpoint.facts.as_ref().and_then(|facts| facts.shared.as_ref());
         shared.map_or_else(|| endpoint.endpoint_id.storage_key(), |shared| shared.core.clone())
@@ -643,7 +643,7 @@ impl ClientShellState {
     fn add_helpers(&self, plan: &mut ClosePlan, ending: &mut HashSet<(usize, String)>, front: usize) {
         for (at, helper, starter) in self.helpers_of(ending) {
             let mut ends = self.ends_of(at, &helper);
-            let told = Told::new(self.core_of(at), &helper, &ends, None);
+            let told = Told::new(self.core_key(at), &helper, &ends, None);
             plan.needs_list |= at != front;
             if self.endpoints[at].reach() == ClientEndpointStatus::Online {
                 plan.said.ends.insert(told);

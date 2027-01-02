@@ -5,6 +5,8 @@ use std::path::Path;
 
 use ratatui::layout::Direction;
 
+use apollo_layout::{Group, Intent};
+
 use super::layout::{
     Closing, Detached, Extra, Layout, Pane, Plugin, Space, Split, Spot, Tab, Tree, Worktree,
 };
@@ -101,7 +103,25 @@ pub(crate) fn capture(
     for space in &mut layout.workspaces {
         space.number_panes();
     }
-    layout
+    with_named_marks(last, layout, now_ms)
+}
+
+/// A new name of a workspace with a mark is the newest one of all its parts.
+fn with_named_marks(last: &Layout, layout: Layout, now_ms: u64) -> Layout {
+    let renamed = layout.workspaces.iter().filter_map(|space| {
+        let old = last.space(&space.id).filter(|old| old.name != space.name)?;
+        let group = old.group()?;
+        let named_ms = now_ms.max(group.named_ms + 1);
+        Some(Intent::Group {
+            workspace: space.id.clone(),
+            group: Some(Group { name: space.name.clone(), named_ms, ..group }),
+        })
+    });
+    let renamed: Vec<_> = renamed.collect();
+    renamed.iter().fold(layout, |layout, intent| match layout.apply(intent) {
+        Ok(done) => done.layout,
+        Err(_) => layout,
+    })
 }
 
 /// What somebody starts in a tab or workspace that was closed as a whole ends as soon as it runs.

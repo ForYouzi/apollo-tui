@@ -2452,7 +2452,7 @@ async fn run_client_loop(
                                 .filter(|s| s.launch_workspace.is_some())
                             {
                                 let outcome = shell
-                                    .resolve_launch_workspace()
+                                    .resolve_launch_workspace(now)
                                     .map_err(ClientError::Workspace)?;
                                 let _ = dispatch_client_shell_actions(
                                     outcome.actions,
@@ -2630,6 +2630,10 @@ async fn run_client_loop(
                             );
                             outcome.repaint |= repaint;
                             outcome.actions.extend(actions);
+                        }
+                        if shell.launch_is_due(now) {
+                            let launched = shell.resolve_launch_workspace(now).map_err(ClientError::Workspace)?;
+                            outcome.actions.extend(launched.actions);
                         }
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint

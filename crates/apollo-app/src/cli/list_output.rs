@@ -224,10 +224,12 @@ pub(super) fn sanitize_cell(raw: &str) -> String {
 }
 
 fn write_table_lines(lines: &[Vec<String>], out: &mut impl io::Write) -> io::Result<()> {
+    let columns = lines.first().map_or(0, Vec::len);
+    let width = |i: usize| lines.iter().map(|row| row[i].width()).max().unwrap_or(0);
+    let widths: Vec<_> = (0..columns).map(width).collect();
     for row in lines {
         let Some((last, cells)) = row.split_last() else { continue };
-        for (i, cell) in cells.iter().enumerate() {
-            let width = lines.iter().map(|row| row[i].width()).max().unwrap_or(0);
+        for (cell, width) in cells.iter().zip(&widths) {
             let pad = width - cell.width() + 2;
             write!(out, "{cell}{:pad$}", "")?;
         }
