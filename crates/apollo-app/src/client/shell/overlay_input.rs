@@ -1,4 +1,4 @@
-use super::close_plan::{CloseScope, Keep, NoPlan, Said};
+use super::close_plan::{Asked, CloseScope, Keep, NoPlan};
 use super::space_close::CloseQuestion;
 use super::*;
 
@@ -1246,7 +1246,7 @@ impl ClientShellState {
         scope: CloseScope,
         title: &str,
         about: &str,
-    ) -> (Option<Box<(CloseScope, Said)>>, Option<Box<CloseQuestion>>) {
+    ) -> (Option<Box<Asked>>, Option<Box<CloseQuestion>>) {
         let (asked, list) = self.told_in_full(scope, title, about);
         (asked, list.filter(|list| list.plan.needs_list))
     }
@@ -1256,7 +1256,7 @@ impl ClientShellState {
         scope: CloseScope,
         title: &str,
         about: &str,
-    ) -> (Option<Box<(CloseScope, Said)>>, Option<Box<CloseQuestion>>) {
+    ) -> (Option<Box<Asked>>, Option<Box<CloseQuestion>>) {
         let Ok(plan) = self.close_plan(&scope) else {
             return (None, None);
         };

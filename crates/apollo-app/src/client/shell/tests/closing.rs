@@ -613,7 +613,7 @@ fn nothing_closes_from_a_part_that_is_away() {
 #[test]
 fn a_list_shows_every_line_before_a_yes_also_in_a_very_low_window() {
     let mut machines = shop();
-    machines[0].spaces[0].2.truncate(0);
+    machines[0].spaces[0].2.clear();
     let names: Vec<&'static str> = (0..14).map(|n| &*Box::leak(format!("Agent {n:02}").into_boxed_str())).collect();
     for name in &names {
         machines[0].spaces[0].2.push(super::by_space::runs(name, "claude", crate::api::schema::AgentStatus::Idle, 1));

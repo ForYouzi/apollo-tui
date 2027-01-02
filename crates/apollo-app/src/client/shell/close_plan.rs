@@ -76,6 +76,9 @@ impl Said {
     }
 }
 
+/// What was asked, and what the person read.
+pub(super) type Asked = (CloseScope, Said);
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Told {
     core: String,
