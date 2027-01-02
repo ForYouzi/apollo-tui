@@ -986,7 +986,17 @@ impl ClientShellState {
         });
         if let Some((workspace_id, tab_id)) = target {
             if self.open_close_confirmation(workspace_id, Some(tab_id), None) {
+                // What goes out closes the pane, so the question is about that.
+                let scope = CloseScope::Pane((self.active_endpoint_id.clone(), pane_id.clone()));
+                let told = match &self.overlay {
+                    Some(ClientShellOverlay::ConfirmClose(confirm)) => match confirm.list {
+                        Some(_) => self.told_in_full(scope, &confirm.title, &confirm.detail),
+                        None => self.told_about(scope, &confirm.title, &confirm.detail),
+                    },
+                    _ => (None, None),
+                };
                 if let Some(ClientShellOverlay::ConfirmClose(confirm)) = self.overlay.as_mut() {
+                    (confirm.asked, confirm.list) = told;
                     if let Some(target) = confirm.tab_target.as_mut() {
                         target.pane_id = Some(pane_id);
                     }

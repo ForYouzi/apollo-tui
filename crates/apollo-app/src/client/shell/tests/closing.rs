@@ -698,3 +698,17 @@ fn a_close_goes_on_without_what_is_gone_and_stops_when_any_of_its_machines_is_lo
     shell.send_layout_writes(&endpoints, std::time::Instant::now());
     assert!(notice(&shell).1.contains("went away meanwhile"), "{:?}", notice(&shell));
 }
+
+#[test]
+fn the_last_pane_closes_with_one_yes() {
+    let mut machines = shop();
+    machines[0].spaces[0].2.truncate(1);
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.request_pane_close("w1:p1".into(), &mut out);
+    assert!(out.actions.is_empty());
+    dialog(&mut shell);
+    assert_eq!(ends(&press(&mut shell, b"\r")), [(0, vec!["t11".to_owned()])]);
+    assert!(shell.overlay.is_none());
+}
