@@ -44,6 +44,10 @@ cli_params! {
         pub workspace_id: String => Field::new(String::new())
             .input(bindings::workspace_id().value_name("WORKSPACE_ID")),
         pub label: String => Field::new(String::new()).input(bindings::label()),
+        /// The group that the workspace was in when somebody decided this, and empty for none. In another
+        /// one by then it gets no name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub seen_group: Option<String> => Field::new(None),
     }
 }
 

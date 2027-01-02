@@ -768,6 +768,15 @@ impl App {
         })
     }
 
+    /// The group of the workspace that gets a name, as it is now and as it has to be. Who gives the name
+    /// says what it was then, and else it is the one when the request came.
+    fn group_to_rename(&self, method: &Method) -> Option<(String, String)> {
+        let Method::WorkspaceRename(params) = method else { return None };
+        let id = self.public_workspace_id(self.parse_workspace_id(&params.workspace_id)?);
+        let now = self.group_of(&id).unwrap_or_default();
+        Some((now.clone(), params.seen_group.clone().unwrap_or(now)))
+    }
+
     /// The group of this workspace, when it has parts on several machines.
     pub(super) fn group_of(&self, workspace: &str) -> Option<String> {
         Some(self.on_core.as_ref()?.shared.for_windows().space(workspace)?.group()?.id)
@@ -1021,6 +1030,7 @@ impl App {
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
         let closes = self.closes(&request.method);
+        let renamed = self.group_to_rename(&request.method);
         let kept = match &request.method {
             Method::AgentDetach(target) => self.kept_child(&target.target),
             _ => None,
@@ -1036,7 +1046,11 @@ impl App {
                 return super::api::responses::encode_error(request.id, "agent_not_kept", text);
             }
         }
-        let answer = self.answer_as_change(id, |app, _| {
+        let answer = self.answer_as_change(id, |app, id| {
+            if app.group_to_rename(&request.method).map(|now| now.0) != renamed.as_ref().map(|seen| seen.1.clone()) {
+                let text = "the workspace is in another group now";
+                return super::api::responses::encode_error(id, "workspace_changed", text);
+            }
             app.answer_close(closes.as_ref(), request.clone(), &mut answer)
         });
         if let Some(id) = adopted {

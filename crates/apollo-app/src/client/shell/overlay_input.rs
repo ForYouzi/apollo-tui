@@ -260,11 +260,12 @@ impl ClientShellState {
         else {
             return;
         };
+        let seen_group = self.seen_group(&workspace_id);
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
             origin: None,
             title: "rename workspace",
             input: TextEditor::new(given_label(workspace.custom_label, &workspace.label), false),
-            target: ClientRenameTarget::Workspace { workspace_id },
+            target: ClientRenameTarget::Workspace { workspace_id, seen_group },
         }));
     }
 
@@ -871,11 +872,12 @@ impl ClientShellState {
                     env: Default::default(),
                 },
             )),
-            ClientRenameTarget::Workspace { workspace_id } => (!trimmed.is_empty()).then(|| {
+            ClientRenameTarget::Workspace { workspace_id, seen_group } => (!trimmed.is_empty()).then(|| {
                 crate::api::schema::Method::WorkspaceRename(
                     crate::api::schema::WorkspaceRenameParams {
                         workspace_id,
                         label: trimmed.to_owned(),
+                        seen_group,
                     },
                 )
             }),

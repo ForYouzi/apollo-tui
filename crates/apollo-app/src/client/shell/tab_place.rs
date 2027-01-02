@@ -829,7 +829,11 @@ impl ClientShellState {
         let is_dragged = match &self.chrome_drag {
             Some(
                 ClientChromeDrag::Tab { machine: of, dragged, .. } | ClientChromeDrag::Pane { machine: of, dragged, .. },
-            ) => of == machine || dragged.place.as_ref().is_some_and(is_of),
+            ) => {
+                // A tab that is held over another one is about that one too.
+                let is_over = dragged.over.as_ref().is_some_and(|(home, _)| home.0 == *machine);
+                of == machine || is_over || dragged.place.as_ref().is_some_and(is_of)
+            }
             _ => false,
         };
         if is_chosen {

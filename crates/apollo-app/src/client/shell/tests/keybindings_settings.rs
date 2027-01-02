@@ -1023,7 +1023,7 @@ fn prefix_p_opens_commands_in_apollo_without_switching_the_previous_tab() {
     let activate = shell.handle_input_bytes(b"\r");
     assert!(activate.actions.is_empty() && activate.requests.is_empty());
     assert!(
-        matches!(&shell.overlay,Some(ClientShellOverlay::Rename(ClientRenameOverlay {target:ClientRenameTarget::Workspace {workspace_id},..})) if workspace_id == "ws_1")
+        matches!(&shell.overlay,Some(ClientShellOverlay::Rename(ClientRenameOverlay {target:ClientRenameTarget::Workspace {workspace_id, ..},..})) if workspace_id == "ws_1")
     );
 }
 

@@ -203,6 +203,12 @@ impl ClientShellState {
         self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, "layout_not_written", title, why);
     }
 
+    /// The group of a workspace here, for whoever decides something about it: empty for none.
+    pub(super) fn seen_group(&self, workspace: &str) -> Option<String> {
+        self.core_of(&self.active_endpoint_id)?;
+        Some(spaces::group_of(&self.endpoints, (&self.active_endpoint_id, workspace)).unwrap_or_default())
+    }
+
     /// Gives a part its name that was away when the others got it, or that a program without marks
     /// named anew. Only machines that can be reached say such a name.
     pub(super) fn keep_names_equal(&mut self) {

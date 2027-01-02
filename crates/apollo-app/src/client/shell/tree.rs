@@ -417,8 +417,8 @@ pub(super) struct Tree {
     pub focus: Option<FocusPane>,
     pub workspace_only: bool,
     pub(super) pin: Option<WorkspaceNavigationTarget>,
-    /// The group of the pinned workspace: its parts on other machines belong to the pin.
-    pub(super) pin_group: Option<String>,
+    /// The core of the pinned workspace. Another one has other things with the same ids.
+    pub(super) pin_core: Option<String>,
     pub(super) pending_pin: Option<workspace_pin::PendingPin>,
     pub roster: Roster,
     pub(super) index_preview: Option<TreeId>,
@@ -762,7 +762,7 @@ impl ClientShellState {
             let shown_indices: HashSet<usize> = shown_entries.iter().map(|entry| entry.index).collect();
             for (ws_index, w) in s.workspaces.iter().enumerate() {
                 if shown_indices.contains(&ws_index)
-                    || pin.is_some_and(|p| !p.matches(id, &w.workspace_id))
+                    || !self.pin_has(id, &w.workspace_id)
                 {
                     continue;
                 }
@@ -776,7 +776,7 @@ impl ClientShellState {
             }
             for entry in shown_entries {
                 let w = &s.workspaces[entry.index];
-                if pin.is_some_and(|p| !p.matches(id, &w.workspace_id)) {
+                if !self.pin_has(id, &w.workspace_id) {
                     continue;
                 }
                 let workspace_ink = workspace_inks.get(&(i, w.workspace_id.as_str())).copied();
@@ -884,11 +884,11 @@ impl ClientShellState {
             }
             if let Some(facts) = e.facts.as_deref() {
                 for detached in &facts.detached_agents {
-                    if pin.is_some_and(|p| {
+                    if pin.is_some_and(|_| {
                         !detached
                             .origin_workspace_id
                             .as_deref()
-                            .is_some_and(|ws_id| p.matches(id, ws_id))
+                            .is_some_and(|ws_id| self.pin_has(id, ws_id))
                     }) {
                         continue;
                     }

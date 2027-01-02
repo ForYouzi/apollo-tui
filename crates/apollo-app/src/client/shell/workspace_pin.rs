@@ -46,7 +46,7 @@ impl ClientShellState {
     }
 
     pub(super) fn clear_workspace_pin(&mut self) {
-        (self.tree.pin, self.tree.pin_group) = (None, None);
+        (self.tree.pin, self.tree.pin_core) = (None, None);
         self.tree.pending_pin = None;
         self.tree.workspace_only = false;
         self.tree.dirty = true;
@@ -103,7 +103,7 @@ impl ClientShellState {
         }
     }
     fn set_pin(&mut self, target: WorkspaceNavigationTarget) {
-        self.tree.pin_group = spaces::group_of(&self.endpoints, (&target.endpoint_id, &target.workspace_id));
+        self.tree.pin_core = self.core_of(&target.endpoint_id);
         (self.tree.pin, self.tree.pending_pin) = (Some(target), None);
         self.tree.workspace_only = true;
         self.tree.dirty = true;
@@ -150,6 +150,7 @@ impl ClientShellState {
         if self.tree.pin.as_ref().is_some_and(|p| {
             p.endpoint_id != self.active_endpoint_id
                 || !self.navigation_target_valid(p)
+                || self.tree.pin_core != self.core_of(&p.endpoint_id)
                 || self
                     .snapshot
                     .as_ref()
@@ -556,10 +557,28 @@ impl ClientShellState {
 
     /// Whether this workspace is the pinned one, or a part of it on another machine.
     pub(super) fn pin_has(&self, endpoint: &ClientEndpointId, workspace: &str) -> bool {
-        let group = &self.tree.pin_group;
+        let is_reached = || {
+            let mut all = self.endpoints.iter().filter(|one| one.endpoint_id == *endpoint);
+            all.any(|one| one.reach() == ClientEndpointStatus::Online)
+        };
         self.tree.pin.as_ref().is_none_or(|pin| {
+            let own = (&pin.endpoint_id, pin.workspace_id.as_str());
             pin.matches(endpoint, workspace)
-                || group.is_some() && *group == spaces::group_of(&self.endpoints, (endpoint, workspace))
+                || spaces::is_one(&self.endpoints, own, (endpoint, workspace)) && is_reached()
+        })
+    }
+
+    /// Whether this is a helper without a pane that an agent of the pinned workspace started elsewhere.
+    fn pin_has_helper(&self, endpoint: &ClientEndpointId, id: &str) -> bool {
+        let helpers = spaces::far_helpers(&self.endpoints);
+        let helper = helpers.iter().find(|one| {
+            self.endpoints[one.endpoint].endpoint_id == *endpoint && one.agent.pane_id == id
+        });
+        let space = helper.and_then(|helper| {
+            spaces::space_of_helper(&self.tree.spaces, &self.endpoints, &helpers, &helper.starter)
+        });
+        space.is_some_and(|space| {
+            space.parts.iter().any(|part| self.pin_has(&self.endpoints[part.endpoint].endpoint_id, &part.workspace))
         })
     }
 
@@ -577,7 +596,7 @@ impl ClientShellState {
         let pane = |id: &String| {
             let panes = s.panes.iter().filter(|p| p.pane_id == *id).map(|p| &p.workspace_id);
             let agents = s.agents.iter().filter(|a| a.pane_id == *id).map(|a| &a.workspace_id);
-            panes.chain(agents).any(|workspace| self.pin_has(endpoint, workspace))
+            panes.chain(agents).any(|workspace| self.pin_has(endpoint, workspace)) || self.pin_has_helper(endpoint, id)
         };
         match t {
             ClientEndpointFocusTarget::Workspace(w) => self.pin_has(endpoint, w),

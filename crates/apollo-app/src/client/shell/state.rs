@@ -369,6 +369,8 @@ pub(super) enum ClientRenameTarget {
     },
     Workspace {
         workspace_id: String,
+        /// Its group when the person began: empty for none, and not there when nobody says it.
+        seen_group: Option<String>,
     },
     NewTab {
         workspace_id: String,
