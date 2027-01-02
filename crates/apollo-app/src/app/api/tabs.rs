@@ -214,6 +214,12 @@ impl App {
         let Some(tab_id) = self.public_tab_id(ws_idx, tab_idx) else {
             return tab_not_found(id, &target.tab_id);
         };
+        if let Some(seen) = self.seen_of_mixed_tab(ws_idx, tab_idx) {
+            return match self.close_seen_panes(&id, ws_idx, &seen) {
+                Ok(()) => encode_success(id, ResponseResult::Ok {}),
+                Err(answer) => answer,
+            };
+        }
         let workspace_id = self.public_workspace_id(ws_idx);
         let Some(ws) = self.state.workspaces.get(ws_idx) else {
             return tab_not_found(id, &target.tab_id);
@@ -283,6 +289,32 @@ impl App {
         encode_success(id, ResponseResult::Ok {})
     }
 
+    /// The panes of a tab that one sees in it, when others of it are seen on another machine.
+    fn seen_of_mixed_tab(&self, ws_idx: usize, tab_idx: usize) -> Option<Vec<crate::layout::PaneId>> {
+        let elsewhere = self.seen_elsewhere();
+        let tab = self.state.workspaces.get(ws_idx)?.tabs.get(tab_idx)?;
+        let all = tab.layout.pane_ids();
+        let is_seen = |id: &crate::layout::PaneId| {
+            tab.panes.get(id).is_none_or(|pane| !elsewhere.contains(&pane.attached_terminal_id))
+        };
+        let seen: Vec<_> = all.iter().copied().filter(is_seen).collect();
+        (seen.len() < all.len()).then_some(seen)
+    }
+
+    /// The tab stays for the others, and is in no bar.
+    fn close_seen_panes(&mut self, id: &str, ws_idx: usize, seen: &[crate::layout::PaneId]) -> Result<(), String> {
+        if seen.is_empty() {
+            let text = "all programs of this tab are shown on another machine; close them there";
+            return Err(encode_error(id.to_owned(), "shown_elsewhere", text));
+        }
+        for pane in seen {
+            if let Some(pane_id) = self.public_pane_id(ws_idx, *pane) {
+                self.close_pane(id.to_owned(), &crate::api::schema::PaneTarget { pane_id })?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn handle_tab_detach_close(
         &mut self,
         id: String,
@@ -298,13 +330,12 @@ impl App {
         let Some(ws) = self.state.workspaces.get(ws_idx) else {
             return tab_not_found(id, &params.tab_id);
         };
-        let closes_workspace = ws.tabs.len() <= 1;
+        let seen = self.seen_of_mixed_tab(ws_idx, tab_idx);
+        let closes_workspace = ws.tabs.len() <= 1 && seen.is_none();
         let terminal_ids = self.state.terminal_ids_for_tab(ws_idx, tab_idx);
-        let pane_ids = ws
-            .tabs
-            .get(tab_idx)
-            .map(|tab| tab.layout.pane_ids())
-            .unwrap_or_default();
+        let pane_ids = seen.clone().unwrap_or_else(|| {
+            ws.tabs.get(tab_idx).map(|tab| tab.layout.pane_ids()).unwrap_or_default()
+        });
 
         let close_indices = if closes_workspace {
             if params.close_group {
@@ -459,6 +490,12 @@ impl App {
             return encode_success(id, ResponseResult::TabDetached { detached_agents });
         }
 
+        if let Some(seen) = seen {
+            return match self.close_seen_panes(&id, ws_idx, &seen) {
+                Ok(()) => encode_success(id, ResponseResult::TabDetached { detached_agents }),
+                Err(answer) => answer,
+            };
+        }
         self.state.closed_whole.insert(tab_id.clone());
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return tab_not_found(id, &params.tab_id);

@@ -19,7 +19,7 @@ pub(crate) use api::test_support::exiting_test_command;
 pub(crate) use api::responses::encode_error;
 mod api_helpers;
 pub(crate) use api_helpers::MAX_METADATA_TOKEN_KEYS_PER_RESOURCE;
-mod closes;
+pub(crate) mod closes;
 mod creation;
 mod command_places;
 pub(crate) mod children;
@@ -137,6 +137,8 @@ pub struct App {
     pub(crate) api_rx: tokio::sync::mpsc::UnboundedReceiver<crate::api::ApiRequestMessage>,
     pub(crate) event_hub: crate::api::EventHub,
     on_core: Option<on_core::OnCore>,
+    /// Who asks now, for a close.
+    pub(crate) close_rules: closes::Rules,
     pub(crate) last_focus: Option<(usize, crate::layout::PaneId)>,
     pub(crate) policy: AppPolicy,
     pub(crate) agent_server_id: String,
@@ -550,6 +552,7 @@ impl App {
             api_rx,
             event_hub,
             on_core: None,
+            close_rules: Default::default(),
             last_focus: None,
             policy,
             render_notify,

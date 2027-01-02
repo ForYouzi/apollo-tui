@@ -15,7 +15,7 @@ use super::layout_writes::Look;
 use super::space_close::Ends;
 use super::spaces::Spaces;
 use super::*;
-use crate::api::schema::{AgentStatus, Method};
+use crate::api::schema::{AgentStatus, ApprovedClose, ApprovedProgram, Method};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CloseScope {
@@ -59,7 +59,21 @@ pub(super) struct Said {
     starts: BTreeSet<Told>,
     /// What ends once its machine is back.
     later: BTreeSet<Told>,
+    /// What goes on without its place.
+    kept: BTreeSet<Told>,
     stays: BTreeSet<Told>,
+}
+
+impl Said {
+    /// The same for the engine that has this core: what may lose its place there.
+    pub(super) fn approved(&self, core: &str) -> ApprovedClose {
+        let of = |all: &BTreeSet<Told>| all.iter().filter(|one| one.core == core).cloned().collect::<Vec<_>>();
+        let programs = of(&self.ends).into_iter().chain(of(&self.kept)).map(|one| {
+            (one.id, ApprovedProgram { agent: one.agent, name: one.given })
+        });
+        let starts = of(&self.starts).into_iter().map(|one| one.id);
+        ApprovedClose { programs: programs.collect(), starts: starts.collect() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -629,7 +643,7 @@ impl ClientShellState {
         for (real, runs, word) in &kept {
             let word = word.clone().unwrap_or_else(|| "goes on without a tab".to_owned());
             let goes_on = list(real, &Some(word.clone()));
-            plan.said.stays.insert(Told::new(core(real.0), runs, &goes_on, Some(&word)));
+            plan.said.kept.insert(Told::new(core(real.0), runs, &goes_on, Some(&word)));
             plan.stays.push(goes_on);
         }
         for (real, runs, word) in &stays {
@@ -657,7 +671,9 @@ impl ClientShellState {
         }
         for (at, op, start) in &goes_on {
             let stays = self.start_listed(endpoint(*at), start);
-            plan.said.stays.insert(Told::new(core(*at), op, &stays, None));
+            // One that an agent keeps is not closed, and its engine asks for it all the same.
+            let list = if starts_stay { &mut plan.said.starts } else { &mut plan.said.stays };
+            list.insert(Told::new(core(*at), op, &stays, None));
             plan.stays.push(stays);
         }
         self.add_helpers(&mut plan, &mut ending, front);

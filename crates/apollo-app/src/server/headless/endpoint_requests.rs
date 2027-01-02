@@ -136,7 +136,7 @@ impl HeadlessServer {
         if !surface_active {
             // Nothing of this server is in front of the person, so the focus, the sizes and who leads
             // stay as they are.
-            let message = api::ApiRequestMessage { request: *request, respond_to };
+            let message = api::ApiRequestMessage { limit: None, request: *request, respond_to };
             return self.handle_api_request_with_shutdown_check_inner(message, false, true);
         }
         let foreground_changed = self.promote_client_to_foreground(client_id);
@@ -144,6 +144,7 @@ impl HeadlessServer {
             | self.handle_client_shell_api_request(
                 client_id,
                 api::ApiRequestMessage {
+                    limit: None,
                     request: *request,
                     respond_to,
                 },

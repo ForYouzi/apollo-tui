@@ -94,7 +94,7 @@ impl ClientShellState {
             return None;
         }
         let parts = plan.jobs.into_iter().flatten().collect();
-        self.write_closes(parts, keep, Then::Close(id));
+        self.write_closes(parts, keep, &plan.said, Then::Close(id));
         None
     }
 

@@ -296,6 +296,14 @@ mod tests {
             assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");
         }
 
+        // A window gives these their new fields only for an engine that tells its layout, and no released
+        // one does. The fields are not required.
+        let mut expected = expected;
+        for (method, digest) in [("workspace.rename", "0ec7e64dc8b1903c616fae52242d8f7d69018e7a0c8d7d73f29f7575cb97d942"), ("worktree.remove", "e3bdd57bb25d01c3bce920bf8ea85db8b37185ab05684068e66381415ec12a80")] {
+            assert!(expected.remove(method).is_some());
+            assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");
+        }
+
         assert_eq!(
             actual, expected,
             "an existing endpoint method changed shape; add load-bearing behavior as a new advertised method or explicitly gate new fields"

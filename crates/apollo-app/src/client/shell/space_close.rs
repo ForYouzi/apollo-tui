@@ -173,7 +173,7 @@ impl ClientShellState {
     fn close_parts(&mut self, scope: CloseScope, plan: ClosePlan) {
         self.late_close.asks_now();
         for job in plan.jobs {
-            self.write_closes(job, Keep::Nothing, Then::SpaceClosed(scope.clone()));
+            self.write_closes(job, Keep::Nothing, &plan.said, Then::SpaceClosed(scope.clone()));
         }
     }
 
@@ -264,7 +264,7 @@ impl ClientShellState {
         let now = std::time::Instant::now();
         let is_away = spaces::away(endpoint, now).is_some();
         let names = facts.and_then(|facts| facts.names.get(pane));
-        let is_given = |label: Option<&String>| names.map_or(label.is_some(), |names| names.given);
+        let is_given = names.is_some_and(|names| names.given);
         let machine = (!endpoint.endpoint_id.is_local()).then(|| endpoint.endpoint_id.clone());
         let agents = snapshot.into_iter().flat_map(|snapshot| &snapshot.agents);
         let far = facts.into_iter().flat_map(|facts| &facts.from_far).map(|far| &far.agent);
@@ -278,7 +278,7 @@ impl ClientShellState {
                 cli: tree::cli_kind(agent),
                 agent: agent.agent.clone(),
                 name: tree::short_name(facts, agent).to_owned(),
-                is_given: is_given(agent.name.as_ref()),
+                is_given,
                 status: if is_away { AgentStatus::Unknown } else { agent.agent_status },
                 says: age.map_or_else(|| word.to_owned(), |age| format!("{word} · {}", age.label(now))),
                 machine,
@@ -299,7 +299,7 @@ impl ClientShellState {
             cli: None,
             agent: None,
             name: found.map_or_else(|| pane.to_owned(), |one| tree::terminal_name(endpoint, one)),
-            is_given: is_given(found.and_then(|one| one.label.as_ref())),
+            is_given,
             status: AgentStatus::Unknown,
             says,
             machine,

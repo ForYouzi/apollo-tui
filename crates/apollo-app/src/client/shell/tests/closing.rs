@@ -402,7 +402,7 @@ fn a_close_that_waits_ends_with_the_line() {
     lines(&mut shell);
     let what = What::Pane("w1:p1".into());
     let part = vec![(id(1), vec![super::close_plan::close(what, vec!["t11".into()], Vec::new())])];
-    shell.write_closes(part, Keep::Nothing, super::layout_writes::Then::SpaceClosed(CloseScope::Machine((id(1), "w1".into()))));
+    shell.write_closes(part, Keep::Nothing, &Default::default(), super::layout_writes::Then::SpaceClosed(CloseScope::Machine((id(1), "w1".into()))));
     shell.set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
     shell.set_endpoint_status(&id(1), ClientEndpointStatus::Online);
     let endpoints = crate::client::endpoint::EndpointRegistry::empty();
@@ -675,7 +675,7 @@ fn a_close_goes_on_without_what_is_gone_and_stops_when_any_of_its_machines_is_lo
     };
     let then = || super::layout_writes::Then::SpaceClosed(CloseScope::Machine((id(1), "w1".into())));
     let both = vec![(id(1), vec![close("w1:p1", "t11"), close("w1:p2", "t12")])];
-    shell.write_closes(both, Keep::Nothing, then());
+    shell.write_closes(both, Keep::Nothing, &Default::default(), then());
     let sent = shell.layout_writes.send_for_test(1);
     let gone = crate::protocol::endpoint::EndpointLayoutError {
         refused: Some((0, Refused::NotFound("w1:p1".into()))),
@@ -692,7 +692,7 @@ fn a_close_goes_on_without_what_is_gone_and_stops_when_any_of_its_machines_is_lo
     assert_eq!(shell.layout_writes.take_waiting(), [(id(1), vec![close("w1:p2", "t12")])], "the other one still ends");
 
     let parts = vec![(id(1), vec![close("w1:p1", "t11")]), (id(0), vec![close("w1:p1", "t11")])];
-    shell.write_closes(parts, Keep::Nothing, then());
+    shell.write_closes(parts, Keep::Nothing, &Default::default(), then());
     shell.set_endpoint_status(&id(0), ClientEndpointStatus::Reconnecting);
     let endpoints = crate::client::endpoint::EndpointRegistry::empty();
     shell.send_layout_writes(&endpoints, std::time::Instant::now());
@@ -711,4 +711,21 @@ fn the_last_pane_closes_with_one_yes() {
     dialog(&mut shell);
     assert_eq!(ends(&press(&mut shell, b"\r")), [(0, vec!["t11".to_owned()])]);
     assert!(shell.overlay.is_none());
+}
+
+#[test]
+fn each_engine_gets_what_the_person_read() {
+    let machines = shop();
+    let mut all = layouts(&machines);
+    show(&mut all, (1, "w1:p1"), (0, "w1:t1"), 1);
+    let shell = window(&machines, all);
+    let plan = |keep| shell.close_plan(&CloseScope::Tab((id(0), "w1:t1".into()), keep)).unwrap().said;
+    let agent = |kind: &str| crate::api::schema::ApprovedProgram { agent: Some(kind.into()), name: None };
+    let here = plan(Keep::Nothing).approved(CORES[0]);
+    assert_eq!(here.programs, [("t11".to_owned(), agent("claude"))].into());
+    let there = plan(Keep::Nothing).approved(CORES[1]);
+    assert!(there.programs.contains_key("t11") && !there.programs.contains_key("t12"), "{there:?}");
+    // Those that only leave their place are in it too.
+    assert_eq!(plan(Keep::Agents).approved(CORES[0]), here);
+    assert!(plan(Keep::Agents).approved(CORES[2]).programs.is_empty());
 }

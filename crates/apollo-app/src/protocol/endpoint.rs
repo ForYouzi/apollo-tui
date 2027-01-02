@@ -68,6 +68,9 @@ pub struct EndpointLayoutWrite {
     /// The id of the core that the window saw there: another one writes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
+    /// What these closes may end, or take out of its pane. With anything else in there nothing is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<crate::api::schema::ApprovedClose>,
     /// Workspaces that get a mark, with the group that the window saw each of them in. The server looks
     /// at that in each layout that it reads for this write. In another group nothing is written.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

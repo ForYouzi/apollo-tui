@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use apollo_layout::{tidy, Intent, Made, Refused, Source};
 
-use super::close_plan::Keep;
+use super::close_plan::{Keep, Said};
 use super::far_panes::control;
 use super::*;
+use crate::api::schema::ApprovedClose;
 use crate::app::on_core::ANOTHER_CORE;
 use crate::client::endpoint::EndpointRegistry;
 use crate::protocol::endpoint::{
@@ -65,6 +66,11 @@ impl Look {
         mixed.map(|(machine, ..)| machine.clone()).collect()
     }
 
+    /// The group of a workspace there.
+    pub(super) fn group_of(&self, at: usize, workspace: &str) -> Option<String> {
+        Some(self.machines[at].1.layout.space(workspace)?.group()?.id)
+    }
+
     /// By the clock of this computer.
     pub(super) fn now_ms(&self) -> u64 {
         self.now_ms.max(0) as u64
@@ -89,8 +95,8 @@ pub(super) enum Then {
     Say(&'static str),
 }
 
-/// For each machine its workspaces, with the group of each.
-type Groups = HashMap<ClientEndpointId, BTreeMap<String, Option<String>>>;
+/// Workspaces of one machine, with the group of each.
+pub(super) type Groups = BTreeMap<String, Option<String>>;
 
 /// Parts that are written one after the other. The next one is for after the one before it, so the
 /// first that fails is the last.
@@ -101,9 +107,10 @@ struct Job {
     read: Vec<(ClientEndpointId, SharedLayout)>,
     /// The core of each machine when this was decided. Another one has other things with the same ids.
     cores: HashMap<ClientEndpointId, String>,
-    /// The workspaces that get a mark, with the group of each at that time.
-    groups: Groups,
-    /// Those that are in another group by then are left out. Else nothing is written there.
+    /// For each part the groups in which its workspaces have to be by then. Empty for one without marks.
+    groups: VecDeque<Groups>,
+    /// Those that are in another group by then are left out. Else nothing is written there, and nothing
+    /// after it.
     skips: bool,
     close: Option<Closing>,
     then: Then,
@@ -113,6 +120,8 @@ struct Closing {
     /// The line to each machine when the person said yes.
     lines: HashMap<ClientEndpointId, Option<Line>>,
     keep: Keep,
+    /// What the person was told of each machine. Its engine looks at that again when it writes.
+    approved: HashMap<ClientEndpointId, ApprovedClose>,
 }
 
 /// Its connection, and how often it was lost.
@@ -161,8 +170,8 @@ impl LayoutWrites {
     }
 
     /// The group that each job expects of the workspaces that get a mark, and whether it skips others.
-    pub(super) fn expected(&self) -> Vec<(Groups, bool)> {
-        self.waiting.iter().map(|job| (job.groups.clone(), job.skips)).collect()
+    pub(super) fn expected(&self) -> Vec<(Vec<Groups>, bool)> {
+        self.waiting.iter().map(|job| (job.groups.iter().cloned().collect(), job.skips)).collect()
     }
 
     /// As if the next part went out. Gives the number of the write.
@@ -232,19 +241,24 @@ impl ClientShellState {
         skips: bool,
         then: Then,
     ) {
-        let groups = parts.iter().filter_map(|(machine, intents)| {
-            let layout = &look.machines[look.at(machine)?].1.layout;
+        let groups = parts.iter().map(|(machine, intents)| {
             let marked = intents.iter().filter_map(|intent| match intent {
                 Intent::Group { workspace, group: Some(_) } => {
-                    let now = layout.space(workspace)?.group().map(|group| group.id);
-                    Some((workspace.clone(), now))
+                    Some((workspace.clone(), look.group_of(look.at(machine)?, workspace)))
                 }
                 _ => None,
             });
-            Some((machine.clone(), marked.collect()))
+            marked.collect()
         });
         let groups = groups.collect();
         let job = Job { groups, skips, ..self.job(parts, then) };
+        self.layout_writes.waiting.push_back(job);
+    }
+
+    /// Steps that go on only while each workspace in them is in the group that it says.
+    pub(super) fn write_steps(&mut self, steps: Vec<(ClientEndpointId, Vec<Intent>, Groups)>, then: Then) {
+        let (parts, groups) = steps.into_iter().map(|(machine, intents, groups)| ((machine, intents), groups)).unzip();
+        let job = Job { groups, ..self.job(parts, then) };
         self.layout_writes.waiting.push_back(job);
     }
 
@@ -370,9 +384,11 @@ impl ClientShellState {
             self.layout_writes.last += 1;
             let id = self.layout_writes.last;
             let keep_agents = job.close.as_ref().and_then(|close| close.keep.wire());
-            let groups = job.groups.get(&machine).cloned().unwrap_or_default();
+            let approved = job.close.as_ref().and_then(|close| close.approved.get(&machine).cloned());
+            let groups = job.groups.pop_front().unwrap_or_default();
             let sent = if job.close.is_some() { intents.clone() } else { Vec::new() };
-            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents, core, groups, skips: job.skips };
+            let skips = job.skips;
+            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents, approved, core, groups, skips };
             messages.push((machine.clone(), control(LAYOUT_WRITE_KIND, &write)));
             self.layout_writes.sent.insert(id, Sent { machine, generation, job, intents: sent });
         }
@@ -401,6 +417,7 @@ impl ClientShellState {
             intents.remove(at);
             if intents.iter().any(|intent| matches!(intent, Intent::Close { .. } | Intent::Hide { .. })) {
                 job.parts.push_front((machine.clone(), intents));
+                job.groups.push_front(Groups::default());
             } else {
                 job.made.push(Vec::new());
             }
@@ -442,9 +459,12 @@ impl ClientShellState {
 
     /// The same for what a person closed. A part that finds nothing to change any more is done. One whose
     /// machine was away since is not written later.
-    pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, keep: Keep, then: Then) {
+    pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, keep: Keep, said: &Said, then: Then) {
         let lines = parts.iter().map(|(machine, _)| (machine.clone(), self.line_of(machine))).collect();
-        let close = Some(Closing { lines, keep });
+        let approved = parts.iter().filter_map(|(machine, _)| {
+            Some((machine.clone(), said.approved(&self.core_of(machine)?)))
+        });
+        let close = Some(Closing { lines, keep, approved: approved.collect() });
         self.layout_writes.waiting.push_back(Job { close, ..self.job(parts, then) });
     }
 

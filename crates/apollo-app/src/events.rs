@@ -46,6 +46,8 @@ pub struct ApiWorktreeRemoveRequest {
     pub panes: Vec<crate::layout::PaneId>,
     /// Those of them whose programs ended before.
     pub shutdown_panes: Vec<crate::layout::PaneId>,
+    /// What the answer says about programs that one sees on another machine, or of another one.
+    pub notes: Vec<String>,
     pub respond_to: std::sync::mpsc::Sender<String>,
     pub(crate) lease: Option<RepositoryLease>,
 }

@@ -419,9 +419,11 @@ impl ClientShellState {
                 return;
             }
         }
+        let core = self.core_of(&self.active_endpoint_id);
         let Some(ClientShellOverlay::WorktreeRemove(remove)) = self.overlay.as_mut() else {
             return;
         };
+        let approved = core.zip(remove.asked.as_ref()).map(|(core, said)| said.approved(&core));
         let workspace_id = remove.workspace_id.clone();
         let forced = remove.force_confirmation;
         remove.removing = true;
@@ -431,6 +433,8 @@ impl ClientShellState {
                 workspace_id,
                 force: forced,
                 trust_repository: false,
+                approved,
+                named: None,
             }),
             PendingEndpointKind::WorktreeRemove { forced },
             outcome,
@@ -582,6 +586,20 @@ impl ClientShellState {
                     remove.force_confirmation = true;
                     remove.error = None;
                 }
+                true
+            }
+            // Something began there after the last look of this window.
+            (PendingEndpointKind::WorktreeRemove { .. }, Err(error))
+                if error.code.as_deref() == Some("worktree_changed")
+                    && matches!(self.overlay, Some(ClientShellOverlay::WorktreeRemove(_))) =>
+            {
+                let origin = self.worktree_origin();
+                let Some(ClientShellOverlay::WorktreeRemove(remove)) = self.overlay.take() else { return false };
+                let machine = self.active_endpoint_id.clone();
+                let scope = CloseScope::Workspaces(machine, vec![remove.workspace_id], Keep::Nothing);
+                self.ask_worktree_remove(scope, remove.path, remove.asked.as_ref());
+                self.say_not_done("The worktree was not removed yet", "Something changed there. Look again.");
+                self.set_worktree_origin(origin);
                 true
             }
             (PendingEndpointKind::WorktreeRemove { .. }, Err(error)) => {

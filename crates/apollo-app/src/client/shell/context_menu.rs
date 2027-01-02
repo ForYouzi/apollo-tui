@@ -723,11 +723,12 @@ impl ClientShellState {
                         overlay_input::given_label(workspace.custom_label, &workspace.label).to_owned()
                     });
                 if let Some(label) = label {
+                    let seen_group = self.seen_group(&workspace_id);
                     self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
                         origin: None,
                         title: "rename workspace",
                         input: TextEditor::new(&label, false),
-                        target: ClientRenameTarget::Workspace { workspace_id },
+                        target: ClientRenameTarget::Workspace { workspace_id, seen_group },
                     }));
                 }
             }

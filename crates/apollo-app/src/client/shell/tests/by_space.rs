@@ -801,7 +801,8 @@ fn the_palette_and_the_menu_lead_to_a_join() {
     let frame = shell.compose(120, 50).unwrap();
     present_shell_test_frame(&mut shell, frame);
     shell.handle_input_bytes(b"\r");
-    let parts = shell.layout_writes.take_waiting();
+    let mut parts = shell.layout_writes.take_waiting();
+    parts.retain(|(_, intents)| !intents.is_empty());
     assert_eq!(parts.iter().map(|(machine, _)| machine.clone()).collect::<Vec<_>>(), [id(0), id(1)]);
     shell.open_workspace_context_menu("w1".into(), 1, 1);
     let Some(ClientShellOverlay::ContextMenu(menu)) = &shell.overlay else { panic!("no menu") };

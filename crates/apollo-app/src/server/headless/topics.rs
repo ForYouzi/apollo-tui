@@ -74,6 +74,7 @@ impl HeadlessServer {
             return false;
         };
         self.answer_public_request(api::ApiRequestMessage {
+            limit: None,
             request,
             respond_to: std::sync::mpsc::channel().0,
         })
