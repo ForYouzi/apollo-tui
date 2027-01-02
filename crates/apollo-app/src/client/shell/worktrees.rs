@@ -407,17 +407,21 @@ impl ClientShellState {
         let machine = self.active_endpoint_id.clone();
         let scope = CloseScope::Workspaces(machine, vec![remove.workspace_id.clone()], Keep::Nothing);
         let plan = self.close_plan(&scope);
-        if remove.asked.is_some() && !matches!(plan, Err(NoPlan::Older)) {
-            let said = plan.ok().map(|plan| plan.said);
-            if said != remove.asked {
-                let (path, told) = (remove.path.clone(), remove.asked.clone());
-                self.overlay = None;
-                self.ask_worktree_remove(scope, path, told.as_ref());
+        let is_same = match (&plan, &remove.asked) {
+            (Ok(plan), Some(said)) => plan.said == *said,
+            (Err(NoPlan::Older), None) => true,
+            _ => false,
+        };
+        if !is_same {
+            let (path, told) = (remove.path.clone(), remove.asked.clone().unwrap_or_default());
+            self.overlay = None;
+            self.ask_worktree_remove(scope, path, Some(&told));
+            if self.overlay.is_some() {
                 self.say_not_done("The worktree was not removed yet", "Something changed there. Look again.");
-                self.set_worktree_origin(origin);
-                outcome.repaint = true;
-                return;
             }
+            self.set_worktree_origin(origin);
+            outcome.repaint = true;
+            return;
         }
         let core = self.core_of(&self.active_endpoint_id);
         let Some(ClientShellOverlay::WorktreeRemove(remove)) = self.overlay.as_mut() else {

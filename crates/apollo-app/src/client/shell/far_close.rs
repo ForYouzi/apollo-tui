@@ -70,7 +70,8 @@ impl ClientShellState {
         };
         // An engine from before these writes knows only the request.
         let can_name = self.methods_of(&machine, "workspace.add_part");
-        if !plan.is_mixed && !(asked.is_some() && can_name) {
+        let is_same = asked.as_ref().is_none_or(|(told, said)| *told == scope && *said == plan.said);
+        if is_same && !plan.is_mixed && !(asked.is_some() && can_name) {
             return Some(action);
         }
         if !plan.keeps_space && self.closes_a_group(&machine, &request.method) {
@@ -87,7 +88,7 @@ impl ClientShellState {
             places: plan.places,
         };
         self.layout_writes.closes.held.insert(id.clone(), held);
-        if asked.is_some_and(|(told, said)| told != scope || said != plan.said) {
+        if !is_same {
             let refused = Some(Refused::Changed);
             let failed = Failed { machine, written: 0, is_unknown: false, refused, message: String::new() };
             self.far_is_closed(&id, Some(failed));
