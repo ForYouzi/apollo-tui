@@ -956,7 +956,7 @@ impl ClientShellState {
                 self.hits.help_scrollbar = rendered.help_scrollbar;
                 self.hits.help_scroll_metrics = rendered.help_scroll_metrics;
                 self.hits.help_max_scroll = rendered.help_max_scroll;
-                close_max_scroll = rendered.close_list_max_scroll;
+                close_max_scroll = rendered.close_list_lines;
                 about_max_scroll = rendered.about_max_scroll;
                 self.hits.settings_popup = rendered.settings_popup;
                 self.hits.settings_tabs = rendered.settings_tabs;
@@ -970,10 +970,8 @@ impl ClientShellState {
             view.scroll = view.scroll.min(max);
         }
         if let (Some(ClientShellOverlay::ConfirmClose(confirm)), Some(max)) = (self.overlay.as_mut(), close_max_scroll) {
-            self.hits.close_list_max_scroll = max;
             if let Some(list) = confirm.space.as_mut().or(confirm.list.as_mut()) {
-                list.scroll = list.scroll.min(max);
-                list.is_read |= list.scroll == max;
+                list.note_drawn(max.0, max.1);
             }
         }
         if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {

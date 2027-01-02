@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use apollo_layout::{tidy, Intent, Made, Refused, Source};
 
-use super::close_plan::Keep;
+use super::close_plan::{Keep, Said};
 use super::far_panes::control;
 use super::*;
+use crate::api::schema::ApprovedClose;
 use crate::app::on_core::ANOTHER_CORE;
 use crate::client::endpoint::EndpointRegistry;
 use crate::protocol::endpoint::{
@@ -116,15 +117,22 @@ struct Job {
 }
 
 struct Closing {
-    /// How often the line to each machine was lost when the person said yes.
-    lines: HashMap<ClientEndpointId, Option<u64>>,
+    /// The line to each machine when the person said yes.
+    lines: HashMap<ClientEndpointId, Option<Line>>,
     keep: Keep,
+    /// What the person was told of each machine. Its engine looks at that again when it writes.
+    approved: HashMap<ClientEndpointId, ApprovedClose>,
 }
+
+/// Its connection, and how often it was lost.
+type Line = (Option<u64>, u64);
 
 struct Sent {
     machine: ClientEndpointId,
     generation: u64,
     job: Job,
+    /// Of a close, as it can go on without one of them.
+    intents: Vec<Intent>,
 }
 
 #[derive(Debug)]
@@ -164,6 +172,15 @@ impl LayoutWrites {
     /// The group that each job expects of the workspaces that get a mark, and whether it skips others.
     pub(super) fn expected(&self) -> Vec<(Vec<Groups>, bool)> {
         self.waiting.iter().map(|job| (job.groups.iter().cloned().collect(), job.skips)).collect()
+    }
+
+    /// As if the next part went out. Gives the number of the write.
+    pub(super) fn send_for_test(&mut self, generation: u64) -> u64 {
+        let mut job = self.waiting.pop_front().expect("a job");
+        let (machine, intents) = job.parts.pop_front().expect("a part");
+        self.last += 1;
+        self.sent.insert(self.last, Sent { machine, generation, job, intents });
+        self.last
     }
 
     /// What goes on after the only job.
@@ -330,8 +347,15 @@ impl ClientShellState {
                 repaint |= self.layouts_are_written(job.then, Ok(job.made));
                 continue;
             };
-            let line = job.close.as_ref().and_then(|close| close.lines.get(&machine));
-            if line.is_some_and(|line| line.is_none() || *line != self.losses_of(&machine)) {
+            // What comes after this needs its machine too.
+            let needs = std::iter::once(&machine).chain(job.parts.iter().map(|(machine, _)| machine));
+            let lost = job.close.as_ref().and_then(|close| {
+                let is_lost = |machine: &&ClientEndpointId| {
+                    close.lines.get(machine).is_some_and(|line| line.is_none() || *line != self.line_of(machine))
+                };
+                needs.clone().find(is_lost)
+            });
+            if let Some(machine) = lost.cloned() {
                 let message = format!("{} went away meanwhile.", self.endpoint_label(&machine));
                 let failed = Failed { written: job.made.len(), machine, is_unknown: false, refused: None, message };
                 repaint |= self.layouts_are_written(job.then, Err(failed));
@@ -360,11 +384,13 @@ impl ClientShellState {
             self.layout_writes.last += 1;
             let id = self.layout_writes.last;
             let keep_agents = job.close.as_ref().and_then(|close| close.keep.wire());
+            let approved = job.close.as_ref().and_then(|close| close.approved.get(&machine).cloned());
             let groups = job.groups.pop_front().unwrap_or_default();
-            let approved = None;
-            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents, approved, core, groups, skips: job.skips };
+            let sent = if job.close.is_some() { intents.clone() } else { Vec::new() };
+            let skips = job.skips;
+            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents, approved, core, groups, skips };
             messages.push((machine.clone(), control(LAYOUT_WRITE_KIND, &write)));
-            self.layout_writes.sent.insert(id, Sent { machine, generation, job });
+            self.layout_writes.sent.insert(id, Sent { machine, generation, job, intents: sent });
         }
         (messages, repaint)
     }
@@ -380,14 +406,26 @@ impl ClientShellState {
         if sent.is_none_or(|sent| (&sent.machine, sent.generation) != (machine, generation)) {
             return false;
         }
-        let Sent { mut job, .. } = self.layout_writes.sent.remove(&written.id).expect("just seen");
+        let Sent { mut job, mut intents, .. } = self.layout_writes.sent.remove(&written.id).expect("just seen");
         let refused = written.error.as_ref().and_then(|error| error.refused.as_ref());
-        let is_gone = matches!(refused, Some((_, Refused::NotFound(_))));
-        match written.error {
-            // What is not there any more needs no close.
-            Some(error) if !(job.close.is_some() && is_gone) => {
-                self.layout_write_failed(machine.clone(), job, false, Some(error))
+        let gone = match (refused, &job.close) {
+            // What is not there any more needs no close. Nothing else of this write was done either.
+            (Some((at, Refused::NotFound(_))), Some(close)) if close.keep == Keep::Nothing => Some(*at),
+            _ => None,
+        };
+        if let Some(at) = gone.filter(|at| *at < intents.len()) {
+            intents.remove(at);
+            if intents.iter().any(|intent| matches!(intent, Intent::Close { .. } | Intent::Hide { .. })) {
+                job.parts.push_front((machine.clone(), intents));
+                job.groups.push_front(Groups::default());
+            } else {
+                job.made.push(Vec::new());
             }
+            self.layout_writes.waiting.push_front(job);
+            return false;
+        }
+        match written.error {
+            Some(error) => self.layout_write_failed(machine.clone(), job, false, Some(error)),
             _ => {
                 job.made.push(written.made);
                 job.read.extend(written.layout.map(|layout| (machine.clone(), layout)));
@@ -421,15 +459,18 @@ impl ClientShellState {
 
     /// The same for what a person closed. A part that finds nothing to change any more is done. One whose
     /// machine was away since is not written later.
-    pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, keep: Keep, then: Then) {
-        let lines = parts.iter().map(|(machine, _)| (machine.clone(), self.losses_of(machine))).collect();
-        let close = Some(Closing { lines, keep });
+    pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, keep: Keep, said: &Said, then: Then) {
+        let lines = parts.iter().map(|(machine, _)| (machine.clone(), self.line_of(machine))).collect();
+        let approved = parts.iter().filter_map(|(machine, _)| {
+            Some((machine.clone(), said.approved(&self.core_of(machine)?)))
+        });
+        let close = Some(Closing { lines, keep, approved: approved.collect() });
         self.layout_writes.waiting.push_back(Job { close, ..self.job(parts, then) });
     }
 
-    fn losses_of(&self, machine: &ClientEndpointId) -> Option<u64> {
+    fn line_of(&self, machine: &ClientEndpointId) -> Option<Line> {
         let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == *machine)?;
-        (endpoint.reach() == ClientEndpointStatus::Online).then_some(endpoint.losses)
+        (endpoint.reach() == ClientEndpointStatus::Online).then_some((endpoint.snapshot_generation, endpoint.losses))
     }
 
     /// Requests that waited, for the main loop.

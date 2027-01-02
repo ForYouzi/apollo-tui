@@ -21,7 +21,7 @@ struct HeldClose {
 #[derive(Default)]
 pub(super) struct Closes {
     /// What the person was told, by the ids of the requests, until these are dispatched.
-    approved: HashMap<String, Said>,
+    approved: HashMap<String, (CloseScope, Said)>,
     held: HashMap<String, HeldClose>,
 }
 
@@ -34,11 +34,11 @@ impl Closes {
 
 impl ClientShellState {
     /// This request closes what a person said yes to, and nothing else.
-    pub(super) fn approve(&mut self, actions: &[ClientShellAction], said: &Said) {
+    pub(super) fn approve(&mut self, actions: &[ClientShellAction], asked: &(CloseScope, Said)) {
         for action in actions {
             let ClientShellAction::Endpoint { endpoint_id, request, .. } = action else { continue };
             if self.close_scope_of(endpoint_id, &request.method).is_some() {
-                self.layout_writes.closes.approved.insert(request.id.clone(), said.clone());
+                self.layout_writes.closes.approved.insert(request.id.clone(), asked.clone());
             }
         }
     }
@@ -69,11 +69,11 @@ impl ClientShellState {
             }
         };
         // An engine from before these writes knows only the request.
-        let can_name = keep == Keep::Nothing && self.methods_of(&machine, "workspace.add_part");
+        let can_name = self.methods_of(&machine, "workspace.add_part");
         if !plan.is_mixed && !(asked.is_some() && can_name) {
             return Some(action);
         }
-        if matches!(scope, CloseScope::Tab(..)) && self.closes_a_group(&machine, &request.method) {
+        if !plan.keeps_space && self.closes_a_group(&machine, &request.method) {
             // The engine asks the same when such a tab is its alone.
             self.end_request(&boot_id, &id, "confirmation_required", String::new());
             return None;
@@ -87,26 +87,35 @@ impl ClientShellState {
             places: plan.places,
         };
         self.layout_writes.closes.held.insert(id.clone(), held);
-        if asked.is_some_and(|asked| asked != plan.said) {
+        if asked.is_some_and(|(told, said)| told != scope || said != plan.said) {
             let refused = Some(Refused::Changed);
             let failed = Failed { machine, written: 0, is_unknown: false, refused, message: String::new() };
             self.far_is_closed(&id, Some(failed));
             return None;
         }
         let parts = plan.jobs.into_iter().flatten().collect();
-        self.write_closes(parts, keep, Then::Close(id));
+        self.write_closes(parts, keep, &plan.said, Then::Close(id));
         None
     }
 
     /// Whether the last tab of a workspace goes that others were made from.
     fn closes_a_group(&self, machine: &ClientEndpointId, method: &Method) -> bool {
-        let (Method::TabClose(crate::api::schema::TabTarget { tab_id })
-        | Method::TabDetachClose(crate::api::schema::TabDetachCloseParams { tab_id, .. })) = method
-        else {
-            return false;
-        };
         let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == *machine);
         let Some(snapshot) = endpoint.and_then(|one| one.snapshot.as_deref()) else { return false };
+        let tab_id = match method {
+            Method::TabClose(target) => &target.tab_id,
+            Method::TabDetachClose(params) if !params.close_group => &params.tab_id,
+            // The last pane takes its tab along.
+            Method::PaneClose(target) => {
+                let pane = snapshot.panes.iter().find(|pane| pane.pane_id == target.pane_id);
+                let Some(pane) = pane else { return false };
+                if snapshot.panes.iter().filter(|one| one.tab_id == pane.tab_id).count() > 1 {
+                    return false;
+                }
+                &pane.tab_id
+            }
+            _ => return false,
+        };
         let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id == *tab_id) else { return false };
         let is_last = snapshot.tabs.iter().filter(|one| one.workspace_id == tab.workspace_id).count() == 1;
         let mut workspaces = snapshot.workspaces.iter();

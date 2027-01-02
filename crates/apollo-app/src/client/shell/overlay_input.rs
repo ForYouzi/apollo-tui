@@ -1,4 +1,4 @@
-use super::close_plan::{CloseScope, Keep, NoPlan, Said};
+use super::close_plan::{Asked, CloseScope, Keep, NoPlan};
 use super::space_close::CloseQuestion;
 use super::*;
 
@@ -988,7 +988,17 @@ impl ClientShellState {
         });
         if let Some((workspace_id, tab_id)) = target {
             if self.open_close_confirmation(workspace_id, Some(tab_id), None) {
+                // What goes out closes the pane, so the question is about that.
+                let scope = CloseScope::Pane((self.active_endpoint_id.clone(), pane_id.clone()));
+                let told = match &self.overlay {
+                    Some(ClientShellOverlay::ConfirmClose(confirm)) => match confirm.list {
+                        Some(_) => self.told_in_full(scope, &confirm.title, &confirm.detail),
+                        None => self.told_about(scope, &confirm.title, &confirm.detail),
+                    },
+                    _ => (None, None),
+                };
                 if let Some(ClientShellOverlay::ConfirmClose(confirm)) = self.overlay.as_mut() {
+                    (confirm.asked, confirm.list) = told;
                     if let Some(target) = confirm.tab_target.as_mut() {
                         target.pane_id = Some(pane_id);
                     }
@@ -1236,7 +1246,7 @@ impl ClientShellState {
         scope: CloseScope,
         title: &str,
         about: &str,
-    ) -> (Option<Box<(CloseScope, Said)>>, Option<Box<CloseQuestion>>) {
+    ) -> (Option<Box<Asked>>, Option<Box<CloseQuestion>>) {
         let (asked, list) = self.told_in_full(scope, title, about);
         (asked, list.filter(|list| list.plan.needs_list))
     }
@@ -1246,7 +1256,7 @@ impl ClientShellState {
         scope: CloseScope,
         title: &str,
         about: &str,
-    ) -> (Option<Box<(CloseScope, Said)>>, Option<Box<CloseQuestion>>) {
+    ) -> (Option<Box<Asked>>, Option<Box<CloseQuestion>>) {
         let Ok(plan) = self.close_plan(&scope) else {
             return (None, None);
         };
@@ -1332,15 +1342,14 @@ impl ClientShellState {
     /// Whether the person saw all that this question names.
     fn is_read(&self) -> bool {
         let Some(ClientShellOverlay::ConfirmClose(confirm)) = &self.overlay else { return true };
-        confirm.space.as_ref().or(confirm.list.as_ref()).is_none_or(|list| list.is_read)
+        confirm.space.as_ref().or(confirm.list.as_ref()).is_none_or(|list| list.is_read())
     }
 
     /// Whether there is a list that moves.
     pub(super) fn scroll_close_question(&mut self, lines: isize) -> bool {
-        let most = self.hits.close_list_max_scroll;
         let Some(ClientShellOverlay::ConfirmClose(confirm)) = &mut self.overlay else { return false };
         let Some(list) = confirm.space.as_mut().or(confirm.list.as_mut()) else { return false };
-        list.scroll = list.scroll.saturating_add_signed(lines).min(most);
+        list.scroll_by(lines);
         true
     }
 
@@ -1365,6 +1374,13 @@ impl ClientShellState {
         }
         if let Some(asked) = &confirm.asked {
             let (scope, said) = &**asked;
+            // A worktree can have been added to the group meanwhile.
+            let scope = &match scope {
+                CloseScope::Workspaces(machine, _, keep) if confirm.close_group => {
+                    CloseScope::Workspaces(machine.clone(), self.group_of(machine, &confirm.workspace_id), *keep)
+                }
+                scope => scope.clone(),
+            };
             match self.close_plan(scope) {
                 Ok(plan) if plan.said == *said => {}
                 Err(no @ (NoPlan::Away(_) | NoPlan::Unnamed)) => {
@@ -1380,10 +1396,8 @@ impl ClientShellState {
                     let panes = self.panes_of(&confirm);
                     let mut confirm = confirm;
                     let about = confirm.list.as_ref().map_or(confirm.detail.clone(), |list| list.about.clone());
-                    (confirm.asked, confirm.list) = match confirm.list {
-                        Some(_) => self.told_in_full(scope, &confirm.title, &about),
-                        None => self.told_about(scope, &confirm.title, &about),
-                    };
+                    // Now with every name: the short question had only a number.
+                    (confirm.asked, confirm.list) = self.told_in_full(scope, &confirm.title, &about);
                     if let Some(list) = &mut confirm.list {
                         list.again = true;
                     }
@@ -1449,7 +1463,7 @@ impl ClientShellState {
         let start = outcome.actions.len();
         self.push_endpoint_method(method, outcome);
         if let Some(asked) = confirm.asked {
-            self.approve(&outcome.actions[start..], &asked.1);
+            self.approve(&outcome.actions[start..], &asked);
         }
         if let Some(row) = confirm.origin {
             self.qualify_presented_request(row, outcome, start);

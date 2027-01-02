@@ -50,6 +50,14 @@ fn window(machines: &[Machine], layouts: Vec<Layout>) -> ClientShellState {
     shell
 }
 
+fn in_front(shell: &mut ClientShellState, facts: crate::protocol::endpoint::EndpointSnapshot) {
+    let mut surface = surface();
+    surface.projection_revision = facts.core.revision;
+    shell.install_endpoint_snapshot(&id(0), 1, facts, true);
+    shell.set_pane_surface(surface);
+    lines(shell);
+}
+
 /// What the main loop does with the keys.
 fn press(shell: &mut ClientShellState, keys: &[u8]) -> Parts {
     let out = shell.handle_input_bytes(keys);
@@ -394,7 +402,7 @@ fn a_close_that_waits_ends_with_the_line() {
     lines(&mut shell);
     let what = What::Pane("w1:p1".into());
     let part = vec![(id(1), vec![super::close_plan::close(what, vec!["t11".into()], Vec::new())])];
-    shell.write_closes(part, Keep::Nothing, super::layout_writes::Then::SpaceClosed(CloseScope::Machine((id(1), "w1".into()))));
+    shell.write_closes(part, Keep::Nothing, &Default::default(), super::layout_writes::Then::SpaceClosed(CloseScope::Machine((id(1), "w1".into()))));
     shell.set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
     shell.set_endpoint_status(&id(1), ClientEndpointStatus::Online);
     let endpoints = crate::client::endpoint::EndpointRegistry::empty();
@@ -502,4 +510,222 @@ fn the_last_tab_of_a_part_names_its_programs() {
     lines(&mut shell);
     let shown = asks_tab(&mut shell, "w1:t1");
     assert!(shown[0].starts_with("Close tab?") && shown.contains(&"Fix the login Working · 12m".into()), "{shown:?}");
+}
+
+#[test]
+fn a_title_that_changes_is_no_other_program() {
+    let machines = shop();
+    let named = |name: &str, given: bool| {
+        let mut facts = machines[0].facts();
+        facts.core.revision += 9;
+        let names = crate::api::schema::ShownNames { agent: name.into(), short: name.into(), given };
+        facts.session_facts.as_mut().unwrap().names.insert("w1:p1".into(), names);
+        facts
+    };
+    for (given, asks) in [(false, false), (true, true)] {
+        let mut shell = by_workspace(&machines);
+        let show = |shell: &mut ClientShellState, name: &str| {
+            let facts = named(name, given);
+            let mut surface = surface();
+            surface.projection_revision = facts.core.revision;
+            shell.install_endpoint_snapshot(&id(0), 1, facts, true);
+            shell.set_pane_surface(surface);
+            lines(shell);
+        };
+        show(&mut shell, "One");
+        shell.request_space_close(CloseScope::Space((id(0), "w1".into())), &mut ClientShellInput::default());
+        dialog(&mut shell);
+        show(&mut shell, "Two");
+        assert_eq!(press(&mut shell, b"\r").is_empty(), asks, "given: {given}");
+    }
+}
+
+#[test]
+fn a_worktree_that_was_added_since_is_asked_about() {
+    let mut shell = with_a_group();
+    let mut out = ClientShellInput::default();
+    let detach = TabDetachCloseParams { tab_id: "w1:t1".into(), all_panes: false, close_group: false };
+    shell.push_endpoint_method(Method::TabDetachClose(detach), &mut out);
+    dispatched(&mut shell, out.actions);
+    dialog(&mut shell);
+    // The third one of this repository.
+    let mut machines = shop();
+    machines[0].spaces[0].2.truncate(1);
+    machines[0].spaces[0].1 = None;
+    let one = machines[0].spaces[1].2.clone();
+    machines[0].spaces.push(("More", None, one));
+    let mut all = layouts(&machines);
+    show(&mut all, (1, "w1:p1"), (0, "w1:t1"), 1);
+    let mut facts = machines[0].facts();
+    facts.core.revision += 20;
+    facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap().layout = Arc::new(all[0].clone());
+    for (at, workspace) in facts.core.workspaces.iter_mut().enumerate() {
+        let is_linked_worktree = at > 0;
+        let (key, label) = ("repo".into(), "repo".into());
+        workspace.worktree = Some(crate::protocol::ClientShellWorktree { key, label, is_linked_worktree });
+    }
+    in_front(&mut shell, facts);
+    assert!(press(&mut shell, b"\r").is_empty());
+    let shown = dialog(&mut shell);
+    assert_eq!(shown[1], "Something changed there. Look again.");
+    let parts = press(&mut shell, b"\r");
+    assert_eq!(parts[0].1.len(), 3, "{parts:?}");
+}
+
+#[test]
+fn the_last_pane_of_a_worktree_group_asks_like_its_tab() {
+    let mut shell = with_a_group();
+    // Only the program of devbox is left in that tab.
+    let mut machines = shop();
+    machines[0].spaces[0].1 = None;
+    let mut all = layouts(&machines);
+    let place = show(&mut all, (1, "w1:p1"), (0, "w1:t1"), 1);
+    let mut value = serde_json::to_value(&all[0]).unwrap();
+    value["workspaces"][0]["tabs"].as_array_mut().unwrap().truncate(1);
+    let tab = &mut value["workspaces"][0]["tabs"][0];
+    tab["panes"].as_object_mut().unwrap().remove("w1:p1");
+    (tab["layout"], tab["root"]) = (json!({"pane": place}), json!(place));
+    let snapshot = shell.endpoints[0].snapshot.clone().unwrap();
+    let mut facts = machines[0].facts();
+    facts.core = *snapshot;
+    facts.core.revision += 20;
+    facts.core.panes[0].pane_id = place.clone();
+    facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap().layout = Arc::new(Layout::read(value).unwrap());
+    in_front(&mut shell, facts);
+    let mut out = ClientShellInput::default();
+    shell.push_endpoint_method(Method::PaneClose(crate::api::schema::PaneTarget { pane_id: place }), &mut out);
+    assert!(dispatched(&mut shell, out.actions).is_empty(), "nothing ends on devbox");
+    assert!(dialog(&mut shell)[0].starts_with("Close worktree group"));
+}
+
+#[test]
+fn nothing_closes_from_a_part_that_is_away() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    cut(&mut shell, 1, 5);
+    let scope = CloseScope::Space((id(1), "w1".into()));
+    shell.request_space_close(scope, &mut ClientShellInput::default());
+    assert!(shell.overlay.is_none());
+    assert!(notice(&shell).1.contains("devbox is away"), "{:?}", notice(&shell));
+}
+
+#[test]
+fn a_list_shows_every_line_before_a_yes_also_in_a_very_low_window() {
+    let mut machines = shop();
+    machines[0].spaces[0].2.clear();
+    let names: Vec<&'static str> = (0..14).map(|n| &*Box::leak(format!("Agent {n:02}").into_boxed_str())).collect();
+    for name in &names {
+        machines[0].spaces[0].2.push(super::by_space::runs(name, "claude", crate::api::schema::AgentStatus::Idle, 1));
+    }
+    let mut shell = by_workspace(&machines);
+    let text = |shell: &mut ClientShellState| {
+        let frame = shell.compose(110, 12).unwrap();
+        let text = frame_rows(&frame).join("\n");
+        present_shell_test_frame(shell, frame);
+        text
+    };
+    text(&mut shell);
+    shell.request_space_close(CloseScope::Space((id(0), "w1".into())), &mut ClientShellInput::default());
+    let mut seen = text(&mut shell);
+    // Two in one write, as keys that are held down come.
+    for _ in 0..40 {
+        if !press(&mut shell, b"\r\r").is_empty() {
+            break;
+        }
+        seen.push_str(&text(&mut shell));
+    }
+    assert!(shell.overlay.is_none(), "{seen}");
+    for name in names {
+        assert!(seen.contains(name), "{name}: {seen}");
+    }
+}
+
+#[test]
+fn a_start_beside_a_program_of_this_machine_runs_on_and_is_listed() {
+    let machines = shop();
+    let mut all = layouts(&machines);
+    let begin = Intent::Begin {
+        op: "op-1".into(),
+        content: Box::new(apollo_layout::Pane { argv: Some(vec!["htop".into()]), ..Default::default() }),
+        to: apollo_layout::Spot::Beside {
+            pane: "w1:p1".into(),
+            split: apollo_layout::Split::Right,
+            ratio: 0.5,
+            before: false,
+        },
+        by: apollo_layout::Writer::here("core-dev"),
+        now_ms: 1,
+    };
+    all[1] = all[1].apply(&begin).unwrap().layout;
+    let mut shell = window(&machines, all);
+    shell.request_space_close(CloseScope::Machine((id(1), "w1".into())), &mut ClientShellInput::default());
+    let shown = dialog(&mut shell);
+    let runs_on = shown.iter().position(|line| line == "Runs on").unwrap();
+    assert!(shown[runs_on..].iter().any(|line| line.contains("htop starts right now")), "{shown:?}");
+}
+
+#[test]
+fn a_close_goes_on_without_what_is_gone_and_stops_when_any_of_its_machines_is_lost() {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let close = |pane: &str, program: &str| {
+        super::close_plan::close(What::Pane(pane.into()), vec![program.into()], Vec::new())
+    };
+    let then = || super::layout_writes::Then::SpaceClosed(CloseScope::Machine((id(1), "w1".into())));
+    let both = vec![(id(1), vec![close("w1:p1", "t11"), close("w1:p2", "t12")])];
+    shell.write_closes(both, Keep::Nothing, &Default::default(), then());
+    let sent = shell.layout_writes.send_for_test(1);
+    let gone = crate::protocol::endpoint::EndpointLayoutError {
+        refused: Some((0, Refused::NotFound("w1:p1".into()))),
+        message: String::new(),
+    };
+    let answer = crate::protocol::endpoint::EndpointLayoutWritten {
+        boot_id: String::new(),
+        id: sent,
+        made: Vec::new(),
+        layout: None,
+        error: Some(gone),
+    };
+    shell.receive_layout_written(&id(1), 1, answer);
+    assert_eq!(shell.layout_writes.take_waiting(), [(id(1), vec![close("w1:p2", "t12")])], "the other one still ends");
+
+    let parts = vec![(id(1), vec![close("w1:p1", "t11")]), (id(0), vec![close("w1:p1", "t11")])];
+    shell.write_closes(parts, Keep::Nothing, &Default::default(), then());
+    shell.set_endpoint_status(&id(0), ClientEndpointStatus::Reconnecting);
+    let endpoints = crate::client::endpoint::EndpointRegistry::empty();
+    shell.send_layout_writes(&endpoints, std::time::Instant::now());
+    assert!(notice(&shell).1.contains("went away meanwhile"), "{:?}", notice(&shell));
+}
+
+#[test]
+fn the_last_pane_closes_with_one_yes() {
+    let mut machines = shop();
+    machines[0].spaces[0].2.truncate(1);
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.request_pane_close("w1:p1".into(), &mut out);
+    assert!(out.actions.is_empty());
+    dialog(&mut shell);
+    assert_eq!(ends(&press(&mut shell, b"\r")), [(0, vec!["t11".to_owned()])]);
+    assert!(shell.overlay.is_none());
+}
+
+#[test]
+fn each_engine_gets_what_the_person_read() {
+    let machines = shop();
+    let mut all = layouts(&machines);
+    show(&mut all, (1, "w1:p1"), (0, "w1:t1"), 1);
+    let shell = window(&machines, all);
+    let plan = |keep| shell.close_plan(&CloseScope::Tab((id(0), "w1:t1".into()), keep)).unwrap().said;
+    let agent = |kind: &str| crate::api::schema::ApprovedProgram { agent: Some(kind.into()), name: None };
+    let here = plan(Keep::Nothing).approved(CORES[0]);
+    assert_eq!(here.programs, [("t11".to_owned(), agent("claude"))].into());
+    let there = plan(Keep::Nothing).approved(CORES[1]);
+    assert!(there.programs.contains_key("t11") && !there.programs.contains_key("t12"), "{there:?}");
+    // Those that only leave their place are in it too.
+    assert_eq!(plan(Keep::Agents).approved(CORES[0]), here);
+    assert!(plan(Keep::Agents).approved(CORES[2]).programs.is_empty());
 }

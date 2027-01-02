@@ -15,7 +15,7 @@ use super::layout_writes::Look;
 use super::space_close::Ends;
 use super::spaces::Spaces;
 use super::*;
-use crate::api::schema::{AgentStatus, Method};
+use crate::api::schema::{AgentStatus, ApprovedClose, ApprovedProgram, Method};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CloseScope {
@@ -50,7 +50,8 @@ impl Keep {
 }
 
 /// What a person was told. Any difference to this is asked about: another program, and also one that
-/// is an agent since, has another name, or that one sees elsewhere.
+/// is an agent since, has another given name, or that one sees elsewhere. A title that a program changes
+/// while it works makes no other program of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Said {
     ends: BTreeSet<Told>,
@@ -58,23 +59,40 @@ pub(super) struct Said {
     starts: BTreeSet<Told>,
     /// What ends once its machine is back.
     later: BTreeSet<Told>,
+    /// What goes on without its place.
+    kept: BTreeSet<Told>,
     stays: BTreeSet<Told>,
 }
+
+impl Said {
+    /// The same for the engine that has this core: what may lose its place there.
+    pub(super) fn approved(&self, core: &str) -> ApprovedClose {
+        let of = |all: &BTreeSet<Told>| all.iter().filter(|one| one.core == core).cloned().collect::<Vec<_>>();
+        let programs = of(&self.ends).into_iter().chain(of(&self.kept)).map(|one| {
+            (one.id, ApprovedProgram { agent: one.agent, name: one.given })
+        });
+        let starts = of(&self.starts).into_iter().map(|one| one.id);
+        ApprovedClose { programs: programs.collect(), starts: starts.collect() }
+    }
+}
+
+/// What was asked, and what the person read.
+pub(super) type Asked = (CloseScope, Said);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Told {
     core: String,
     /// The terminal, or the id of a start.
     id: String,
-    name: String,
-    cli: Option<String>,
+    given: Option<String>,
+    agent: Option<String>,
     place: Option<String>,
 }
 
 impl Told {
     fn new(core: String, id: &str, ends: &Ends, place: Option<&String>) -> Self {
-        let cli = ends.cli.map(|cli| format!("{cli:?}"));
-        Self { core, id: id.to_owned(), name: ends.name.clone(), cli, place: place.cloned() }
+        let given = ends.is_given.then(|| ends.name.clone());
+        Self { core, id: id.to_owned(), given, agent: ends.agent.clone(), place: place.cloned() }
     }
 }
 
@@ -93,6 +111,8 @@ pub(super) struct ClosePlan {
     pub(super) left_tabs: Vec<Home>,
     /// The machine in front can't do it alone.
     pub(super) is_mixed: bool,
+    /// Its workspace stays, for a program in it that one sees elsewhere.
+    pub(super) keeps_space: bool,
     /// More than the names and numbers of a short question say.
     pub(super) needs_list: bool,
     /// Something in it is not what one sees there.
@@ -127,6 +147,8 @@ struct Draft<'a> {
     /// Programs that nobody here can name, as their machines are not in the list.
     unnamed: usize,
     starts: Vec<(usize, String, &'a Pending)>,
+    /// Starts that are not closed with it.
+    goes_on: Vec<(usize, String, &'a Pending)>,
     plan: ClosePlan,
 }
 
@@ -141,6 +163,17 @@ enum Real {
 fn program<'a>(source: &Source<'a>, pane: &str) -> Option<&'a str> {
     let layout = source.layout;
     layout.panes().find(|(_, _, id, _)| *id == pane).and_then(|(.., pane)| pane.terminal.as_deref())
+}
+
+/// Whether a start goes into this workspace.
+fn is_start_in(layout: &Layout, to: &Spot, workspace: &str) -> bool {
+    match to {
+        Spot::NewTab { workspace: one, .. } => one == workspace,
+        Spot::Again { pane } | Spot::Beside { pane, .. } => {
+            home_of(layout, layout.resolve(pane)).is_some_and(|(space, _)| space == workspace)
+        }
+        Spot::NewWorkspace { .. } => false,
+    }
 }
 
 /// The workspace and the tab of a pane.
@@ -159,14 +192,21 @@ impl<'a> Draft<'a> {
         self.shown.iter().find(|((one, real), _)| *one == at && real == pane).map(|(_, seen)| seen)
     }
 
-    fn start(&mut self, at: usize, is_in: impl Fn(&Layout, &Spot) -> bool) -> Vec<String> {
+    fn starts_in(&self, at: usize, is_in: impl Fn(&Layout, &Spot) -> bool) -> Vec<(usize, String, &'a Pending)> {
         let layout = self.sources[at].layout;
         let all = layout.pending.iter().filter(|(_, start)| {
             !start.closed && start.to.as_ref().is_some_and(|to| is_in(layout, to))
         });
-        let found: Vec<_> = all.collect();
-        self.starts.extend(found.iter().map(|(op, start)| (at, (*op).clone(), *start)));
-        found.into_iter().map(|(op, _)| op.clone()).collect()
+        all.map(|(op, start)| (at, op.clone(), start)).collect()
+    }
+
+    /// Notes these starts, which go with it, or run on where their machine is away.
+    fn start(&mut self, at: usize, is_in: impl Fn(&Layout, &Spot) -> bool) -> Vec<String> {
+        let found = self.starts_in(at, is_in);
+        let ops = found.iter().map(|(_, op, _)| op.clone()).collect();
+        let list = if self.sources[at].fresh { &mut self.starts } else { &mut self.goes_on };
+        list.extend(found);
+        ops
     }
 
     /// The programs of these that the write may end, also those that only run on.
@@ -238,6 +278,7 @@ impl ClientShellState {
             stays: Vec::new(),
             unnamed: 0,
             starts: Vec::new(),
+            goes_on: Vec::new(),
             plan: ClosePlan::default(),
         };
         let home = |machine: &ClientEndpointId| {
@@ -267,7 +308,11 @@ impl ClientShellState {
                 });
                 let parts: Option<Vec<_>> = parts.collect();
                 let parts = parts.ok_or(NoPlan::Gone)?;
+                // Which parts it has says the one that the person closes it from.
                 let at = look.at(&home.0).ok_or(NoPlan::Gone)?;
+                if !draft.sources[at].fresh {
+                    return Err(NoPlan::Away(home.0.clone()));
+                }
                 self.plan_spaces(draft, at, &parts, Keep::Nothing)
             }
             CloseScope::Machine((machine, workspace)) => {
@@ -412,6 +457,7 @@ impl ClientShellState {
             },
         });
         let mut intents: Vec<_> = leave.collect();
+        draft.plan.keeps_space = !moved.is_empty();
         // What starts there can be an agent. Only these writes keep it.
         draft.plan.is_mixed |= keep != Keep::Nothing && !starts.is_empty();
         intents.push(close(What::Tab(tab.id.clone()), draft.named(at), starts));
@@ -459,15 +505,10 @@ impl ClientShellState {
                 };
                 list.push((real, runs.clone(), word));
             }
+            let starts = draft.start(*at, |layout, to| is_start_in(layout, to, id));
             if !source.fresh {
                 continue;
             }
-            let has = |pane: &str| home_of(source.layout, pane).is_some_and(|(space, _)| space == id);
-            let starts = draft.start(*at, |layout, to| match to {
-                Spot::NewTab { workspace, .. } => workspace == id,
-                Spot::Again { pane } | Spot::Beside { pane, .. } => has(layout.resolve(pane)),
-                Spot::NewWorkspace { .. } => false,
-            });
             let panes: HashSet<&String> = space.tabs.iter().flat_map(|tab| tab.panes.keys()).collect();
             let own = draft.ends.iter().chain(&draft.kept).filter(|((one, pane), ..)| one == at && panes.contains(pane));
             let own = own.map(|(_, program, _)| program.clone()).collect();
@@ -521,7 +562,11 @@ impl ClientShellState {
                 }
                 continue;
             };
-            closes.push(close(What::Pane(pane.clone()), vec![runs.clone()], Vec::new()));
+            // One that starts in place of this program goes with it.
+            let again = draft.start(at, |layout, to| {
+                matches!(to, Spot::Again { pane: one } if layout.resolve(one) == pane)
+            });
+            closes.push(close(What::Pane(pane.clone()), vec![runs.clone()], again));
             let seen = draft.is_seen_at(at, pane).cloned();
             let mut word = None;
             if let Some(seen) = seen {
@@ -538,14 +583,16 @@ impl ClientShellState {
             }
             draft.ends.push(((at, pane.clone()), runs.clone(), word));
         }
-        // What starts there is not a program yet. It runs on, and the question says so.
-        draft.start(at, |_, to| matches!(to, Spot::NewTab { workspace: one, .. } if one == workspace));
+        // What starts beside them or in a tab of its own runs on, and the question says so.
+        draft.goes_on = draft.starts_in(at, |layout, to| {
+            !matches!(to, Spot::Again { .. }) && is_start_in(layout, to, workspace)
+        });
         if !closes.is_empty() {
             let mut job = vec![(machine, closes)];
             job.extend(hides);
             draft.plan.jobs.push(job);
         }
-        Ok(self.planned(draft, at, true))
+        Ok(self.planned(draft, at, false))
     }
 
     /// Where one sees a program that is not in its own tab.
@@ -570,7 +617,10 @@ impl ClientShellState {
     }
 
     fn planned(&self, draft: Draft<'_>, front: usize, starts_stay: bool) -> ClosePlan {
-        let Draft { look, sources, ends, kept, stays, unnamed, starts, mut plan, .. } = draft;
+        let Draft { look, sources, ends, kept, stays, unnamed, mut starts, mut goes_on, mut plan, .. } = draft;
+        if starts_stay {
+            goes_on.append(&mut starts);
+        }
         let endpoint = |at: usize| self.place_of_endpoint(look.machine(at)).expect("it gave its layout");
         let front = endpoint(front);
         let core = |at: usize| sources[at].core.to_owned();
@@ -582,9 +632,10 @@ impl ClientShellState {
             }
             ends
         };
-        plan.needs_list |= plan.is_mixed || !starts.is_empty() || unnamed > 0;
+        let is_starting = !starts.is_empty() || !goes_on.is_empty();
+        plan.needs_list |= plan.is_mixed || is_starting || unnamed > 0;
         let is_elsewhere = ends.iter().any(|(.., word)| word.is_some());
-        plan.surprises = is_elsewhere || unnamed > 0 || !stays.is_empty() || !starts.is_empty();
+        plan.surprises = is_elsewhere || unnamed > 0 || !stays.is_empty() || is_starting;
         let mut ending = HashSet::new();
         for (real, runs, word) in &ends {
             let ends = list(real, word);
@@ -595,7 +646,7 @@ impl ClientShellState {
         for (real, runs, word) in &kept {
             let word = word.clone().unwrap_or_else(|| "goes on without a tab".to_owned());
             let goes_on = list(real, &Some(word.clone()));
-            plan.said.stays.insert(Told::new(core(real.0), runs, &goes_on, Some(&word)));
+            plan.said.kept.insert(Told::new(core(real.0), runs, &goes_on, Some(&word)));
             plan.stays.push(goes_on);
         }
         for (real, runs, word) in &stays {
@@ -606,7 +657,9 @@ impl ClientShellState {
         for number in 0..unnamed {
             let stays = Ends {
                 cli: None,
+                agent: None,
                 name: "A program".to_owned(),
+                is_given: false,
                 status: AgentStatus::Unknown,
                 says: "its machine is not in your list".to_owned(),
                 machine: None,
@@ -617,7 +670,14 @@ impl ClientShellState {
         for (at, op, start) in &starts {
             let ends = self.start_listed(endpoint(*at), start);
             plan.said.starts.insert(Told::new(core(*at), op, &ends, None));
-            if starts_stay { plan.stays.push(ends) } else { plan.now.push(ends) }
+            plan.now.push(ends);
+        }
+        for (at, op, start) in &goes_on {
+            let stays = self.start_listed(endpoint(*at), start);
+            // One that an agent keeps is not closed, and its engine asks for it all the same.
+            let list = if starts_stay { &mut plan.said.starts } else { &mut plan.said.stays };
+            list.insert(Told::new(core(*at), op, &stays, None));
+            plan.stays.push(stays);
         }
         self.add_helpers(&mut plan, &mut ending, front);
         plan
@@ -632,7 +692,9 @@ impl ClientShellState {
         let machine = &self.endpoints[at].endpoint_id;
         Ends {
             cli: command.and_then(crate::detect::parse_canonical_agent_label),
+            agent: None,
             name: label.or(command).unwrap_or("A new terminal").to_owned(),
+            is_given: false,
             status: AgentStatus::Unknown,
             says: "starts right now".to_owned(),
             machine: (!machine.is_local()).then(|| machine.clone()),

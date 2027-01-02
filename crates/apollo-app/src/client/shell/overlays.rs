@@ -25,7 +25,8 @@ pub(crate) struct OverlayRender {
     pub(crate) help_scrollbar: Rect,
     pub(crate) help_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) help_max_scroll: usize,
-    pub(crate) close_list_max_scroll: Option<usize>,
+    /// How many lines of the list one sees, and how many there are.
+    pub(crate) close_list_lines: Option<(usize, usize)>,
     pub(crate) about_max_scroll: Option<u16>,
     pub(crate) settings_popup: Rect,
     pub(crate) settings_tabs: Vec<(Rect, ClientSettingsSection)>,
@@ -1235,10 +1236,12 @@ fn render_space_close(
         // In a low window the blank lines go first, then it scrolls.
         lines.retain(|line| !matches!(line, Line::Gap));
     }
-    let mut max = 0;
+    let all = lines.len().max(1);
+    let (mut max, mut shown_lines) = (0, all);
     if lines.len() > room {
         let shown = room.saturating_sub(1).max(1);
         max = lines.len() - shown;
+        shown_lines = shown;
         let first = question.scroll.min(max);
         lines.drain(..first);
         let more = lines.iter().skip(shown).filter(|line| matches!(line, Line::Program(_))).count();
@@ -1248,7 +1251,7 @@ fn render_space_close(
             more => format!("↓ {more} more. Read them all before you say yes."),
         }));
     }
-    let is_read = question.is_read || question.scroll >= max;
+    let is_read = question.is_read() || max == 0 || (question.scroll >= max && question.is_next_read(shown_lines, all));
     let mut looks = TreeHighlights::default();
     looks.refresh(p);
     let quiet = base.fg(p.subtext0);
@@ -1299,8 +1302,8 @@ fn render_space_close(
     let bold = |fg, bg| Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
     button(b, *yes, &ok, bold(p.fill_foreground(), p.red));
     button(b, *cancel, " esc cancel ", bold(p.text, p.surface0));
-    let close_list_max_scroll = Some(max);
-    Some(OverlayRender { area, primary: *yes, cancel: *cancel, close_list_max_scroll, ..OverlayRender::default() })
+    let close_list_lines = Some((shown_lines, all));
+    Some(OverlayRender { area, primary: *yes, cancel: *cancel, close_list_lines, ..OverlayRender::default() })
 }
 
 fn render_confirm_close_overlay(
