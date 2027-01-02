@@ -689,9 +689,9 @@ impl ClientShellState {
     /// The drag is over and nothing was put anywhere.
     pub(super) fn go_back(&mut self, back: Option<Back>, outcome: &mut ClientShellInput) {
         let Some(Back { pane: (machine, pane), previous_pane, moved_at }) = back else { return };
-        self.focus_or_activate(machine, ClientEndpointFocusTarget::Pane(pane.clone()), outcome);
+        self.focus_or_activate(machine.clone(), ClientEndpointFocusTarget::Pane(pane.clone()), outcome);
         self.moved_at = moved_at;
-        self.goes_back = Some((pane, previous_pane));
+        self.goes_back = Some(((machine, pane), previous_pane));
     }
 
     /// The pane that had the focus before this one. A tab that is only shown for a drag is none.
@@ -700,7 +700,7 @@ impl ClientShellState {
             return;
         }
         match self.goes_back.take() {
-            Some((pane, previous)) if now == Some(&pane) => self.previous_pane_id = previous,
+            Some(((_, pane), previous)) if now == Some(&pane) => self.previous_pane_id = previous,
             _ => self.previous_pane_id = Some(previous),
         }
     }

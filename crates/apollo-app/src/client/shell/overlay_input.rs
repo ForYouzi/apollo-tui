@@ -1460,6 +1460,13 @@ impl ClientShellState {
                 close_group: confirm.close_group,
             })
         };
+        // There was no layout for a list when it was asked, and now there is one.
+        let scope = self.close_scope_of(&self.active_endpoint_id, &method).filter(|_| confirm.asked.is_none());
+        if scope.is_some_and(|scope| self.close_plan(&scope).is_ok()) {
+            self.ask_close_again(&method);
+            self.say_not_done("Nothing was closed yet", "Something changed there. Look again.");
+            return;
+        }
         let start = outcome.actions.len();
         self.push_endpoint_method(method, outcome);
         if let Some(asked) = confirm.asked {
@@ -1491,6 +1498,9 @@ impl ClientShellState {
         let group = self.group_of(&self.active_endpoint_id, &workspace_id);
         let keep = if params.all_panes { Keep::All } else { Keep::Agents };
         let scope = CloseScope::Workspaces(self.active_endpoint_id.clone(), group, keep);
+        if self.cannot_close(&scope) {
+            return;
+        }
         let (asked, list) = self.told_about(scope, title, &detail);
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
@@ -1632,6 +1642,10 @@ impl ClientShellState {
             }
             None => CloseScope::Workspaces(here, vec![workspace_id.clone()], Keep::Nothing),
         };
+        // Nobody can say yes to what has no list.
+        if tab_target.is_none() && self.cannot_close(&scope) {
+            return false;
+        }
         // The last one of a part: its workspace goes on elsewhere, so a number of panes says too little.
         let (asked, list) = match stays {
             true => self.told_in_full(scope, title, &detail),

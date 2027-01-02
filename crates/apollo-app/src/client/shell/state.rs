@@ -1195,7 +1195,7 @@ pub(crate) struct ClientShellState {
     pub(super) overlay: Option<ClientShellOverlay>,
     pub(super) previous_pane_id: Option<String>,
     /// The pane to which a drag without a drop goes back, and the one before that.
-    pub(super) goes_back: Option<(String, Option<String>)>,
+    pub(super) goes_back: Option<((ClientEndpointId, String), Option<String>)>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
     pub(super) url_click_consumes_until_up: bool,
@@ -1637,8 +1637,9 @@ impl ClientShellState {
                 .startup_onboarding
                 .then_some(ClientShellOverlay::Onboarding);
         }
-        self.previous_pane_id = None;
-        self.goes_back = None;
+        // A drag that ended on another machine leaves no trace here.
+        self.goes_back.take_if(|((machine, _), _)| *machine != self.active_endpoint_id);
+        self.previous_pane_id = self.goes_back.as_ref().and_then(|(_, previous)| previous.clone());
         self.pane_mouse_gesture = None;
         self.link_hover = None;
         self.url_click_consumes_until_up = false;

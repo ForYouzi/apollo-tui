@@ -168,11 +168,16 @@ fn a_program_that_one_sees_in_another_tab_outlives_its_old_one() {
 
 /// The only tab here is mixed, and its workspace has a worktree made from it.
 fn with_a_group() -> ClientShellState {
+    with_a_group_and("w1:t1")
+}
+
+/// The same with the program of devbox in this tab.
+fn with_a_group_and(tab: &str) -> ClientShellState {
     let mut machines = shop();
     machines[0].spaces[0].2.truncate(1);
     machines[0].spaces[0].1 = None;
     let mut all = layouts(&machines);
-    show(&mut all, (1, "w1:p1"), (0, "w1:t1"), 1);
+    show(&mut all, (1, "w1:p1"), (0, tab), 1);
     let mut shell = window(&machines, all.clone());
     let mut facts = machines[0].facts();
     facts.core.revision += 9;
@@ -570,6 +575,53 @@ fn a_worktree_that_was_added_since_is_asked_about() {
     assert_eq!(shown[1], "Something changed there. Look again.");
     let parts = press(&mut shell, b"\r");
     assert_eq!(parts[0].1.len(), 3, "{parts:?}");
+}
+
+/// The engine asks back about the group, and another worktree of it shows a machine that is not read.
+#[test]
+fn a_group_that_nobody_can_list_is_not_asked_about() {
+    for closes_group in [false, true] {
+        let mut shell = with_a_group_and("w2:t1");
+        shell.retire_endpoint(&id(1));
+        shell.set_endpoint_status(&id(1), ClientEndpointStatus::Connecting);
+        lines(&mut shell);
+        let mut out = ClientShellInput::default();
+        if closes_group {
+            shell.request_workspace_close("w1".into(), Some(true), &mut out);
+        } else {
+            let detach = TabDetachCloseParams { tab_id: "w1:t1".into(), all_panes: false, close_group: false };
+            shell.push_endpoint_method(Method::TabDetachClose(detach), &mut out);
+            let [ClientShellAction::Endpoint { request, boot_id, .. }] = &out.actions[..] else { panic!() };
+            let code = Some("confirmation_required".to_owned());
+            let asks = ClientShellEndpointError { code, message: String::new() };
+            shell.handle_endpoint_result(boot_id, &request.id, Err(asks));
+        }
+        assert!(shell.overlay.is_none());
+        assert!(notice(&shell).1.contains("did not answer yet"), "{:?}", notice(&shell));
+    }
+}
+
+/// The layout came only after the question.
+#[test]
+fn a_question_without_a_list_closes_nothing_once_there_is_one() {
+    let mut shell = with_a_group();
+    let snapshot = shell.endpoints[0].snapshot.clone().unwrap();
+    let shared = shell.endpoints[0].facts.as_ref().unwrap().shared.clone();
+    let mut facts = shop()[0].facts();
+    facts.core = (*snapshot).clone();
+    facts.core.revision += 1;
+    let mut without = facts.clone();
+    without.session_facts.as_mut().unwrap().shared = None;
+    in_front(&mut shell, without);
+    shell.request_workspace_close("w1".into(), Some(true), &mut ClientShellInput::default());
+    assert!(matches!(&shell.overlay, Some(ClientShellOverlay::ConfirmClose(confirm)) if confirm.asked.is_none()));
+    facts.core.revision += 1;
+    facts.session_facts.as_mut().unwrap().shared = shared;
+    in_front(&mut shell, facts);
+    assert!(press(&mut shell, b"\r").is_empty(), "nobody saw what ends");
+    let shown = dialog(&mut shell);
+    assert!(shown.iter().any(|line| line.starts_with("Write the guide")), "{shown:?}");
+    assert!(!press(&mut shell, b"\r").is_empty());
 }
 
 #[test]

@@ -160,6 +160,75 @@ fn a_line_that_was_lost_there_does_not_end_here() {
     assert_eq!(desk.here.typed().concat_text(), "ls\n");
 }
 
+/// The person goes on with the line after a command of the window.
+#[test]
+fn a_command_of_the_window_does_not_end_a_line_that_was_lost() {
+    let mut desk = Desk::new();
+    desk.draws("w1:p1");
+    desk.connects(super::far_input::Full);
+    desk.types("rm x");
+    assert!(desk.told().unwrap().starts_with(NOT_SENT));
+    desk.types("\x02h\x1b[27u");
+    assert_eq!(desk.shell().mode, ClientShellMode::Terminal);
+    falls_back_here(&mut desk, 60);
+    desk.types("y\r");
+    assert_eq!(desk.here.typed(), []);
+    assert!(desk.shell().ahead.is_empty(), "it does not wait for the next pane either");
+}
+
+/// The window was elsewhere in between, and that engine still draws something else.
+#[test]
+fn an_answer_about_older_places_gives_a_program_no_keys() {
+    let mut desk = Desk::new();
+    desk.draws("w1:p1");
+    falls_back_here(&mut desk, 60);
+    desk.round();
+    desk.shell().install_endpoint_snapshot(&id(0), 1, mixed_here(61), true);
+    let mut tab = picture("w1:p8", 61);
+    tab.boot_id = "boot-1".into();
+    desk.shell().set_pane_surface(tab);
+    desk.round();
+    desk.types("ls\r");
+    assert_eq!(desk.there.typed(), [], "it did not answer to this yet");
+    desk.draws("w1:p1");
+    desk.plays();
+    assert_eq!(desk.there.typed().concat_text(), "ls\n");
+}
+
+/// This computer with the pane of devbox alone in its first tab.
+fn mixed_here(revision: u64) -> EndpointSnapshot {
+    let machines = shop();
+    let mut shell = by_workspace(&machines);
+    super::by_space::mixed(&mut shell, &machines, true);
+    let mut facts = machines[0].facts();
+    let endpoint = &shell.endpoints[0];
+    facts.core = (**endpoint.snapshot.as_ref().unwrap()).clone();
+    facts.core.revision = revision;
+    let layout = endpoint.facts.as_ref().unwrap().shared.as_ref().unwrap().layout.clone();
+    facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap().layout = layout;
+    facts
+}
+
+/// The tab is in front, its far pane is not drawn yet, and then that one ends.
+#[test]
+fn what_is_typed_before_a_far_pane_is_drawn_is_for_that_one_only() {
+    let mut desk = Desk::new();
+    falls_back_here(&mut desk, 60);
+    let to = Method::TabFocus(TabTarget { tab_id: "w1:t1".into() });
+    desk.shell().snapshot.as_mut().unwrap().focused_tab_id = Some("w1:t2".into());
+    desk.shell().push_endpoint_method(to, &mut ClientShellInput::default());
+    desk.shell().install_endpoint_snapshot(&id(0), 1, mixed_here(61), true);
+    let mut tab = picture("w1:p8", 61);
+    tab.boot_id = "boot-1".into();
+    desk.shell().set_pane_surface(tab);
+    desk.types("yes\r");
+    assert!(!desk.shell().ahead.is_empty());
+    falls_back_here(&mut desk, 62);
+    assert!(desk.shell().typed_ahead(Instant::now()).is_none(), "the next pane is another program");
+    assert!(desk.shell().ahead.is_empty());
+    assert!(desk.told().unwrap().starts_with(NOT_SENT));
+}
+
 /// The focus goes to a pane of this computer, and no person did that.
 fn falls_back_here(desk: &mut Desk, revision: u64) {
     let mut here = shop()[0].facts();
@@ -461,6 +530,8 @@ fn a_tab_that_only_hovers_changes_nothing() {
 fn a_drag_over_a_tab_of_another_machine_comes_back_too() {
     let mut shell = by_workspace(&shop());
     in_front(&mut shell, "w1:t1", "w1:p1", 30);
+    let last = Some("w1:p7".to_owned());
+    shell.previous_pane_id.clone_from(&last);
     let (from, (over, ..)) = (shell.hits.tabs[0].0, shell.hits.far_tabs[0].clone());
     click(&mut shell, (from.x + 2, from.y));
     drag(&mut shell, (from.x + 2, from.y + 6));
@@ -477,6 +548,9 @@ fn a_drag_over_a_tab_of_another_machine_comes_back_too() {
         matches!(action, ClientShellAction::ActivateEndpoint { endpoint_id, .. } if *endpoint_id == id(0))
     });
     assert!(goes_home && goes_to(&out, "w1:p1"), "{:?}", out.actions);
+    shell.goes_to_machine(&id(0), None, Instant::now());
+    assert!(shell.activate_endpoint_projection(&id(0)));
+    assert_eq!(shell.previous_pane_id, last, "the last pane is still that one");
 }
 
 #[test]

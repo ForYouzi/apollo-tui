@@ -172,8 +172,10 @@ impl Engine {
             return false;
         };
         let Some(pane) = pane else { return true };
-        // Its word counts, and not only that it was asked.
-        let placed = self.placed.as_ref().filter(|(on, _)| *on == generation);
+        // Its word about these places counts, and not only that it was asked.
+        let placed = self.placed.as_ref().filter(|(on, placed)| {
+            *on == generation && placed.boot_id == asked.places.boot_id && placed.serial == asked.places.serial
+        });
         placed.is_some_and(|(_, placed)| placed.panes.iter().any(|one| one == pane))
             && asked.places.places.iter().any(|place| place.pane_id == pane)
     }

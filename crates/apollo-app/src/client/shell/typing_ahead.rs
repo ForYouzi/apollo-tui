@@ -558,7 +558,10 @@ impl ClientShellState {
             self.ahead.goes_on(&event, now);
             return None;
         }
-        if !is_command {
+        if is_command {
+            // The person can go on with that line after it.
+            self.ahead.lost = self.ahead.lost.filter(|_| self.ends_early_line()).map(|_| now);
+        } else {
             self.ahead.refused = false;
             if let Some(last) = self.ahead.lone.take_if(|_| ends_line(&event).is_some()) {
                 if is_enter(&event) && now - last <= PAUSE {
@@ -596,7 +599,7 @@ impl ClientShellState {
             self.ahead.goes_on(&event, now);
             return Some(event);
         }
-        if self.mode != ClientShellMode::Prefix {
+        if !is_command {
             self.ahead.lost = None;
         }
         if let Some(ends) = ends_line(&event).filter(|_| !is_command) {
@@ -642,22 +645,30 @@ impl ClientShellState {
         Recipient { pane: pane.to_owned(), program }
     }
 
-    /// The program that gets what is typed now, when a person sees it.
+    /// The program that gets what is typed now, once a person sees it.
     fn recipient(&self) -> Option<Recipient> {
+        let chosen = self.chosen()?;
+        if self.popup_target().is_some() || self.peeked_id().is_some() {
+            return Some(chosen);
+        }
+        let surface = self.pane_surface.as_ref()?;
+        let is_drawn = surface.panes.iter().any(|one| one.pane_id == chosen.pane) && self.is_drawn_there(&chosen.pane);
+        is_drawn.then_some(chosen)
+    }
+
+    /// The program that has the focus, drawn or not.
+    fn chosen(&self) -> Option<Recipient> {
         if let Some(ClientInputTarget::Popup(terminal)) = self.popup_target() {
             return Some(Recipient { pane: terminal, program: None });
         }
         if let Some(card) = self.peeked_id() {
             return Some(self.program_in(&card));
         }
-        let pane = self.focused_pane_id()?;
-        let surface = self.pane_surface.as_ref()?;
-        let is_drawn = surface.panes.iter().any(|one| one.pane_id == pane) && self.is_drawn_there(&pane);
-        is_drawn.then(|| self.program_in(&pane))
+        Some(self.program_in(&self.focused_pane_id()?))
     }
 
-    /// Binds what waits to its program: the one that the answer named, or the first one that a person
-    /// sees where the window went.
+    /// Binds what waits to its program: the one that the answer named, or the first one that has the
+    /// focus where the window went. It can end before it is drawn, and the next one gets nothing.
     fn note_owner(&mut self) {
         // A click says itself which pane it is for.
         let is_clicked = self.ahead.clicks.first().is_some_and(|click| click.at == 0);
@@ -680,7 +691,7 @@ impl ClientShellState {
             (None, None) => self.ahead.starts.is_none() && !self.popup_pending,
         };
         if is_there {
-            self.ahead.owner = self.recipient();
+            self.ahead.owner = self.chosen();
         }
     }
 
