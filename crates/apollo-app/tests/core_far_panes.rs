@@ -1102,12 +1102,21 @@ fn a_tab_that_keeps_its_agents_keeps_those_of_other_machines() {
         .panes()
         .find_map(|(_, _, id, pane)| Some((id.to_owned(), pane.terminal.clone()?)))
         .unwrap();
+    let here = mixed.world.layout("here").0;
+    let near = here
+        .panes()
+        .find_map(|(.., pane)| pane.terminal.clone())
+        .unwrap();
     mixed.window.press("exec claude\r");
     mixed.runs("close tab (keep");
     mixed.sees("Ends now");
     mixed.window.press("\r");
     mixed.has_no_place();
-    assert_eq!(mixed.programs("here"), 0, "{}", mixed.shown());
+    let here = mixed.world.layout("here").0;
+    assert!(
+        here.panes().all(|(.., pane)| !pane.has(&near)),
+        "a shell ends: {here:?}"
+    );
     let after = mixed.world.layout("there").0;
     assert!(after.panes().all(|(_, _, id, _)| id != pane));
     assert!(

@@ -322,9 +322,8 @@ pub(super) fn navigator_rows(
     let mut rows = Vec::new();
 
     for endpoint in endpoints {
-        if navigator.scope.as_ref().is_some_and(|p| {
-            p.endpoint_id != endpoint.endpoint_id
-                || Some(&p.boot_id) != endpoint.snapshot.as_ref().map(|s| &s.boot_id)
+        if navigator.scope.as_ref().filter(|p| p.endpoint_id == endpoint.endpoint_id).is_some_and(|p| {
+            Some(&p.boot_id) != endpoint.snapshot.as_ref().map(|s| &s.boot_id)
                 || p.generation != endpoint.snapshot_generation
         }) {
             continue;
@@ -387,7 +386,10 @@ pub(super) fn navigator_rows(
                 if navigator
                     .scope
                     .as_ref()
-                    .is_some_and(|p| p.workspace_id != workspace.workspace_id)
+                    .is_some_and(|p| {
+                        let (one, other) = ((&p.endpoint_id, &*p.workspace_id), (&endpoint.endpoint_id, &*workspace.workspace_id));
+                        !spaces::is_one(endpoints, one, other)
+                    })
                 {
                     continue;
                 }

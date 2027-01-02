@@ -44,13 +44,14 @@ impl HeadlessServer {
         if wanted.boot_id != self.client_shell_boot_id {
             return false;
         }
-        let result = self.app.write_layout(wanted.intents, wanted.keep_agents);
+        let result = self.app.write_layout(&wanted.intents, &wanted.only_in, wanted.keep_agents);
         let is_written = result.is_ok();
+        let layout = self.app.layout_for_windows().filter(|_| is_written && wanted.intents.is_empty());
         let (made, error) = match result {
             Ok(made) => (made, None),
             Err(error) => (Vec::new(), Some(error)),
         };
-        let written = EndpointLayoutWritten { boot_id: wanted.boot_id, id: wanted.id, made, error };
+        let written = EndpointLayoutWritten { boot_id: wanted.boot_id, id: wanted.id, made, layout, error };
         let data = serde_json::to_string(&written).unwrap_or_default();
         self.send_to_client(
             client_id,

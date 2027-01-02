@@ -18,7 +18,7 @@ Apollo TUI 不会在 Apollo 应用的终端中打开，因为两者会给同样�
 
 ## 列出智能体与窗格
 
-当标准输出连接到终端时，`apollo agent list`、`apollo workspace list`、`apollo tab list` 和 `apollo pane list` 会显示表格。第一列是可用于其他命令的 ID。缺少标签或目录时显示 `-`。
+当标准输出连接到终端时，`apollo agent list`、`apollo workspace list`、`apollo tab list` 和 `apollo pane list` 会显示表格。第一列是可用于其他命令的 ID。缺少标签或目录时显示 `-`。如果一个工作区分布在[多台机器](Several-Machines-zh-CN)上，`workspace list` 还会显示它的组：它在每台机器上都相同。
 
 这些命令都可以加 `--json` 输出完整响应。用管道或重定向标准输出时仍输出原有 JSON。`tab list` 和 `pane list` 仍支持 `--workspace`。`apollo session list` 不变。
 
@@ -152,6 +152,8 @@ apollo api subscribe '{"subscriptions":[{"type":"workspace.created"}]}'
 apollo --workspace 'Build team'
 apollo --workspace w2
 ```
+
+Apollo 先在这台电脑上查找该名称，再在其他机器上查找；对还没有响应的机器，最多等待 8 秒。ID 始终指这台电脑上的工作区。分布在多台机器上的工作区会显示全部部分，你可以切换到其中任何一个部分。
 
 按 `prefix+w` 或点击 `workspaces`，可打开同一侧栏的管理视图。每台机器有一行，名称使用同样的色块标签，状态显示在右侧。折叠的机器用 `▸` 代替图标。即使只有这台电脑，它也有自己的一行。机器下按工作区分组；智能体和普通终端使用与日常视图相同的两行条目。工作区标签、卡片、细边和焦点条目的色调与日常视图一致。选中的行显示 `>` 和选中高亮。优先级排序只影响同组条目，不改变工作区顺序。在日常视图中，自定义视图保持自己的顺序：每一段属于同一工作区的智能体都有一个标题。折叠工作区标题不会改变输入目标。空间足够时，标题显示报告的分支和领先、落后提交数。折叠的分组会汇总智能体数量和紧急状态。离线机器仍可见，但不显示过期子项；工作区缺失的智能体会显示警告，且不能切换焦点。
 

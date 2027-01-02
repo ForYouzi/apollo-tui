@@ -122,12 +122,24 @@ fn half(area: Rect, side: PaneDirection) -> Rect {
     }
 }
 
+/// A program that is seen in this tab and runs on the machine where the tab goes: its real pane. An
+/// engine can't show a program of its own in two places.
+fn comes_home(sources: &[apollo_layout::Source], (from, tab): (usize, &str), into: usize) -> Option<String> {
+    let mut tabs = sources[from].layout.workspaces.iter().flat_map(|space| &space.tabs);
+    let tab = tabs.find(|one| one.id == tab)?;
+    let seen = apollo_layout::shown_panes(sources).into_iter();
+    let mut here = seen.filter(|((at, _), (there, place))| {
+        (*at, *there) == (into, from) && tab.panes.contains_key(place)
+    });
+    here.next().map(|((_, real), _)| real)
+}
+
 impl ClientShellState {
     fn is_here(&self, home: &Home) -> bool {
         home.0 == self.active_endpoint_id
     }
 
-    fn snapshot_of(&self, machine: &ClientEndpointId) -> Option<&ClientShellSnapshot> {
+    pub(super) fn snapshot_of(&self, machine: &ClientEndpointId) -> Option<&ClientShellSnapshot> {
         if *machine == self.active_endpoint_id {
             return self.snapshot.as_deref();
         }
@@ -682,6 +694,8 @@ impl ClientShellState {
     fn put_over_machines(&mut self, place: &Place, outcome: &mut ClientShellInput) -> bool {
         use apollo_layout::{show, show_tab, shown_panes, unshow, Intent, Split, Spot, What};
         let homes = [&place.into.0, &place.moved.home().0];
+        // The engine in front knows only its own ids. Another machine can have the same ones.
+        let is_here = homes.iter().all(|machine| **machine == self.active_endpoint_id);
         let is_away = |machine: &&&ClientEndpointId| {
             let mut all = self.endpoints.iter();
             all.any(|one| one.endpoint_id == ***machine && one.reach() != ClientEndpointStatus::Online)
@@ -693,8 +707,19 @@ impl ClientShellState {
         }
         let look = self.look_at_layouts();
         let sources = look.sources();
-        let (Some(into), Some(from)) = (look.at(homes[0]), look.at(homes[1])) else {
-            return false;
+        let (into, from) = match (look.at(homes[0]), look.at(homes[1])) {
+            (Some(into), Some(from)) if is_here || into != from => (into, from),
+            _ if is_here => return false,
+            _ => {
+                let unknown = homes.iter().find(|machine| look.at(machine).is_none());
+                let old = unknown.filter(|machine| self.endpoints.iter().any(|one| one.endpoint_id == ***machine));
+                let why = match old {
+                    Some(old) => format!("{} has an older Apollo that can't do this.", self.machine_word(old)),
+                    None => "Its machine is not there any more.".to_owned(),
+                };
+                self.say_not_done("Not moved", &why);
+                return true;
+            }
         };
         let split = match place.side {
             PaneDirection::Left | PaneDirection::Right => Split::Right,
@@ -705,6 +730,12 @@ impl ClientShellState {
         let writes = match &place.moved {
             Moved::Tab(_) if into == from => return false,
             Moved::Tab((_, tab)) => {
+                if let Some(pane) = comes_home(&sources, (from, tab), into) {
+                    let (name, label) = (self.name_of(&Moved::Pane((homes[0].clone(), pane))), self.endpoint_label(homes[0]));
+                    let why = format!("{name} in this tab runs on {label} itself. Move its pane there first.");
+                    self.say_not_done("Not moved", &why);
+                    return true;
+                }
                 let goal = match &place.beside {
                     Beside::Pane(pane) => What::Pane(pane.clone()),
                     _ => What::Tab(place.into.1.clone()),
@@ -778,6 +809,27 @@ impl ClientShellState {
             Err(failed) => self.say_not_done("Not moved", &failed.message),
         }
         outcome.actions
+    }
+
+    /// Another core answers for this machine: what its ids meant is not there any more.
+    pub(super) fn drop_moves_of(&mut self, machine: &ClientEndpointId) {
+        let is_of = |place: &Place| place.into.0 == *machine || place.moved.home().0 == *machine;
+        let is_marked = matches!(&self.overlay, Some(ClientShellOverlay::Place(one)) if is_of(&one.place));
+        let is_dragged = match &self.chrome_drag {
+            Some(
+                ClientChromeDrag::Tab { machine: of, dragged, .. } | ClientChromeDrag::Pane { machine: of, dragged, .. },
+            ) => of == machine || dragged.place.as_ref().is_some_and(is_of),
+            _ => false,
+        };
+        if is_marked {
+            self.overlay = None;
+        }
+        if is_dragged {
+            self.chrome_drag = None;
+        }
+        if is_marked || is_dragged {
+            self.say_not_done("Not moved", "Another computer answers there now.");
+        }
     }
 
     /// What a hand or a key moves goes along when another machine comes to the front.

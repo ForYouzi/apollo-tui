@@ -2440,7 +2440,7 @@ async fn run_client_loop(
                                 scheduled_activation = Some(event);
                             }
                         }
-                        if endpoint_id.is_local() && !projection_pending {
+                        if !projection_pending {
                             if let Some(shell) = state
                                 .shell
                                 .as_mut()

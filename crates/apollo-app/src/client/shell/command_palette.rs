@@ -596,7 +596,7 @@ impl ClientShellState {
             .is_some_and(|pending| {
                 if matches!(pending.kind, PendingEndpointKind::PinWorkspace)
                     && !self.tree.pending_pin.as_ref().is_some_and(|pin| {
-                        pin.request_id == request.id && pin.target.endpoint_id == self.active_endpoint_id
+                        pin.request_id.as_ref() == Some(&request.id) && pin.target.endpoint_id == self.active_endpoint_id
                             && self.navigation_target_valid(&pin.target) && self.supports_endpoint_method(&request.method)
                     }) {
                     return false;

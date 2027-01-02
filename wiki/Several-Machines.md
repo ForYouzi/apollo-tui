@@ -26,7 +26,7 @@ Both start in the workspace in front. When it has nothing on that machine yet, A
 
 ## Join and separate
 
-Two workspaces on different machines can become one. Choose `Join with another workspace...` in the menu of a workspace or in the palette, then the other workspace. The one where you chose it gives its name. Nothing is moved or stopped. Two workspaces that both have something on the same machine can't be joined, and the list says so.
+Two workspaces on different machines can become one. Choose `Join with another workspace...` in the menu of a workspace or in the palette, then the other workspace. The one where you chose it gives its name, also when nobody named it: then all parts keep the name that it shows. Nothing is moved or stopped. Two workspaces that both have something on the same machine can't be joined, and the list says so.
 
 `Separate devbox again` makes what is on `devbox` a workspace of its own again. The programs run on.
 
@@ -41,6 +41,8 @@ A tab can show programs of several machines side by side. Move them as [on one m
 - or press `prefix+shift+t`, which lists the tabs of all machines.
 
 The program doesn't move to the other machine. Its pane there is shown in this tab instead, and its tab there is not in the tab bar while it has nothing else. `Move pane to new tab` gives it a tab of its own again.
+
+A tab can't go as a whole to a machine that runs one of the programs in it. Apollo says which one, and nothing moves. Move that pane there first.
 
 Such a tab has a line over each pane: the icon and the name of the program, its status, and the name of its machine when that is not this computer.
 

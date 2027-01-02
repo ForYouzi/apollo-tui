@@ -1,9 +1,10 @@
 //! Changes to the shared layouts of several machines. Each part is written by the engine of its
 //! machine. What one machine says about the others is known only here.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use apollo_layout::{tidy, Intent, Layout, Made, Refused, Source};
+use apollo_layout::{tidy, Intent, Made, Refused, Source};
 
 use super::close_plan::Keep;
 use super::far_panes::control;
@@ -49,6 +50,27 @@ impl Look {
         self.machines.iter().position(|(one, ..)| one == machine)
     }
 
+    /// The newest name of this group in the layouts that are fresh, or in the others: since when.
+    pub(super) fn named_ms(&self, group: &str, is_fresh: bool) -> Option<u64> {
+        let layouts = self.machines.iter().filter(|(.., fresh)| *fresh == is_fresh);
+        let marks = layouts.flat_map(|(_, shared, _)| &shared.layout.workspaces).filter_map(|space| space.group());
+        marks.filter(|mark| mark.id == group).map(|mark| mark.named_ms).max()
+    }
+
+    /// Those that can be read and have a pane that shows a program of another one, or a program that is
+    /// shown by another one.
+    fn mixed(&self) -> Vec<ClientEndpointId> {
+        let mut cores = HashSet::new();
+        for (_, shared, _) in &self.machines {
+            for (.., pane) in shared.layout.panes() {
+                let other = pane.shown().map(|shown| shown.core).or(pane.shows().map(|shows| shows.core));
+                cores.extend(other.into_iter().flat_map(|other| [other, shared.core.clone()]));
+            }
+        }
+        let mixed = self.machines.iter().filter(|(_, shared, fresh)| *fresh && cores.contains(&shared.core));
+        mixed.map(|(machine, ..)| machine.clone()).collect()
+    }
+
     /// By the clock of this computer.
     pub(super) fn now_ms(&self) -> u64 {
         self.now_ms.max(0) as u64
@@ -63,6 +85,8 @@ pub(super) enum Then {
     Close(String),
     /// The workspace has its mark, so this starts as a part of it.
     AddPart(Box<super::elsewhere::StartThere>),
+    /// All layouts with such panes were read again, after the look that waits for it.
+    Tidy,
     /// What moved into a tab of this machine.
     Moved(ClientEndpointId),
     /// What a person closed of a workspace with parts on several machines.
@@ -76,6 +100,10 @@ pub(super) enum Then {
 struct Job {
     parts: VecDeque<(ClientEndpointId, Vec<Intent>)>,
     made: Vec<Vec<Made>>,
+    /// What the parts without intents read.
+    read: Vec<(ClientEndpointId, SharedLayout)>,
+    /// For each machine, which workspaces get a mark only while they are in this group.
+    only_in: HashMap<ClientEndpointId, BTreeMap<String, String>>,
     close: Option<Closing>,
     then: Then,
 }
@@ -84,6 +112,13 @@ struct Closing {
     /// How often the line to each machine was lost when the person said yes.
     lines: HashMap<ClientEndpointId, Option<u64>>,
     keep: Keep,
+}
+
+impl Job {
+    fn new(parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) -> Self {
+        let (made, read, only_in) = Default::default();
+        Self { parts: parts.into(), made, read, only_in, close: None, then }
+    }
 }
 
 struct Sent {
@@ -110,8 +145,10 @@ pub(super) struct LayoutWrites {
     sent: HashMap<u64, Sent>,
     pub(super) closes: far_close::Closes,
     pub(super) actions: Vec<ClientShellAction>,
-    /// The last look for what somebody left behind.
-    looked: Option<(Instant, Look)>,
+    /// When this window last looked for what somebody left behind.
+    looked: Option<Instant>,
+    /// That look, as long as the layouts are read again.
+    first_look: Option<Look>,
     online_since: HashMap<ClientEndpointId, Instant>,
     /// A layout came since the names of the parts were compared.
     pub(super) has_news: bool,
@@ -122,6 +159,11 @@ impl LayoutWrites {
     /// What the engines would be asked to write, without the answers.
     pub(super) fn take_waiting(&mut self) -> Vec<(ClientEndpointId, Vec<Intent>)> {
         self.waiting.drain(..).flat_map(|job| job.parts).collect()
+    }
+
+    /// Which workspaces get their marks only while they are in this group.
+    pub(super) fn expected_groups(&self) -> HashMap<ClientEndpointId, BTreeMap<String, String>> {
+        self.waiting.iter().flat_map(|job| job.only_in.clone()).collect()
     }
 }
 
@@ -151,8 +193,37 @@ impl ClientShellState {
 
     /// Changes the layouts of these machines, one part after the other.
     pub(super) fn write_layouts(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) {
-        let job = Job { parts: parts.into(), made: Vec::new(), close: None, then };
+        self.layout_writes.waiting.push_back(Job::new(parts, then));
+    }
+
+    /// The same for marks. A part that is in the group now gets its new mark only if it still is then:
+    /// somebody can take it out until the write is there.
+    pub(super) fn write_marks(
+        &mut self,
+        look: &Look,
+        parts: Vec<(ClientEndpointId, Vec<Intent>)>,
+        then: Then,
+    ) {
+        let mut job = Job::new(parts, then);
+        for (machine, intents) in &job.parts {
+            let Some(at) = look.at(machine) else { continue };
+            let layout = &look.machines[at].1.layout;
+            let marks = intents.iter().filter_map(|intent| match intent {
+                Intent::Group { workspace, group: Some(group) } => Some((workspace, &group.id)),
+                _ => None,
+            });
+            let same = marks.filter(|(workspace, group)| {
+                layout.space(workspace).and_then(|space| space.group()).is_some_and(|now| now.id == **group)
+            });
+            let same = same.map(|(workspace, group)| (workspace.clone(), group.clone())).collect();
+            job.only_in.insert(machine.clone(), same);
+        }
         self.layout_writes.waiting.push_back(job);
+    }
+
+    /// The machines that can be reached now: only these say how a workspace is called.
+    pub(super) fn look_at_reachable(&self) -> Look {
+        self.look(|endpoint| endpoint.reach() == ClientEndpointStatus::Online)
     }
 
     /// Every part is written, with what its intents made, or one was not.
@@ -171,6 +242,8 @@ impl ClientShellState {
                 self.layout_writes.actions.extend(actions);
                 true
             }
+            // `tidy_read` goes on with it.
+            Then::Tidy => false,
             Then::Moved(into) => {
                 // The first write for that machine puts it there.
                 let pane = result.map(|made| made.into_iter().flatten().find_map(|made| made.pane));
@@ -200,7 +273,10 @@ impl ClientShellState {
         endpoints: &EndpointRegistry,
         now: Instant,
     ) -> (Vec<(ClientEndpointId, ClientMessage)>, bool) {
-        self.tidy_layouts(now);
+        self.tidy_layouts(now, |machine| {
+            let connection = endpoints.connection(machine);
+            connection.is_some_and(|one| one.negotiation.supports_capability(LAYOUT_WRITE_CAPABILITY))
+        });
         // What is being written is not in the layouts yet.
         let is_quiet = self.layout_writes.sent.is_empty() && self.layout_writes.waiting.is_empty();
         if !self.layout_writes.has_news {
@@ -222,6 +298,9 @@ impl ClientShellState {
         let mut messages = Vec::new();
         while let Some(mut job) = self.layout_writes.waiting.pop_front() {
             let Some((machine, intents)) = job.parts.pop_front() else {
+                if job.then == Then::Tidy {
+                    self.tidy_read(std::mem::take(&mut job.read));
+                }
                 repaint |= self.layouts_are_written(job.then, Ok(job.made));
                 continue;
             };
@@ -247,8 +326,9 @@ impl ClientShellState {
             };
             self.layout_writes.last += 1;
             let id = self.layout_writes.last;
+            let only_in = job.only_in.get(&machine).cloned().unwrap_or_default();
             let keep_agents = job.close.as_ref().and_then(|close| close.keep.wire());
-            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents };
+            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents, only_in };
             messages.push((machine.clone(), control(LAYOUT_WRITE_KIND, &write)));
             self.layout_writes.sent.insert(id, Sent { machine, generation, job });
         }
@@ -276,6 +356,7 @@ impl ClientShellState {
             }
             _ => {
                 job.made.push(written.made);
+                job.read.extend(written.layout.map(|layout| (machine.clone(), layout)));
                 self.layout_writes.waiting.push_front(job);
                 false
             }
@@ -289,6 +370,9 @@ impl ClientShellState {
         is_unknown: bool,
         error: Option<crate::protocol::endpoint::EndpointLayoutError>,
     ) -> bool {
+        if job.then == Then::Tidy {
+            self.layout_writes.first_look = None;
+        }
         let label = self.endpoint_label(&machine);
         let (refused, message) = match error {
             Some(error) => (error.refused.map(|(_, refused)| refused), error.message),
@@ -306,7 +390,7 @@ impl ClientShellState {
     pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, keep: Keep, then: Then) {
         let lines = parts.iter().map(|(machine, _)| (machine.clone(), self.losses_of(machine))).collect();
         let close = Some(Closing { lines, keep });
-        self.layout_writes.waiting.push_back(Job { parts: parts.into(), made: Vec::new(), close, then });
+        self.layout_writes.waiting.push_back(Job { close, ..Job::new(parts, then) });
     }
 
     fn losses_of(&self, machine: &ClientEndpointId) -> Option<u64> {
@@ -338,7 +422,7 @@ impl ClientShellState {
     }
 
     /// Takes away what an older client, or one that ended too early, left in the layouts.
-    fn tidy_layouts(&mut self, now: Instant) {
+    pub(super) fn tidy_layouts(&mut self, now: Instant, can_read: impl Fn(&ClientEndpointId) -> bool) {
         let online: HashSet<_> = self
             .endpoints
             .iter()
@@ -350,20 +434,28 @@ impl ClientShellState {
         for machine in online {
             writes.online_since.entry(machine).or_insert(now);
         }
-        if writes.looked.as_ref().is_some_and(|(at, _)| now.duration_since(*at) < LOOK_AGAIN) {
+        if writes.first_look.is_some() || writes.looked.is_some_and(|at| now.duration_since(at) < LOOK_AGAIN) {
             return;
         }
+        writes.looked = Some(now);
         let look = self.look_at_layouts();
-        let mixes = |layout: &Layout| layout.panes().any(|(.., pane)| pane.shown().is_some() || pane.shows().is_some());
-        let left = match &self.layout_writes.looked {
-            Some((_, first)) if look.machines.iter().any(|(_, shared, _)| mixes(&shared.layout)) => {
-                tidy(&first.sources(), &look.sources())
-            }
-            _ => Vec::new(),
-        };
-        for (at, intent) in left {
+        let sources = look.sources();
+        if tidy(&sources, &sources).is_empty() {
+            return;
+        }
+        // A machine that is silent can be late. So each layout is read again before anything goes.
+        let again = look.mixed().into_iter().filter(|machine| can_read(machine)).map(|machine| (machine, Vec::new()));
+        self.write_layouts(again.collect(), Then::Tidy);
+        self.layout_writes.first_look = Some(look);
+    }
+
+    /// Only what both looks say is left behind.
+    pub(super) fn tidy_read(&mut self, read: Vec<(ClientEndpointId, SharedLayout)>) {
+        let Some(first) = self.layout_writes.first_look.take() else { return };
+        let machines = read.into_iter().map(|(machine, shared)| (machine, shared, true)).collect();
+        let look = Look { machines, now_ms: first.now_ms };
+        for (at, intent) in tidy(&first.sources(), &look.sources()) {
             self.write_layouts(vec![(look.machine(at).clone(), vec![intent])], Then::Nothing);
         }
-        self.layout_writes.looked = Some((now, look));
     }
 }

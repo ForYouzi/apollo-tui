@@ -100,6 +100,9 @@ pub struct WorkspaceInfo {
     pub workspace_id: String,
     pub number: usize,
     pub label: String,
+    /// The same in all parts of a workspace that several machines have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     pub focused: bool,
     pub pane_count: usize,
     pub tab_count: usize,

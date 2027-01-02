@@ -548,7 +548,9 @@ impl ClientShellState {
             });
         let in_scope = |endpoint: &ClientEndpointId, ws: &str| {
             !workspace_only
-                || (endpoint == scoped_endpoint && scope.is_some_and(|w| w.workspace_id == ws))
+                || scope.is_some_and(|w| {
+                    spaces::is_one(&self.endpoints, (scoped_endpoint, &w.workspace_id), (endpoint, ws))
+                })
         };
         let view = aggregate_navigation::active_agent_view(active);
         let server_sorted = matches!(view,Some(Ok(Some(v))) if !v.sort.is_empty());
