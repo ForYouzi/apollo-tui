@@ -49,15 +49,33 @@ impl Keep {
     }
 }
 
-/// What a person was told, by the cores. Any difference to this is asked about.
+/// What a person was told. Any difference to this is asked about: another program, and also one that
+/// is an agent since, has another name, or that one sees elsewhere.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Said {
-    ends: BTreeSet<(String, String)>,
+    ends: BTreeSet<Told>,
     /// What is still being started there.
-    starts: BTreeSet<(String, String)>,
+    starts: BTreeSet<Told>,
     /// What ends once its machine is back.
-    later: BTreeSet<(String, String)>,
-    stays: BTreeSet<(String, String)>,
+    later: BTreeSet<Told>,
+    stays: BTreeSet<Told>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Told {
+    core: String,
+    /// The terminal, or the id of a start.
+    id: String,
+    name: String,
+    cli: Option<String>,
+    place: Option<String>,
+}
+
+impl Told {
+    fn new(core: String, id: &str, ends: &Ends, place: Option<&String>) -> Self {
+        let cli = ends.cli.map(|cli| format!("{cli:?}"));
+        Self { core, id: id.to_owned(), name: ends.name.clone(), cli, place: place.cloned() }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -202,7 +220,7 @@ impl ClientShellState {
         if let CloseScope::Agent((machine, agent)) = scope {
             let at = self.place_of_endpoint(machine).ok_or(NoPlan::Gone)?;
             let mut plan = ClosePlan::default();
-            plan.said.ends.insert((self.core_of(at), agent.clone()));
+            plan.said.ends.insert(Told::new(self.core_of(at), agent, &self.ends_of(at, agent), None));
             self.add_helpers(&mut plan, &mut HashSet::from([(at, agent.clone())]), at);
             return Ok(plan);
         }
@@ -394,10 +412,12 @@ impl ClientShellState {
             },
         });
         let mut intents: Vec<_> = leave.collect();
+        // What starts there can be an agent. Only these writes keep it.
+        draft.plan.is_mixed |= keep != Keep::Nothing && !starts.is_empty();
         intents.push(close(What::Tab(tab.id.clone()), draft.named(at), starts));
         job.push((machine, intents));
         draft.plan.jobs.push(job);
-        Ok(self.planned(draft, at, false))
+        Ok(self.planned(draft, at, keep != Keep::Nothing))
     }
 
     fn plan_spaces(
@@ -456,7 +476,8 @@ impl ClientShellState {
         // A machine that refuses or goes away keeps none of the others from it.
         let jobs = jobs.into_iter().map(|(at, intents)| vec![(draft.look.machine(at).clone(), intents)]);
         draft.plan.jobs = jobs.collect();
-        Ok(self.planned(draft, front, false))
+        draft.plan.is_mixed |= keep != Keep::Nothing && !draft.starts.is_empty();
+        Ok(self.planned(draft, front, keep != Keep::Nothing))
     }
 
     /// What is only shown in a workspace is in its own tab again when that goes.
@@ -561,37 +582,41 @@ impl ClientShellState {
             }
             ends
         };
-        plan.needs_list = plan.is_mixed || !starts.is_empty() || unnamed > 0;
+        plan.needs_list |= plan.is_mixed || !starts.is_empty() || unnamed > 0;
         let is_elsewhere = ends.iter().any(|(.., word)| word.is_some());
         plan.surprises = is_elsewhere || unnamed > 0 || !stays.is_empty() || !starts.is_empty();
         let mut ending = HashSet::new();
         for (real, runs, word) in &ends {
-            plan.said.ends.insert((core(real.0), runs.clone()));
-            plan.now.push(list(real, word));
+            let ends = list(real, word);
+            plan.said.ends.insert(Told::new(core(real.0), runs, &ends, word.as_ref()));
+            plan.now.push(ends);
             ending.insert((endpoint(real.0), real.1.clone()));
         }
         for (real, runs, word) in &kept {
-            plan.said.stays.insert((core(real.0), runs.clone()));
             let word = word.clone().unwrap_or_else(|| "goes on without a tab".to_owned());
-            plan.stays.push(list(real, &Some(word)));
+            let goes_on = list(real, &Some(word.clone()));
+            plan.said.stays.insert(Told::new(core(real.0), runs, &goes_on, Some(&word)));
+            plan.stays.push(goes_on);
         }
         for (real, runs, word) in &stays {
-            plan.said.stays.insert((core(real.0), runs.clone()));
-            plan.stays.push(list(real, word));
+            let stays = list(real, word);
+            plan.said.stays.insert(Told::new(core(real.0), runs, &stays, word.as_ref()));
+            plan.stays.push(stays);
         }
         for number in 0..unnamed {
-            plan.said.stays.insert((String::new(), number.to_string()));
-            plan.stays.push(Ends {
+            let stays = Ends {
                 cli: None,
                 name: "A program".to_owned(),
                 status: AgentStatus::Unknown,
                 says: "its machine is not in your list".to_owned(),
                 machine: None,
-            });
+            };
+            plan.said.stays.insert(Told::new(String::new(), &number.to_string(), &stays, None));
+            plan.stays.push(stays);
         }
         for (at, op, start) in &starts {
-            plan.said.starts.insert((core(*at), op.clone()));
             let ends = self.start_listed(endpoint(*at), start);
+            plan.said.starts.insert(Told::new(core(*at), op, &ends, None));
             if starts_stay { plan.stays.push(ends) } else { plan.now.push(ends) }
         }
         self.add_helpers(&mut plan, &mut ending, front);
@@ -617,15 +642,15 @@ impl ClientShellState {
     /// The agents without a pane that end with these: now, or once their machine is back.
     fn add_helpers(&self, plan: &mut ClosePlan, ending: &mut HashSet<(usize, String)>, front: usize) {
         for (at, helper, starter) in self.helpers_of(ending) {
-            let key = (self.core_of(at), helper.clone());
             let mut ends = self.ends_of(at, &helper);
+            let told = Told::new(self.core_of(at), &helper, &ends, None);
             plan.needs_list |= at != front;
             if self.endpoints[at].reach() == ClientEndpointStatus::Online {
-                plan.said.ends.insert(key);
+                plan.said.ends.insert(told);
                 plan.now.push(ends);
                 continue;
             }
-            plan.said.later.insert(key);
+            plan.said.later.insert(told);
             ends.says = format!("started by {starter}");
             let word = self.machine_word(&self.endpoints[at].endpoint_id);
             match plan.later.iter_mut().find(|(one, _)| *one == word) {

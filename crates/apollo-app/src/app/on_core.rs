@@ -819,40 +819,12 @@ impl App {
         }
     }
 
-    /// The same closes, and before them each agent in there leaves its pane. What is not known to be
-    /// none goes on too.
+    /// The same closes, but each agent in there leaves its pane and goes on. So does what is not known to
+    /// be none.
     fn without_agents(&mut self, intents: Vec<Intent>, all: bool) -> Vec<Intent> {
         let Some(layout) = self.on_core.as_ref().map(|on| on.shared.for_windows()) else { return intents };
         let until = Instant::now() + super::api::LOOK_FOR_AGENTS;
-        let mut kept = Vec::new();
-        for intent in intents {
-            let Intent::Close { what, .. } = &intent else {
-                kept.push(intent);
-                continue;
-            };
-            let is_in = |space: &apollo_layout::Space, tab: &apollo_layout::Tab, pane: &str| match what {
-                What::Workspace(id) => space.id == *id,
-                What::Tab(id) => tab.id == *id,
-                What::Pane(id) => pane == layout.resolve(id),
-                What::Detached(_) => false,
-            };
-            let panes = layout.panes().filter(|(space, tab, id, _)| is_in(space, tab, id));
-            let mut is_left = false;
-            for (_, _, id, pane) in panes {
-                let goes_on = pane.terminal.as_deref().is_some_and(|terminal| {
-                    all || self.has_to_go_on(&TerminalId::of_core(terminal), until)
-                });
-                if goes_on {
-                    kept.push(Intent::Detach { pane: id.to_owned(), now_ms: 0 });
-                }
-                is_left |= !goes_on;
-            }
-            // With its last pane a tab is gone by itself.
-            if is_left {
-                kept.push(intent);
-            }
-        }
-        kept
+        sparing(&layout, intents, |terminal| all || self.has_to_go_on(&TerminalId::of_core(terminal), until))
     }
 
     /// The end of a change: its events count, or never happened.
@@ -1679,9 +1651,115 @@ impl Host for App {
     }
 }
 
+/// Each close goes pane by pane: a program that goes on leaves its pane, and a start that is not done
+/// keeps its place or finds one in the same workspace.
+fn sparing(layout: &Layout, intents: Vec<Intent>, mut goes_on: impl FnMut(&str) -> bool) -> Vec<Intent> {
+    let mut spared = Vec::new();
+    // What the same write put elsewhere before is not in there any more.
+    let mut moved = HashSet::new();
+    for intent in intents {
+        let Intent::Close { what, named, by, now_ms, .. } = &intent else {
+            if let Intent::MovePane { pane, .. } = &intent {
+                moved.insert(layout.resolve(pane).to_owned());
+            }
+            spared.push(intent);
+            continue;
+        };
+        let is_in = |space: &apollo_layout::Space, tab: &apollo_layout::Tab, pane: &str| match what {
+            What::Workspace(id) => space.id == *id,
+            What::Tab(id) => tab.id == *id,
+            What::Pane(id) => pane == layout.resolve(id),
+            What::Detached(_) => false,
+        };
+        for (space, tab, id, pane) in layout.panes() {
+            let starts = layout.pending.values().any(|start| {
+                matches!(&start.to, Some(apollo_layout::Spot::Again { pane }) if layout.resolve(pane) == id)
+            });
+            if !is_in(space, tab, id) || moved.contains(id) || starts {
+                continue;
+            }
+            let pane_id = id.to_owned();
+            spared.push(match pane.terminal.as_deref().is_some_and(&mut goes_on) {
+                true => Intent::Detach { pane: pane_id, now_ms: 0 },
+                false => Intent::Close {
+                    what: What::Pane(pane_id),
+                    layout: None,
+                    named: named.clone(),
+                    by: by.clone(),
+                    now_ms: *now_ms,
+                },
+            });
+        }
+    }
+    spared
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_close_that_spares_agents_keeps_them_and_what_still_starts() {
+        let pane = |terminal: &str, number: usize| json!({"terminal": terminal, "number": number});
+        let value = json!({"schema": 1, "next_ws": 2, "workspaces": [{
+            "id": "w1", "cwd": "/repo", "next_tab": 3, "next_pane": 9, "tabs": [{
+                "id": "w1:t1", "root": "w1:p1",
+                "layout": {"split": "right", "ratio": 0.5, "first": {"pane": "w1:p1"}, "second": {
+                    "split": "down", "ratio": 0.5, "first": {"pane": "w1:p2"}, "second": {"pane": "w1:p3"},
+                }},
+                "panes": {"w1:p1": pane("agent", 1), "w1:p2": pane("shell", 2), "w1:p3": pane("moved", 3)},
+            }],
+        }]});
+        let layout = Layout::read(value).unwrap();
+        let writer = || apollo_layout::Writer::here("core");
+        let begin = Intent::Begin {
+            op: "op-1".into(),
+            content: Box::default(),
+            to: apollo_layout::Spot::Beside {
+                pane: "w1:p2".into(),
+                split: apollo_layout::Split::Right,
+                ratio: 0.5,
+                before: false,
+            },
+            by: writer(),
+            now_ms: 1,
+        };
+        let layout = layout.apply(&begin).unwrap().layout;
+        let close = |programs: &[&str]| Intent::Close {
+            what: What::Tab("w1:t1".into()),
+            layout: None,
+            named: Some(apollo_layout::Named {
+                programs: programs.iter().map(|one| (*one).to_owned()).collect(),
+                starts: vec!["op-1".into()],
+            }),
+            by: writer(),
+            now_ms: 2,
+        };
+        let leaves = Intent::MovePane {
+            pane: "w1:p3".into(),
+            to: apollo_layout::Spot::NewTab {
+                workspace: "w1".into(),
+                name: None,
+                automatic: false,
+                asked_for: None,
+                at: None,
+            },
+        };
+        let spared = sparing(&layout, vec![leaves, close(&["agent", "shell"])], |terminal| terminal != "shell");
+        let after = spared.iter().fold(layout.clone(), |layout, intent| layout.apply(intent).unwrap().layout);
+        assert_eq!(after.closing.keys().collect::<Vec<_>>(), ["shell"]);
+        assert_eq!(after.detached.iter().map(|one| &one.terminal).collect::<Vec<_>>(), ["agent"]);
+        assert!(after.panes().any(|(.., pane)| pane.has("moved")));
+        assert!(!after.pending["op-1"].closed, "it can be an agent");
+        let started = Intent::Started { op: "op-1".into(), terminal: "new".into(), now_ms: 3 };
+        let after = after.apply(&started).unwrap().layout;
+        assert!(after.panes().any(|(.., pane)| pane.has("new")) && !after.closing.contains_key("new"));
+
+        // Another program than the person was told of ends nothing.
+        let spared = sparing(&layout, vec![close(&["agent"])], |terminal| terminal == "agent");
+        let result = spared.iter().try_fold(layout, |layout, intent| Ok::<_, Refused>(layout.apply(intent)?.layout));
+        assert_eq!(result.unwrap_err(), Refused::Changed);
+    }
 
     #[test]
     fn an_event_in_two_pieces_is_one_event() {

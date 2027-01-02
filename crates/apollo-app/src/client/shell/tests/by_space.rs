@@ -12,7 +12,7 @@ pub(super) struct Machine {
     pub(super) core: &'static str,
     pub(super) spaces: Vec<(&'static str, Option<&'static str>, Vec<Program>)>,
     /// Helpers that somebody on another machine started, and who.
-    helpers: Vec<(Program, &'static str)>,
+    pub(super) helpers: Vec<(Program, &'static str)>,
 }
 
 #[derive(Clone, Copy)]

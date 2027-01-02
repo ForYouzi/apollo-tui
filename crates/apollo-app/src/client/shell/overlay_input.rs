@@ -1235,13 +1235,21 @@ impl ClientShellState {
         title: &str,
         about: &str,
     ) -> (Option<Box<(CloseScope, Said)>>, Option<Box<CloseQuestion>>) {
+        let (asked, list) = self.told_in_full(scope, title, about);
+        (asked, list.filter(|list| list.plan.needs_list))
+    }
+
+    fn told_in_full(
+        &self,
+        scope: CloseScope,
+        title: &str,
+        about: &str,
+    ) -> (Option<Box<(CloseScope, Said)>>, Option<Box<CloseQuestion>>) {
         let Ok(plan) = self.close_plan(&scope) else {
             return (None, None);
         };
         let asked = Some(Box::new((scope.clone(), plan.said.clone())));
-        let needs_list = plan.needs_list;
-        let question = CloseQuestion::new(scope, title.to_owned(), about.to_owned(), plan);
-        (asked, needs_list.then(|| Box::new(question)))
+        (asked, Some(Box::new(CloseQuestion::new(scope, title.to_owned(), about.to_owned(), plan))))
     }
 
     fn panes_of(&self, confirm: &ClientConfirmCloseOverlay) -> Vec<String> {
@@ -1370,7 +1378,10 @@ impl ClientShellState {
                     let panes = self.panes_of(&confirm);
                     let mut confirm = confirm;
                     let about = confirm.list.as_ref().map_or(confirm.detail.clone(), |list| list.about.clone());
-                    (confirm.asked, confirm.list) = self.told_about(scope, &confirm.title, &about);
+                    (confirm.asked, confirm.list) = match confirm.list {
+                        Some(_) => self.told_in_full(scope, &confirm.title, &about),
+                        None => self.told_about(scope, &confirm.title, &about),
+                    };
                     if let Some(list) = &mut confirm.list {
                         list.again = true;
                     }
@@ -1605,7 +1616,11 @@ impl ClientShellState {
             }
             None => CloseScope::Workspaces(here, vec![workspace_id.clone()], Keep::Nothing),
         };
-        let (asked, list) = self.told_about(scope, title, &detail);
+        // The last one of a part: its workspace goes on elsewhere, so a number of panes says too little.
+        let (asked, list) = match stays {
+            true => self.told_in_full(scope, title, &detail),
+            false => self.told_about(scope, title, &detail),
+        };
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 origin: None,

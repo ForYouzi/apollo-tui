@@ -437,3 +437,69 @@ fn a_workspace_of_one_machine_is_closed_by_name_too() {
     shell.push_endpoint_method(Method::WorkspaceClose(close), &mut out);
     assert!(shell.hold_close(out.actions.remove(0)).is_some());
 }
+
+#[test]
+fn another_name_kind_or_place_of_the_same_program_is_a_new_question() {
+    let machines = shop();
+    let all = layouts(&machines);
+    let scope = || CloseScope::Space((id(0), "w1".into()));
+    let change = |change: &dyn Fn(&mut Vec<Machine>, &mut Vec<Layout>)| {
+        let mut shell = window(&machines, all.clone());
+        shell.request_space_close(scope(), &mut ClientShellInput::default());
+        dialog(&mut shell);
+        let (mut machines, mut all) = (shop(), all.clone());
+        change(&mut machines, &mut all);
+        gives(&mut shell, &machines, all);
+        lines(&mut shell);
+        press(&mut shell, b"\r").is_empty()
+    };
+    assert!(!change(&|_, _| ()), "the same again");
+    let shell_to_agent = |machines: &mut Vec<Machine>, _: &mut Vec<Layout>| {
+        let agent = machines[0].spaces[0].2[0];
+        machines[1].spaces[0].2[1] = agent;
+    };
+    assert!(change(&shell_to_agent), "an agent runs in that shell now");
+    assert!(change(&|_, all| {
+        let mut three = std::mem::take(all);
+        show(&mut three, (1, "w1:p1"), (0, "w2:t1"), 1);
+        *all = three;
+    }));
+}
+
+#[test]
+fn what_is_still_starting_goes_on_with_the_agents() {
+    let machines = shop();
+    let mut all = layouts(&machines);
+    let begin = Intent::Begin {
+        op: "op-1".into(),
+        content: Box::default(),
+        to: apollo_layout::Spot::Beside {
+            pane: "w1:p1".into(),
+            split: apollo_layout::Split::Right,
+            ratio: 0.5,
+            before: false,
+        },
+        by: apollo_layout::Writer::here("core-here"),
+        now_ms: 1,
+    };
+    all[0] = all[0].apply(&begin).unwrap().layout;
+    let mut shell = window(&machines, all);
+    shell.request_tab_detach_close("w1:t1".into(), &mut ClientShellInput::default());
+    let shown = dialog(&mut shell);
+    let runs_on = shown.iter().position(|line| line == "Runs on").unwrap();
+    assert!(shown[runs_on..].contains(&">_ A new terminal starts right now".into()), "{shown:?}");
+    // The engine does the rest: see `sparing`.
+    let out = shell.handle_input_bytes(b"\r");
+    assert!(!dispatched(&mut shell, out.actions).is_empty(), "not by the request, which ends it");
+}
+
+#[test]
+fn the_last_tab_of_a_part_names_its_programs() {
+    let mut machines = shop();
+    machines[0].spaces[0].2.truncate(1);
+    machines[1].helpers.clear();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    let shown = asks_tab(&mut shell, "w1:t1");
+    assert!(shown[0].starts_with("Close tab?") && shown.contains(&"Fix the login Working · 12m".into()), "{shown:?}");
+}
