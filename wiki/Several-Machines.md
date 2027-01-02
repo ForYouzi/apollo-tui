@@ -70,7 +70,7 @@ Its programs run on. What they showed last stays on the screen.
 - After 3 seconds its panes are dim. The last row says what happens next, such as `◐ devbox is away for 5m. Its programs run on. Apollo connects again by itself.` A click on it tries again at once.
 - After 10 seconds nobody keeps what you type. Apollo says `Your keys were not sent` once, and they don't arrive later either.
 
-What you type goes to the program that you chose, or to none. If that one can't get it, as its machine is away or a start or a move failed, Apollo says `Your keys were not sent`. The same happens when you type during a drag. The rest of that line is not sent either.
+What you type goes to the program that you chose, or to none. If that one can't get it, as its machine is away or a start or a move failed, Apollo says `Your keys were not sent`. The same happens when you type during a drag. The rest of that line is not sent either, also when another pane has the focus by then. A new line begins after `Enter` or a pause of a second.
 
 When the machine needs you to sign in, or you disconnected it, that row says so. Click it, or press `Enter` in the pane.
 

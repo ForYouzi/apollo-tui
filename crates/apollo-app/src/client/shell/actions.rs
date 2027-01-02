@@ -260,6 +260,7 @@ impl ClientShellState {
                     selection,
                 };
                 if action == crate::protocol::ClientShellCommandAction::Popup {
+                    self.waits_for_popup();
                     self.popup_pending = true;
                     self.popup_pending_deadline = None;
                     if !self.push_endpoint_method_with_kind(
@@ -538,9 +539,12 @@ impl ClientShellState {
         self.next_request_id = self.next_request_id.saturating_add(1);
         let request_id = format!("client-shell:{request_id}");
         let boot_id = snapshot.boot_id.clone();
+        // An agent without a pane gets the keys too, in its card.
+        if changes_focus || matches!(method, crate::api::schema::Method::PaneFocus(_)) {
+            self.note_focus_request(&method, &request_id);
+        }
         if changes_focus {
             self.moved_at = Some(std::time::Instant::now());
-            self.note_focus_request(&method, &request_id);
         }
         self.pending_requests.insert(
             request_id.clone(),

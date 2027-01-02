@@ -1244,18 +1244,19 @@ impl ClientShellState {
                 self.tab_press = None;
                 self.row_press = None;
                 match drag {
-                    ClientChromeDrag::Pane { machine, pane_id, .. } => {
-                        self.drop_at(&Moved::Pane((machine, pane_id)), point, outcome);
+                    ClientChromeDrag::Pane { machine, pane_id, dragged } => {
+                        self.drop_at(&Moved::Pane((machine, pane_id)), point, dragged.back, outcome);
                     }
                     ClientChromeDrag::Tab {
                         machine,
                         tab_id,
                         workspace_id,
+                        dragged,
                         ..
                     } => {
                         let is_own = machine == self.active_endpoint_id;
                         let moved = Moved::Tab((machine, tab_id.clone()));
-                        if self.drop_at(&moved, point, outcome) || !is_own {
+                        if self.drop_at(&moved, point, dragged.back, outcome) || !is_own {
                             return;
                         }
                         let insert_index = self.tab_drop_index_at(point);

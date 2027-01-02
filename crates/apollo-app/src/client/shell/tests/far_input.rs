@@ -12,10 +12,10 @@ use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-const NOT_SENT: &str = "Your keys were not sent";
+pub(super) const NOT_SENT: &str = "Your keys were not sent";
 
 #[derive(Clone, Default)]
-struct Wire(Arc<Mutex<Vec<ClientMessage>>>);
+pub(super) struct Wire(Arc<Mutex<Vec<ClientMessage>>>);
 
 impl EndpointTransport for Wire {
     fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
@@ -25,7 +25,7 @@ impl EndpointTransport for Wire {
 }
 
 /// A line on which nothing leaves.
-struct Full;
+pub(super) struct Full;
 
 impl EndpointTransport for Full {
     fn send(&mut self, _: &ClientMessage) -> std::io::Result<()> {
@@ -34,12 +34,12 @@ impl EndpointTransport for Full {
 }
 
 impl Wire {
-    fn took(&self) -> Vec<ClientMessage> {
+    pub(super) fn took(&self) -> Vec<ClientMessage> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
 
     /// What its programs got, by their panes.
-    fn typed(&self) -> Vec<(String, String)> {
+    pub(super) fn typed(&self) -> Vec<(String, String)> {
         let text = |event: &ClientPaneInputEvent| match event {
             ClientPaneInputEvent::Key { code: crate::protocol::ClientKeyCode::Char(key), .. } => key.to_string(),
             ClientPaneInputEvent::Key { code: crate::protocol::ClientKeyCode::Enter, .. } => "\n".into(),
@@ -57,10 +57,10 @@ impl Wire {
     }
 
     /// The places that it was asked for last.
-    fn places(&self) -> Option<EndpointSurfacePlaces> {
-        self.took().into_iter().rev().find_map(|message| match message {
+    pub(super) fn places(&self) -> Option<EndpointSurfacePlaces> {
+        self.0.lock().unwrap().iter().rev().find_map(|message| match message {
             ClientMessage::EndpointControl { kind, data } if kind == SURFACE_PLACES_KIND => {
-                serde_json::from_str(&data).ok()
+                serde_json::from_str(data).ok()
             }
             _ => None,
         })
@@ -68,16 +68,18 @@ impl Wire {
 }
 
 /// The main loop around a window with this computer in front and a line to devbox.
-struct Desk {
-    state: ClientState,
-    endpoints: EndpointRegistry,
-    here: Wire,
-    there: Wire,
+pub(super) struct Desk {
+    pub(super) state: ClientState,
+    pub(super) endpoints: EndpointRegistry,
+    pub(super) here: Wire,
+    pub(super) there: Wire,
+    /// The places that devbox was asked for last.
+    asked: Option<EndpointSurfacePlaces>,
 }
 
 impl Desk {
     /// `Orders API` of devbox is alone in the tab in front, and has the focus.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let machines = shop();
         let mut shell = by_workspace(&machines);
         mixed(&mut shell, &machines, true);
@@ -93,28 +95,33 @@ impl Desk {
         endpoints.insert(id(0), here.clone(), 1, EndpointNegotiation::default(), true);
         assert!(endpoints.set_active(&id(0)));
         endpoints.unfreeze_input();
-        let mut desk = Self { state, endpoints, here, there };
+        let mut desk = Self { state, endpoints, here, there, asked: None };
         desk.connects(desk.there.clone());
         desk
     }
 
-    fn shell(&mut self) -> &mut ClientShellState {
+    pub(super) fn shell(&mut self) -> &mut ClientShellState {
         self.state.shell.as_mut().unwrap()
     }
 
-    fn connects(&mut self, line: impl EndpointTransport + 'static) {
+    pub(super) fn connects(&mut self, line: impl EndpointTransport + 'static) {
         let can = EndpointNegotiation::new(Vec::new(), vec![SURFACE_PLACES_CAPABILITY.into()]);
         self.endpoints.insert(id(1), line, 1, can, false);
     }
 
     /// The main loop comes round.
-    fn round(&mut self) {
+    pub(super) fn round(&mut self) {
         let off = std::sync::atomic::AtomicBool::new(false);
         shell_runtime::sync_far_panes(&mut self.state, &mut self.endpoints, false, &off, &off).unwrap();
+        self.asked = self.there.places().or(self.asked.take());
     }
 
-    fn types(&mut self, text: &str) {
+    pub(super) fn types(&mut self, text: &str) {
         let outcome = self.shell().handle_input_bytes(text.as_bytes());
+        self.finish(outcome);
+    }
+
+    fn finish(&mut self, outcome: ClientShellInput) {
         shell_runtime::finish_client_shell_input(
             &mut self.state,
             outcome,
@@ -128,16 +135,46 @@ impl Desk {
         .unwrap();
     }
 
-    fn told(&mut self) -> Option<String> {
+    /// The engine there says that it has the places, and sends the picture of this pane.
+    pub(super) fn draws(&mut self, pane: &str) {
+        self.draws_at(pane, 0);
+    }
+
+    /// The same after so many pictures of other places.
+    pub(super) fn draws_at(&mut self, pane: &str, before: u64) {
+        self.round();
+        let places = self.asked.clone().expect("it is asked");
+        let placed = EndpointSurfacePlaced {
+            boot_id: places.boot_id.clone(),
+            serial: places.serial,
+            surface_revision: before,
+            panes: places.places.iter().map(|place| place.pane_id.clone()).collect(),
+        };
+        let mut picture = surface();
+        (picture.boot_id, picture.surface_revision) = ("boot-core-dev".into(), before + 1);
+        picture.panes[0].pane_id = pane.into();
+        (picture.panes[0].rect, picture.panes[0].inner_rect) = (places.places[0].rect, places.places[0].rect);
+        self.shell().far_is_placed(&id(1), 1, placed);
+        self.shell().receive_far_picture(&id(1), crate::protocol::ServerMessage::PaneSurface(picture));
+    }
+
+    /// What waited goes out now.
+    pub(super) fn plays(&mut self) {
+        let keys = self.shell().typed_ahead(Instant::now()).expect("something waited");
+        let outcome = self.shell().handle_raw_events(keys);
+        self.finish(outcome);
+    }
+
+    pub(super) fn told(&mut self) -> Option<String> {
         notice(self.shell())
     }
 }
 
-fn notice(shell: &mut ClientShellState) -> Option<String> {
+pub(super) fn notice(shell: &mut ClientShellState) -> Option<String> {
     shell.visible_endpoint_notice.take().map(|notice| format!("{}: {}", notice.title, notice.body))
 }
 
-fn paste(text: &str) -> Vec<u8> {
+pub(super) fn paste(text: &str) -> Vec<u8> {
     format!("\x1b[200~{text}\x1b[201~").into_bytes()
 }
 
@@ -171,14 +208,7 @@ fn a_command_for_a_program_on_a_machine_that_went_away_changes_nothing_here() {
 #[test]
 fn keys_reach_a_program_there_only_when_its_machine_draws_it_and_a_loss_is_said_once() {
     let mut desk = Desk::new();
-    // The line is there, and nobody asked for the pane yet.
-    desk.types("rm ");
-    assert_eq!(desk.there.typed(), []);
-    assert!(desk.told().unwrap().starts_with(NOT_SENT));
-    desk.round();
-    desk.types("x\r");
-    assert_eq!(desk.there.typed(), [], "the rest of that line");
-    assert_eq!(desk.told(), None, "once");
+    desk.draws("w1:p1");
     desk.types("ls\r");
     assert_eq!(desk.there.typed().concat_text(), "ls\n");
 
@@ -191,7 +221,7 @@ fn keys_reach_a_program_there_only_when_its_machine_draws_it_and_a_loss_is_said_
     assert_eq!(desk.there.typed(), []);
 }
 
-trait Text {
+pub(super) trait Text {
     fn concat_text(&self) -> String;
 }
 
@@ -256,14 +286,17 @@ fn a_rectangle_says_nothing_about_which_program_is_in_it() {
     desk.round();
     let asked = desk.there.places().unwrap();
     desk.types("b");
-    assert_eq!(desk.there.typed(), [("w1:p2".into(), "b".into())]);
     // The last picture of the old places is late.
     desk.shell().receive_far_picture(&id(1), picture("w1:p1", 2));
     desk.types("c");
-    assert_eq!(desk.there.typed(), [("w1:p2".into(), "c".into())]);
+    assert!(desk.shell().typed_ahead(Instant::now()).is_none());
+    assert_eq!(desk.there.typed(), [], "nobody sees the other program yet");
+    desk.draws_at("w1:p2", 2);
+    desk.plays();
+    assert_eq!(desk.there.typed(), [("w1:p2".into(), "bc".into())]);
     // The editor of its history is over it, and the engine said that this picture is for it.
     desk.shell().far_is_placed(&id(1), 1, placed(&asked, 2));
-    desk.shell().receive_far_picture(&id(1), picture("w1:p5", 3));
+    desk.shell().receive_far_picture(&id(1), picture("w1:p5", 4));
     desk.types("d");
     assert_eq!(desk.there.typed(), [("w1:p5".into(), "d".into())]);
 }
@@ -286,7 +319,7 @@ fn a_prompt_for_an_agent_there_waits_until_that_agent_started() {
     let launch = begins(&mut shell);
     let (_, actions) = shell.elsewhere_answered(&launch, Ok(ResponseResult::Ok {}));
     let [ClientShellAction::ActivateEndpoint { target, .. }] = &actions[..] else { panic!("{actions:?}") };
-    assert_eq!(*target, Some(ClientEndpointFocusTarget::Tab("w1:t9".into())));
+    assert_eq!(*target, Some(ClientEndpointFocusTarget::Pane("w1:p9".into())));
 
     // It does not start: its shell gets nothing of it, and neither does what is in front.
     let mut shell = by_workspace(&shop());

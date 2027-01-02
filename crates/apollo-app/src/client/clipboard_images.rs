@@ -60,7 +60,12 @@ impl super::ClientMessageSink for ToTarget<'_> {
         let Some(shell) = self.0.as_mut() else {
             return self.1.send_client_message(message);
         };
-        match send_far(shell, self.1, message.clone(), true, std::time::Instant::now()) {
+        let (now, mut dropped) = (std::time::Instant::now(), None);
+        let sent = send_far(shell, self.1, message.clone(), true, &mut dropped, now);
+        if dropped.is_some() {
+            shell.line_is_lost(now);
+        }
+        match sent {
             Sent::Front(message) => {
                 if self.1.send(&message) != super::endpoint::EndpointSendOutcome::Sent {
                     shell.not_brought();
