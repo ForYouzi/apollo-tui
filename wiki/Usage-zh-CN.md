@@ -257,7 +257,11 @@ apollo pane move <pane-id> --direction left|right|up|down [--beside <pane-id>]
 apollo tab close <tab-id> --keep-agents
 ```
 
-该标签页中的普通 shell 窗格会照常关闭，智能体终端则在 core 中继续运行。关闭之前，Apollo 会再次查找智能体。来不及检查的终端也会转入后台。如果脚本的关闭操作结束了显示在另一台机器上的程序，或让那里的程序继续运行，回答中的 `notes` 会说明。也可以直接分离单个智能体：
+该标签页中的普通 shell 窗格会照常关闭，智能体终端则在 core 中继续运行。关闭之前，Apollo 会再次查找智能体。来不及检查的终端也会转入后台。如果此标签页中的某个程序显示在另一台机器的标签页中，它会继续运行；显示在这里的其他机器的程序也会继续运行。关闭工作区会结束属于它的所有程序，包括显示在别处的程序。回答中的 `notes` 会说明是哪些程序。
+
+API 请求可以限制结束哪些程序：在 `params` 中加入 `"named": ["t5", "t7"]` 后，如果还会结束其他终端，则不会关闭任何内容。`pane.close`、`tab.close`、`tab.detach_close`、`workspace.close` 和 `worktree.remove` 支持此参数。
+
+也可以直接分离单个智能体：
 
 ```sh
 apollo agent detach <target>

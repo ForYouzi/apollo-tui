@@ -1870,6 +1870,49 @@
           ],
           "type": "object"
         },
+        "ApprovedClose": {
+          "description": "What may end by a close: what the person who said yes had read.",
+          "properties": {
+            "programs": {
+              "additionalProperties": {
+                "$ref": "#/schemas/request/$defs/ApprovedProgram"
+              },
+              "default": {},
+              "description": "By the id of the terminal.",
+              "type": "object"
+            },
+            "starts": {
+              "default": [],
+              "description": "The ids of starts that are not done yet.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "ApprovedProgram": {
+          "description": "A program as its machine said it. An agent that began in the same terminal since is another one.",
+          "properties": {
+            "agent": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "default": null,
+              "description": "Only one that a person gave.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "ClientShellSurfaceSetParams": {
           "description": "Updates whether the requesting client shell receives and controls pane presentation.",
           "properties": {
@@ -4813,6 +4856,13 @@
             "label": {
               "type": "string"
             },
+            "seen_group": {
+              "description": "The group that the workspace was in when somebody decided this, and empty for none. In another\none by then it gets no name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "workspace_id": {
               "type": "string"
             }
@@ -5019,9 +5069,30 @@
         },
         "WorktreeRemoveParams": {
           "properties": {
+            "approved": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/ApprovedClose"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With any other program or start in the workspace nothing ends, and the checkout stays."
+            },
             "force": {
               "default": false,
               "type": "boolean"
+            },
+            "named": {
+              "description": "The ids of the terminals that may end.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "trust_repository": {
               "type": "boolean"
