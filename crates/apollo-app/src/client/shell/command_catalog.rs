@@ -86,6 +86,7 @@ impl ClientShellState {
                     home: home.clone(),
                     agent: None,
                     folder: None,
+                    wait: String::new(),
                 });
                 let agent = PaletteAction::StartOn(machine.clone());
                 [

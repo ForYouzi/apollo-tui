@@ -237,7 +237,7 @@ fn group_by(shell: &mut ClientShellState, by: By) -> ClientShellInput {
     outcome
 }
 
-fn click(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
+pub(super) fn click(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
     shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column,
@@ -246,7 +246,7 @@ fn click(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShell
     })])
 }
 
-fn release(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
+pub(super) fn release(shell: &mut ClientShellState, (column, row): (u16, u16)) -> ClientShellInput {
     shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
         column,
@@ -570,7 +570,7 @@ fn by_machine_the_chip_of_the_machine_in_front_is_the_bright_one() {
 }
 
 /// The tab bar without the signs of shapes and icons; `#` is the sign of another machine.
-fn bar(shell: &mut ClientShellState) -> String {
+pub(super) fn bar(shell: &mut ClientShellState) -> String {
     let frame = shell.compose(200, 50).unwrap();
     let y = shell.layout(200, 50).tab_bar.y;
     let first = shell.layout(200, 50).tab_bar.x;
@@ -843,7 +843,7 @@ fn a_part_that_was_away_gets_the_newest_name_once() {
 }
 
 /// What goes to machines that are not in front, by the names of the methods.
-fn asks_elsewhere(out: &[ClientShellAction]) -> Vec<(ClientEndpointId, String, crate::api::schema::Method)> {
+pub(super) fn asks_elsewhere(out: &[ClientShellAction]) -> Vec<(ClientEndpointId, String, crate::api::schema::Method)> {
     let request = |action: &ClientShellAction| match action {
         ClientShellAction::Elsewhere { endpoint_id, request } => {
             Some((endpoint_id.clone(), request.id.clone(), request.method.clone()))
@@ -853,7 +853,7 @@ fn asks_elsewhere(out: &[ClientShellAction]) -> Vec<(ClientEndpointId, String, c
     out.iter().filter_map(request).collect()
 }
 
-fn made(tab: &str, pane: &str) -> crate::api::schema::ResponseResult {
+pub(super) fn made(tab: &str, pane: &str) -> crate::api::schema::ResponseResult {
     serde_json::from_value(json!({
         "type": "tab_created",
         "tab": {"tab_id": tab, "workspace_id": "w1", "number": 9, "label": "9", "focused": false, "pane_count": 1, "agent_status": "unknown"},
@@ -862,12 +862,13 @@ fn made(tab: &str, pane: &str) -> crate::api::schema::ResponseResult {
     .unwrap()
 }
 
-fn start(machine: usize, home: &str) -> super::elsewhere::StartThere {
+pub(super) fn start(machine: usize, home: &str) -> super::elsewhere::StartThere {
     super::elsewhere::StartThere {
         machine: id(machine),
         home: Some((id(0), home.into())),
         agent: Some(crate::detect::Agent::Claude),
         folder: None,
+        wait: String::new(),
     }
 }
 
@@ -885,8 +886,10 @@ fn a_start_on_a_machine_with_a_part_is_a_tab_there_and_gets_the_keys() {
     assert!(shell.handle_input_bytes(b"hello\r").requests.is_empty());
     let (_, actions) = shell.elsewhere_answered(request, Ok(made("w1:t9", "w1:p9")));
     let asks = asks_elsewhere(&actions);
-    let [(_, _, Method::AgentLaunch(launch))] = &asks[..] else { panic!("{asks:?}") };
+    let [(_, request, Method::AgentLaunch(launch))] = &asks[..] else { panic!("{asks:?}") };
     assert_eq!((launch.pane_id.as_str(), launch.kind.as_str()), ("w1:p9", "claude"));
+    let started = crate::api::schema::ResponseResult::Ok {};
+    let (_, actions) = shell.elsewhere_answered(request, Ok(started));
     let Some(ClientShellAction::ActivateEndpoint { endpoint_id, target, .. }) = actions.last() else {
         panic!("{actions:?}")
     };
@@ -947,7 +950,7 @@ fn a_start_that_loses_its_machine_says_so_and_drops_what_was_typed() {
     assert!(shell.cancel_endpoint_request(&request));
     let notice = shell.visible_endpoint_notice.as_ref().unwrap();
     assert_eq!(notice.title, "Claude Code did not start on devbox");
-    assert_eq!(notice.body, "devbox went away meanwhile.");
+    assert_eq!(notice.body, "devbox went away meanwhile. Your keys were not sent.");
     assert!(shell.typed_ahead(std::time::Instant::now()).is_none());
 }
 
@@ -1375,6 +1378,7 @@ fn a_start_on_another_machine_is_sent_at_once() {
         home: Some((id(0), "w1".into())),
         agent: None,
         folder: None,
+        wait: String::new(),
     };
     shell.start_there(start, &mut out);
     crate::client::shell_runtime::dispatch_client_shell_actions(
@@ -1395,7 +1399,7 @@ fn a_start_on_another_machine_is_sent_at_once() {
 }
 
 /// `Orders API` of devbox stands beside `Fix the login`, or alone in that tab, and has the focus.
-fn mixed(shell: &mut ClientShellState, machines: &[Machine], alone: bool) {
+pub(super) fn mixed(shell: &mut ClientShellState, machines: &[Machine], alone: bool) {
     let view = |core: &str| json!({"core": core, "view": "0000000000000001", "since_ms": 1});
     for (at, machine) in machines.iter().enumerate() {
         let mut facts = machine.facts();

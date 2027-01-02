@@ -130,9 +130,12 @@ impl ClientShellState {
             KeybindAction::SwitchTab(_) | KeybindAction::NextTab | KeybindAction::PreviousTab
         ) {
             self.project_tree();
-            let far = self.has_far_tabs().then(|| self.bar_target(action)).flatten();
-            let Some(target) = far else { return false };
-            self.focus_far_tab(target, outcome);
+            if !self.has_far_tabs() && self.tab_bar.hidden.is_empty() {
+                return false;
+            }
+            if let Some(target) = self.bar_target(action) {
+                self.focus_far_tab(target, outcome);
+            }
             return true;
         }
         if !matches!(
@@ -337,6 +340,7 @@ impl ClientShellState {
             outcome.repaint |= self.receive_endpoint_unavailable(
                 "Choose All workspaces before switching machines".into(),
             );
+            self.choice_refused();
             return false;
         }
         self.pending_workspace_highlight = None;
@@ -344,6 +348,7 @@ impl ClientShellState {
         let online = self.endpoint_is_online(&endpoint_id);
         if !online && !endpoint_id.is_local() {
             self.select_unready_machine(&endpoint_id, outcome);
+            self.choice_refused();
             return false;
         }
         if (endpoint_id.is_local() && (self.multi_endpoint_active() || !online))
@@ -368,6 +373,7 @@ impl ClientShellState {
             outcome.repaint |= self.receive_endpoint_unavailable(
                 "Choose All workspaces before switching workspaces".into(),
             );
+            self.choice_refused();
             return false;
         }
         #[cfg(windows)]
@@ -379,6 +385,7 @@ impl ClientShellState {
         let online = self.endpoint_is_online(&endpoint_id);
         if !online && !endpoint_id.is_local() {
             self.select_unready_machine(&endpoint_id, outcome);
+            self.choice_refused();
             return false;
         }
         // Local can still be displayed while a remote activation is pending.

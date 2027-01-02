@@ -199,6 +199,15 @@ impl ClientShellState {
         }
     }
 
+    /// The same, and whether keys that were for it are lost.
+    pub(super) fn say_not_done_and(&mut self, title: &str, why: &str, unsent: bool) {
+        if !unsent {
+            return self.say_not_done(title, why);
+        }
+        self.keys_are_said();
+        self.say_not_done(title, &format!("{why} Your keys were not sent."));
+    }
+
     pub(super) fn say_not_done(&mut self, title: &str, why: &str) {
         self.push_endpoint_notice(ClientEndpointNoticeKind::Failed, "layout_not_written", title, why);
     }

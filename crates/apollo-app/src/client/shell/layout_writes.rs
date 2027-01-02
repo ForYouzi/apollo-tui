@@ -87,8 +87,8 @@ pub(super) enum Then {
     AddPart(Box<super::elsewhere::StartThere>),
     /// All layouts with such panes were read again, after the look that waits for it.
     Tidy,
-    /// What moved into a tab of this machine.
-    Moved(ClientEndpointId),
+    /// What moved into a tab of this machine, and the wait of the keys for it.
+    Moved(ClientEndpointId, String),
     /// What a person closed of a workspace with parts on several machines.
     SpaceClosed(super::close_plan::CloseScope),
     /// A notice with this title says why it is not done.
@@ -164,6 +164,11 @@ impl LayoutWrites {
     /// Which workspaces get their marks only while they are in this group.
     pub(super) fn expected_groups(&self) -> HashMap<ClientEndpointId, BTreeMap<String, String>> {
         self.waiting.iter().flat_map(|job| job.only_in.clone()).collect()
+    }
+
+    /// What goes on after the only job.
+    pub(super) fn take_then(&mut self) -> Then {
+        self.waiting.pop_front().expect("a job").then
     }
 }
 
@@ -244,10 +249,10 @@ impl ClientShellState {
             }
             // `tidy_read` goes on with it.
             Then::Tidy => false,
-            Then::Moved(into) => {
+            Then::Moved(into, wait) => {
                 // The first write for that machine puts it there.
                 let pane = result.map(|made| made.into_iter().flatten().find_map(|made| made.pane));
-                let actions = self.is_moved(&into, pane);
+                let actions = self.is_moved(&into, &wait, pane);
                 self.layout_writes.actions.extend(actions);
                 true
             }

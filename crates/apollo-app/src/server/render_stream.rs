@@ -153,6 +153,14 @@ impl ClientRenderState {
         }
     }
 
+    /// Of the last picture that was sent, whether it still is the base of the next one or not.
+    pub(crate) fn surface_revision(&self) -> u64 {
+        match self {
+            Self::Semantic { surface_revision, .. } => *surface_revision,
+            Self::TerminalAnsi { .. } => 0,
+        }
+    }
+
     pub(crate) fn last_pane_surface(&self) -> Option<&PaneSurfaceFrame> {
         match self {
             Self::Semantic { last_surface, .. } => last_surface.as_deref(),

@@ -1287,6 +1287,49 @@ fn recv_pane_surface_patch(
 }
 
 #[tokio::test]
+async fn an_engine_says_which_pictures_are_for_the_places_it_was_asked_for() {
+    use crate::protocol::endpoint::{
+        EndpointSurfacePlace, EndpointSurfacePlaced, EndpointSurfacePlaces, SURFACE_PLACED_KIND,
+    };
+    let mut server = test_headless_server();
+    let pane = install_shared_view_test_runtime(&mut server);
+    let (control, render) = connect_matching_test_shell(&mut server, 7);
+    server.render_and_stream();
+    let before = recv_pane_surface(&render, "baseline").surface_revision;
+    let id = server.app.public_pane_id(0, pane).unwrap();
+    let place = |pane_id: &str, y| EndpointSurfacePlace {
+        pane_id: pane_id.into(),
+        rect: crate::protocol::SurfaceRect { x: 0, y, width: 20, height: 5 },
+        focused: true,
+    };
+    let places = EndpointSurfacePlaces {
+        boot_id: server.client_shell_boot_id.clone(),
+        surface_size: crate::protocol::ClientSurfaceSize { cols: 80, rows: 24 },
+        cell_width_px: 0,
+        cell_height_px: 0,
+        pixel_mouse: false,
+        places: vec![place(&id, 0), place("w9:p9", 6)],
+        serial: 5,
+    };
+    while control.try_recv().is_ok() {}
+    server.show_together(7, crate::server::client_transport::Together::Places(places));
+    server.render_and_stream();
+    let placed = std::iter::from_fn(|| control.try_recv().ok()).find_map(|framed| {
+        match protocol::read_message(&mut framed.as_slice(), protocol::MAX_FRAME_SIZE).unwrap() {
+            ServerMessage::EndpointControl { kind, data } if kind == SURFACE_PLACED_KIND => {
+                serde_json::from_str::<EndpointSurfacePlaced>(&data).ok()
+            }
+            _ => None,
+        }
+    });
+    let placed = placed.expect("an answer");
+    assert_eq!((placed.serial, placed.surface_revision, placed.panes), (5, before, vec![id.clone()]));
+    let picture = recv_pane_surface(&render, "the places");
+    assert!(picture.surface_revision > before);
+    assert_eq!(picture.panes[0].pane_id, id);
+}
+
+#[tokio::test]
 async fn unrelated_render_keeps_synchronized_pane_frame_committed() {
     let mut server = test_headless_server();
     let pane_id = install_shared_view_test_runtime(&mut server);

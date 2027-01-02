@@ -202,7 +202,8 @@ fn scrolls(shell: &mut ClientShellState, offset: usize) -> Option<String> {
 
 fn routed(shell: &mut ClientShellState, actions: Vec<ClientShellAction>) -> Option<String> {
     let ClientShellAction::Endpoint { mut request, .. } = actions.into_iter().next()? else { panic!() };
-    assert_eq!(shell.far_request(&mut request).unwrap().machine, id(1));
+    let way = shell.far_request(&mut request);
+    assert!(matches!(&way, crate::client::shell::FarWay::Far { machine, .. } if *machine == id(1)), "{way:?}");
     let crate::api::schema::Method::PaneScroll(params) = &request.method else { panic!() };
     assert_eq!(params.pane_id, "w1:p1", "as devbox names it");
     Some(request.id)
