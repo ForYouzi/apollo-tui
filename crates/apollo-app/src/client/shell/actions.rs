@@ -537,6 +537,7 @@ impl ClientShellState {
         let request_id = format!("client-shell:{request_id}");
         let boot_id = snapshot.boot_id.clone();
         if changes_focus {
+            self.moved_at = Some(std::time::Instant::now());
             self.note_focus_request(&method, &request_id);
         }
         self.pending_requests.insert(

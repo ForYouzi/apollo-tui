@@ -805,6 +805,8 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) detail: String,
     /// The question for parts on several machines, which names each program.
     pub(super) space: Option<Box<super::space_close::CloseQuestion>>,
+    /// The programs of a tab or a pane with something on another machine, in place of `detail`.
+    pub(super) list: Option<Box<super::space_close::CloseQuestion>>,
     /// The programs that were there when it asked. None where that does not matter.
     pub(super) named: Option<Box<super::far_close::Approval>>,
 }
@@ -1225,7 +1227,11 @@ pub(crate) struct ClientShellState {
     pub(super) tab_bar: super::space_tabs::TabBar,
     pub(super) elsewhere: super::elsewhere::Elsewhere,
     /// The workspace in front with its other parts, as they were when the last layouts came.
-    pub(super) front_space: Option<(super::joining::Home, Vec<super::joining::Home>)>,
+    pub(super) front_space: Option<super::joining::FrontSpace>,
+    /// The one before, for a moment: the next one can come in front before the layout says why.
+    pub(super) left_space: Option<(super::joining::FrontSpace, std::time::Instant)>,
+    /// When this window last asked for another pane, tab or workspace.
+    pub(super) moved_at: Option<std::time::Instant>,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
     // A prepared palette dialog is offered only until the next deliberate input.
@@ -1344,6 +1350,8 @@ impl ClientShellState {
             tab_bar: Default::default(),
             elsewhere: Default::default(),
             front_space: None,
+            left_space: None,
+            moved_at: None,
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,

@@ -186,12 +186,12 @@ impl ClientShellState {
         // What is being written is not in the layouts yet.
         let is_quiet = self.layout_writes.sent.is_empty() && self.layout_writes.waiting.is_empty();
         if !self.layout_writes.has_news {
-            self.note_front_space();
+            self.note_front_space(now);
         }
         if is_quiet && std::mem::take(&mut self.layout_writes.has_news) {
             self.keep_names_equal();
             self.join_kept(now);
-            self.stay_in_space();
+            self.stay_in_space(now);
         }
         let mut repaint = false;
         let writes = &mut self.layout_writes;

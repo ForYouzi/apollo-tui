@@ -1508,7 +1508,8 @@ fn closing_a_pane_says_what_ends_on_other_machines() {
     };
     let mut shell = by_workspace(&machines);
     let shown = close(&mut shell);
-    assert!(shown.contains(&"Load test on devbox is not done and ends too.".into()), "{shown:?}");
+    assert_eq!(shown[..3], ["Close pane? tab Fix the login", "Ends now", "Fix the login Working · 12m"], "{shown:?}");
+    assert!(shown.contains(&"Load test Working · 2m devbox".into()), "{shown:?}");
 
     // It started one more meanwhile: the person did not say yes to that.
     let mut more = shop();
@@ -1518,14 +1519,16 @@ fn closing_a_pane_says_what_ends_on_other_machines() {
     lines(&mut shell);
     assert!(shell.handle_input_bytes(b"\r").actions.is_empty());
     let shown = dialog(&mut shell);
-    assert!(shown.contains(&"Smoke test on devbox is not done and ends too.".into()), "{shown:?}");
+    assert!(shown.contains(&"Something new runs there. Nothing was closed yet.".into()), "{shown:?}");
+    assert!(shown.iter().any(|line| line.starts_with("Smoke test Working")), "{shown:?}");
     assert!(!shell.handle_input_bytes(b"\r").actions.is_empty());
 
     let mut shell = by_workspace(&machines);
     lines(&mut shell);
     cut(&mut shell, 1, 5);
     let shown = close(&mut shell);
-    assert!(shown.contains(&"Load test ends when devbox is back.".into()), "{shown:?}");
+    assert!(shown.contains(&"Ends when devbox is back".into()), "{shown:?}");
+    assert!(shown.iter().any(|line| line.starts_with("Load test started by Fix the login")), "{shown:?}");
 }
 
 #[test]
@@ -1535,11 +1538,11 @@ fn a_person_stays_in_the_workspace_when_its_part_in_front_is_closed() {
         others(&mut machines);
         machines[1].spaces.push(("Tools", None, vec![terminal("logs")]));
         let mut shell = by_workspace(&machines);
-        shell.stay_in_space();
+        shell.stay_in_space(std::time::Instant::now());
         shell.goes_to_machine(&id(1), None, std::time::Instant::now());
         assert!(shell.activate_endpoint_projection(&id(1)));
         // No layout changes when a person only goes there.
-        shell.note_front_space();
+        shell.note_front_space(std::time::Instant::now());
         let mut facts = machines[1].facts();
         facts.core.revision += 1;
         facts.core.focused_workspace_id = Some("w2".into());
@@ -1551,14 +1554,14 @@ fn a_person_stays_in_the_workspace_when_its_part_in_front_is_closed() {
             facts.core.workspaces.remove(0);
         }
         shell.install_endpoint_snapshot(&id(1), 1, facts, true);
-        shell.stay_in_space();
+        shell.stay_in_space(std::time::Instant::now());
         let to = shell.layout_writes.actions.iter().find_map(|action| match action {
             ClientShellAction::ActivateEndpoint { endpoint_id, target, .. } => {
                 Some((endpoint_id.clone(), target.clone()))
             }
             _ => None,
         });
-        shell.stay_in_space();
+        shell.stay_in_space(std::time::Instant::now());
         assert!(shell.layout_writes.actions.len() < 2, "once");
         to
     };
@@ -1625,5 +1628,43 @@ fn a_helper_of_another_machine_opens_its_card_and_has_its_menu() {
         let Some(ClientShellOverlay::ContextMenu(menu)) = &shell.overlay else { panic!("no menu, {settings}") };
         let labels: Vec<_> = menu.items().iter().map(|item| item.label.to_string()).collect();
         assert!(labels.iter().any(|label| label.to_lowercase().contains("keep")), "{labels:?}");
+    }
+}
+
+/// The other workspace comes in front before the layout says that the part is gone, or after it.
+#[test]
+fn the_layout_and_the_next_workspace_can_come_in_any_order() {
+    for layout_first in [true, false] {
+        let mut machines = shop();
+        machines[1].spaces.push(("Tools", None, vec![terminal("logs")]));
+        let mut shell = by_workspace(&machines);
+        shell.goes_to_machine(&id(1), None, std::time::Instant::now());
+        assert!(shell.activate_endpoint_projection(&id(1)));
+        let now = std::time::Instant::now();
+        shell.note_front_space(now);
+        let mut tell = |gone: bool, next: bool, revision: u64| {
+            let mut facts = machines[1].facts();
+            facts.core.revision += revision;
+            if next {
+                facts.core.focused_workspace_id = Some("w2".into());
+            }
+            if gone {
+                let shared = facts.session_facts.as_mut().unwrap().shared.as_mut().unwrap();
+                let mut layout = (*shared.layout).clone();
+                layout.workspaces.remove(0);
+                shared.layout = std::sync::Arc::new(layout);
+            }
+            shell.install_endpoint_snapshot(&id(1), 1, facts, true);
+            match gone {
+                true => shell.stay_in_space(now),
+                false => shell.note_front_space(now),
+            }
+        };
+        tell(layout_first, !layout_first, 1);
+        tell(true, true, 2);
+        let goes = shell.layout_writes.actions.iter().filter(|action| {
+            matches!(action, ClientShellAction::ActivateEndpoint { endpoint_id, .. } if *endpoint_id == id(0))
+        });
+        assert_eq!(goes.count(), 1, "layout first: {layout_first}");
     }
 }

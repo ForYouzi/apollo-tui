@@ -64,7 +64,7 @@ impl ClientShellState {
         }
     }
 
-    fn methods_of(&self, machine: &ClientEndpointId, method: &str) -> bool {
+    pub(super) fn methods_of(&self, machine: &ClientEndpointId, method: &str) -> bool {
         let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == *machine);
         let methods = endpoint.and_then(|endpoint| endpoint.methods.as_ref());
         methods.is_none_or(|methods| methods.contains(method))

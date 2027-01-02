@@ -879,6 +879,7 @@ impl ClientShellState {
             self.overlay = Some(ClientShellOverlay::ConfirmClose(
                 ClientConfirmCloseOverlay {
                     space: None,
+                    list: None,
                     named: Default::default(),
                     origin: None,
                     workspace_id: String::new(),

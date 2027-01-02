@@ -5,6 +5,7 @@
 
 use apollo_layout::{shown_panes, Intent, Named, Refused, What, Writer};
 
+use super::far_close::Approval;
 use super::joining::Home;
 use super::layout_writes::{Failed, Then};
 use super::tree::TerminalDetail;
@@ -53,8 +54,21 @@ pub(super) struct CloseQuestion {
     /// Why it asks again.
     pub(super) again: bool,
     parts: Vec<Vec<(ClientEndpointId, Vec<Intent>)>>,
-    /// Every program that it names, by its machine.
-    named: HashSet<(ClientEndpointId, String)>,
+    /// What it names, by machine: programs, starts that are on their way, and helpers.
+    named: Approval,
+}
+
+impl CloseQuestion {
+    /// Each write names what the person said yes to, however long it waits.
+    fn sends_only(&mut self, named: &Approval) {
+        for (machine, intents) in self.parts.iter_mut().flatten() {
+            for intent in intents {
+                if let Intent::Close { named: sent, .. } = intent {
+                    *sent = Some(named.named(machine));
+                }
+            }
+        }
+    }
 }
 
 /// A program that one of the layouts has.
@@ -95,6 +109,7 @@ impl ClientShellState {
             title: question.title.clone(),
             detail: question.about.clone(),
             space: Some(Box::new(question)),
+            list: None,
             named: Default::default(),
         }));
     }
@@ -102,7 +117,10 @@ impl ClientShellState {
     /// The person said yes. What came since is not in that answer.
     pub(super) fn accept_space_close(&mut self, asked: CloseQuestion) {
         match self.close_question(asked.scope.clone()) {
-            Some(now) if now.named.is_subset(&asked.named) => self.close_parts(now),
+            Some(mut now) if asked.named.covers(&now.named) => {
+                now.sends_only(&asked.named);
+                self.close_parts(now);
+            }
             Some(now) => self.ask_space_close(CloseQuestion { again: true, ..now }),
             None => self.say_not_done("Nothing was closed", "The workspace is not there any more."),
         }
@@ -158,6 +176,7 @@ impl ClientShellState {
         let mut jobs: Vec<Vec<(ClientEndpointId, Vec<Intent>)>> = Vec::new();
         let by = || Writer::here("");
         let mut left_tabs = Vec::new();
+        let mut begun = HashSet::new();
         for part in &parts {
             let machine = &self.endpoints[part.endpoint].endpoint_id;
             let at = look.at(machine)?;
@@ -166,13 +185,14 @@ impl ClientShellState {
             let own: Vec<_> = own.filter_map(|(id, pane)| Some((id, pane.terminal.as_deref()?))).collect();
             let more = own.iter().map(|(pane, terminal)| Program { at: part.endpoint, pane, terminal });
             programs.extend(more);
+            let starts = sources[at].layout.pending.iter().filter(|(_, start)| {
+                start.pane.split_once(':').is_some_and(|(home, _)| home == part.workspace)
+            });
+            begun.extend(starts.clone().map(|(op, _)| (machine.clone(), op.clone())));
             if !sources[at].fresh {
                 continue;
             }
             if only.is_none() {
-                let starts = sources[at].layout.pending.iter().filter(|(_, start)| {
-                    start.pane.split_once(':').is_some_and(|(home, _)| home == part.workspace)
-                });
                 let named = Named {
                     programs: own.iter().map(|(_, terminal)| (*terminal).to_owned()).collect(),
                     starts: starts.map(|(op, _)| op.clone()).collect(),
@@ -226,9 +246,10 @@ impl ClientShellState {
             button: String::new(),
             again: false,
             parts: jobs,
-            named: HashSet::new(),
+            named: Approval::default(),
             scope,
         };
+        question.named.starts = begun;
         let is_fresh = |at: usize| self.endpoints[at].reach() == ClientEndpointStatus::Online;
         let mut ending: HashSet<(usize, String)> = HashSet::new();
         for program in &programs {
@@ -240,25 +261,66 @@ impl ClientShellState {
                 question.stays.push(ends);
             }
             let machine = self.endpoints[program.at].endpoint_id.clone();
-            question.named.insert((machine, program.terminal.to_owned()));
+            question.named.programs.insert((machine, program.terminal.to_owned()));
         }
         for (at, helper, starter) in self.helpers_of(&mut ending) {
-            let mut ends = self.ends_of(at, &helper);
+            self.add_helper(&mut question, at, &helper, &starter);
             let machine = self.endpoints[at].endpoint_id.clone();
-            question.named.insert((machine.clone(), helper));
-            if is_fresh(at) {
-                question.now.push(ends);
-                continue;
-            }
-            ends.says = format!("started by {starter}");
-            let word = self.machine_word(&machine);
-            match question.later.iter_mut().find(|(one, _)| *one == word) {
-                Some((_, later)) => later.push(ends),
-                None => question.later.push((word, vec![ends])),
-            }
+            question.named.helpers.insert((machine, helper));
         }
         self.say_close(&mut question, space, &parts, &left_tabs, &look);
         Some(question)
+    }
+
+    /// What a question about one tab or pane lists, when something in it is on another machine.
+    /// Otherwise a line says enough.
+    pub(super) fn list_for(&self, panes: &[String], title: &str, about: &str) -> Option<Box<CloseQuestion>> {
+        let here = self.endpoints.iter().position(|e| e.endpoint_id == self.active_endpoint_id)?;
+        let mut ending = HashSet::new();
+        let mut ends = Vec::new();
+        for pane in panes {
+            for (at, real) in self.real_panes(std::slice::from_ref(pane)) {
+                if ending.insert((at, real.clone())) {
+                    ends.push((at, self.ends_of(at, &real)));
+                }
+            }
+        }
+        let helpers = self.helpers_of(&mut ending);
+        if ends.iter().all(|(at, _)| *at == here) && helpers.iter().all(|(at, ..)| *at == here) {
+            return None;
+        }
+        let mut question = CloseQuestion {
+            title: title.to_owned(),
+            about: about.to_owned(),
+            now: ends.into_iter().map(|(_, ends)| ends).collect(),
+            later: Vec::new(),
+            stays: Vec::new(),
+            note: None,
+            button: "close".into(),
+            again: false,
+            parts: Vec::new(),
+            named: Approval::default(),
+            scope: CloseScope::Machine((self.active_endpoint_id.clone(), String::new())),
+        };
+        for (at, helper, starter) in helpers {
+            self.add_helper(&mut question, at, &helper, &starter);
+        }
+        Some(Box::new(question))
+    }
+
+    /// An agent that ends with its starter: now, or once its machine is back.
+    fn add_helper(&self, question: &mut CloseQuestion, at: usize, helper: &str, starter: &str) {
+        let mut ends = self.ends_of(at, helper);
+        if self.endpoints[at].reach() == ClientEndpointStatus::Online {
+            question.now.push(ends);
+            return;
+        }
+        ends.says = format!("started by {starter}");
+        let word = self.machine_word(&self.endpoints[at].endpoint_id);
+        match question.later.iter_mut().find(|(one, _)| *one == word) {
+            Some((_, later)) => later.push(ends),
+            None => question.later.push((word, vec![ends])),
+        }
     }
 
     fn say_close(

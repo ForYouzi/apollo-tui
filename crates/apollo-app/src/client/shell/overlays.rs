@@ -81,7 +81,7 @@ pub(crate) fn render_client_overlay(
     match o {
         ClientShellOverlay::Onboarding => render_onboarding_overlay(b, k, p),
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
-        ClientShellOverlay::ConfirmClose(v) => match &v.space {
+        ClientShellOverlay::ConfirmClose(v) => match v.space.as_ref().or(v.list.as_ref()) {
             Some(question) => render_space_close(b, question, endpoints, config),
             None => render_confirm_close_overlay(b, v, p),
         },

@@ -142,6 +142,56 @@ fn a_close_that_worked_ends_its_request() {
     assert!(shell.visible_endpoint_notice.is_none());
 }
 
+#[test]
+fn a_tab_with_programs_of_two_machines_names_each_with_its_machine() {
+    let mut shell = asks_to_close_the_tab();
+    let shown = dialog(&mut shell);
+    assert!(shown.contains(&"Ends now".into()), "{shown:?}");
+    assert!(shown.contains(&"Fix the login Working · 12m".into()), "{shown:?}");
+    assert!(shown.contains(&"Orders API Needs you · 3m devbox".into()), "{shown:?}");
+
+    // One of several tabs is asked about too, when it takes something of another machine along.
+    let mut machines = machines();
+    machines[0].spaces[0].2.push(shop()[0].spaces[0].2.remove(1));
+    let mut shell = by_workspace(&machines);
+    let mut mixed = layouts("t11");
+    let one = machines[0].facts().session_facts.unwrap().shared.unwrap();
+    mixed[0].workspaces[0].tabs.push(one.layout.workspaces[0].tabs[1].clone());
+    gives(&mut shell, &machines, mixed);
+    lines(&mut shell);
+    let mut out = ClientShellInput::default();
+    shell.request_tab_close("w1:t1".into(), &mut out);
+    assert!(out.actions.is_empty());
+    let shown = dialog(&mut shell);
+    assert_eq!(shown[0], "Close tab? tab Fix the login");
+    assert!(shown.contains(&"Orders API Needs you · 3m devbox".into()), "{shown:?}");
+}
+
+#[test]
+fn a_tab_with_programs_of_this_computer_only_ends_no_other_one_either() {
+    let machines = machines();
+    let mut shell = by_workspace(&machines);
+    lines(&mut shell);
+    shell.request_tab_close("w1:t1".into(), &mut ClientShellInput::default());
+    assert!(matches!(shell.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
+    let parts = says_yes(&mut shell);
+    let [(machine, intents)] = &parts[..] else { panic!("{parts:?}") };
+    assert_eq!(machine, &id(0));
+    let layout = &machines[0].facts().session_facts.unwrap().shared.unwrap().layout;
+    assert!(layout.apply(&intents[0]).is_ok());
+    let mut value = serde_json::to_value(&**layout).unwrap();
+    value["workspaces"][0]["tabs"][0]["panes"]["w1:p1"]["terminal"] = json!("t98");
+    let other = Layout::read(value).unwrap();
+    assert_eq!(other.apply(&intents[0]).unwrap_err(), Refused::Changed);
+
+    // Without a question it is the request, as always.
+    let mut out = ClientShellInput::default();
+    let mut shell = by_workspace(&shop());
+    lines(&mut shell);
+    shell.request_tab_close("w1:t2".into(), &mut out);
+    assert!(shell.hold_close(out.actions.remove(0)).is_some());
+}
+
 /// A request that the window made for the far pane, as it goes to devbox.
 fn scrolls(shell: &mut ClientShellState, offset: usize) -> Option<String> {
     let mut out = ClientShellInput::default();

@@ -1,5 +1,6 @@
 //! Closing a pane or a tab with programs of other machines. These end first, then their places go with
-//! the tab. Each machine gets its part with what the person was asked about: when another program is
+//! the tab. A tab with programs of this machine only goes the same way once a person was asked. Each
+//! machine gets its part with what the person was asked about: when another program is
 //! there by then, nothing ends there and the person is asked again. When one of the machines is away,
 //! nothing is closed, and nothing is closed later either.
 
@@ -13,8 +14,8 @@ use crate::api::schema::{Method, ResponseResult};
 /// started, each on its machine.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Approval {
-    programs: HashSet<(ClientEndpointId, String)>,
-    starts: HashSet<(ClientEndpointId, String)>,
+    pub(super) programs: HashSet<(ClientEndpointId, String)>,
+    pub(super) starts: HashSet<(ClientEndpointId, String)>,
     /// Agents without a pane, which end with the one that started them.
     pub(super) helpers: HashSet<(ClientEndpointId, String)>,
 }
@@ -27,7 +28,7 @@ impl Approval {
             && now.helpers.is_subset(&self.helpers)
     }
 
-    fn named(&self, machine: &ClientEndpointId) -> Named {
+    pub(super) fn named(&self, machine: &ClientEndpointId) -> Named {
         let of = |all: &HashSet<(ClientEndpointId, String)>| {
             all.iter().filter(|(one, _)| one == machine).map(|(_, id)| id.clone()).collect()
         };
@@ -44,7 +45,7 @@ pub(super) enum Closed<'a> {
 }
 
 impl Closed<'_> {
-    fn has(self, space: &str, tab: &str, pane: &str) -> bool {
+    pub(super) fn has(self, space: &str, tab: &str, pane: &str) -> bool {
         match self {
             Self::Workspace(one) => one == space,
             Self::Tab(one) => one == tab,
@@ -179,7 +180,10 @@ impl ClientShellState {
             places.push((endpoint_id.clone(), place));
             parts.push((machine.clone(), vec![intent]));
         }
-        if parts.is_empty() {
+        // What a person was asked about is closed by what the question named, also without another
+        // machine. An engine from before that knows only the request.
+        let is_asked = approval.is_some() && self.methods_of(endpoint_id, "workspace.add_part");
+        if parts.is_empty() && !(is_asked && keeps.is_none()) {
             return Some(action);
         }
         let own = match closed {

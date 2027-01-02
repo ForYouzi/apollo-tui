@@ -12,6 +12,12 @@ use crate::shared::sync::{Clock as _, SystemClock};
 /// A workspace, by its machine.
 pub(super) type Home = (ClientEndpointId, String);
 
+/// A workspace in front, and its other parts.
+pub(super) type FrontSpace = (Home, Vec<Home>);
+
+/// A layout and what it changes in front can come this far apart.
+const SOON_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// One that another one can be joined with.
 pub(super) struct Joinable {
     pub(super) home: Home,
@@ -123,12 +129,16 @@ impl ClientShellState {
         Some((self.active_endpoint_id.clone(), workspace))
     }
 
-    /// The person went to another workspace, and no layout came with that.
-    pub(super) fn note_front_space(&mut self) {
+    /// Another workspace is in front, and no layout came with that.
+    pub(super) fn note_front_space(&mut self, now: std::time::Instant) {
         let front = self.front_home();
-        if front.as_ref() != self.front_space.as_ref().map(|(home, _)| home) {
-            self.look_at_front_space(front);
+        if front.as_ref() == self.front_space.as_ref().map(|(home, _)| home) {
+            return;
         }
+        let asked = self.moved_at.is_some_and(|at| now.saturating_duration_since(at) < SOON_AFTER);
+        let before = self.front_space.take().filter(|(home, _)| home.0 == self.active_endpoint_id && !asked);
+        self.left_space = before.map(|before| (before, now)).or(self.left_space.take());
+        self.look_at_front_space(front);
     }
 
     fn look_at_front_space(&mut self, front: Option<Home>) {
@@ -150,7 +160,7 @@ impl ClientShellState {
 
     /// The part in front was closed, by whomever, and the workspace has others: the person stays in
     /// that workspace instead of in the next one of this machine.
-    pub(super) fn stay_in_space(&mut self) {
+    pub(super) fn stay_in_space(&mut self, now: std::time::Instant) {
         let look = self.look_at_layouts();
         let sources = look.sources();
         let front = self.front_home();
@@ -158,11 +168,16 @@ impl ClientShellState {
             let source = look.at(machine).map(|at| &sources[at]).filter(|source| source.fresh);
             source.map(|source| source.layout.space(workspace).is_some())
         };
-        let before = self.front_space.take();
-        let gone = before.filter(|(home, _)| {
-            home.0 == self.active_endpoint_id && front.as_ref() != Some(home) && is_there(home) == Some(false)
+        let left = self.left_space.take();
+        let left = left.filter(|(_, at)| now.saturating_duration_since(*at) < SOON_AFTER);
+        let before = [self.front_space.clone(), left.clone().map(|(left, _)| left)];
+        let gone = before.into_iter().flatten().find(|(home, _)| {
+            home.0 == self.active_endpoint_id && is_there(home) == Some(false)
         });
         let next = gone.and_then(|(_, others)| others.into_iter().find(|home| is_there(home) == Some(true)));
+        if next.is_none() {
+            self.left_space = left;
+        }
         self.look_at_front_space(front);
         if let Some((endpoint_id, workspace)) = next {
             self.layout_writes.actions.push(ClientShellAction::ActivateEndpoint {

@@ -1344,7 +1344,7 @@ fn a_helper_on_another_machine_belongs_to_the_one_that_started_it() {
     mixed.window.press("x");
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(helpers(&mixed), 2);
-    mixed.sees("codex on office is not done and ends too.");
+    mixed.sees("Ends now");
     mixed.window.press("\r");
     let begun = Instant::now();
     // The one with a tab runs on, and the person stays in its workspace.

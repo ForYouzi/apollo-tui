@@ -104,6 +104,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
     for overlay in [
         ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
             space: None,
+            list: None,
             named: Default::default(),
             origin: None,
             workspace_id: "ws_1".into(),

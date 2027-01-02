@@ -1026,11 +1026,27 @@ impl ClientShellState {
     }
 
     /// The machine and the id of every pane here, or of the program that it shows.
-    fn real_panes(&self, panes: &[String]) -> HashSet<(usize, String)> {
+    pub(super) fn real_panes(&self, panes: &[String]) -> HashSet<(usize, String)> {
         let at = |machine: &ClientEndpointId| self.endpoints.iter().position(|e| e.endpoint_id == *machine);
-        let real = panes.iter().filter_map(|pane| match self.far_target(pane) {
-            Some((machine, pane)) => Some((at(&machine)?, pane)),
-            None => Some((at(&self.active_endpoint_id)?, pane.clone())),
+        let Some(own) = at(&self.active_endpoint_id) else {
+            return HashSet::new();
+        };
+        let look = self.look_at_layouts();
+        let sources = look.sources();
+        let here = look.at(&self.active_endpoint_id);
+        let shown = apollo_layout::shown_panes(&sources);
+        let is_place = |pane: &str| {
+            let mut all = here.into_iter().flat_map(|here| sources[here].layout.panes());
+            all.any(|(_, _, id, one)| id == pane && one.shows().is_some())
+        };
+        let real = panes.iter().filter_map(|pane| {
+            let mut seen = shown.iter().filter(|(_, (at, place))| Some(*at) == here && place == pane);
+            match seen.next() {
+                Some(((there, real), _)) => Some((at(look.machine(*there))?, real.clone())),
+                // Nobody knows what it shows, and nothing there ends.
+                None if is_place(pane) => None,
+                None => Some((own, pane.clone())),
+            }
         });
         real.collect()
     }
@@ -1071,6 +1087,15 @@ impl ClientShellState {
         panes.filter(|pane| is_in(pane)).map(|pane| pane.pane_id.clone()).collect()
     }
 
+    /// The panes that a close takes along, as the layout has them: that is what is written.
+    fn panes_closed(&self, closed: Closed<'_>) -> Vec<String> {
+        let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
+        let shared = endpoint.and_then(|e| e.facts.as_deref()).and_then(|facts| facts.shared.as_ref());
+        let panes = shared.into_iter().flat_map(|shared| shared.layout.panes());
+        let taken = panes.filter(|(space, tab, pane, _)| closed.has(&space.id, &tab.id, pane));
+        taken.map(|(_, _, pane, _)| pane.to_owned()).collect()
+    }
+
     /// Closing a pane or a tab asks when agents that were started there are not done.
     fn ask_when_more_ends(&mut self, id: &str, outcome: &mut ClientShellInput) -> bool {
         let panes = self.panes_where(|pane| pane.pane_id == id || pane.tab_id == id);
@@ -1078,7 +1103,14 @@ impl ClientShellState {
             return false;
         };
         let pane_id = (first == id).then_some(first.clone());
-        let asks = self.ends_with(panes).is_some() && self.open_part_confirmation(&first, pane_id);
+        // A tab with programs of several machines says what it takes along.
+        let is_mixed = pane_id.is_none()
+            && self.config.confirm_close
+            && self.real_panes(&self.panes_closed(Closed::Tab(id))).iter().any(|(at, _)| {
+                self.endpoints[*at].endpoint_id != self.active_endpoint_id
+            });
+        let asks = (self.ends_with(panes).is_some() || is_mixed)
+            && self.open_part_confirmation(&first, pane_id);
         outcome.repaint |= asks;
         asks
     }
@@ -1151,17 +1183,17 @@ impl ClientShellState {
             (Some(_), _) | (None, 1) => "1 pane".to_owned(),
             (None, panes) => format!("{panes} panes"),
         };
-        let ends_too = self.ends_with(pane_id.clone().map_or(panes, |pane| vec![pane]));
+        let title = if pane_id.is_some() { "Close pane?" } else { "Close tab?" };
+        let closing = pane_id.clone().map_or(panes, |pane| vec![pane]);
+        let closed = pane_id.as_deref().map_or(Closed::Tab(&tab.tab_id), Closed::Pane);
+        let list = self.list_for(&self.panes_closed(closed), title, &format!("tab {}", tab.label));
+        let ends_too = self.ends_with(closing);
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 origin: None,
                 workspace_id: tab.workspace_id.clone(),
                 close_group: false,
-                title: if pane_id.is_some() {
-                    "Close pane?".to_owned()
-                } else {
-                    "Close tab?".to_owned()
-                },
+                title: title.to_owned(),
                 detail: format!("tab {} — {scope}", tab.label),
                 tab_target: Some(ClientTabCloseConfirmation {
                     pane_id,
@@ -1172,6 +1204,7 @@ impl ClientShellState {
                 end_agent: None,
                 ends_too,
                 space: None,
+                list,
                 named: Default::default(),
             },
         ));
@@ -1243,7 +1276,19 @@ impl ClientShellState {
         if confirm.named.as_ref().is_some_and(|named| !named.covers(&self.named_now(&confirm))) {
             // Something started there since. The person did not say yes to that.
             let mut confirm = confirm;
-            confirm.ends_too = self.ends_with(self.panes_of(&confirm)).or(confirm.ends_too);
+            let panes = self.panes_of(&confirm);
+            let about = confirm.list.as_ref().map_or(&confirm.detail, |list| &list.about);
+            let closed = match &confirm.tab_target {
+                Some(ClientTabCloseConfirmation { pane_id: Some(pane), .. }) => Closed::Pane(pane),
+                Some(target) => Closed::Tab(&target.tab_id),
+                None => Closed::Workspace(&confirm.workspace_id),
+            };
+            let closed = self.panes_closed(closed);
+            confirm.list = self.list_for(&closed, &confirm.title, about).filter(|_| !confirm.close_group);
+            if let Some(list) = &mut confirm.list {
+                list.again = true;
+            }
+            confirm.ends_too = self.ends_with(panes).or(confirm.ends_too);
             self.overlay = Some(ClientShellOverlay::ConfirmClose(confirm));
             self.remember_named();
             self.say_not_done("Nothing was closed yet", "Something new runs there. Look again.");
@@ -1338,6 +1383,7 @@ impl ClientShellState {
                 end_agent: None,
                 ends_too: None,
                 space: None,
+                list: None,
                 named: Default::default(),
                 title: "Close worktree group (keep agents)?".to_owned(),
                 detail,
@@ -1427,7 +1473,8 @@ impl ClientShellState {
             let key = one.and_then(|one| one.worktree.as_ref()).map(|worktree| &worktree.key);
             id == workspace_id || (group.is_some() && key == group.as_ref())
         };
-        let ends_too = self.ends_with(self.panes_where(|pane| closes(&pane.workspace_id)));
+        let closing = self.panes_where(|pane| closes(&pane.workspace_id));
+        let ends_too = self.ends_with(closing.clone());
         // Keep parent-group tab closes on the existing server confirmation path.
         if tab_id.is_some() && closes_group {
             return false;
@@ -1448,6 +1495,20 @@ impl ClientShellState {
         } else {
             None
         };
+        let title = if closes_group {
+            "Close worktree group?"
+        } else if is_joined {
+            // Its workspace has more on other machines.
+            "Close tab?"
+        } else {
+            "Close workspace?"
+        };
+        let closed = match &tab_target {
+            Some(target) => Closed::Tab(&target.tab_id),
+            None => Closed::Workspace(&workspace_id),
+        };
+        // A group has workspaces of this machine only, and says how many.
+        let list = (!closes_group).then(|| self.list_for(&self.panes_closed(closed), title, &detail)).flatten();
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 origin: None,
@@ -1458,15 +1519,9 @@ impl ClientShellState {
                 end_agent: None,
                 ends_too,
                 space: None,
+                list,
                 named: Default::default(),
-                title: if closes_group {
-                    "Close worktree group?".to_owned()
-                } else if is_joined {
-                    // Its workspace has more on other machines.
-                    "Close tab?".to_owned()
-                } else {
-                    "Close workspace?".to_owned()
-                },
+                title: title.to_owned(),
                 detail,
             },
         ));
