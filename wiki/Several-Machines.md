@@ -68,6 +68,8 @@ Its programs run on. What they showed last stays on the screen.
 
 When the machine needs you to sign in, or you disconnected it, that row says so. Click it, or press `Enter` in the pane.
 
+A window also shows this after a start: it keeps what it saw last of each machine, and shows it dim until the machine answers. Nothing is named, closed or moved by it. It is in the folder `client-shell` of the state folder, where only you can read it, and goes when you remove the machine.
+
 Panes of other machines in the same tab go on all the time, also when the machine that has the tab is away. You can't go to another pane of that tab then, or change its panes.
 
 ## Close

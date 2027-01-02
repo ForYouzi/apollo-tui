@@ -110,6 +110,9 @@ pub(super) struct ClientState {
 
 impl Drop for ClientState {
     fn drop(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            shell.keep_last_seen(std::time::Instant::now(), true);
+        }
         if self.attach_escape.is_some() {
             let _ = crate::terminal_modes::set_direct_host_keyboard_protocol(
                 &mut io::stdout(),

@@ -244,19 +244,18 @@ fn run_client_with_mode(
         apollo_ui: loaded_config.config.apollo.ui.clone(),
     };
 
-    let mut endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
-        crate::core::active()
-            .map_or_else(
-                || Ok(endpoint::EndpointCatalog::default()),
-                |core| endpoint::EndpointCatalog::load(core),
-            )
-            .unwrap_or_else(|_| {
-                error!("cannot read the list of machines: they are missing from this window");
-                endpoint::EndpointCatalog::default()
-            })
-    } else {
-        endpoint::EndpointCatalog::default()
-    };
+    let core = crate::core::active().filter(|_| client_rendered_shell && !is_remote_client_process());
+    let listed = core.and_then(|core| {
+        let listed = endpoint::EndpointCatalog::load(core);
+        if listed.is_err() {
+            error!("cannot read the list of machines: they are missing from this window");
+        }
+        listed.ok()
+    });
+    if let (Some(listed), Some(shell)) = (&listed, &loop_config.shell_config) {
+        shell.forget_removed_machines(&listed.ssh);
+    }
+    let mut endpoint_catalog = listed.unwrap_or_default();
     if workspace.is_some() {
         endpoint_catalog.selected_profile = None;
     }

@@ -176,7 +176,9 @@ pub(super) fn sync_far_panes(
     let Some(shell) = state.shell.as_mut() else {
         return Ok(Vec::new());
     };
-    let (writes, says) = shell.send_layout_writes(endpoints, std::time::Instant::now());
+    let now = std::time::Instant::now();
+    shell.keep_last_seen(now, false);
+    let (writes, says) = shell.send_layout_writes(endpoints, now);
     for (machine, message) in writes {
         endpoints.send_to(&machine, &message);
     }

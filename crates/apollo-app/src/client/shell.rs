@@ -24,6 +24,7 @@ mod config;
 mod context_menu;
 mod copy_link;
 mod joining;
+mod last_seen;
 mod late_close;
 mod layout_writes;
 mod copy_mode;

@@ -149,37 +149,55 @@ pub(super) fn id(at: usize) -> ClientEndpointId {
     }
 }
 
-fn give(shell: &mut ClientShellState, machines: &[Machine]) {
+pub(super) fn give(shell: &mut ClientShellState, machines: &[Machine]) {
     for (at, machine) in machines.iter().enumerate() {
         shell.set_endpoint_status(&id(at), ClientEndpointStatus::Online);
         shell.install_endpoint_snapshot(&id(at), 1, machine.facts(), at == 0);
     }
 }
 
-fn window(settings: &str, machines: &[Machine]) -> ClientShellState {
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&super::legacy_shell_config_with(settings)));
-    shell.sidebar_collapsed = false;
-    shell.sidebar_width = 40;
-    shell.config.sidebar_width = 40;
-    shell.config.sidebar_right = false;
-    let profiles: Vec<_> = machines[1..]
-        .iter()
-        .enumerate()
+/// The machines beside this computer, as core has them.
+pub(super) fn profiles(machines: &[Machine]) -> Vec<crate::client::endpoint::SavedSshEndpoint> {
+    let others = machines[1..].iter().enumerate();
+    others
         .map(|(at, _)| {
             let mut profile = super::endpoints::remote_profile();
             let ClientEndpointId::Ssh(id) = id(at + 1) else { unreachable!() };
             (profile.id, profile.label) = (id, NAMES[at].into());
             profile
         })
-        .collect();
-    shell.set_endpoint_catalog(&profiles);
+        .collect()
+}
+
+fn window(settings: &str, machines: &[Machine]) -> ClientShellState {
+    let config = ClientShellConfig::from_config(&super::legacy_shell_config_with(settings));
+    let mut shell = starts(config, machines);
     give(&mut shell, machines);
     shell.set_pane_surface(surface());
     shell
 }
 
+/// A window that no machine answered yet.
+fn starts(config: ClientShellConfig, machines: &[Machine]) -> ClientShellState {
+    let mut shell = ClientShellState::new(config);
+    shell.sidebar_collapsed = false;
+    shell.sidebar_width = 40;
+    shell.config.sidebar_width = 40;
+    shell.config.sidebar_right = false;
+    shell.set_endpoint_catalog(&profiles(machines));
+    shell
+}
+
+const BY_WORKSPACE: &str = "[apollo.ui]\nsidebar_group_by = \"workspace\"\n";
+
 pub(super) fn by_workspace(machines: &[Machine]) -> ClientShellState {
-    window("[apollo.ui]\nsidebar_group_by = \"workspace\"\n", machines)
+    window(BY_WORKSPACE, machines)
+}
+
+/// One that keeps its things below this path, and that no machine answered yet.
+pub(super) fn by_workspace_with(machines: &[Machine], preferences: &std::path::Path) -> ClientShellState {
+    let config = ClientShellConfig::from_config(&super::legacy_shell_config_with(BY_WORKSPACE));
+    starts(config.with_preferences_path(preferences.into()), machines)
 }
 
 /// The lines of the sidebar without the signs of the shapes and icons.
@@ -204,7 +222,7 @@ fn cut(shell: &mut ClientShellState, at: usize, minutes: u64) {
 }
 
 /// The same lines without blanks at the ends, empty ones, icons and shapes.
-fn words(shell: &mut ClientShellState) -> Vec<String> {
+pub(super) fn words(shell: &mut ClientShellState) -> Vec<String> {
     let is_sign = |c: &char| ('\u{e000}'..='\u{f8ff}').contains(c) || *c > '\u{f0000}';
     let clean = |line: String| {
         let text: String = line.chars().map(|c| if is_sign(&c) { ' ' } else { c }).collect();

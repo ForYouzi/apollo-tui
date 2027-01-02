@@ -383,6 +383,7 @@ mod endpoints;
 mod graphics;
 mod host_links;
 mod input_conformance;
+mod last_seen;
 #[path = "input.rs"]
 mod input_domain;
 mod keybindings_settings;

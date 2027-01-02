@@ -25,6 +25,10 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) methods: Option<HashSet<String>>,
     pub(super) facts: Option<std::sync::Arc<crate::protocol::endpoint::SessionFacts>>,
     pub(super) facts_received_at: Option<std::time::Instant>,
+    /// Its snapshot is from a window before this one. It is shown until the machine answers.
+    pub(super) is_remembered: bool,
+    /// Something in the snapshot is not written for the next window.
+    pub(super) is_news: bool,
     /// Since when it is out of reach.
     pub(super) away_since: Option<std::time::Instant>,
     pub(super) unsent: Option<super::typing_ahead::Unsent>,
@@ -37,7 +41,7 @@ impl ClientShellEndpoint {
     pub(super) fn reach(&self) -> ClientEndpointStatus {
         let is_lost = self.facts.as_ref().is_some_and(|facts| facts.line_lost);
         match self.status {
-            ClientEndpointStatus::Online if is_lost => ClientEndpointStatus::Reconnecting,
+            ClientEndpointStatus::Online if is_lost || self.is_remembered => ClientEndpointStatus::Reconnecting,
             status => status,
         }
     }
@@ -98,7 +102,18 @@ impl ClientShellState {
                 .filter(|endpoint| {
                     profile.enabled && endpoint.status != ClientEndpointStatus::Disabled
                 });
+            let seen = match (&self.config.preferences_path, previous) {
+                (Some(path), None) if profile.enabled => super::last_seen::read(path, profile),
+                _ => None,
+            };
+            let seen_at = seen.as_ref().map(|seen| seen.at);
+            let is_remembered = previous.map_or(seen.is_some(), |endpoint| endpoint.is_remembered);
+            let (snapshot, facts) = seen.map_or((None, None), |seen| {
+                (Some(seen.snapshot), seen.facts.map(std::sync::Arc::new))
+            });
             next.push(ClientShellEndpoint {
+                is_remembered,
+                is_news: previous.is_some_and(|endpoint| endpoint.is_news),
                 endpoint_id,
                 label: profile.label.clone(),
                 status: previous.map_or(
@@ -109,9 +124,9 @@ impl ClientShellState {
                     },
                     |endpoint| endpoint.status,
                 ),
-                away_since: previous.and_then(|endpoint| endpoint.away_since),
+                away_since: previous.map_or(seen_at, |endpoint| endpoint.away_since),
                 unsent: previous.and_then(|endpoint| endpoint.unsent),
-                snapshot: previous.and_then(|endpoint| endpoint.snapshot.clone()),
+                snapshot: previous.map_or(snapshot, |endpoint| endpoint.snapshot.clone()),
                 snapshot_generation: previous.and_then(|endpoint| endpoint.snapshot_generation),
                 server_version: previous.and_then(|endpoint| endpoint.server_version.clone()),
                 agent_recency: previous
@@ -127,8 +142,8 @@ impl ClientShellState {
                 agent_view_projection_supported: previous
                     .is_some_and(|endpoint| endpoint.agent_view_projection_supported),
                 methods: previous.and_then(|endpoint| endpoint.methods.clone()),
-                facts: previous.and_then(|e| e.facts.clone()),
-                facts_received_at: previous.and_then(|e| e.facts_received_at),
+                facts: previous.map_or(facts, |e| e.facts.clone()),
+                facts_received_at: previous.map_or(seen_at, |e| e.facts_received_at),
                 session: Some(profile.session.clone()),
             });
         }
@@ -203,6 +218,7 @@ impl ClientShellState {
         {
             endpoint.status = ClientEndpointStatus::Disabled;
             endpoint.snapshot = None;
+            endpoint.is_remembered = false;
             endpoint.facts = None;
             endpoint.facts_received_at = None;
             endpoint.snapshot_generation = None;
@@ -328,6 +344,7 @@ impl ClientShellState {
             &endpoint.endpoint_id == endpoint_id
                 && endpoint.status == ClientEndpointStatus::Online
                 && endpoint.snapshot.is_some()
+                && !endpoint.is_remembered
         })
     }
 
@@ -395,7 +412,7 @@ impl ClientShellState {
         self.endpoints
             .iter()
             .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
-            .is_some_and(|endpoint| endpoint.snapshot.is_some())
+            .is_some_and(|endpoint| endpoint.snapshot.is_some() && !endpoint.is_remembered)
     }
 
     pub(crate) fn endpoint_is_online(&self, endpoint_id: &ClientEndpointId) -> bool {
@@ -833,6 +850,8 @@ impl ClientShellState {
         endpoint.facts_received_at = facts.as_ref().map(|_| std::time::Instant::now());
         endpoint.facts = facts.map(std::sync::Arc::new);
         endpoint.snapshot = Some(snapshot);
+        endpoint.is_remembered = false;
+        endpoint.is_news = true;
         endpoint.note_reach();
         let pending_matches =
             endpoint
@@ -986,6 +1005,8 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
         label: "Local".into(),
         status: ClientEndpointStatus::Online,
+        is_remembered: false,
+        is_news: false,
         away_since: None,
         unsent: None,
         snapshot: None,
