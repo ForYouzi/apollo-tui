@@ -12,7 +12,7 @@ pub(super) struct Machine {
     pub(super) core: &'static str,
     pub(super) spaces: Vec<(&'static str, Option<&'static str>, Vec<Program>)>,
     /// Helpers that somebody on another machine started, and who.
-    helpers: Vec<(Program, &'static str)>,
+    pub(super) helpers: Vec<(Program, &'static str)>,
 }
 
 #[derive(Clone, Copy)]
@@ -843,7 +843,7 @@ fn a_part_that_was_away_gets_the_newest_name_once() {
 }
 
 /// What goes to machines that are not in front, by the names of the methods.
-fn asks_elsewhere(out: &[ClientShellAction]) -> Vec<(ClientEndpointId, String, crate::api::schema::Method)> {
+pub(super) fn asks_elsewhere(out: &[ClientShellAction]) -> Vec<(ClientEndpointId, String, crate::api::schema::Method)> {
     let request = |action: &ClientShellAction| match action {
         ClientShellAction::Elsewhere { endpoint_id, request } => {
             Some((endpoint_id.clone(), request.id.clone(), request.method.clone()))
@@ -853,7 +853,7 @@ fn asks_elsewhere(out: &[ClientShellAction]) -> Vec<(ClientEndpointId, String, c
     out.iter().filter_map(request).collect()
 }
 
-fn made(tab: &str, pane: &str) -> crate::api::schema::ResponseResult {
+pub(super) fn made(tab: &str, pane: &str) -> crate::api::schema::ResponseResult {
     serde_json::from_value(json!({
         "type": "tab_created",
         "tab": {"tab_id": tab, "workspace_id": "w1", "number": 9, "label": "9", "focused": false, "pane_count": 1, "agent_status": "unknown"},
@@ -862,12 +862,13 @@ fn made(tab: &str, pane: &str) -> crate::api::schema::ResponseResult {
     .unwrap()
 }
 
-fn start(machine: usize, home: &str) -> super::elsewhere::StartThere {
+pub(super) fn start(machine: usize, home: &str) -> super::elsewhere::StartThere {
     super::elsewhere::StartThere {
         machine: id(machine),
         home: Some((id(0), home.into())),
         agent: Some(crate::detect::Agent::Claude),
         folder: None,
+        wait: String::new(),
     }
 }
 
@@ -885,8 +886,10 @@ fn a_start_on_a_machine_with_a_part_is_a_tab_there_and_gets_the_keys() {
     assert!(shell.handle_input_bytes(b"hello\r").requests.is_empty());
     let (_, actions) = shell.elsewhere_answered(request, Ok(made("w1:t9", "w1:p9")));
     let asks = asks_elsewhere(&actions);
-    let [(_, _, Method::AgentLaunch(launch))] = &asks[..] else { panic!("{asks:?}") };
+    let [(_, request, Method::AgentLaunch(launch))] = &asks[..] else { panic!("{asks:?}") };
     assert_eq!((launch.pane_id.as_str(), launch.kind.as_str()), ("w1:p9", "claude"));
+    let started = crate::api::schema::ResponseResult::Ok {};
+    let (_, actions) = shell.elsewhere_answered(request, Ok(started));
     let Some(ClientShellAction::ActivateEndpoint { endpoint_id, target, .. }) = actions.last() else {
         panic!("{actions:?}")
     };
@@ -947,7 +950,7 @@ fn a_start_that_loses_its_machine_says_so_and_drops_what_was_typed() {
     assert!(shell.cancel_endpoint_request(&request));
     let notice = shell.visible_endpoint_notice.as_ref().unwrap();
     assert_eq!(notice.title, "Claude Code did not start on devbox");
-    assert_eq!(notice.body, "devbox went away meanwhile.");
+    assert_eq!(notice.body, "devbox went away meanwhile. Your keys were not sent.");
     assert!(shell.typed_ahead(std::time::Instant::now()).is_none());
 }
 
@@ -1002,8 +1005,8 @@ pub(super) fn dialog(shell: &mut ClientShellState) -> Vec<String> {
     rows.map(clean).filter(|line| !line.is_empty()).collect()
 }
 
-fn scope(whole: bool, machine: usize) -> super::space_close::CloseScope {
-    use super::space_close::CloseScope::{Machine, Space};
+fn scope(whole: bool, machine: usize) -> super::close_plan::CloseScope {
+    use super::close_plan::CloseScope::{Machine, Space};
     let home = (id(machine), "w1".to_owned());
     if whole { Space(home) } else { Machine(home) }
 }
@@ -1080,7 +1083,7 @@ fn something_new_since_the_question_is_asked_about_again() {
     shell.handle_input_bytes(b"\r");
     assert!(shell.layout_writes.take_waiting().is_empty(), "nothing closes");
     let shown = dialog(&mut shell);
-    assert_eq!(shown[1], "Something new runs there. Nothing was closed yet.");
+    assert_eq!(shown[1], "Something changed there. Look again.");
     assert!(shown.iter().any(|line| line.starts_with("Deploy")), "{shown:?}");
     shell.handle_input_bytes(b"\r");
     assert_eq!(shell.layout_writes.take_waiting().len(), 3);
@@ -1096,7 +1099,7 @@ fn something_new_since_the_question_is_asked_about_again() {
         message: String::new(),
     };
     shell.space_is_closed(scope(true, 0), failed);
-    assert_eq!(dialog(&mut shell)[1], "Something new runs there. Nothing was closed yet.");
+    assert_eq!(dialog(&mut shell)[1], "Something changed there. Look again.");
 }
 
 #[test]
@@ -1375,6 +1378,7 @@ fn a_start_on_another_machine_is_sent_at_once() {
         home: Some((id(0), "w1".into())),
         agent: None,
         folder: None,
+        wait: String::new(),
     };
     shell.start_there(start, &mut out);
     crate::client::shell_runtime::dispatch_client_shell_actions(
@@ -1395,7 +1399,7 @@ fn a_start_on_another_machine_is_sent_at_once() {
 }
 
 /// `Orders API` of devbox stands beside `Fix the login`, or alone in that tab, and has the focus.
-fn mixed(shell: &mut ClientShellState, machines: &[Machine], alone: bool) {
+pub(super) fn mixed(shell: &mut ClientShellState, machines: &[Machine], alone: bool) {
     let view = |core: &str| json!({"core": core, "view": "0000000000000001", "since_ms": 1});
     for (at, machine) in machines.iter().enumerate() {
         let mut facts = machine.facts();
@@ -1539,7 +1543,7 @@ fn closing_a_pane_says_what_ends_on_other_machines() {
     lines(&mut shell);
     assert!(shell.handle_input_bytes(b"\r").actions.is_empty());
     let shown = dialog(&mut shell);
-    assert!(shown.contains(&"Something new runs there. Nothing was closed yet.".into()), "{shown:?}");
+    assert!(shown.contains(&"Something changed there. Look again.".into()), "{shown:?}");
     assert!(shown.iter().any(|line| line.starts_with("Smoke test Working")), "{shown:?}");
     assert!(!shell.handle_input_bytes(b"\r").actions.is_empty());
 

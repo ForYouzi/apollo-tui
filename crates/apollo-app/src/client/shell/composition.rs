@@ -862,7 +862,7 @@ impl ClientShellState {
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
         }
-        let mut about_max_scroll = None;
+        let (mut about_max_scroll, mut close_max_scroll) = (None, None);
         if self.marked_place().is_some() {
             let mut composed = frame.to_ratatui_buffer()?;
             if let Some(field) = self.draw_place(&mut composed) {
@@ -956,6 +956,7 @@ impl ClientShellState {
                 self.hits.help_scrollbar = rendered.help_scrollbar;
                 self.hits.help_scroll_metrics = rendered.help_scroll_metrics;
                 self.hits.help_max_scroll = rendered.help_max_scroll;
+                close_max_scroll = rendered.close_list_max_scroll;
                 about_max_scroll = rendered.about_max_scroll;
                 self.hits.settings_popup = rendered.settings_popup;
                 self.hits.settings_tabs = rendered.settings_tabs;
@@ -967,6 +968,13 @@ impl ClientShellState {
         if let (Some(ClientShellOverlay::Inspection(view)), Some(max)) = (self.overlay.as_mut(), about_max_scroll) {
             view.max_scroll = max;
             view.scroll = view.scroll.min(max);
+        }
+        if let (Some(ClientShellOverlay::ConfirmClose(confirm)), Some(max)) = (self.overlay.as_mut(), close_max_scroll) {
+            self.hits.close_list_max_scroll = max;
+            if let Some(list) = confirm.space.as_mut().or(confirm.list.as_mut()) {
+                list.scroll = list.scroll.min(max);
+                list.is_read |= list.scroll == max;
+            }
         }
         if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
             help.scroll = help.scroll.min(self.hits.help_max_scroll);

@@ -26,10 +26,17 @@ pub(super) fn dispatch_client_shell_actions(
                 expected_generation,
                 mut request,
             } => {
-                let far = shell.as_deref_mut().and_then(|shell| shell.far_request(&mut request));
-                if let Some(way) = far {
-                    endpoint_commands.enqueue(way.machine, way.generation, way.boot_id, request, false);
-                    continue;
+                match shell.as_deref_mut().map(|shell| shell.far_request(&mut request)) {
+                    Some(shell::FarWay::Far { machine, generation, boot_id }) => {
+                        endpoint_commands.enqueue(machine, generation, boot_id, request, false);
+                        continue;
+                    }
+                    Some(shell::FarWay::Nowhere(why)) => {
+                        let shell = shell.as_deref_mut().expect("just asked");
+                        repaint |= shell.refuse_endpoint_request(&request.id, why);
+                        continue;
+                    }
+                    Some(shell::FarWay::Front) | None => {}
                 }
                 if let Some(connection) = endpoints.connection(&endpoint_id).filter(|connection| {
                     expected_generation.is_none_or(|expected| {
@@ -362,9 +369,11 @@ fn install_pending_activation(
     activation: endpoint::PendingEndpointActivation,
 ) {
     // A fresh target epoch must not replay navigation retained by an abandoned handoff.
-    let mut retired = endpoint_commands.retire_lane(activation.target());
+    // A start there is none, and its answer still counts.
+    let goes_on = |id: &str| state.shell.as_ref().is_some_and(|shell| shell.is_elsewhere(id));
+    let mut retired = endpoint_commands.retire_lane(activation.target(), goes_on);
     if let Some(source) = activation.source_command_lane() {
-        retired.extend(endpoint_commands.retire_lane(source));
+        retired.extend(endpoint_commands.retire_lane(source, goes_on));
     }
     if let Some(shell) = state.shell.as_mut() {
         for request_id in retired {
@@ -1133,23 +1142,20 @@ pub(super) fn finish_client_shell_input(
         // Pane input and non-focus host effects do not cross the frozen handoff boundary.
         let arrives = active_endpoint_online && pending_activation.is_none();
         let now = std::time::Instant::now();
-        let mut request = request;
-        let far = state.shell.as_mut().and_then(|shell| shell.far_input(&mut request));
-        if let Some(far) = far {
-            let Some((machine, dropped_line)) = far else { continue };
-            let is_there = endpoints.connection(&machine).is_some();
-            let arrives = pending_activation.is_none() && is_there;
-            let typed = what_is_typed(&request);
-            let request = without_dropped_line(dropped_line, request, arrives, now);
-            if let Some(shell) = state.shell.as_mut() {
-                says |= shell.note_typing(&machine, typed, is_there);
+        let sent = match state.shell.as_mut() {
+            Some(shell) => send_far(shell, endpoints, request, pending_activation.is_none(), now),
+            None => Sent::Front(request),
+        };
+        let request = match sent {
+            Sent::Far { to, is_told } => {
+                says |= is_told;
+                if let Some(machine) = to {
+                    tell_tab_used(state, endpoints, &machine, now);
+                }
+                continue;
             }
-            if let Some(request) = request {
-                endpoints.send_to(&machine, &request);
-                tell_tab_used(state, endpoints, &machine, now);
-            }
-            continue;
-        }
+            Sent::Front(request) => request,
+        };
         let active = endpoints.active_id().clone();
         if let Some(shell) = state.shell.as_mut().filter(|_| pending_activation.is_none()) {
             says |= shell.note_typing(&active, what_is_typed(&request), active_endpoint_online);
@@ -1158,7 +1164,14 @@ pub(super) fn finish_client_shell_input(
         else {
             continue;
         };
-        write_to_server(endpoints, &request).map_err(ClientError::ConnectionLost)?;
+        if endpoints.send(&request) != endpoint::EndpointSendOutcome::Sent {
+            let typed = what_is_typed(&request);
+            without_dropped_line(&mut state.dropped_line, request, false, now);
+            if let Some(shell) = state.shell.as_mut() {
+                says |= shell.note_typing(&active, typed, false);
+            }
+            continue;
+        }
         tell_tab_used(state, endpoints, &active, now);
     }
     let (cols, rows) = state.reported_size;
@@ -1171,6 +1184,55 @@ pub(super) fn finish_client_shell_input(
         }
     }
     Ok(false)
+}
+
+/// What became of something that a person typed, pasted or dropped.
+pub(super) enum Sent {
+    /// It is for the machine in front.
+    Front(ClientMessage),
+    /// It was for a far place. The machine got it if it is named. Without one it is dropped, and
+    /// `is_told` is whether a notice says so now.
+    Far { to: Option<endpoint::ClientEndpointId>, is_told: bool },
+}
+
+/// Sends input for a program of another machine there, if that one gets it now. Otherwise nobody
+/// does, and the rest of its line is dropped too.
+pub(super) fn send_far(
+    shell: &mut shell::ClientShellState,
+    endpoints: &mut endpoint::EndpointRegistry,
+    mut request: ClientMessage,
+    is_open: bool,
+    now: std::time::Instant,
+) -> Sent {
+    let Some(far) = shell.far_input(&mut request) else {
+        return Sent::Front(request);
+    };
+    let typed = what_is_typed(&request);
+    let Some((machine, pane)) = far.to else {
+        without_dropped_line(shell.far_dropped_line(None), request, false, now);
+        return Sent::Far { to: None, is_told: typed.is_some() && shell.far_is_empty() };
+    };
+    let generation = endpoints.connection(&machine).map(|connection| connection.generation);
+    let takes = generation.is_some_and(|generation| shell.far_takes_keys(&machine, generation, pane.as_deref()));
+    let dropped_line = shell.far_dropped_line(Some(&machine));
+    let request = without_dropped_line(dropped_line, request, is_open && takes, now);
+    let mut is_there = generation.is_some();
+    let mut to = None;
+    if let Some(request) = request {
+        if endpoints.send_to(&machine, &request) == endpoint::EndpointSendOutcome::Sent {
+            to = Some(machine.clone());
+        } else {
+            without_dropped_line(shell.far_dropped_line(Some(&machine)), request, false, now);
+            is_there = false;
+        }
+    }
+    let is_told = match typed {
+        Some(_) if is_there => {
+            shell.far_is_early(&machine, !takes) | (takes && shell.note_typing(&machine, typed, true))
+        }
+        _ => shell.note_typing(&machine, typed, is_there),
+    };
+    Sent::Far { to, is_told }
 }
 
 /// Whoever uses one part of a tab uses all of it: each of its programs gets its size here.
@@ -1194,12 +1256,15 @@ fn without_dropped_line(
     arrives: bool,
     now: std::time::Instant,
 ) -> Option<ClientMessage> {
+    let mut open = dropped.is_some_and(|last| now - last <= crate::core::PAUSE);
     let (ClientMessage::ClientShellPaneInput { events, .. }
     | ClientMessage::ClientShellPopupInput { events, .. }) = &mut request
     else {
-        return arrives.then_some(request);
+        // A picture or a file is a part of the line.
+        open |= !arrives;
+        *dropped = open.then_some(now);
+        return (!open).then_some(request);
     };
-    let mut open = dropped.is_some_and(|last| now - last <= crate::core::PAUSE);
     events.retain(|event| match types(event) {
         Typed::Nothing => arrives,
         Typed::Line => !std::mem::take(&mut open) && arrives,
@@ -1218,7 +1283,11 @@ fn what_is_typed(request: &ClientMessage) -> Option<shell::Keys> {
     let (ClientMessage::ClientShellPaneInput { events, .. }
     | ClientMessage::ClientShellPopupInput { events, .. }) = request
     else {
-        return None;
+        let is_brought = matches!(
+            request,
+            ClientMessage::ClipboardImage { .. } | ClientMessage::DroppedFiles { .. }
+        );
+        return is_brought.then_some(shell::Keys::Any);
     };
     let mut keys = events.iter().filter(|event| !matches!(types(event), Typed::Nothing)).peekable();
     keys.peek()?;

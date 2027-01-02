@@ -380,6 +380,7 @@ impl ClientShellState {
                 home: home.map(|workspace| (self.active_endpoint_id.clone(), workspace)),
                 agent: Some(agents[selected]),
                 folder: None,
+                wait: String::new(),
             };
             self.start_there(start, outcome);
             return;

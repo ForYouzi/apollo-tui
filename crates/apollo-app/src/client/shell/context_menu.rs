@@ -849,14 +849,15 @@ impl ClientShellState {
         tab_id: String,
         outcome: &mut ClientShellInput,
     ) {
-        self.push_endpoint_method(
-            crate::api::schema::Method::TabDetachClose(crate::api::schema::TabDetachCloseParams {
-                tab_id,
-                all_panes: false,
-                close_group: false,
-            }),
-            outcome,
-        );
+        let params = crate::api::schema::TabDetachCloseParams { tab_id, all_panes: false, close_group: false };
+        let home = (self.active_endpoint_id.clone(), params.tab_id.clone());
+        let is_done = self.cannot_close(&close_plan::CloseScope::Tab(home, close_plan::Keep::Agents))
+            || (self.config.confirm_close && self.ask_to_keep_agents(params.clone()));
+        if is_done {
+            outcome.repaint = true;
+            return;
+        }
+        self.push_endpoint_method(crate::api::schema::Method::TabDetachClose(params), outcome);
     }
 
     pub(super) fn request_reattach_detached_agent(
@@ -877,11 +878,12 @@ impl ClientShellState {
         if let Some(ends_too) = self.ends_with(vec![terminal_id.clone()]) {
             let name = self.name_of_detached(&terminal_id).unwrap_or(&terminal_id);
             let detail = name.to_owned();
+            let home = (self.active_endpoint_id.clone(), terminal_id.clone());
             self.overlay = Some(ClientShellOverlay::ConfirmClose(
                 ClientConfirmCloseOverlay {
                     space: None,
                     list: None,
-                    named: Default::default(),
+                    asked: self.told_about(close_plan::CloseScope::Agent(home), "", "").0,
                     origin: None,
                     workspace_id: String::new(),
                     close_group: false,
@@ -893,7 +895,6 @@ impl ClientShellState {
                     ends_too: Some(ends_too),
                 },
             ));
-            self.remember_named();
             outcome.repaint = true;
             return;
         }

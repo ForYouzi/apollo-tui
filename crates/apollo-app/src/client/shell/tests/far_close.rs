@@ -50,6 +50,7 @@ fn asks_to_close_the_tab() -> ClientShellState {
     now_runs(&mut shell, "t11");
     shell.request_tab_close("w1:t1".into(), &mut ClientShellInput::default());
     assert!(matches!(shell.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
+    dialog(&mut shell);
     shell
 }
 
@@ -173,7 +174,7 @@ fn a_tab_with_programs_of_this_computer_only_ends_no_other_one_either() {
     let mut shell = by_workspace(&machines);
     lines(&mut shell);
     shell.request_tab_close("w1:t1".into(), &mut ClientShellInput::default());
-    assert!(matches!(shell.overlay, Some(ClientShellOverlay::ConfirmClose(_))));
+    dialog(&mut shell);
     let parts = says_yes(&mut shell);
     let [(machine, intents)] = &parts[..] else { panic!("{parts:?}") };
     assert_eq!(machine, &id(0));
@@ -201,7 +202,8 @@ fn scrolls(shell: &mut ClientShellState, offset: usize) -> Option<String> {
 
 fn routed(shell: &mut ClientShellState, actions: Vec<ClientShellAction>) -> Option<String> {
     let ClientShellAction::Endpoint { mut request, .. } = actions.into_iter().next()? else { panic!() };
-    assert_eq!(shell.far_request(&mut request).unwrap().machine, id(1));
+    let way = shell.far_request(&mut request);
+    assert!(matches!(&way, crate::client::shell::FarWay::Far { machine, .. } if *machine == id(1)), "{way:?}");
     let crate::api::schema::Method::PaneScroll(params) = &request.method else { panic!() };
     assert_eq!(params.pane_id, "w1:p1", "as devbox names it");
     Some(request.id)
@@ -271,7 +273,7 @@ fn asks_to_close_shop(starts: &[&str]) -> ClientShellState {
     let mut shell = by_workspace(&shop());
     gives(&mut shell, &shop(), shop_with(starts));
     lines(&mut shell);
-    let all = super::space_close::CloseScope::Space((id(0), "w1".into()));
+    let all = super::close_plan::CloseScope::Space((id(0), "w1".into()));
     shell.request_space_close(all, &mut ClientShellInput::default());
     assert!(dialog(&mut shell)[0].starts_with("Close workspace? Shop"));
     shell
@@ -291,7 +293,7 @@ fn a_start_that_began_while_the_workspace_question_was_open_is_asked_about() {
     shell.handle_input_bytes(b"\r");
     assert!(shell.layout_writes.take_waiting().is_empty(), "nothing closes");
     let again = dialog(&mut shell);
-    assert_eq!(again[1], "Something new runs there. Nothing was closed yet.", "{again:?}");
+    assert_eq!(again[1], "Something changed there. Look again.", "{again:?}");
 
     // Now the person knows it. What begins after that is not in this yes.
     shell.handle_input_bytes(b"\r");
@@ -303,11 +305,13 @@ fn a_start_that_began_while_the_workspace_question_was_open_is_asked_about() {
 }
 
 #[test]
-fn a_start_that_the_question_had_does_not_stop_the_close() {
+fn a_start_that_did_not_happen_is_asked_about_too() {
     let mut shell = asks_to_close_shop(&["op-1"]);
-    // It did not start meanwhile.
     gives(&mut shell, &shop(), shop_with(&[]));
     lines(&mut shell);
+    shell.handle_input_bytes(b"\r");
+    assert!(for_devbox(&mut shell).is_none(), "the list had one more");
+    dialog(&mut shell);
     shell.handle_input_bytes(b"\r");
     let closes = for_devbox(&mut shell).unwrap();
     let Intent::Close { named: Some(named), .. } = &closes[0] else { panic!("{closes:?}") };

@@ -324,6 +324,7 @@ impl ClientShellState {
         if !self.config.confirm_close {
             return self.request_stop_detached_agent(target, out);
         }
+        let home = (self.active_endpoint_id.clone(), target.clone());
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 origin: None,
@@ -335,12 +336,11 @@ impl ClientShellState {
                 detail: "Its program ends now.".into(),
                 space: None,
                 list: None,
-                named: Default::default(),
+                asked: self.told_about(close_plan::CloseScope::Agent(home), "", "").0,
                 ends_too: self.ends_with(vec![target.clone()]),
                 end_agent: Some(target),
             },
         ));
-        self.remember_named();
         out.repaint = true;
     }
 }

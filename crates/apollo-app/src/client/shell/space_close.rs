@@ -3,30 +3,14 @@
 //! its own part of the close, with what the question named. When something else is there by then,
 //! nothing ends there, and the person is asked again. Nothing is closed later, and nothing twice.
 
-use apollo_layout::{shown_panes, Intent, Named, Refused, What, Writer};
+use apollo_layout::Refused;
 
-use super::far_close::Approval;
+use super::close_plan::{ClosePlan, CloseScope, Keep, NoPlan, Said};
 use super::joining::Home;
 use super::layout_writes::{Failed, Then};
 use super::tree::TerminalDetail;
 use super::*;
 use crate::api::schema::AgentStatus;
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum CloseScope {
-    /// All of a workspace.
-    Space(Home),
-    /// What runs on the machine of this part, wherever it is shown.
-    Machine(Home),
-}
-
-impl CloseScope {
-    fn home(&self) -> &Home {
-        match self {
-            Self::Space(home) | Self::Machine(home) => home,
-        }
-    }
-}
 
 /// A program in the question.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,67 +24,55 @@ pub(super) struct Ends {
     pub(super) machine: Option<ClientEndpointId>,
 }
 
+/// Names what ends, what ends later, and what runs on.
 #[derive(Debug)]
 pub(super) struct CloseQuestion {
     scope: CloseScope,
     pub(super) title: String,
     pub(super) about: String,
-    pub(super) now: Vec<Ends>,
-    /// By the machine that has to be back first.
-    pub(super) later: Vec<(String, Vec<Ends>)>,
-    pub(super) stays: Vec<Ends>,
+    pub(super) plan: ClosePlan,
     pub(super) note: Option<String>,
     pub(super) button: String,
     /// Why it asks again.
     pub(super) again: bool,
-    parts: Vec<Vec<(ClientEndpointId, Vec<Intent>)>>,
-    /// What it names, by machine: programs, starts that are on their way, and helpers.
-    named: Approval,
+    /// The folder of the worktree that is removed with it. That has a question of its own.
+    removes: Option<String>,
+    /// The first line that one sees, in a list that is longer than the window.
+    pub(super) scroll: usize,
+    /// Nobody can say yes to what was not on the screen.
+    pub(super) is_read: bool,
 }
 
 impl CloseQuestion {
-    /// Each write names what the person said yes to, however long it waits.
-    fn sends_only(&mut self, named: &Approval) {
-        for (machine, intents) in self.parts.iter_mut().flatten() {
-            for intent in intents {
-                if let Intent::Close { named: sent, .. } = intent {
-                    *sent = Some(named.named(machine));
-                }
-            }
-        }
+    pub(super) fn removes_folder(&self) -> bool {
+        self.removes.is_some()
     }
-}
 
-/// A program that one of the layouts has.
-struct Program<'a> {
-    /// Its machine among the endpoints.
-    at: usize,
-    pane: &'a str,
-    terminal: &'a str,
+    pub(super) fn new(scope: CloseScope, title: String, about: String, plan: ClosePlan) -> Self {
+        let button = "close".into();
+        Self { scope, title, about, plan, note: None, button, again: false, removes: None, scroll: 0, is_read: false }
+    }
 }
 
 impl ClientShellState {
     /// Asks before it closes, or closes at once when nobody wants questions.
     pub(super) fn request_space_close(&mut self, scope: CloseScope, outcome: &mut ClientShellInput) {
         outcome.repaint = true;
-        let Some(question) = self.close_question(scope) else {
-            self.say_not_done("Nothing was closed", "The workspace is not there any more.");
-            return;
-        };
-        if question.parts.is_empty() {
-            let why = "Its machines are away. Nothing is closed later either.";
-            self.say_not_done("Nothing was closed", why);
-        } else if self.config.confirm_close {
-            self.ask_space_close(question);
-        } else {
-            self.close_parts(question);
+        match self.close_question(scope) {
+            Err(why) => self.say_not_done("Nothing was closed", &why),
+            Ok(question) if self.config.confirm_close => self.ask_space_close(question),
+            Ok(question) => self.close_parts(question.scope, question.plan),
         }
     }
 
     fn ask_space_close(&mut self, question: CloseQuestion) {
+        let workspace_id = match &question.scope {
+            CloseScope::Space(home) | CloseScope::Machine(home) => home.1.clone(),
+            _ => String::new(),
+        };
         self.overlay = Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
             origin: None,
-            workspace_id: question.scope.home().1.clone(),
+            workspace_id,
             close_group: false,
             tab_target: None,
             detach_close_params: None,
@@ -110,33 +82,73 @@ impl ClientShellState {
             detail: question.about.clone(),
             space: Some(Box::new(question)),
             list: None,
-            named: Default::default(),
+            asked: None,
         }));
     }
 
-    /// The person said yes. What came since is not in that answer.
+    /// The person said yes to this list. Any other one is a new question.
     pub(super) fn accept_space_close(&mut self, asked: CloseQuestion) {
-        match self.close_question(asked.scope.clone()) {
-            Some(mut now) if asked.named.covers(&now.named) => {
-                now.sends_only(&asked.named);
-                self.close_parts(now);
-            }
-            Some(now) => self.ask_space_close(CloseQuestion { again: true, ..now }),
-            None => self.say_not_done("Nothing was closed", "The workspace is not there any more."),
+        if let Some(path) = asked.removes {
+            self.ask_worktree_remove(asked.scope, path, Some(&asked.plan.said));
+            return;
+        }
+        match self.close_question(asked.scope) {
+            Ok(now) if asked.plan.said == now.plan.said => self.close_parts(now.scope, now.plan),
+            Ok(now) => self.ask_space_close(CloseQuestion { again: true, ..now }),
+            Err(why) => self.say_not_done("Nothing was closed", &why),
         }
     }
 
-    fn close_parts(&mut self, question: CloseQuestion) {
+    /// The question before a worktree goes. When more than what one sees there ends with it, or something
+    /// of it runs on, a list of that comes first.
+    pub(super) fn ask_worktree_remove(&mut self, scope: CloseScope, path: String, told: Option<&Said>) {
+        let CloseScope::Workspaces(_, ids, _) = &scope else { return };
+        let workspace_id = ids.first().cloned().unwrap_or_default();
+        let plan = match self.close_plan(&scope) {
+            Ok(plan) => Some(plan),
+            Err(no @ (NoPlan::Away(_) | NoPlan::Unnamed)) => {
+                let why = self.why_no_plan(&no);
+                return self.say_not_done("The worktree was not removed", &why);
+            }
+            Err(_) => None,
+        };
+        let said = plan.as_ref().map(|plan| plan.said.clone());
+        if let Some(plan) = plan.filter(|plan| plan.needs_list && told != Some(&plan.said)) {
+            let about = format!("its workspace {} closes", self.name_of_workspace(&scope));
+            let mut question = CloseQuestion::new(scope, "Delete worktree checkout?".into(), about, plan);
+            question.button = "go on".into();
+            question.again = told.is_some();
+            question.removes = Some(path);
+            return self.ask_space_close(question);
+        }
+        self.overlay = Some(ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
+            origin: None,
+            workspace_id,
+            path,
+            error: None,
+            removing: false,
+            force_confirmation: false,
+            asked: said,
+        }));
+    }
+
+    fn name_of_workspace(&self, scope: &CloseScope) -> String {
+        let CloseScope::Workspaces(machine, ids, _) = scope else { return String::new() };
+        let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == *machine);
+        let mut all = endpoint.and_then(|one| one.snapshot.as_deref()).into_iter().flat_map(|one| &one.workspaces);
+        all.find(|one| ids.contains(&one.workspace_id)).map(|one| one.label.clone()).unwrap_or_default()
+    }
+
+    fn close_parts(&mut self, scope: CloseScope, plan: ClosePlan) {
         self.late_close.asks_now();
-        for job in question.parts {
-            // A machine that refuses or goes away keeps none of the others from it.
-            self.write_layouts(job, Then::SpaceClosed(question.scope.clone()));
+        for job in plan.jobs {
+            self.write_closes(job, Keep::Nothing, Then::SpaceClosed(scope.clone()));
         }
     }
 
     pub(super) fn space_is_closed(&mut self, scope: CloseScope, failed: Failed) {
-        if failed.refused == Some(Refused::Changed) {
-            if let Some(question) = self.close_question(scope).filter(|_| self.overlay.is_none()) {
+        if failed.refused == Some(Refused::Changed) && self.overlay.is_none() {
+            if let Ok(question) = self.close_question(scope) {
                 self.ask_space_close(CloseQuestion { again: true, ..question });
                 return;
             }
@@ -153,195 +165,35 @@ impl ClientShellState {
         self.say_not_done(&format!("Not closed on {machine}"), &why);
     }
 
-    /// What the question for `scope` says now, and what it would write.
-    pub(super) fn close_question(&self, scope: CloseScope) -> Option<CloseQuestion> {
-        let space = self.space_of(scope.home())?;
-        let look = self.look_to_show();
-        let sources = look.sources();
-        let endpoint_of = |at: usize| {
-            let machine = look.machine(at);
-            self.endpoints.iter().position(|e| e.endpoint_id == *machine)
+    /// What the question for `scope` says now, and what it would write. Or why nothing can close.
+    pub(super) fn close_question(&self, scope: CloseScope) -> Result<CloseQuestion, String> {
+        let plan = match self.close_plan(&scope) {
+            Ok(plan) if plan.jobs.is_empty() && plan.stays.is_empty() => Err(NoPlan::Gone),
+            plan => plan,
         };
-        let shown = shown_panes(&sources);
-        let only = match &scope {
-            CloseScope::Space(_) => None,
-            CloseScope::Machine(home) => Some(&home.0),
-        };
-        let parts: Vec<_> = space
-            .parts
-            .iter()
-            .filter(|part| only.is_none_or(|only| self.endpoints[part.endpoint].endpoint_id == *only))
-            .collect();
-        let mut programs: Vec<Program<'_>> = Vec::new();
-        let mut jobs: Vec<Vec<(ClientEndpointId, Vec<Intent>)>> = Vec::new();
-        let by = || Writer::here("");
-        let mut left_tabs = Vec::new();
-        let mut begun = HashSet::new();
-        for part in &parts {
-            let machine = &self.endpoints[part.endpoint].endpoint_id;
-            let at = look.at(machine)?;
-            let of = sources[at].layout.space(&part.workspace)?;
-            let own = of.tabs.iter().flat_map(|tab| &tab.panes);
-            let own: Vec<_> = own.filter_map(|(id, pane)| Some((id, pane.terminal.as_deref()?))).collect();
-            let more = own.iter().map(|(pane, terminal)| Program { at: part.endpoint, pane, terminal });
-            programs.extend(more);
-            let starts = sources[at].layout.pending.iter().filter(|(_, start)| {
-                start.pane.split_once(':').is_some_and(|(home, _)| home == part.workspace)
-            });
-            begun.extend(starts.clone().map(|(op, _)| (machine.clone(), op.clone())));
-            if !sources[at].fresh {
-                continue;
-            }
-            if only.is_none() {
-                let named = Named {
-                    programs: own.iter().map(|(_, terminal)| (*terminal).to_owned()).collect(),
-                    starts: starts.map(|(op, _)| op.clone()).collect(),
-                };
-                let what = What::Workspace(part.workspace.clone());
-                let close = Intent::Close { what, layout: None, named: Some(named), by: by(), now_ms: 0 };
-                jobs.push(vec![(machine.clone(), vec![close])]);
-                // Programs of other workspaces that are shown in its tabs end with these tabs.
-                let places = of.tabs.iter().flat_map(|tab| tab.panes.keys());
-                for place in places {
-                    let real = shown.iter().find(|(_, seen)| *seen == (at, place.clone()));
-                    let Some(((runs, real), _)) = real else { continue };
-                    let runs_in = sources[*runs].layout.panes().find(|(_, _, id, _)| id == real);
-                    let Some((home, _, id, pane)) = runs_in else { continue };
-                    let Some(there) = endpoint_of(*runs) else { continue };
-                    let is_part = parts.iter().any(|part| part.endpoint == there && part.workspace == home.id);
-                    let Some(terminal) = pane.terminal.as_deref().filter(|_| !is_part) else { continue };
-                    programs.push(Program { at: there, pane: id, terminal });
-                    if sources[*runs].fresh {
-                        jobs.push(vec![(look.machine(*runs).clone(), vec![close_pane(id, terminal)])]);
-                    }
-                }
-                continue;
-            }
-            if own.is_empty() {
-                continue;
-            }
-            // Only the programs. The workspace and its tabs go with the last pane in them.
-            let closes = own.iter().map(|(pane, terminal)| close_pane(pane, terminal)).collect();
-            let mut job = vec![(machine.clone(), closes)];
-            for ((runs, _), (there, place)) in shown.iter().filter(|((runs, real), _)| {
-                *runs == at && own.iter().any(|(pane, _)| *pane == real)
-            }) {
-                debug_assert_eq!(*runs, at);
-                let found = sources[*there].layout.panes().find(|(_, _, id, _)| id == place);
-                let Some((_, tab, _, pane)) = found else { continue };
-                left_tabs.push((*there, tab.id.clone()));
-                if let Some(shows) = pane.shows().filter(|_| sources[*there].fresh) {
-                    job.push((look.machine(*there).clone(), vec![Intent::Hide { view: shows.view }]));
-                }
-            }
-            jobs.push(job);
+        let plan = plan.map_err(|no| self.why_no_plan(&no))?;
+        if plan.jobs.is_empty() {
+            return Err("Its machines are away. Nothing is closed later either.".into());
         }
-        let mut question = CloseQuestion {
-            title: String::new(),
-            about: String::new(),
-            now: Vec::new(),
-            later: Vec::new(),
-            stays: Vec::new(),
-            note: None,
-            button: String::new(),
-            again: false,
-            parts: jobs,
-            named: Approval::default(),
-            scope,
-        };
-        question.named.starts = begun;
-        let is_fresh = |at: usize| self.endpoints[at].reach() == ClientEndpointStatus::Online;
-        let mut ending: HashSet<(usize, String)> = HashSet::new();
-        for program in &programs {
-            let ends = self.ends_of(program.at, program.pane);
-            if is_fresh(program.at) {
-                question.now.push(ends);
-                ending.insert((program.at, program.pane.to_owned()));
-            } else {
-                question.stays.push(ends);
-            }
-            let machine = self.endpoints[program.at].endpoint_id.clone();
-            question.named.programs.insert((machine, program.terminal.to_owned()));
-        }
-        for (at, helper, starter) in self.helpers_of(&mut ending) {
-            self.add_helper(&mut question, at, &helper, &starter);
-            let machine = self.endpoints[at].endpoint_id.clone();
-            question.named.helpers.insert((machine, helper));
-        }
-        self.say_close(&mut question, space, &parts, &left_tabs, &look);
-        Some(question)
+        let mut question = CloseQuestion::new(scope, String::new(), String::new(), plan);
+        self.say_close(&mut question);
+        Ok(question)
     }
 
-    /// What a question about one tab or pane lists, when something in it is on another machine.
-    /// Otherwise a line says enough.
-    pub(super) fn list_for(&self, panes: &[String], title: &str, about: &str) -> Option<Box<CloseQuestion>> {
-        let here = self.endpoints.iter().position(|e| e.endpoint_id == self.active_endpoint_id)?;
-        let mut ending = HashSet::new();
-        let mut ends = Vec::new();
-        for pane in panes {
-            for (at, real) in self.real_panes(std::slice::from_ref(pane)) {
-                if ending.insert((at, real.clone())) {
-                    ends.push((at, self.ends_of(at, &real)));
-                }
-            }
-        }
-        let helpers = self.helpers_of(&mut ending);
-        if ends.iter().all(|(at, _)| *at == here) && helpers.iter().all(|(at, ..)| *at == here) {
-            return None;
-        }
-        let mut question = CloseQuestion {
-            title: title.to_owned(),
-            about: about.to_owned(),
-            now: ends.into_iter().map(|(_, ends)| ends).collect(),
-            later: Vec::new(),
-            stays: Vec::new(),
-            note: None,
-            button: "close".into(),
-            again: false,
-            parts: Vec::new(),
-            named: Approval::default(),
-            scope: CloseScope::Machine((self.active_endpoint_id.clone(), String::new())),
+    fn say_close(&self, question: &mut CloseQuestion) {
+        let spaces = spaces::Spaces::of(&self.endpoints);
+        let of = |home: &Home| {
+            let at = self.endpoints.iter().position(|one| one.endpoint_id == home.0)?;
+            spaces.of_part(at, &home.1)
         };
-        for (at, helper, starter) in helpers {
-            self.add_helper(&mut question, at, &helper, &starter);
-        }
-        Some(Box::new(question))
-    }
-
-    /// An agent that ends with its starter: now, or once its machine is back.
-    fn add_helper(&self, question: &mut CloseQuestion, at: usize, helper: &str, starter: &str) {
-        let mut ends = self.ends_of(at, helper);
-        if self.endpoints[at].reach() == ClientEndpointStatus::Online {
-            question.now.push(ends);
-            return;
-        }
-        ends.says = format!("started by {starter}");
-        let word = self.machine_word(&self.endpoints[at].endpoint_id);
-        match question.later.iter_mut().find(|(one, _)| *one == word) {
-            Some((_, later)) => later.push(ends),
-            None => question.later.push((word, vec![ends])),
-        }
-    }
-
-    fn say_close(
-        &self,
-        question: &mut CloseQuestion,
-        space: &spaces::Space,
-        parts: &[&spaces::Part],
-        left_tabs: &[(usize, String)],
-        look: &layout_writes::Look,
-    ) {
-        let word = |part: &&spaces::Part| self.machine_word(&self.endpoints[part.endpoint].endpoint_id);
         match &question.scope {
             CloseScope::Machine(home) => {
                 let machine = self.machine_word(&home.0);
                 question.title = format!("Close on {machine}?");
-                question.about = format!("what runs there for {}", space.name);
-                question.button = "close".into();
-                let mut names: Vec<_> = left_tabs
-                    .iter()
-                    .filter_map(|(at, tab)| {
-                        let machine = look.machine(*at);
+                question.about = of(home).map_or(String::new(), |space| format!("what runs there for {}", space.name));
+                let tabs = question.plan.left_tabs.iter();
+                let mut names: Vec<_> = tabs
+                    .filter_map(|(machine, tab)| {
                         let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == *machine)?;
                         let mut tabs = endpoint.snapshot.as_deref()?.tabs.iter();
                         tabs.find(|one| one.tab_id == *tab).map(|tab| tab.label.clone())
@@ -354,27 +206,27 @@ impl ClientShellState {
                     tabs => Some(format!("{} tabs stay, with what else is in them.", tabs.len())),
                 };
             }
-            CloseScope::Space(_) => {
+            CloseScope::Space(home) => {
+                let Some(space) = of(home) else { return };
                 question.title = "Close workspace?".into();
                 question.about = match space.parts.len() {
                     1 => space.name.clone(),
                     count => format!("{}, on {count} machines", space.name),
                 };
-                let reached: Vec<_> = parts
-                    .iter()
-                    .filter(|part| self.endpoints[part.endpoint].reach() == ClientEndpointStatus::Online)
-                    .map(word)
-                    .collect();
-                question.button = match (&reached[..], reached.len() == parts.len()) {
+                let parts = space.parts.iter().map(|part| &self.endpoints[part.endpoint]);
+                let reached = parts.filter(|one| one.reach() == ClientEndpointStatus::Online);
+                let reached: Vec<_> = reached.map(|one| self.machine_word(&one.endpoint_id)).collect();
+                question.button = match (&reached[..], reached.len() == space.parts.len()) {
                     (_, true) | ([], _) => "close".into(),
                     ([one], _) => format!("close on {one}"),
                     ([first @ .., last], _) => format!("close on {} and {last}", first.join(", ")),
                 };
             }
+            _ => {}
         }
     }
 
-    fn ends_of(&self, at: usize, pane: &str) -> Ends {
+    pub(super) fn ends_of(&self, at: usize, pane: &str) -> Ends {
         let endpoint = &self.endpoints[at];
         let facts = endpoint.facts.as_deref();
         let snapshot = endpoint.snapshot.as_deref();
@@ -447,15 +299,5 @@ impl ClientShellState {
             ending.extend(more.iter().map(|(at, helper, _)| (*at, helper.clone())));
             found.extend(more);
         }
-    }
-}
-
-fn close_pane(pane: &str, terminal: &str) -> Intent {
-    Intent::Close {
-        what: What::Pane(pane.to_owned()),
-        layout: None,
-        named: Some(Named { programs: vec![terminal.to_owned()], starts: Vec::new() }),
-        by: Writer::here(""),
-        now_ms: 0,
     }
 }

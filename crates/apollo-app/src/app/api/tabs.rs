@@ -9,7 +9,7 @@ use crate::app::{App, Mode};
 use super::responses::{encode_error, encode_success};
 
 /// How long closing a tab looks for agents in it. Terminals that core can't list by then go on.
-const LOOK_FOR_AGENTS: std::time::Duration = std::time::Duration::from_secs(3);
+pub(in crate::app) const LOOK_FOR_AGENTS: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl App {
     pub(super) fn handle_tab_list(&mut self, id: String, params: TabListParams) -> String {

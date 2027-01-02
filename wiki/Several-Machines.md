@@ -22,6 +22,8 @@ Without another machine, all looks as before.
 
 Both start in the workspace in front. When it has nothing on that machine yet, Apollo asks for the folder there. It proposes the folder of the workspace, as seen from your home folder. When that folder is not there, Apollo says so and asks again, and nothing starts. From then on the workspace is on that machine too, and the next start doesn't ask.
 
+The window goes there when the terminal or the agent runs. What you type until then waits for it. If you choose another tab meanwhile, the window stays there.
+
 `Ctrl+w` in the list starts the agent in a new workspace on that machine.
 
 ## Join and separate
@@ -68,6 +70,8 @@ Its programs run on. What they showed last stays on the screen.
 - After 3 seconds its panes are dim. The last row says what happens next, such as `◐ devbox is away for 5m. Its programs run on. Apollo connects again by itself.` A click on it tries again at once.
 - After 10 seconds nobody keeps what you type. Apollo says `Your keys were not sent` once, and they don't arrive later either.
 
+What you type goes to the program that you chose, or to none. If that one can't get it, as its machine is away or a start or a move failed, Apollo says `Your keys were not sent`. The same happens when you type during a drag. The rest of that line is not sent either.
+
 When the machine needs you to sign in, or you disconnected it, that row says so. Click it, or press `Enter` in the pane.
 
 A window also shows this after a start: it keeps what it saw last of each machine, and shows it dim until the machine answers. Nothing is named, closed or moved by it. It has the names, folders and states that the sidebar shows, and never what a program was started with. It is in the folder `client-shell` of the state folder, where only you can read it, and goes when you remove the machine.
@@ -76,7 +80,14 @@ Panes of other machines in the same tab go on all the time, also when the machin
 
 ## Close
 
-Closing a pane ends its program on its machine, then its place goes. When the program ends by itself, its place goes too. Closing a tab does the same for every program in it, and Apollo asks first and lists them with their machines. When one of these machines is away, nothing is closed. When another program runs in one of these places by the time you say yes, nothing ends either, and Apollo asks again.
+| You close | Ends | Stays |
+| --- | --- | --- |
+| A pane | The program that you see there, also one of another machine | |
+| A tab | The programs that you see in it, also those of other machines | A program of this tab that you moved into another tab |
+| A tab, and keep its agents | The other programs in it | Agents, and what Apollo can't check in time |
+| A workspace, its part on one machine, or a worktree | What belongs to it, also when you see it elsewhere | Programs of other workspaces that are only shown in it. They go back to their own tabs |
+
+Before it closes a tab or a workspace with programs of several machines, Apollo asks and lists them. A list that is longer than the window scrolls with the arrow keys or the wheel, and `Enter` works once you saw its end. Programs of a machine that is away run on, and only their panes here go. Nothing closes while the machine that has the tab is away, or while nobody can say what one of its panes shows. When something changed by the time you say yes, nothing ends, and Apollo asks again.
 
 An agent can start others on another machine. They stand below it in the sidebar and end with it. A click on one goes to its machine and opens it over the tab, where you can type to it. `prefix+t` gives it a tab of its own in the same workspace, and then it runs on without its starter. The question before a close lists those that end with it.
 
@@ -89,6 +100,6 @@ The question lists every program:
 
 - **Ends now**: it is in reach.
 - **Ends when devbox is back**: an agent there that an agent in this list started. It ends with its starter.
-- **Runs on**: its machine is away. It is not closed later either.
+- **Runs on**: its machine is away, it only stood here, or you keep it. It is not closed later either.
 
-When something new started while the question was open, nothing ends, and Apollo asks again with the new list.
+What is still being started is in the list too.

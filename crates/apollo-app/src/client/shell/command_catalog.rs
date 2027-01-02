@@ -86,6 +86,7 @@ impl ClientShellState {
                     home: home.clone(),
                     agent: None,
                     folder: None,
+                    wait: String::new(),
                 });
                 let agent = PaletteAction::StartOn(machine.clone());
                 [
@@ -123,7 +124,7 @@ impl ClientShellState {
         let space = self.space_of(&home).filter(|space| space.parts.len() > 1);
         let close = |id, label: String, scope| line(id, label, PaletteAction::CloseSpace(scope));
         if let Some(space) = space {
-            use super::super::space_close::CloseScope;
+            use super::super::close_plan::CloseScope;
             let all = format!("Close {} on all machines...", space.name);
             rows.push(close("close_workspace", all, CloseScope::Space(home.clone())));
             rows.extend(space.parts.iter().map(|part| {
@@ -516,10 +517,12 @@ impl ClientShellState {
                 String::new(),
                 PaletteAction::TabDetachClose,
             );
-            let tab_has_agent = row
-                .tab
-                .as_deref()
-                .is_some_and(|tab_id| s.agents.iter().any(|agent| agent.tab_id == tab_id));
+            // What runs on another machine is known there.
+            let is_far = |pane: &str| self.far.content(&self.active_endpoint_id, pane).is_some();
+            let tab_has_agent = row.tab.as_deref().is_some_and(|tab_id| {
+                s.agents.iter().any(|agent| agent.tab_id == tab_id)
+                    || s.panes.iter().any(|pane| pane.tab_id == tab_id && is_far(&pane.pane_id))
+            });
             row.disabled = if row.tab.is_none() {
                 Some("no focused tab")
             } else if !self.supports_endpoint_method_name("tab.detach_close") {

@@ -23,13 +23,15 @@ pub(super) struct StartThere {
     pub(super) agent: Option<Agent>,
     /// For the first program of the workspace on that machine.
     pub(super) folder: Option<String>,
+    /// The wait of the keys for it. Empty until a machine is asked for something.
+    pub(super) wait: String,
 }
 
 enum Step {
     /// The tab or workspace for it.
     Place(StartThere),
-    /// The agent in it.
-    Launch(Agent),
+    /// The agent in it, in this tab.
+    Launch { agent: Agent, tab: String, wait: String },
     Nothing,
 }
 
@@ -79,7 +81,7 @@ impl ClientShellState {
 
     /// Goes on with a start once all is known that it needs. Without a folder that it needs the
     /// person is asked.
-    pub(super) fn start_there(&mut self, start: StartThere, outcome: &mut ClientShellInput) {
+    pub(super) fn start_there(&mut self, mut start: StartThere, outcome: &mut ClientShellInput) {
         outcome.repaint = true;
         self.overlay = None;
         let Some(home) = start.home.clone() else {
@@ -127,7 +129,7 @@ impl ClientShellState {
             extra: Default::default(),
         };
         let intent = Intent::Mark { workspace: home.1, group };
-        self.waits_elsewhere(&start.machine);
+        start.wait = self.waits_elsewhere(&start.machine);
         self.write_layouts(vec![(home.0, vec![intent])], Then::AddPart(Box::new(start)));
     }
 
@@ -157,8 +159,10 @@ impl ClientShellState {
         outcome.actions
     }
 
-    fn ask_for_place(&mut self, start: StartThere, method: Method, outcome: &mut ClientShellInput) {
-        self.waits_elsewhere(&start.machine);
+    fn ask_for_place(&mut self, mut start: StartThere, method: Method, outcome: &mut ClientShellInput) {
+        if start.wait.is_empty() {
+            start.wait = self.waits_elsewhere(&start.machine);
+        }
         let machine = start.machine.clone();
         self.ask_elsewhere(machine, method, Step::Place(start), outcome);
     }
@@ -206,10 +210,10 @@ impl ClientShellState {
         };
         let mut outcome = ClientShellInput::default();
         match (step, result) {
-            (Step::Nothing, _) | (Step::Launch(_), Ok(_)) => return (false, Vec::new()),
-            (Step::Launch(agent), Err(error)) => {
-                let title = format!("{} did not start on {}", agent.name(), self.machine_word(&machine));
-                self.say_not_done(&title, &error.message);
+            (Step::Nothing, _) => return (false, Vec::new()),
+            (Step::Launch { tab, wait, .. }, Ok(_)) => self.go_to_start(machine, tab, &wait, &mut outcome),
+            (Step::Launch { agent, wait, .. }, Err(error)) => {
+                self.say_no_start(Some(agent), &machine, &wait, &error.message);
             }
             (
                 Step::Place(start),
@@ -218,26 +222,24 @@ impl ClientShellState {
                     | ResponseResult::WorkspaceCreated { tab, root_pane, .. },
                 ),
             ) => {
-                if let Some(agent) = start.agent {
-                    let launch = AgentLaunchParams {
-                        pane_id: root_pane.pane_id,
-                        kind: agent_label(agent).to_owned(),
-                    };
-                    let step = Step::Launch(agent);
-                    self.ask_elsewhere(machine.clone(), Method::AgentLaunch(launch), step, &mut outcome);
-                }
-                let target = Some(ClientEndpointFocusTarget::Tab(tab.tab_id));
-                outcome.actions.push(ClientShellAction::ActivateEndpoint {
-                    expected: None,
-                    endpoint_id: machine,
-                    target,
-                });
+                let (tab, wait) = (tab.tab_id, start.wait);
+                // The change to that machine would end the request for the agent.
+                let Some(agent) = start.agent else {
+                    self.go_to_start(machine, tab, &wait, &mut outcome);
+                    return (true, outcome.actions);
+                };
+                let launch = AgentLaunchParams {
+                    pane_id: root_pane.pane_id,
+                    kind: agent_label(agent).to_owned(),
+                };
+                let step = Step::Launch { agent, tab, wait };
+                self.ask_elsewhere(machine, Method::AgentLaunch(launch), step, &mut outcome);
             }
             (Step::Place(start), Ok(_)) => self.start_failed(&start, "It did not say where it is."),
-            (Step::Place(start), Err(error)) => {
+            (Step::Place(mut start), Err(error)) => {
                 let is_folder = error.code.as_deref() == Some("folder_not_found");
                 if is_folder && self.overlay.is_none() {
-                    self.elsewhere_refused();
+                    self.wait_failed(&std::mem::take(&mut start.wait), &error.message);
                     self.ask_for_folder(start, Some(error.message), &mut outcome);
                 } else {
                     self.start_failed(&start, &error.message);
@@ -256,11 +258,34 @@ impl ClientShellState {
         self.elsewhere_answered(request, Err(error)).0
     }
 
+    /// The window goes where something started, if the person still waits for it there.
+    fn go_to_start(
+        &mut self,
+        machine: ClientEndpointId,
+        tab: String,
+        wait: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        if !self.still_waits(wait) {
+            return;
+        }
+        self.started_in(wait, &tab);
+        outcome.actions.push(ClientShellAction::ActivateEndpoint {
+            expected: None,
+            endpoint_id: machine,
+            target: Some(ClientEndpointFocusTarget::Tab(tab)),
+        });
+    }
+
     fn start_failed(&mut self, start: &StartThere, why: &str) {
-        self.elsewhere_refused();
-        let what = start.agent.map_or("The terminal", |agent| agent.name());
-        let title = format!("{what} did not start on {}", self.machine_word(&start.machine));
-        self.say_not_done(&title, why);
+        self.say_no_start(start.agent, &start.machine, &start.wait, why);
+    }
+
+    fn say_no_start(&mut self, agent: Option<Agent>, machine: &ClientEndpointId, wait: &str, why: &str) {
+        let what = agent.map_or("The terminal", |agent| agent.name());
+        let title = format!("{what} did not start on {}", self.machine_word(machine));
+        let unsent = self.wait_failed(wait, why);
+        self.say_not_done_and(&title, why, unsent);
     }
 
     /// For a helper of this machine that an agent on another one started: the workspace of its

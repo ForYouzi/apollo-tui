@@ -955,10 +955,9 @@ async fn run_client_loop(
                 && write_stream.active_surface_available();
             state.settle_machine_change(goes_on, takes_keys, now);
         }
-        let immediate_event = scheduled_activation.take().or_else(|| {
-            let shell = state.shell.as_mut()?;
-            shell.typed_ahead(now).map(ClientLoopEvent::TypedAhead)
-        });
+        let immediate_event = scheduled_activation
+            .take()
+            .or_else(|| state.typed_ahead(now).map(ClientLoopEvent::TypedAhead));
         #[cfg(windows)]
         let event = if let Some(event) = immediate_event {
             event
@@ -2370,6 +2369,12 @@ async fn run_client_loop(
                                 let frame = state.shell.as_mut().filter(|_| says);
                                 if let Some(frame) = frame.and_then(|shell| shell.compose(cols, rows)) {
                                     state.present_frame(frame);
+                                }
+                                continue;
+                            }
+                            Ok(endpoint::EndpointControlMessage::Placed(placed)) => {
+                                if let Some(shell) = state.shell.as_mut() {
+                                    shell.far_is_placed(&endpoint_id, generation, placed);
                                 }
                                 continue;
                             }

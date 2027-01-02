@@ -168,13 +168,18 @@ impl EndpointCommands {
 
     /// Retire the complete source lane at source-off. The in-flight request is tombstoned for a
     /// late endpoint-local response; every queued request is cancelled before it can run in a
-    /// later presentation epoch. Other endpoint lanes are deliberately untouched.
-    pub(super) fn retire_lane(&mut self, endpoint_id: &ClientEndpointId) -> Vec<String> {
+    /// later presentation epoch. Other endpoint lanes are deliberately untouched, and so is what
+    /// `goes_on` whichever machine is in front.
+    pub(super) fn retire_lane(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        goes_on: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
         let Some(lane) = self.lanes.get_mut(endpoint_id) else {
             return Vec::new();
         };
         let mut request_ids = Vec::new();
-        if let Some(command) = lane.in_flight.take() {
+        if let Some(command) = lane.in_flight.take_if(|command| !goes_on(&command.request_id)) {
             lane.retire((
                 command.generation,
                 command.boot_id,
@@ -182,7 +187,12 @@ impl EndpointCommands {
             ));
             request_ids.push(command.request_id);
         }
-        request_ids.extend(lane.queued.drain(..).map(|command| command.request.id));
+        lane.queued.retain(|command| {
+            let id = &command.request.id;
+            let stays = goes_on(id);
+            request_ids.extend((!stays).then(|| id.clone()));
+            stays
+        });
         request_ids
     }
 
@@ -534,10 +544,10 @@ mod tests {
             },
         );
 
-        assert_eq!(
-            commands.retire_lane(&endpoint()),
-            vec!["request-a", "queued-source"]
-        );
+        // A start elsewhere goes on whichever machine is in front.
+        assert_eq!(commands.retire_lane(&endpoint(), |id| id == "request-a"), vec!["queued-source"]);
+        assert!(has_in_flight(&commands));
+        assert_eq!(commands.retire_lane(&endpoint(), |_| false), vec!["request-a"]);
         assert!(!has_in_flight(&commands));
         assert!(commands
             .lanes

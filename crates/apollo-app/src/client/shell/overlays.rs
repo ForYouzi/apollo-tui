@@ -25,6 +25,7 @@ pub(crate) struct OverlayRender {
     pub(crate) help_scrollbar: Rect,
     pub(crate) help_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) help_max_scroll: usize,
+    pub(crate) close_list_max_scroll: Option<usize>,
     pub(crate) about_max_scroll: Option<u16>,
     pub(crate) settings_popup: Rect,
     pub(crate) settings_tabs: Vec<(Rect, ClientSettingsSection)>,
@@ -1198,10 +1199,11 @@ fn render_space_close(
         Note(String),
     }
     let p = &config.palette;
-    let mut sections = vec![("Ends now".to_owned(), true, &question.now)];
-    let later = question.later.iter();
+    let plan = &question.plan;
+    let mut sections = vec![("Ends now".to_owned(), true, &plan.now)];
+    let later = plan.later.iter();
     sections.extend(later.map(|(machine, programs)| (format!("Ends when {machine} is back"), false, programs)));
-    sections.push(("Runs on".to_owned(), false, &question.stays));
+    sections.push(("Runs on".to_owned(), false, &plan.stays));
     let mut lines = Vec::new();
     for (title, is_now, programs) in sections.into_iter().filter(|(.., programs)| !programs.is_empty()) {
         lines.push(Line::Gap);
@@ -1212,7 +1214,7 @@ fn render_space_close(
         lines.push(Line::Gap);
         lines.push(Line::Note(note.clone()));
     }
-    let again = "Something new runs there. Nothing was closed yet.";
+    let again = "Something changed there. Look again.";
     let head = if question.again { 2 } else { 1 };
     // The frame, the title, a gap, and the buttons.
     let height = u16::try_from(lines.len() + head + 4).unwrap_or(u16::MAX);
@@ -1230,16 +1232,23 @@ fn render_space_close(
     let bottom = inner.bottom().saturating_sub(2);
     let room = usize::from(bottom.saturating_sub(y));
     if lines.len() > room {
-        // In a low window the blank lines go first, then it says how many more there are.
+        // In a low window the blank lines go first, then it scrolls.
         lines.retain(|line| !matches!(line, Line::Gap));
     }
-    let hidden = lines.len().saturating_sub(room);
-    if hidden > 0 {
-        let shown = room.saturating_sub(1);
-        let more = lines[shown..].iter().filter(|line| matches!(line, Line::Program(_))).count();
+    let mut max = 0;
+    if lines.len() > room {
+        let shown = room.saturating_sub(1).max(1);
+        max = lines.len() - shown;
+        let first = question.scroll.min(max);
+        lines.drain(..first);
+        let more = lines.iter().skip(shown).filter(|line| matches!(line, Line::Program(_))).count();
         lines.truncate(shown);
-        lines.push(Line::Note(format!("… and {more} more")));
+        lines.push(Line::Note(match more {
+            0 => "↑ ↓ scrolls".to_owned(),
+            more => format!("↓ {more} more. Read them all before you say yes."),
+        }));
     }
+    let is_read = question.is_read || question.scroll >= max;
     let mut looks = TreeHighlights::default();
     looks.refresh(p);
     let quiet = base.fg(p.subtext0);
@@ -1281,7 +1290,7 @@ fn render_space_close(
             }
         }
     }
-    let ok = format!(" ↵ {} ", question.button);
+    let ok = if is_read { format!(" ↵ {} ", question.button) } else { " ↓ more ".to_owned() };
     let widths = [display_width(&ok), 12];
     let buttons = row(inner, &widths, 2, inner.height.saturating_sub(1));
     let [yes, cancel] = buttons.as_slice() else {
@@ -1290,7 +1299,8 @@ fn render_space_close(
     let bold = |fg, bg| Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
     button(b, *yes, &ok, bold(p.fill_foreground(), p.red));
     button(b, *cancel, " esc cancel ", bold(p.text, p.surface0));
-    Some(OverlayRender { area, primary: *yes, cancel: *cancel, ..OverlayRender::default() })
+    let close_list_max_scroll = Some(max);
+    Some(OverlayRender { area, primary: *yes, cancel: *cancel, close_list_max_scroll, ..OverlayRender::default() })
 }
 
 fn render_confirm_close_overlay(

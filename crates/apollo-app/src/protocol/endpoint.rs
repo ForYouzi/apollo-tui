@@ -37,6 +37,8 @@ pub const SURFACE_PLACES_CAPABILITY: &str = "surface_places";
 /// What the client wants to see there from now on, as [`EndpointSurfacePlaces`]. Without a place the
 /// connection shows nothing any more.
 pub const SURFACE_PLACES_KIND: &str = "endpoint.surface.places.v1";
+/// The answer, as [`EndpointSurfacePlaced`]: which pictures are for these places.
+pub const SURFACE_PLACED_KIND: &str = "endpoint.surface.placed.v1";
 /// The panes that no tab of this server has room for, as [`EndpointPanes`]: the client shows them in
 /// a tab of another machine.
 pub const SEEN_ELSEWHERE_KIND: &str = "endpoint.panes.seen-elsewhere.v1";
@@ -59,6 +61,10 @@ pub struct EndpointLayoutWrite {
     pub boot_id: String,
     pub id: u64,
     pub intents: Vec<apollo_layout::Intent>,
+    /// The agents in what these close go on without a pane, and with `true` all programs. Only the
+    /// server knows at that moment what is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_agents: Option<bool>,
     /// The id of the core that the window saw there: another one writes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
@@ -106,6 +112,19 @@ pub struct EndpointSurfacePlaces {
     #[serde(default)]
     pub pixel_mouse: bool,
     pub places: Vec<EndpointSurfacePlace>,
+    /// The answer names it.
+    #[serde(default)]
+    pub serial: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointSurfacePlaced {
+    pub boot_id: String,
+    pub serial: u64,
+    /// Of the last picture before. Those with a greater one are for these places.
+    pub surface_revision: u64,
+    /// The panes that the server knows.
+    pub panes: Vec<String>,
 }
 
 /// The room of one pane inside its frame, in cells of the picture of the tab.

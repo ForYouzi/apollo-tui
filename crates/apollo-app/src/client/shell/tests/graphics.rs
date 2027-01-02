@@ -247,7 +247,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
         ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
             space: None,
             list: None,
-            named: Default::default(),
+            asked: None,
             origin: None,
             workspace_id: "ws_1".into(),
             close_group: false,
@@ -296,7 +296,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             path: "path".into(),
             error: None,
             removing: false,
-            force_confirmation: false,
+            force_confirmation: false, asked: None,
         }),
         ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Tab {

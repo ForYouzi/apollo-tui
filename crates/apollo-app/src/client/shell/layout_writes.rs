@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use apollo_layout::{tidy, Intent, Made, Refused, Source};
 
+use super::close_plan::Keep;
 use super::far_panes::control;
 use super::*;
 use crate::app::on_core::ANOTHER_CORE;
@@ -80,10 +81,10 @@ pub(super) enum Then {
     AddPart(Box<super::elsewhere::StartThere>),
     /// All layouts with such panes were read again, after the look that waits for it.
     Tidy,
-    /// What moved into a tab of this machine.
-    Moved(ClientEndpointId),
+    /// What moved into a tab of this machine, and the wait of the keys for it.
+    Moved(ClientEndpointId, String),
     /// What a person closed of a workspace with parts on several machines.
-    SpaceClosed(super::space_close::CloseScope),
+    SpaceClosed(super::close_plan::CloseScope),
     /// A notice with this title says why it is not done.
     Say(&'static str),
 }
@@ -104,9 +105,14 @@ struct Job {
     groups: Groups,
     /// Those that are in another group by then are left out. Else nothing is written there.
     skips: bool,
-    /// What is not there any more needs no change, so this goes on with the next part.
-    gone_is_fine: bool,
+    close: Option<Closing>,
     then: Then,
+}
+
+struct Closing {
+    /// How often the line to each machine was lost when the person said yes.
+    lines: HashMap<ClientEndpointId, Option<u64>>,
+    keep: Keep,
 }
 
 struct Sent {
@@ -153,6 +159,11 @@ impl LayoutWrites {
     pub(super) fn expected(&self) -> Vec<(Groups, bool)> {
         self.waiting.iter().map(|job| (job.groups.clone(), job.skips)).collect()
     }
+
+    /// What goes on after the only job.
+    pub(super) fn take_then(&mut self) -> Then {
+        self.waiting.pop_front().expect("a job").then
+    }
 }
 
 impl ClientShellState {
@@ -183,7 +194,7 @@ impl ClientShellState {
         let cores = parts.iter().filter_map(|(machine, _)| Some((machine.clone(), self.core_of(machine)?)));
         let cores = cores.collect();
         let (made, read, groups) = Default::default();
-        Job { parts: parts.into(), made, read, cores, groups, skips: false, gone_is_fine: false, then }
+        Job { parts: parts.into(), made, read, cores, groups, skips: false, close: None, then }
     }
 
     /// The id of the core that answers for this machine.
@@ -246,10 +257,10 @@ impl ClientShellState {
             }
             // `tidy_read` goes on with it.
             Then::Tidy => false,
-            Then::Moved(into) => {
+            Then::Moved(into, wait) => {
                 // The first write for that machine puts it there.
                 let pane = result.map(|made| made.into_iter().flatten().find_map(|made| made.pane));
-                let actions = self.is_moved(&into, pane);
+                let actions = self.is_moved(&into, &wait, pane);
                 self.layout_writes.actions.extend(actions);
                 true
             }
@@ -308,6 +319,13 @@ impl ClientShellState {
                 repaint |= self.layouts_are_written(job.then, Ok(job.made));
                 continue;
             };
+            let line = job.close.as_ref().and_then(|close| close.lines.get(&machine));
+            if line.is_some_and(|line| line.is_none() || *line != self.losses_of(&machine)) {
+                let message = format!("{} went away meanwhile.", self.endpoint_label(&machine));
+                let failed = Failed { written: job.made.len(), machine, is_unknown: false, refused: None, message };
+                repaint |= self.layouts_are_written(job.then, Err(failed));
+                continue;
+            }
             let core = job.cores.get(&machine).cloned();
             if core.is_some() && core != self.core_of(&machine) {
                 let message = ANOTHER_CORE.to_owned();
@@ -330,8 +348,9 @@ impl ClientShellState {
             };
             self.layout_writes.last += 1;
             let id = self.layout_writes.last;
+            let keep_agents = job.close.as_ref().and_then(|close| close.keep.wire());
             let groups = job.groups.get(&machine).cloned().unwrap_or_default();
-            let write = EndpointLayoutWrite { boot_id, id, intents, core, groups, skips: job.skips };
+            let write = EndpointLayoutWrite { boot_id, id, intents, keep_agents, core, groups, skips: job.skips };
             messages.push((machine.clone(), control(LAYOUT_WRITE_KIND, &write)));
             self.layout_writes.sent.insert(id, Sent { machine, generation, job });
         }
@@ -353,7 +372,8 @@ impl ClientShellState {
         let refused = written.error.as_ref().and_then(|error| error.refused.as_ref());
         let is_gone = matches!(refused, Some((_, Refused::NotFound(_))));
         match written.error {
-            Some(error) if !(job.gone_is_fine && is_gone) => {
+            // What is not there any more needs no close.
+            Some(error) if !(job.close.is_some() && is_gone) => {
                 self.layout_write_failed(machine.clone(), job, false, Some(error))
             }
             _ => {
@@ -387,10 +407,17 @@ impl ClientShellState {
         self.layouts_are_written(job.then, Err(failed))
     }
 
-    /// The same, and a part that finds nothing to change any more is done.
-    pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, then: Then) {
-        let job = Job { gone_is_fine: true, ..self.job(parts, then) };
-        self.layout_writes.waiting.push_back(job);
+    /// The same for what a person closed. A part that finds nothing to change any more is done. One whose
+    /// machine was away since is not written later.
+    pub(super) fn write_closes(&mut self, parts: Vec<(ClientEndpointId, Vec<Intent>)>, keep: Keep, then: Then) {
+        let lines = parts.iter().map(|(machine, _)| (machine.clone(), self.losses_of(machine))).collect();
+        let close = Some(Closing { lines, keep });
+        self.layout_writes.waiting.push_back(Job { close, ..self.job(parts, then) });
+    }
+
+    fn losses_of(&self, machine: &ClientEndpointId) -> Option<u64> {
+        let endpoint = self.endpoints.iter().find(|one| one.endpoint_id == *machine)?;
+        (endpoint.reach() == ClientEndpointStatus::Online).then_some(endpoint.losses)
     }
 
     /// Requests that waited, for the main loop.

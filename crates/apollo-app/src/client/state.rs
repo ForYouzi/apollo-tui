@@ -390,13 +390,26 @@ impl ClientState {
         takes_keys: bool,
         now: std::time::Instant,
     ) {
+        if let Some(shell) = self.shell.as_mut() {
+            let is_told = shell.machine_change(goes_on, takes_keys, now);
+            self.draw_told(is_told);
+        }
+    }
+
+    /// The keys that waited, once what they are for is there.
+    pub(super) fn typed_ahead(&mut self, now: std::time::Instant) -> Option<Vec<crate::raw_input::RawInputEvent>> {
+        let shell = self.shell.as_mut()?;
+        let keys = shell.typed_ahead(now);
+        let is_told = shell.take_told();
+        self.draw_told(is_told);
+        keys
+    }
+
+    fn draw_told(&mut self, is_told: bool) {
         let (cols, rows) = self.reported_size;
-        let Some(shell) = self.shell.as_mut() else {
+        let Some(shell) = self.shell.as_mut().filter(|_| is_told) else {
             return;
         };
-        if !shell.machine_change(goes_on, takes_keys, now) {
-            return;
-        }
         if let Some(frame) = shell.compose(cols, rows) {
             self.present_frozen_chrome(frame);
         }

@@ -29,6 +29,8 @@ pub(crate) struct ClientShellEndpoint {
     pub(super) is_remembered: bool,
     /// Something in the snapshot is not written for the next window.
     pub(super) is_news: bool,
+    /// How often the line to it was lost.
+    pub(super) losses: u64,
     /// Since when it is out of reach.
     pub(super) away_since: Option<std::time::Instant>,
     pub(super) unsent: Option<super::typing_ahead::Unsent>,
@@ -55,6 +57,7 @@ impl ClientShellEndpoint {
 
     fn note_reach(&mut self) {
         let is_lost = self.reach() != ClientEndpointStatus::Online;
+        self.losses += u64::from(is_lost && self.away_since.is_none());
         self.away_since = is_lost.then(|| self.away_since.unwrap_or_else(std::time::Instant::now));
         self.unsent = self.unsent.filter(|_| is_lost);
     }
@@ -113,6 +116,7 @@ impl ClientShellState {
             });
             next.push(ClientShellEndpoint {
                 is_remembered,
+                losses: previous.map_or(0, |endpoint| endpoint.losses),
                 is_news: previous.is_some_and(|endpoint| endpoint.is_news),
                 endpoint_id,
                 label: profile.label.clone(),
@@ -1019,6 +1023,7 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         status: ClientEndpointStatus::Online,
         is_remembered: false,
         is_news: false,
+        losses: 0,
         away_since: None,
         unsent: None,
         snapshot: None,

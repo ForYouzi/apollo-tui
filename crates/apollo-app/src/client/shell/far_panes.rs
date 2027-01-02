@@ -17,7 +17,7 @@ use crate::client::endpoint::EndpointRegistry;
 use crate::kitty_graphics::surface::{ClientState as Graphics, Occlusion, Visibility};
 use crate::kitty_graphics::GraphicsOutput;
 use crate::protocol::endpoint::{
-    EndpointPanes, EndpointSurfacePlace, EndpointSurfacePlaces, SEEN_ELSEWHERE_KIND,
+    EndpointPanes, EndpointSurfacePlace, EndpointSurfacePlaced, EndpointSurfacePlaces, SEEN_ELSEWHERE_KIND,
     SURFACE_PLACES_CAPABILITY, SURFACE_PLACES_KIND, SURFACE_USED_KIND,
 };
 use crate::protocol::{
@@ -63,14 +63,20 @@ pub(crate) struct Modes {
 #[derive(Default)]
 struct Engine {
     asked: Option<Asked>,
+    /// Its last answer to that.
+    placed: Option<EndpointSurfacePlaced>,
     /// The last picture. It stays while its machine is away.
     surface: Option<Arc<PaneSurfaceFrame>>,
+    /// Which places that picture is for, if the engine said so.
+    surface_for: Option<u64>,
     /// The last picture of panes that are not in that one: a person can come back to their tab.
     older: HashMap<String, Arc<PaneSurfaceFrame>>,
     graphics: Graphics,
     modes: Modes,
     /// A part of a line was dropped, and the rest of it goes the same way.
     dropped_line: Option<Instant>,
+    /// A person knows that it does not take keys yet.
+    told_early: bool,
     /// Which panes it was told to leave out of its tabs, and on which connection.
     told: Option<(u64, Vec<String>)>,
     used_told: Option<Instant>,
@@ -94,6 +100,11 @@ pub(super) struct FarPanes {
     tab_has_popup: bool,
     /// The engine whose popup is over the tab.
     popup_of: Option<ClientEndpointId>,
+    /// How often engines were asked for places.
+    serial: u64,
+    /// The same as in an engine, for places without a program. And the one that a person knows of.
+    dropped_line: Option<Instant>,
+    told_empty: Option<String>,
     /// Requests for panes of the tab that went to other machines.
     routed: HashMap<String, Routed>,
 }
@@ -118,6 +129,7 @@ impl ClientShellState {
             cell_height_px: 0,
             pixel_mouse: false,
             places: Vec::new(),
+            serial: 0,
         };
         let room = SurfaceRect { x: 0, y: 0, width: 40, height: 20 };
         let asked = Some(Asked { generation, places, window_focused: true });
@@ -131,7 +143,8 @@ impl Engine {
     /// editor of its history, has its place.
     fn drawn(&self, pane: &str) -> Option<(&Arc<PaneSurfaceFrame>, &PaneSurfacePane)> {
         let now = self.surface.as_ref().and_then(|surface| {
-            let asked = self.asked.iter().flat_map(|asked| &asked.places.places);
+            // In a picture of other places another program can have that room.
+            let asked = self.asked.iter().filter(|_| self.is_current()).flat_map(|asked| &asked.places.places);
             let room = asked.into_iter().find(|place| place.pane_id == pane).map(|place| place.rect);
             let is_it = |one: &&PaneSurfacePane| one.pane_id == pane;
             let over = |one: &&PaneSurfacePane| Some(one.rect) == room;
@@ -144,7 +157,32 @@ impl Engine {
         })
     }
 
+    /// Whether the picture is for the places that it was asked for last.
+    fn is_current(&self) -> bool {
+        self.surface_for.is_some() && self.surface_for == self.asked.as_ref().map(|asked| asked.places.serial)
+    }
+
+    /// For which places a picture with this revision is, if it is known.
+    fn places_of(&self, revision: u64) -> Option<u64> {
+        let asked = self.asked.as_ref()?.places.serial;
+        let placed = self.placed.as_ref()?;
+        (placed.serial == asked && revision > placed.surface_revision).then_some(asked)
+    }
+
+    /// Whether this pane gets what is typed for it on that connection.
+    fn takes_keys(&self, generation: u64, pane: Option<&str>) -> bool {
+        let Some(asked) = self.asked.as_ref().filter(|asked| asked.generation == generation) else {
+            return false;
+        };
+        let Some(pane) = pane else { return true };
+        let refused = self.placed.as_ref().is_some_and(|placed| {
+            placed.serial == asked.places.serial && placed.panes.iter().all(|one| one != pane)
+        });
+        !refused && asked.places.places.iter().any(|place| place.pane_id == pane)
+    }
+
     fn take(&mut self, mut surface: PaneSurfaceFrame) {
+        self.surface_for = self.places_of(surface.surface_revision);
         self.graphics.set_scope(&format!("far:{}", surface.boot_id));
         self.graphics.set_scene(std::mem::take(&mut surface.graphics));
         for pane in &surface.panes {
@@ -423,10 +461,19 @@ fn about(method: &mut Method) -> About<'_> {
 }
 
 /// Where a request goes.
-pub(crate) struct Way {
-    pub(crate) machine: ClientEndpointId,
-    pub(crate) generation: u64,
-    pub(crate) boot_id: String,
+#[derive(Debug, PartialEq)]
+pub(crate) enum Way {
+    /// To the machine in front.
+    Front,
+    Far { machine: ClientEndpointId, generation: u64, boot_id: String },
+    /// Nobody can do it now, for this reason.
+    Nowhere(String),
+}
+
+/// What is typed for a far place.
+pub(crate) struct FarInput {
+    /// The machine, and the pane as that one was asked for it. A popup has none.
+    pub(crate) to: Option<(ClientEndpointId, Option<String>)>,
 }
 
 impl ClientShellState {
@@ -575,6 +622,7 @@ impl ClientShellState {
                     cell_height_px,
                     pixel_mouse,
                     places: Vec::new(),
+                    serial: 0,
                 },
                 window_focused: self.host_focus_baseline(),
             });
@@ -597,10 +645,13 @@ impl ClientShellState {
                 messages.push((machine, control(SURFACE_PLACES_KIND, &none)));
             }
         }
-        for (machine, wanted) in wanted {
+        for (machine, mut wanted) in wanted {
             let engine = self.far.engines.entry(machine.clone()).or_default();
             let before = engine.asked.as_ref().filter(|asked| asked.generation == wanted.generation);
+            wanted.places.serial = before.map_or(0, |before| before.places.serial);
             if before.is_none_or(|before| before.places != wanted.places) {
+                self.far.serial += 1;
+                wanted.places.serial = self.far.serial;
                 messages.push((machine.clone(), control(SURFACE_PLACES_KIND, &wanted.places)));
             }
             if before.is_none_or(|before| before.window_focused != wanted.window_focused) {
@@ -710,8 +761,11 @@ impl ClientShellState {
             ServerMessage::PaneSurface(surface) => {
                 let engine = self.far.engines.get_mut(machine)?;
                 let asked = engine.asked.as_ref()?;
+                // Something over a pane has another id, and its room only.
+                let is_for_them = engine.places_of(surface.surface_revision).is_some();
                 let is_asked = |pane: &PaneSurfacePane| {
-                    asked.places.places.iter().any(|place| place.pane_id == pane.pane_id || place.rect == pane.rect)
+                    let mut places = asked.places.places.iter();
+                    places.any(|place| place.pane_id == pane.pane_id || is_for_them && place.rect == pane.rect)
                 };
                 // A late picture of a whole tab there has splits, or other panes.
                 if asked.places.boot_id != surface.boot_id
@@ -727,6 +781,28 @@ impl ClientShellState {
             ServerMessage::PaneSurfacePatch(patch) => self.receive_far_patch(machine, patch),
             _ => None,
         }
+    }
+
+    /// The engine says which pictures are for the places that it was asked for.
+    pub(crate) fn far_is_placed(&mut self, machine: &ClientEndpointId, generation: u64, placed: EndpointSurfacePlaced) {
+        let Some(engine) = self.far.engines.get_mut(machine) else { return };
+        let is_last = engine.asked.as_ref().is_some_and(|asked| {
+            asked.generation == generation
+                && asked.places.boot_id == placed.boot_id
+                && asked.places.serial == placed.serial
+        });
+        if is_last {
+            engine.placed = Some(placed);
+        }
+    }
+
+    /// Whether the picture of this pane of the tab is the one of its program now. One of a machine
+    /// that is away never will be.
+    pub(super) fn is_drawn_there(&self, place: &str) -> bool {
+        let Some(Content::Program { machine, .. }) = self.far_content(place) else { return true };
+        let mut all = self.endpoints.iter();
+        let is_away = !all.any(|one| one.endpoint_id == *machine && one.reach() == ClientEndpointStatus::Online);
+        is_away || self.far.engines.get(machine).is_some_and(Engine::is_current)
     }
 
     fn show_far_pictures(&mut self) -> bool {
@@ -848,12 +924,8 @@ impl ClientShellState {
         self.far.content(&self.active_endpoint_id, place)
     }
 
-    /// Input for a far program: names its pane as its machine does. Gives that machine, and what was
-    /// dropped of the last line there. `Some(None)` when nobody can get it.
-    pub(crate) fn far_input(
-        &mut self,
-        request: &mut ClientMessage,
-    ) -> Option<Option<(ClientEndpointId, &mut Option<Instant>)>> {
+    /// Input for a far place: names its pane as the machine of the program does.
+    pub(crate) fn far_input(&self, request: &mut ClientMessage) -> Option<FarInput> {
         let (pane, terminal) = match request {
             ClientMessage::ClientShellPaneInput { pane_id, .. }
             | ClientMessage::ClipboardImage { target: ClientClipboardImageTarget::Pane(pane_id), .. }
@@ -867,19 +939,52 @@ impl ClientShellState {
             }
             _ => return None,
         };
-        let machine = match (pane, terminal) {
-            (Some(pane), _) => {
-                self.far_content(pane)?;
-                let Some((machine, there)) = self.far_target(pane) else {
-                    return Some(None);
-                };
-                *pane = there;
-                machine
-            }
-            (_, terminal) => self.far.engine_of_popup(terminal?)?.clone(),
+        let to = match (pane, terminal) {
+            (Some(pane), _) => match self.far_content(pane)? {
+                Content::Program { pane: asked, .. } => {
+                    let asked = asked.clone();
+                    let (machine, there) = self.far_target(pane)?;
+                    *pane = there;
+                    Some((machine, Some(asked)))
+                }
+                Content::Moved | Content::Unknown => None,
+            },
+            (_, terminal) => Some((self.far.engine_of_popup(terminal?)?.clone(), None)),
         };
+        Some(FarInput { to })
+    }
+
+    /// Whether that program gets what is typed now.
+    pub(crate) fn far_takes_keys(&self, machine: &ClientEndpointId, generation: u64, pane: Option<&str>) -> bool {
+        self.far.engines.get(machine).is_some_and(|engine| engine.takes_keys(generation, pane))
+    }
+
+    /// What was dropped of the last line there, or in a place without a program.
+    pub(crate) fn far_dropped_line(&mut self, machine: Option<&ClientEndpointId>) -> &mut Option<Instant> {
+        match machine {
+            Some(machine) => &mut self.far.engines.entry(machine.clone()).or_default().dropped_line,
+            None => &mut self.far.dropped_line,
+        }
+    }
+
+    /// Says once that a machine with a line does not take keys yet.
+    pub(crate) fn far_is_early(&mut self, machine: &ClientEndpointId, is_early: bool) -> bool {
         let engine = self.far.engines.entry(machine.clone()).or_default();
-        Some(Some((machine, &mut engine.dropped_line)))
+        if std::mem::replace(&mut engine.told_early, is_early) || !is_early {
+            return false;
+        }
+        let why = format!("{} is not ready yet.", self.endpoint_label(machine));
+        self.say_not_sent(&why)
+    }
+
+    /// Says once that there is no program in the place with the focus.
+    pub(crate) fn far_is_empty(&mut self) -> bool {
+        let place = self.focused_pane_id();
+        if self.far.told_empty == place {
+            return false;
+        }
+        self.far.told_empty = place;
+        self.say_not_sent("There is no program here now.")
     }
 
     /// The machine of the far program that gets what is pasted or dropped there.
@@ -930,27 +1035,33 @@ impl ClientShellState {
         (self.cancel_endpoint_request(request), Vec::new())
     }
 
-    /// Where a request goes that is about a far program. Gives `None` for one about its place.
-    pub(crate) fn far_request(&mut self, request: &mut Request) -> Option<Way> {
-        let mut routed = Routed::default();
-        let machine = match about(&mut request.method) {
-            About::Place => return None,
-            About::Popup => self.far.popup_of.clone()?,
-            About::Program(pane) | About::Agent(pane) => {
-                let Content::Program { machine, pane: there } =
-                    self.far.content(&self.active_endpoint_id, pane)?
-                else {
-                    return None;
-                };
-                routed = Routed { real: there.clone(), place: std::mem::replace(pane, there.clone()) };
-                machine.clone()
-            }
+    /// Where a request goes. One about a far program names it as its machine does, but only when it
+    /// goes there: the same name is another program here.
+    pub(crate) fn far_request(&mut self, request: &mut Request) -> Way {
+        let (machine, name) = match about(&mut request.method) {
+            About::Place => return Way::Front,
+            About::Popup => match &self.far.popup_of {
+                Some(machine) => (machine.clone(), None),
+                None => return Way::Front,
+            },
+            About::Program(pane) | About::Agent(pane) => match self.far.content(&self.active_endpoint_id, pane) {
+                None => return Way::Front,
+                Some(Content::Program { machine, pane: there }) => (machine.clone(), Some((pane, there.clone()))),
+                Some(Content::Moved | Content::Unknown) => {
+                    return Way::Nowhere("There is no program here now.".into());
+                }
+            },
         };
-        let asked = self.far.engines.get(&machine)?.asked.as_ref()?;
+        let Some(asked) = self.far.engines.get(&machine).and_then(|engine| engine.asked.as_ref()) else {
+            return Way::Nowhere(format!("{} can't be reached now.", self.endpoint_label(&machine)));
+        };
         let (generation, boot_id) = (asked.generation, asked.places.boot_id.clone());
+        let routed = name.map_or_else(Routed::default, |(pane, real)| {
+            Routed { place: std::mem::replace(pane, real.clone()), real }
+        });
         self.far.routed.retain(|id, _| self.pending_requests.contains_key(id));
         self.far.routed.insert(request.id.clone(), routed);
-        Some(Way { machine, generation, boot_id })
+        Way::Far { machine, generation, boot_id }
     }
 }
 

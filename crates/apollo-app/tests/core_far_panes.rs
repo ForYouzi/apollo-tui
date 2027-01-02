@@ -554,11 +554,12 @@ fn a_cut_line_stops_only_the_far_pane() {
         std::thread::sleep(Duration::from_millis(500));
     }
     mixed.goes_to("nearby>");
-    // Nothing ends here either when a part of it can't end there, also not later.
+    // A close would end only what is here, and says so.
     let layout = mixed.world.layout("here").0;
     mixed.window.press("\x11X");
-    mixed.says("", "Nothing was closed");
+    mixed.sees("Runs on");
     mixed.window.press("\x1b");
+    mixed.misses("Runs on");
     assert_eq!(mixed.world.layout("here").0, layout);
     mixed.goes_to("faraway>");
     mixed.says("echo lost-$here", "Your keys were not sent");
@@ -662,7 +663,8 @@ fn the_wheel_and_a_selection_are_for_the_far_pane() {
         mixed.window.press(&format!("\x1b[<64;{x};{y}M"));
         std::thread::sleep(Duration::from_millis(50));
     }
-    mixed.sees("row-50");
+    // The first row after all ten: before, the rows still move below the click.
+    mixed.sees("row-43");
     assert!(!mixed.shown().contains("row-99"), "{}", mixed.shown());
     let (x, y) = mixed.at("row-50");
     let after = mixed.bytes();
@@ -1086,6 +1088,77 @@ fn a_far_program_and_its_place_go_together() {
     mixed.window.press("\r");
     mixed.has_no_place();
     assert_eq!((mixed.programs("here"), mixed.programs("there")), (1, 1));
+}
+
+/// A far agent goes on when its tab closes that way, also one that no window saw yet. A far shell ends.
+#[test]
+fn a_tab_that_keeps_its_agents_keeps_those_of_other_machines() {
+    let Some(mut mixed) = Mixed::new("keep") else {
+        return;
+    };
+    mixed.world.program("there/bin/claude", AGENT);
+    mixed.goes_to("faraway>");
+    let real = mixed.world.layout("there").0;
+    let (pane, terminal) = real
+        .panes()
+        .find_map(|(_, _, id, pane)| Some((id.to_owned(), pane.terminal.clone()?)))
+        .unwrap();
+    let here = mixed.world.layout("here").0;
+    let near = here
+        .panes()
+        .find_map(|(.., pane)| pane.terminal.clone())
+        .unwrap();
+    mixed.window.press("exec claude\r");
+    mixed.runs("close tab (keep");
+    mixed.sees("Ends now");
+    mixed.window.press("\r");
+    mixed.has_no_place();
+    let here = mixed.world.layout("here").0;
+    assert!(
+        here.panes().all(|(.., pane)| !pane.has(&near)),
+        "a shell ends: {here:?}"
+    );
+    let after = mixed.world.layout("there").0;
+    assert!(after.panes().all(|(_, _, id, _)| id != pane));
+    assert!(
+        after.detached.iter().any(|one| one.terminal == terminal),
+        "it goes on: {after:?}"
+    );
+    assert!(after.closing.is_empty());
+}
+
+/// A script closes what it names on one machine, and hears what that means for the others.
+#[test]
+fn a_script_hears_what_its_close_means_elsewhere() {
+    let Some(mixed) = Mixed::new("script") else {
+        return;
+    };
+    let here = mixed.world.layout("here").0;
+    let tab = here
+        .panes()
+        .find(|(.., pane)| pane.shows().is_some())
+        .unwrap()
+        .1
+        .id
+        .clone();
+    let closed = mixed.world.json(&["tab", "close", &tab]);
+    let notes = closed["result"]["notes"].to_string();
+    assert!(
+        notes.contains("showed a program of ") && notes.contains(" runs on there."),
+        "{closed}"
+    );
+    assert_eq!(mixed.programs("there"), 1);
+
+    let second = mixed.world.shell(&["--machine", "office"], None, "second");
+    let near = mixed.world.shell(&[], None, "other");
+    mixed
+        .world
+        .shows(("there", &second), ("here", beside(&near)));
+    let closed = mixed
+        .world
+        .json(&["--machine", "office", "pane", "close", &second]);
+    let notes = closed["result"]["notes"].to_string();
+    assert!(notes.contains("ended too. It was shown on"), "{closed}");
 }
 
 impl Mixed {

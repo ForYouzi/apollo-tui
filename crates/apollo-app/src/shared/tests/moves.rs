@@ -120,7 +120,7 @@ fn a_mark_is_only_for_a_part_that_is_where_the_window_saw_it() {
     let write = |process: &mut Process, name: &str, at: u64, skips: bool| {
         let groups = [(one.clone(), Some(SHOP.to_owned()))].into();
         let intents = vec![group(name, at)];
-        let wanted = EndpointLayoutWrite { boot_id: String::new(), id: 1, intents, core: None, groups, skips };
+        let wanted = EndpointLayoutWrite { boot_id: String::new(), id: 1, intents, keep_agents: None, core: None, groups, skips };
         let shared = process.shared.clone();
         process.here(|process| {
             shared.intend_all(process, |layout| {

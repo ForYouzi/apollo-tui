@@ -123,7 +123,7 @@ fn a_damaged_file_or_one_of_another_computer_shows_nothing() {
         std::fs::write(&file, bad).unwrap();
         assert!(!is_shown(&mut folder.starts(&world)));
     }
-    for (field, value) in [("version", json!(1)), ("version", json!(3)), ("target", "you@other".into()), ("session", "other".into())] {
+    for (field, value) in [("version", json!(2)), ("version", json!(4)), ("target", "you@other".into()), ("session", "other".into())] {
         std::fs::write(&file, &good[0]).unwrap();
         edit(&file, |file| file[field] = value.clone());
         assert!(!is_shown(&mut folder.starts(&world)), "{field}");
@@ -267,7 +267,7 @@ fn what_was_seen_before_closes_and_joins_nothing_there() {
     give(&mut shell, &world[..1]);
     lines_of(&mut shell);
     let home = (id(0), "w1".to_owned());
-    let scope = super::super::space_close::CloseScope::Space(home.clone());
+    let scope = super::super::close_plan::CloseScope::Space(home.clone());
     shell.request_space_close(scope, &mut ClientShellInput::default());
     let text = frame_rows(&shell.compose(120, 50).unwrap()).join("\n");
     for line in ["Runs on", "Needed you", "close on this computer "] {
@@ -308,6 +308,7 @@ fn nothing_that_a_program_was_started_with_is_in_the_file() {
         });
         space["group"]["more"] = secret("mark").into();
         space["tabs"][0]["layout"]["more"] = secret("tree").into();
+        (space["tabs"][0]["name"], space["tabs"][0]["automatic"]) = (secret("tab").into(), true.into());
         let (id, old) = space["tabs"][0]["panes"].as_object().unwrap().iter().next().unwrap();
         let (id, old) = (id.clone(), old.clone());
         let mut real = pane("pane");
@@ -346,6 +347,18 @@ fn nothing_that_a_program_was_started_with_is_in_the_file() {
     seen.core.panes[0].foreground_cwd = Some(secret("folder"));
     let facts = seen.session_facts.as_mut().unwrap();
     facts.from_far.iter_mut().for_each(|far| of_program(&mut far.agent));
+    // A title becomes a name when nobody gave one, and then that of the tab.
+    let titled = crate::api::schema::ShownNames { agent: secret("name"), short: secret("name"), given: false };
+    facts.names.insert("w1:p1".into(), titled.clone());
+    facts.names.insert("w1:p2".into(), titled);
+    let given = crate::api::schema::ShownNames { agent: "Shop · Load test".into(), short: "Load test".into(), given: true };
+    facts.names.insert(facts.from_far[0].agent.pane_id.clone(), given);
+    let starter = crate::protocol::endpoint::Starter { id: "w1:p1".into(), name: secret("name") };
+    facts.children.insert("t95".into(), starter);
+    (seen.core.agents[0].name, seen.core.agents[0].display_agent) = (Some(secret("name")), Some(secret("kind")));
+    (seen.core.tabs[0].label, seen.core.tabs[0].custom_label) = (secret("tab"), false);
+    (seen.core.tabs[1].label, seen.core.tabs[1].custom_label) = ("My logs".into(), true);
+    (seen.core.panes[0].label, seen.core.panes[1].label) = (Some(secret("name")), Some(secret("name")));
     facts.agent_details.insert("w1:p1".into(), crate::api::schema::AgentDetails { native_name: Some(secret("native")) });
     let detached = json!({
         "terminal_id": "t90", "agent_status": "idle", "cwd": secret("cwd"), "title": secret("title"),
@@ -363,7 +376,7 @@ fn nothing_that_a_program_was_started_with_is_in_the_file() {
     let text = std::fs::read_to_string(&files[0]).unwrap();
     assert!(!text.contains("SENTINEL") && !text.contains("argv"), "{text}");
     let shown = words(&mut folder.starts(&world));
-    for name in ["Orders API", "Load test"] {
+    for name in ["claude · repo", "Load test"] {
         assert!(shown.iter().any(|line| line.contains(name)), "{name}: {shown:?}");
     }
 }
@@ -373,8 +386,8 @@ fn a_file_of_the_form_before_goes_at_the_next_start() {
     let (world, folder) = (shop(), Folder::new("form"));
     folder.seen(&world);
     let machines = profiles(&world);
-    let old = folder.0.join("local.machines").join(format!("{}.json", machines[0].id));
-    std::fs::write(&old, r#"{"version":1,"snapshot":{"argv":["SENTINEL"]}}"#).unwrap();
+    let old = folder.0.join("local.machines").join(format!("{}.seen.json", machines[0].id));
+    std::fs::write(&old, r#"{"version":2,"snapshot":{"argv":["SENTINEL"]}}"#).unwrap();
     folder.starts(&world).forget_removed_machines(&machines);
     assert!(!old.exists());
     assert_eq!(folder.files().len(), 2);
@@ -401,6 +414,34 @@ fn a_window_never_replaces_what_another_one_saw_later() {
 }
 
 #[test]
+fn a_window_that_did_not_get_the_last_change_does_not_save_its_old_rows_over_it() {
+    let (world, folder) = (shop(), Folder::new("stale"));
+    let ago = |shell: &mut ClientShellState, seconds: u64| {
+        let at = std::time::Instant::now() - std::time::Duration::from_secs(seconds);
+        shell.endpoints[1].facts_received_at = Some(at);
+    };
+    let saved = || {
+        let file = std::fs::read(&folder.files()[0]).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&file).unwrap()["came_ms"].as_u64().unwrap()
+    };
+    let (mut old, mut new) = (folder.starts(&world), folder.starts(&world));
+    give(&mut old, &world);
+    ago(&mut old, 30);
+    give(&mut new, &world);
+    new.keep_last_seen(std::time::Instant::now(), true);
+    let newest = saved();
+    old.keep_last_seen(std::time::Instant::now(), true);
+    assert_eq!(saved(), newest, "both are there, and one has what came later");
+    // Long after that the other one would have it too: nothing changed, and it saw the machine last.
+    edit(&folder.files()[0], |file| {
+        file["seen_ms"] = (file["seen_ms"].as_u64().unwrap() - 20_000).into();
+        file["came_ms"] = (file["came_ms"].as_u64().unwrap() - 20_000).into();
+    });
+    old.keep_last_seen(std::time::Instant::now(), true);
+    assert!(saved() < newest - 20_000);
+}
+
+#[test]
 fn windows_that_write_at_once_leave_the_latest_and_whole() {
     let (world, folder) = (shop(), Folder::new("at-once"));
     folder.seen(&world);
@@ -414,6 +455,7 @@ fn windows_that_write_at_once_leave_the_latest_and_whole() {
                 shell.set_endpoint_status(&id(1), ClientEndpointStatus::Reconnecting);
                 let ago = std::time::Duration::from_secs(minutes * 60);
                 shell.endpoints[1].away_since = Some(std::time::Instant::now() - ago);
+                shell.endpoints[1].facts_received_at = shell.endpoints[1].away_since;
                 shell.keep_last_seen(std::time::Instant::now(), true);
             });
         }

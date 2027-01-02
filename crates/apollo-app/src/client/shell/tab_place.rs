@@ -7,6 +7,7 @@ use ratatui::style::Color;
 use super::joining::Home;
 use super::layout_writes::{Failed, Then};
 use super::*;
+use crate::raw_input::RawInputEvent;
 use crate::shared::sync::{Clock as _, SystemClock};
 use crate::api::schema::{
     Method, PaneDirection, PaneStepParams, PaneTarget, PaneZoomMode, PaneZoomParams, TabJoinParams, TabTarget,
@@ -16,6 +17,8 @@ use crate::api::schema::{
 const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 /// So long a change to another machine can take.
 const ON_THE_WAY: std::time::Duration = std::time::Duration::from_secs(10);
+/// Why what is typed meanwhile goes nowhere.
+const IN_HAND: &str = "Something was being moved.";
 /// What a person hears about a machine that was removed.
 pub(super) const GONE: &str = "Its machine is not there any more.";
 /// So many rows from the tab bar the field begins, so a shaky hand that sorts tabs joins nothing.
@@ -705,6 +708,7 @@ impl ClientShellState {
         if let Some(away) = homes.iter().find(is_away) {
             let word = self.machine_word(away);
             self.say_not_done("Not moved", &format!("{word} is away."));
+            self.choice_refused();
             return true;
         }
         let look = self.look_at_layouts();
@@ -787,9 +791,13 @@ impl ClientShellState {
                         None => parts.push((machine.clone(), vec![intent])),
                     }
                 }
-                self.write_layouts(parts, Then::Moved(place.into.0.clone()));
+                let wait = self.waits_for_move();
+                self.write_layouts(parts, Then::Moved(place.into.0.clone(), wait));
             }
-            Err(refused) => self.say_not_done("Not moved", &refused.to_string()),
+            Err(refused) => {
+                self.say_not_done("Not moved", &refused.to_string());
+                self.choice_refused();
+            }
         }
         outcome.repaint = true;
         true
@@ -799,16 +807,22 @@ impl ClientShellState {
     pub(super) fn is_moved(
         &mut self,
         into: &ClientEndpointId,
+        wait: &str,
         result: Result<Option<String>, Failed>,
     ) -> Vec<ClientShellAction> {
         let mut outcome = ClientShellInput::default();
         match result {
+            // Who went elsewhere meanwhile stays there.
+            Ok(Some(_)) if !self.still_waits(wait) => {}
             Ok(Some(pane_id)) if *into == self.active_endpoint_id => {
-                self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id }), &mut outcome);
+                self.focus_moved(wait, pane_id, &mut outcome);
             }
-            Ok(_) => {}
+            Ok(_) => drop(self.wait_failed(wait, "It did not say where it is.")),
             // It is where it was. A place that nobody fills goes away by itself.
-            Err(failed) => self.say_not_done("Not moved", &failed.message),
+            Err(failed) => {
+                let unsent = self.wait_failed(wait, &failed.message);
+                self.say_not_done_and("Not moved", &failed.message, unsent);
+            }
         }
         outcome.actions
     }
@@ -850,6 +864,14 @@ impl ClientShellState {
         }
     }
 
+    fn focus_moved(&mut self, wait: &str, pane_id: String, outcome: &mut ClientShellInput) {
+        self.move_goes_on(wait, &pane_id);
+        let focus = Method::PaneFocus(PaneTarget { pane_id });
+        if !self.push_endpoint_method_with_kind(focus, PendingEndpointKind::Generic, outcome) {
+            self.wait_failed(wait, "It can't get the focus.");
+        }
+    }
+
     /// What a hand or a key moves goes along when another machine comes to the front.
     pub(super) fn take_moving(&mut self) -> Moving {
         let overlay = match &self.overlay {
@@ -876,8 +898,12 @@ impl ClientShellState {
 
     /// Text that comes at once, such as a paste, is for no program while a place is marked. It ends
     /// a drag, as a key does.
-    pub(super) fn place_takes_text(&mut self) -> bool {
-        matches!(self.overlay, Some(ClientShellOverlay::Place(_))) || self.end_drag()
+    pub(super) fn place_takes_text(&mut self, event: &RawInputEvent) -> bool {
+        let takes = matches!(self.overlay, Some(ClientShellOverlay::Place(_))) || self.end_drag();
+        if takes {
+            self.drop_typed(event, IN_HAND);
+        }
+        takes
     }
 
     /// Whether a tab or a pane is at the pointer.
@@ -895,10 +921,16 @@ impl ClientShellState {
         true
     }
 
-    /// Any key ends a drag of a tab or a pane, and `Esc` is only for that. The terminal may have
-    /// kept the release of the button for itself, so no more than one key goes this way.
+    /// Any key ends a drag of a tab or a pane, and `Esc` is only for that. Another one begins a line
+    /// that nobody gets.
     pub(super) fn key_ends_drag(&mut self, key: &crate::input::TerminalKey) -> bool {
-        !matches!(key.code, KeyCode::Modifier(_)) && self.end_drag()
+        if matches!(key.code, KeyCode::Modifier(_)) || !self.end_drag() {
+            return false;
+        }
+        if key.code != KeyCode::Esc {
+            self.drop_typed(&RawInputEvent::Key(key.clone()), IN_HAND);
+        }
+        true
     }
 }
 
