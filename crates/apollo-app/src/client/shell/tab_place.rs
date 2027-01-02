@@ -681,16 +681,21 @@ impl ClientShellState {
     /// A move that more than one layout says. Gives false for one that the engine in front does alone.
     fn put_over_machines(&mut self, place: &Place, outcome: &mut ClientShellInput) -> bool {
         use apollo_layout::{show, show_tab, shown_panes, unshow, Intent, Split, Spot, What};
-        let look = self.look_at_layouts();
-        let sources = look.sources();
-        let (Some(into), Some(from)) = (look.at(&place.into.0), look.at(&place.moved.home().0)) else {
-            return false;
+        let homes = [&place.into.0, &place.moved.home().0];
+        let is_away = |machine: &&&ClientEndpointId| {
+            let mut all = self.endpoints.iter();
+            all.any(|one| one.endpoint_id == ***machine && one.reach() != ClientEndpointStatus::Online)
         };
-        if let Some(away) = [into, from].into_iter().find(|at| !sources[*at].fresh) {
-            let word = self.machine_word(look.machine(away));
+        if let Some(away) = homes.iter().find(is_away) {
+            let word = self.machine_word(away);
             self.say_not_done("Not moved", &format!("{word} is away."));
             return true;
         }
+        let look = self.look_at_layouts();
+        let sources = look.sources();
+        let (Some(into), Some(from)) = (look.at(homes[0]), look.at(homes[1])) else {
+            return false;
+        };
         let split = match place.side {
             PaneDirection::Left | PaneDirection::Right => Split::Right,
             PaneDirection::Up | PaneDirection::Down => Split::Down,

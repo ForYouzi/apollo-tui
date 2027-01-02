@@ -1,30 +1,42 @@
 //! The last that this window saw of each machine, so that it can show that after a start while the
-//! machine is away. It is only shown: [`ClientShellEndpoint::reach`] has such a machine as away.
+//! machine is away. It is only shown: `reach` has such a machine as away, and
+//! [`ClientShellState::look_at_layouts`] leaves it out. The file has only what the rows show. What
+//! programs were started with can have a password in it, so none of that is here.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{File, TryLockError};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
-use super::endpoints::ClientShellEndpoint;
 use super::*;
 use crate::client::endpoint::{ProfileId, SavedSshEndpoint};
-use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts};
+use crate::protocol::endpoint::{EndpointSnapshot, FarAgent, SessionFacts, SharedLayout};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_BYTES: u64 = 8 << 20;
 /// What changes meanwhile waits for so long.
 const PAUSE: Duration = Duration::from_secs(60);
+/// After a write that did not work, twice as long each time.
+const TRY_AGAIN: Duration = Duration::from_secs(10);
+const LOCK: &str = ".lock";
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
-    version: u32,
-    seen_ms: u64,
+    #[serde(flatten)]
+    about: About,
     target: String,
     session: String,
     snapshot: EndpointSnapshot,
+}
+
+#[derive(Serialize, Deserialize)]
+struct About {
+    version: u32,
+    seen_ms: u64,
 }
 
 /// A machine as it was.
@@ -34,10 +46,17 @@ pub(super) struct Seen {
     pub(super) facts: Option<SessionFacts>,
 }
 
+struct Written {
+    at: Instant,
+    /// Whether the machine was there then.
+    was_there: bool,
+    /// How often it did not work since it last did.
+    failed: u32,
+}
+
 #[derive(Default)]
 pub(super) struct LastSeen {
-    /// When each was written, and whether it was there then.
-    written: HashMap<ClientEndpointId, (Instant, bool)>,
+    written: HashMap<ClientEndpointId, Written>,
 }
 
 /// Each local server has machines of its own, so each has a folder.
@@ -46,21 +65,22 @@ fn folder(preferences: &Path) -> PathBuf {
 }
 
 fn file(preferences: &Path, id: &ProfileId) -> PathBuf {
-    folder(preferences).join(format!("{id}.json"))
+    folder(preferences).join(format!("{id}.seen.json"))
+}
+
+/// None for a file that is too long or no file at all.
+fn content(path: &Path) -> Option<Vec<u8>> {
+    let about = std::fs::metadata(path).ok()?;
+    (about.is_file() && about.len() <= MAX_BYTES).then(|| std::fs::read(path).ok())?
 }
 
 /// None for a file that is damaged, or about another computer: it is as if there was none.
 pub(super) fn read(preferences: &Path, profile: &SavedSshEndpoint) -> Option<Seen> {
-    let path = file(preferences, &profile.id);
-    let about = std::fs::metadata(&path).ok()?;
-    if !about.is_file() || about.len() > MAX_BYTES {
+    let kept: Kept = serde_json::from_slice(&content(&file(preferences, &profile.id))?).ok()?;
+    if kept.about.version != VERSION || kept.target != profile.target || kept.session != profile.session {
         return None;
     }
-    let kept: Kept = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-    if kept.version != VERSION || kept.target != profile.target || kept.session != profile.session {
-        return None;
-    }
-    let ago = crate::app::local_unix_ms().saturating_sub(kept.seen_ms);
+    let ago = crate::app::local_unix_ms().saturating_sub(kept.about.seen_ms);
     let now = Instant::now();
     Some(Seen {
         // Some systems have no time before their start.
@@ -70,24 +90,59 @@ pub(super) fn read(preferences: &Path, profile: &SavedSshEndpoint) -> Option<See
     })
 }
 
-/// Whole or not at all. What is lost when the power goes is a damaged file, so nobody waits for the
-/// disk.
-fn write(path: &Path, kept: &Kept) -> std::io::Result<()> {
-    let content = serde_json::to_vec(kept)?;
-    if content.len() as u64 > MAX_BYTES {
+/// Whole or not at all. One window writes at a time, and none replaces what another saw later. What
+/// is lost when the power goes is a damaged file, so nobody waits for the disk.
+fn write(path: &Path, kept: &Kept, waits: bool) -> std::io::Result<()> {
+    let text = serde_json::to_vec(kept)?;
+    if text.len() as u64 > MAX_BYTES {
         return Err(std::io::ErrorKind::FileTooLarge.into());
     }
-    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    std::fs::create_dir_all(parent)?;
+    let folder = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(folder)?;
+    let _turn = turn(&folder.join(LOCK), waits)?;
+    let there = content(path).and_then(|there| serde_json::from_slice::<About>(&there).ok());
+    // One from a time to come is from a clock that was wrong.
+    let later = kept.about.seen_ms + 1..=crate::app::local_unix_ms();
+    if there.is_some_and(|there| there.version == VERSION && later.contains(&there.seen_ms)) {
+        return Ok(());
+    }
     let beside = path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&beside);
     let written = crate::platform::create_private_state_file(&beside)
-        .and_then(|mut file| file.write_all(&content))
+        .and_then(|mut file| file.write_all(&text))
         .and_then(|()| crate::platform::replace_file(&beside, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&beside);
     }
     written
+}
+
+fn turn(lock: &Path, waits: bool) -> std::io::Result<File> {
+    let mut options = File::options();
+    options.create(true).append(true).read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(lock)?;
+    for _ in 0..if waits { 50 } else { 1 } {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if waits => std::thread::sleep(Duration::from_millis(4)),
+            Err(TryLockError::WouldBlock) => {}
+            // Some folders on other computers know no locks.
+            Ok(()) | Err(TryLockError::Error(_)) => return Ok(file),
+        }
+    }
+    Err(std::io::ErrorKind::WouldBlock.into())
+}
+
+impl Written {
+    fn is_due(&self, now: Instant, is_there: bool, is_news: bool, ends: bool) -> bool {
+        let since = now.saturating_duration_since(self.at);
+        match self.failed {
+            0 if self.was_there && (ends || !is_there) => true,
+            0 => is_there && is_news && since >= PAUSE,
+            failed => ends || since >= TRY_AGAIN * 2u32.pow(failed.min(6) - 1),
+        }
+    }
 }
 
 impl ClientShellState {
@@ -109,27 +164,31 @@ impl ClientShellState {
                 continue;
             };
             let is_there = endpoint.reach() == ClientEndpointStatus::Online;
-            let is_due = match self.last_seen.written.get(&endpoint.endpoint_id) {
-                None => true,
-                Some((_, true)) if !is_there || ends => true,
-                Some((at, _)) => is_there && endpoint.is_news && now.saturating_duration_since(*at) >= PAUSE,
-            };
-            if !is_due {
+            let last = self.last_seen.written.get(&endpoint.endpoint_id);
+            if last.is_some_and(|last| !last.is_due(now, is_there, endpoint.is_news, ends)) {
                 continue;
             }
             let ago = endpoint.away_since.map_or(Duration::ZERO, |since| since.elapsed());
+            let seen_ms = crate::app::local_unix_ms().saturating_sub(ago.as_millis() as u64);
             let kept = Kept {
-                version: VERSION,
-                seen_ms: crate::app::local_unix_ms().saturating_sub(ago.as_millis() as u64),
+                about: About { version: VERSION, seen_ms },
                 target: target.clone(),
                 session: endpoint.session.clone().unwrap_or_default(),
-                snapshot: shown(snapshot, endpoint),
+                snapshot: EndpointSnapshot {
+                    core: rows(snapshot),
+                    session_facts: endpoint.facts.as_deref().map(facts),
+                },
             };
-            if let Err(error) = write(&file(preferences, id), &kept) {
-                tracing::debug!("what a machine showed last is not kept: {:?}", error.kind());
-            }
-            endpoint.is_news = false;
-            self.last_seen.written.insert(endpoint.endpoint_id.clone(), (now, is_there));
+            let failed = match write(&file(preferences, id), &kept, ends) {
+                Ok(()) => 0,
+                Err(error) => {
+                    tracing::debug!("what a machine showed last is not kept: {:?}", error.kind());
+                    last.map_or(0, |last| last.failed) + 1
+                }
+            };
+            endpoint.is_news &= failed > 0;
+            let written = Written { at: now, was_there: is_there, failed };
+            self.last_seen.written.insert(endpoint.endpoint_id.clone(), written);
         }
     }
 
@@ -140,34 +199,183 @@ impl ClientShellState {
 
 impl ClientShellConfig {
     /// Only for a list that core gave: one that could not be read says nothing about what is gone.
+    /// Files of another form than those of today go too.
     pub(crate) fn forget_removed_machines(&self, machines: &[SavedSshEndpoint]) {
         let Some(preferences) = self.preferences_path.as_deref() else {
             return;
         };
-        let known: Vec<_> = machines.iter().map(|machine| machine.id.to_string()).collect();
+        let known: Vec<_> = machines.iter().map(|machine| format!("{}.seen.", machine.id)).collect();
         for file in std::fs::read_dir(folder(preferences)).into_iter().flatten().flatten() {
             let name = file.file_name();
             let name = name.to_string_lossy();
-            if !known.iter().any(|id| name.starts_with(id.as_str())) {
+            if name != LOCK && !known.iter().any(|known| name.starts_with(known.as_str())) {
                 let _ = std::fs::remove_file(file.path());
             }
         }
     }
 }
 
-/// Without what only counts while the machine is there.
-fn shown(snapshot: &ClientShellSnapshot, endpoint: &ClientShellEndpoint) -> EndpointSnapshot {
-    let core = ClientShellSnapshot {
+// Every field is named below, so that a new one is left out until somebody decides.
+
+fn rows(seen: &ClientShellSnapshot) -> ClientShellSnapshot {
+    ClientShellSnapshot {
+        boot_id: seen.boot_id.clone(),
+        revision: seen.revision,
         config_diagnostic: None,
         server_keybindings_toml: None,
+        integration_updates_available: false,
+        worktree_directory: String::new(),
+        focused_workspace_id: seen.focused_workspace_id.clone(),
+        focused_tab_id: seen.focused_tab_id.clone(),
+        focused_pane_id: seen.focused_pane_id.clone(),
+        tab_bar_right: Vec::new(),
+        tab_bar_right_separator: String::new(),
+        agent_view_label: None,
+        agent_order: seen.agent_order.clone(),
+        workspaces: seen.workspaces.iter().map(workspace).collect(),
+        tabs: seen.tabs.iter().map(tab).collect(),
+        panes: seen.panes.iter().map(pane).collect(),
+        agents: seen.agents.iter().map(agent).collect(),
         commands: Vec::new(),
-        ..snapshot.clone()
-    };
-    let facts = endpoint.facts.as_deref().map(|facts| SessionFacts {
-        notice: None,
+    }
+}
+
+fn workspace(seen: &crate::protocol::ClientShellWorkspace) -> crate::protocol::ClientShellWorkspace {
+    crate::protocol::ClientShellWorkspace {
+        workspace_id: seen.workspace_id.clone(),
+        active_tab_id: seen.active_tab_id.clone(),
+        new_workspace_cwd: seen.new_workspace_cwd.clone(),
+        number: seen.number,
+        label: seen.label.clone(),
+        custom_label: seen.custom_label,
+        branch: seen.branch.clone(),
+        git_ahead_behind: seen.git_ahead_behind,
+        tokens: Vec::new(),
+        worktree: seen.worktree.clone(),
+        focused: seen.focused,
+        agent_status: seen.agent_status,
+    }
+}
+
+fn tab(seen: &crate::protocol::ClientShellTab) -> crate::protocol::ClientShellTab {
+    crate::protocol::ClientShellTab {
+        tab_id: seen.tab_id.clone(),
+        workspace_id: seen.workspace_id.clone(),
+        number: seen.number,
+        label: seen.label.clone(),
+        custom_label: seen.custom_label,
+        zoomed: seen.zoomed,
+        focused: seen.focused,
+        agent_status: seen.agent_status,
+    }
+}
+
+fn pane(seen: &crate::protocol::ClientShellPane) -> crate::protocol::ClientShellPane {
+    crate::protocol::ClientShellPane {
+        pane_id: seen.pane_id.clone(),
+        workspace_id: seen.workspace_id.clone(),
+        tab_id: seen.tab_id.clone(),
+        label: seen.label.clone(),
+        cwd: seen.cwd.clone(),
+        foreground_cwd: None,
+        focused: seen.focused,
+        right_click_passthrough: seen.right_click_passthrough,
+    }
+}
+
+/// Without its titles: a program writes there what it wants.
+fn agent(seen: &crate::protocol::ClientShellAgent) -> crate::protocol::ClientShellAgent {
+    crate::protocol::ClientShellAgent {
+        pane_id: seen.pane_id.clone(),
+        workspace_id: seen.workspace_id.clone(),
+        tab_id: seen.tab_id.clone(),
+        name: seen.name.clone(),
+        display_agent: seen.display_agent.clone(),
+        agent: seen.agent.clone(),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: seen.agent_status,
+        state_change_seq: seen.state_change_seq,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: seen.focused,
+    }
+}
+
+fn facts(seen: &SessionFacts) -> SessionFacts {
+    let far = seen.from_far.iter();
+    SessionFacts {
+        hostname: seen.hostname.clone(),
+        tab_focus: seen.tab_focus.clone(),
+        detached_agents: Vec::new(),
+        agent_details: BTreeMap::new(),
+        terminal_commands: seen.terminal_commands.clone(),
+        names: seen.names.clone(),
+        status_ages_ms: seen.status_ages_ms.clone(),
+        children: seen.children.clone(),
+        going_on: seen.going_on.clone(),
+        kept: BTreeMap::new(),
         installed_agents: None,
+        notice: None,
+        from_far: far.map(|far| FarAgent { agent: agent(&far.agent), starter: far.starter.clone() }).collect(),
+        shared: seen.shared.as_ref().and_then(shared),
         line_lost: false,
-        ..facts.clone()
-    });
-    EndpointSnapshot { core, session_facts: facts }
+    }
+}
+
+fn shared(seen: &SharedLayout) -> Option<SharedLayout> {
+    Some(SharedLayout {
+        core: seen.core.clone(),
+        name: seen.name.clone(),
+        cores: seen.cores.clone(),
+        ahead_ms: seen.ahead_ms,
+        layout: std::sync::Arc::new(places(&seen.layout)?),
+    })
+}
+
+/// Which pane is where, and what belongs together.
+fn places(seen: &apollo_layout::Layout) -> Option<apollo_layout::Layout> {
+    let pane = |pane: &apollo_layout::Pane| {
+        let shows = pane.shows().map(|one| json!({"core": one.core, "view": one.view, "since_ms": one.since_ms}));
+        let shown = pane.shown().map(|one| {
+            json!({"core": one.core, "view": one.view, "space": one.space, "since_ms": one.since_ms})
+        });
+        let mut place = json!({"terminal": pane.terminal, "number": pane.number, "label": pane.label});
+        if let Some(shows) = shows {
+            place["app"] = json!({ "shows": shows });
+        }
+        if let Some(shown) = shown {
+            place["shown"] = shown;
+        }
+        place
+    };
+    let tab = |tab: &apollo_layout::Tab| {
+        let panes: serde_json::Map<_, _> = tab.panes.iter().map(|(id, one)| (id.clone(), pane(one))).collect();
+        json!({
+            "id": tab.id, "name": tab.name, "automatic": tab.automatic, "root": tab.root,
+            "layout": tree(&tab.layout), "panes": panes,
+        })
+    };
+    let space = |space: &apollo_layout::Space| {
+        let mark = space.group().map(|group| json!({"id": group.id, "name": group.name, "named_ms": group.named_ms}));
+        let tabs: Vec<_> = space.tabs.iter().map(tab).collect();
+        json!({
+            "id": space.id, "name": space.name, "cwd": space.cwd, "group": mark,
+            "next_tab": space.next_tab, "next_pane": space.next_pane, "tabs": tabs,
+        })
+    };
+    let spaces: Vec<_> = seen.workspaces.iter().map(space).collect();
+    let layout = json!({"schema": seen.schema, "next_ws": seen.next_ws, "workspaces": spaces});
+    apollo_layout::Layout::read(layout).ok()
+}
+
+fn tree(seen: &apollo_layout::Tree) -> Value {
+    use apollo_layout::Tree;
+    match seen {
+        Tree::Pane { pane, .. } => json!({ "pane": pane }),
+        Tree::Split { split, ratio, first, second, .. } => {
+            json!({"split": split, "ratio": ratio, "first": tree(first), "second": tree(second)})
+        }
+    }
 }

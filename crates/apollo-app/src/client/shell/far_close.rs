@@ -85,7 +85,7 @@ fn close(what: What, named: Named) -> Intent {
 impl ClientShellState {
     /// What would end now, here and on the machines whose programs are shown there.
     pub(super) fn approval_for(&self, closed: Closed<'_>) -> Approval {
-        let look = self.look_at_layouts();
+        let look = self.look_to_show();
         let sources = look.sources();
         let Some(here) = look.at(&self.active_endpoint_id) else {
             return Approval::default();
@@ -153,7 +153,7 @@ impl ClientShellState {
         let now = self.approval_for(closed);
         let approval = self.layout_writes.closes.approved.remove(&request.id);
         let (id, boot_id, method) = (request.id.clone(), boot_id.clone(), request.method.clone());
-        let look = self.look_at_layouts();
+        let look = self.look_to_show();
         let sources = look.sources();
         let Some(here) = look.at(endpoint_id) else { return Some(action) };
         let (mut places, mut parts, mut away) = (Vec::new(), Vec::new(), None);

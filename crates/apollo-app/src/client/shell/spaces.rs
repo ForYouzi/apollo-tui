@@ -44,7 +44,7 @@ pub(super) struct Spaces {
     at: HashMap<(usize, String), usize>,
 }
 
-/// The shared layouts, and the machine of each.
+/// The shared layouts, and the machine of each, also of those that are only shown.
 pub(super) fn sources(endpoints: &[ClientShellEndpoint]) -> (Vec<Source<'_>>, Vec<usize>) {
     let local_ms = crate::app::local_unix_ms();
     let known = endpoints.iter().enumerate().filter_map(|(at, endpoint)| {
@@ -62,11 +62,15 @@ pub(super) fn sources(endpoints: &[ClientShellEndpoint]) -> (Vec<Source<'_>>, Ve
 
 impl Spaces {
     pub(super) fn of(endpoints: &[ClientShellEndpoint]) -> Self {
-        let (sources, _) = sources(endpoints);
-        let names: HashMap<_, _> = apollo_layout::joined(&sources)
-            .into_iter()
-            .filter_map(|joined| Some((joined.group?, joined.name?)))
-            .collect();
+        let (sources, places) = sources(endpoints);
+        let named = |sources: &[Source<'_>]| {
+            let all = apollo_layout::joined(sources).into_iter();
+            all.filter_map(|joined| Some((joined.group?, joined.name?))).collect::<HashMap<_, _>>()
+        };
+        let mut names = named(&sources);
+        // What a window before this one saw gives a name only where nothing else does.
+        let seen_now = sources.iter().zip(&places).filter(|(_, at)| !endpoints[**at].is_remembered);
+        names.extend(named(&seen_now.map(|(source, _)| *source).collect::<Vec<_>>()));
         let mut spaces = Self::default();
         for (endpoint, of) in endpoints.iter().enumerate() {
             let Some(snapshot) = of.snapshot.as_deref() else {

@@ -156,7 +156,7 @@ impl ClientShellState {
     /// What the question for `scope` says now, and what it would write.
     pub(super) fn close_question(&self, scope: CloseScope) -> Option<CloseQuestion> {
         let space = self.space_of(scope.home())?;
-        let look = self.look_at_layouts();
+        let look = self.look_to_show();
         let sources = look.sources();
         let endpoint_of = |at: usize| {
             let machine = look.machine(at);

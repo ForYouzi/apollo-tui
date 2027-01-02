@@ -121,9 +121,21 @@ impl LayoutWrites {
 
 impl ClientShellState {
     /// All layouts that this window knows, as they are now.
+    /// What may be written, and what gives names: nothing that a window before this one saw.
     pub(super) fn look_at_layouts(&self) -> Look {
+        self.look(|endpoint| !endpoint.is_remembered)
+    }
+
+    /// The same with what is only shown until its machine answers. A change that is made from this
+    /// has to leave out what is not fresh.
+    pub(super) fn look_to_show(&self) -> Look {
+        self.look(|_| true)
+    }
+
+    fn look(&self, counts: impl Fn(&endpoints::ClientShellEndpoint) -> bool) -> Look {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        let machines = self.endpoints.iter().filter_map(|endpoint| {
+        let known = self.endpoints.iter().filter(|endpoint| counts(endpoint));
+        let machines = known.filter_map(|endpoint| {
             let shared = endpoint.facts.as_ref()?.shared.clone()?;
             let fresh = endpoint.reach() == ClientEndpointStatus::Online;
             Some((endpoint.endpoint_id.clone(), shared, fresh))

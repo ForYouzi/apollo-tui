@@ -717,7 +717,7 @@ fn by_machine_what_is_away_stays_below_its_machine() {
 }
 
 /// The layout of each machine after what the window wants to write, as the engines would do it.
-fn written(shell: &mut ClientShellState, machines: &[Machine]) -> Vec<apollo_layout::Layout> {
+pub(super) fn written(shell: &mut ClientShellState, machines: &[Machine]) -> Vec<apollo_layout::Layout> {
     let mut layouts: Vec<_> = machines
         .iter()
         .map(|machine| (*machine.facts().session_facts.unwrap().shared.unwrap().layout).clone())

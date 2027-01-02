@@ -97,17 +97,18 @@ impl ClientShellState {
     /// The first one gives the name.
     pub(super) fn join_spaces(&mut self, one: &Home, other: &Home, outcome: &mut ClientShellInput) {
         outcome.repaint = true;
-        let look = self.look_at_layouts();
-        let sources = look.sources();
-        let writes = match look.at(&one.0).zip(look.at(&other.0)) {
-            None => Err("A machine is away.".to_owned()),
-            Some((at, there)) => {
-                let (random, now) = (SystemClock.random(), look.now_ms());
-                let (one, other) = ((at, one.1.as_str()), (there, other.1.as_str()));
-                apollo_layout::join(&sources, one, other, None, random, now)
-                    .map_err(|refused| refused.to_string())
-            }
+        let random = SystemClock.random();
+        let writes_of = |look: &layout_writes::Look| {
+            let Some((at, there)) = look.at(&one.0).zip(look.at(&other.0)) else {
+                return Err("A machine is away.".to_owned());
+            };
+            let (one, other) = ((at, one.1.as_str()), (there, other.1.as_str()));
+            apollo_layout::join(&look.sources(), one, other, None, random, look.now_ms())
+                .map_err(|refused| refused.to_string())
         };
+        let look = self.look_at_layouts();
+        // What was seen before this window says at most that both have a part on one machine.
+        let writes = writes_of(&self.look_to_show()).and_then(|_| writes_of(&look));
         match writes {
             Ok(writes) => {
                 let parts = by_machine(&look, writes);

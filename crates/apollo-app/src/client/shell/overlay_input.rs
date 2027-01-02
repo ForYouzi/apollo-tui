@@ -1031,7 +1031,7 @@ impl ClientShellState {
         let Some(own) = at(&self.active_endpoint_id) else {
             return HashSet::new();
         };
-        let look = self.look_at_layouts();
+        let look = self.look_to_show();
         let sources = look.sources();
         let here = look.at(&self.active_endpoint_id);
         let shown = apollo_layout::shown_panes(&sources);

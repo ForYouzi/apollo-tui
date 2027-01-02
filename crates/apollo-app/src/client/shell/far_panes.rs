@@ -441,7 +441,7 @@ impl ClientShellState {
         if of == self.far.known.of {
             return false;
         }
-        let look = self.look_at_layouts();
+        let look = self.look_to_show();
         let sources = look.sources();
         let mut known = Known { of, ..Known::default() };
         for (at, source) in sources.iter().enumerate() {
