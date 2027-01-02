@@ -24,6 +24,14 @@ English · [简体中文](README.zh-CN.md)
   <sub><b>Two workspaces, one view.</b> Keep working in the current tab while the sidebar shows which agent needs your attention elsewhere. Images that agents draw show inline.</sub>
 </p>
 
+<p align="center">
+  <a href="assets/screenshots/several-machines.png">
+    <img src="assets/screenshots/several-machines.png" alt="One tab with the agent Run the tests of this computer beside Orders API of the machine devbox; the sidebar lists both in the workspace storefront, Orders API with a devbox chip" width="100%"/>
+  </a>
+  <br/>
+  <sub><b>One workspace, several machines.</b> <code>Run the tests</code> runs here and <code>Orders API</code> on <code>devbox</code>, side by side in one tab. The sidebar groups them by workspace, and each agent keeps running on its own machine.</sub>
+</p>
+
 ## Quick start
 
 Install on a **Mac with Apple silicon** (macOS 11 or newer) or on **Linux** (x86_64 or arm64) with one line:
@@ -71,7 +79,7 @@ For a manual install, place the zip and `SHA256SUMS` from the same release in a 
 - **Agent tabs.** Each tab shows its position and the name of its agent, such as `2 Fix the login`. A name you give wins. The Apollo app and `apc ls` use the same names. The session pill shows the connected host, not `default`; add `{status}` to the label for a mark (`!` blocked, `*` working).
 - **tmux habits.** A Powerline tab bar, a vim-style control mode that turns the tab bar red until `Esc`, and ` ZOOM` on a zoomed tab.
 - **One config file.** Everything lives in `~/.config/apollo/config.toml`; client looks go in its `[apollo.ui]` table.
-- **Local and remote.** Press `prefix+p` and choose `Connect to remote` to add another machine, change its username, or go there. Its agents appear next to your local ones. Apollo shows SSH's questions in the window, and installs apollo-core there only after you confirm. `apollo --remote <host>` attaches to one machine without saving it.
+- **Local and remote.** Press `prefix+p` and choose `Connect to remote` to add another machine, change its username, or go there. Its agents appear next to your local ones. Apollo shows SSH's questions in the window, and installs apollo-core there only after you confirm. `apollo --remote <host>` attaches to one machine without saving it. One workspace, and even one tab, can have agents of [several machines](https://github.com/apollo-dev-tools/apollo-tui/wiki/Several-Machines).
 
 ## A closer look
 

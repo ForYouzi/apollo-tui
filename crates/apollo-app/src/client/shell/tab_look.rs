@@ -283,20 +283,28 @@ impl TabLook {
         look
     }
 
+    /// Its name alone, without position and icon.
+    pub(super) fn name(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> String {
+        let cached = self.titles.as_deref().and_then(|titles| titles.names.get(&tab.tab_id));
+        cached.map_or_else(|| tab_title(tab, snapshot).1, |title| title.value.clone())
+    }
+
     /// The full label as pieces.
+    #[cfg(test)]
     pub(crate) fn pieces(
         &self,
         tab: &ClientShellTab,
         snapshot: &ClientShellSnapshot,
     ) -> FittedLabel {
-        self.pieces_using(tab, snapshot, self.titles.as_deref())
+        self.pieces_using(tab, snapshot, self.titles.as_deref(), None)
     }
 
-    fn pieces_using(
+    pub(super) fn pieces_using(
         &self,
         tab: &ClientShellTab,
         snapshot: &ClientShellSnapshot,
         titles: Option<&TabTitles>,
+        place: Option<usize>,
     ) -> FittedLabel {
         let mut label = FittedLabel::default();
         let Some(template) = self.label.as_deref() else {
@@ -315,6 +323,7 @@ impl TabLook {
             None if titles.is_none() => tab_title(tab, snapshot),
             None => (tab.number, "Tab".into()),
         };
+        let position = place.unwrap_or(position);
         // `prefix+1` to `prefix+9` count positions. A template with a number of its own has that.
         let position = match template.contains("{number}") {
             true => String::new(),
@@ -343,14 +352,26 @@ impl TabLook {
     /// The label shrunk to `max` cells: the name part loses cells and gains
     /// `…`; the position, `{zoom}` and the rest always stay. `None` when even an
     /// empty name does not fit, or with no template (the stock label clips).
+    #[cfg(test)]
     pub(crate) fn fit_label(
         &self,
         tab: &ClientShellTab,
         snapshot: &ClientShellSnapshot,
         max: u16,
     ) -> Option<FittedLabel> {
+        self.fit_label_using(tab, snapshot, self.titles.as_deref(), None, max)
+    }
+
+    pub(super) fn fit_label_using(
+        &self,
+        tab: &ClientShellTab,
+        snapshot: &ClientShellSnapshot,
+        titles: Option<&TabTitles>,
+        number: Option<usize>,
+        max: u16,
+    ) -> Option<FittedLabel> {
         self.label.as_ref()?;
-        let mut label = self.pieces(tab, snapshot);
+        let mut label = self.pieces_using(tab, snapshot, titles, number);
         let width = label.width();
         if width <= max {
             return Some(label);
@@ -415,16 +436,17 @@ impl TabLook {
     /// Cells the tab takes, caps included. A template label takes exactly its
     /// display width (at least one cell); the stock label keeps its padding.
     pub(super) fn width(&self, tab: &ClientShellTab, snapshot: &ClientShellSnapshot) -> u16 {
-        self.width_using(tab, snapshot, self.titles.as_deref())
+        self.width_using(tab, snapshot, self.titles.as_deref(), None)
     }
     pub(super) fn width_using(
         &self,
         tab: &ClientShellTab,
         snapshot: &ClientShellSnapshot,
         titles: Option<&TabTitles>,
+        number: Option<usize>,
     ) -> u16 {
         let body = if self.label.is_some() {
-            self.pieces_using(tab, snapshot, titles).width().max(1)
+            self.pieces_using(tab, snapshot, titles, number).width().max(1)
         } else {
             // The v0.9.5 width, measured as upstream measures it.
             super::render::display_width(&stock_label(tab))
@@ -568,11 +590,23 @@ pub(super) struct TabTitles {
 struct TabTitle {
     icon_kind: Option<String>,
     value: String,
+    /// Its own machine has no name for it.
+    is_nameless: bool,
     /// In its workspace.
     position: usize,
 }
 
 impl TabTitles {
+    /// A program of another machine has the focus in this tab. When all there are from other
+    /// machines, the tab has its name too.
+    pub(super) fn name_far(&mut self, tab: &str, name: Option<&str>, kind: Option<&str>) {
+        let Some(title) = self.names.get_mut(tab) else { return };
+        title.icon_kind = kind.map(str::to_owned);
+        if let Some(name) = name.filter(|_| title.is_nameless) {
+            name.clone_into(&mut title.value);
+        }
+    }
+
     pub(super) fn project(
         s: &ClientShellSnapshot,
         facts: Option<&crate::protocol::endpoint::SessionFacts>,
@@ -628,17 +662,15 @@ impl TabTitles {
                 active_agent
             };
             // Only a number: nobody gave it a name and core told none.
-            let value = if t.custom_label || t.label != pos.to_string() {
-                t.label.clone()
-            } else {
-                let agent = icon_agent.map(|agent| super::tree::agent_label(agent).to_owned());
-                agent.unwrap_or_else(|| "Tab".into())
-            };
+            let given = (t.custom_label || t.label != pos.to_string()).then(|| t.label.clone());
+            let agent = icon_agent.map(|agent| super::tree::agent_label(agent).to_owned());
+            let value = given.or(agent);
             names.insert(
                 t.tab_id.clone(),
                 TabTitle {
                     icon_kind: icon_agent.and_then(|a| a.agent.clone()),
-                    value,
+                    is_nameless: value.is_none(),
+                    value: value.unwrap_or_else(|| "Tab".into()),
                     position: *pos,
                 },
             );

@@ -22,6 +22,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+/// How long an engine has for its last words when its window left: it gives back what it held, so
+/// that other windows need not wait until that runs out.
+const ENGINE_LAST_WORDS: Duration = Duration::from_secs(15);
 const BRIDGE_ACCEPT_POLL: Duration = Duration::from_millis(50);
 const BRIDGE_IO_POLL: Duration = Duration::from_millis(1);
 const BRIDGE_SOCKET_PERMISSION_MODE: u32 = 0o600;
@@ -350,9 +353,12 @@ fn bridge_child(
     let download_stop = Arc::clone(&connection_stop);
     let download_bridge_stop = Arc::clone(bridge_stop);
     let download_upload_stop = Arc::clone(&upload_stop);
+    let is_ready = Arc::new(AtomicBool::new(false));
+    let gets_ready = Arc::clone(&is_ready);
     let download = thread::spawn(move || {
         let mut child_stdout = io::BufReader::new(child_stdout);
         let result = discard_remote_output_preamble(&mut child_stdout).and_then(|()| {
+            gets_ready.store(true, Ordering::Release);
             copy_reader_to_local_stream(
                 &mut child_stdout,
                 &mut child_to_stream,
@@ -370,7 +376,7 @@ fn bridge_child(
             Ok(Some(status)) => {
                 upload_stop.cancel();
                 pipe_control.finish_reads();
-                break (Ok(status), true);
+                break (Some(Ok(status)), true);
             }
             Ok(None) => {}
             Err(err) => {
@@ -378,22 +384,22 @@ fn bridge_child(
                 upload_stop.cancel();
                 let _ = child.0.kill();
                 let _ = child.0.wait();
-                break (Err(err), false);
+                break (Some(Err(err)), false);
             }
         }
         if bridge_stop.load(Ordering::Acquire) {
             connection_stop.store(true, Ordering::Release);
             upload_stop.cancel();
-            let _ = child.0.kill();
-            break (child.0.wait(), false);
+            break (end_unless(is_ready.load(Ordering::Acquire), &mut child), false);
         }
         if client_closed.load(Ordering::Acquire) || upload.is_finished() || download.is_finished() {
             upload_stop.cancel();
             let stopped_at = stopped_at.get_or_insert_with(Instant::now);
             if stopped_at.elapsed() >= Duration::from_millis(250) {
                 connection_stop.store(true, Ordering::Release);
-                let _ = child.0.kill();
-                break (child.0.wait(), false);
+                let window_left = client_closed.load(Ordering::Acquire);
+                let goes_on = window_left && is_ready.load(Ordering::Acquire);
+                break (end_unless(goes_on, &mut child), false);
             }
         }
         thread::sleep(BRIDGE_ACCEPT_POLL);
@@ -409,6 +415,16 @@ fn bridge_child(
     let download_result = download
         .join()
         .map_err(|_| io::Error::other("remote bridge download worker panicked"))?;
+    let Some(status_result) = status_result else {
+        // Its input is closed by now, which tells it to end.
+        return crate::thread_spawn::spawn_named("apollo-engine-end", move || {
+            let end = Instant::now() + ENGINE_LAST_WORDS;
+            while matches!(child.0.try_wait(), Ok(None)) && Instant::now() < end {
+                thread::sleep(BRIDGE_ACCEPT_POLL);
+            }
+        })
+        .map(drop);
+    };
     let stderr = match stderr_reader {
         Some(reader) => reader
             .join()
@@ -436,6 +452,17 @@ fn bridge_child(
     } else {
         Err(ssh_bridge_exit_error(status, &stderr))
     }
+}
+
+/// Ends the program now and says how it ended, unless it has its last words to say.
+fn end_unless(
+    goes_on: bool,
+    child: &mut OwnedSshChild,
+) -> Option<io::Result<std::process::ExitStatus>> {
+    (!goes_on).then(|| {
+        let _ = child.0.kill();
+        child.0.wait()
+    })
 }
 
 fn ssh_bridge_exit_error(status: std::process::ExitStatus, stderr: &[u8]) -> io::Error {
@@ -1020,6 +1047,66 @@ mod tests {
 
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(!socket.exists());
+    }
+
+    /// A bridge to a program that says that it is ready, unless `ready` is empty, and that needs
+    /// some time after the end of its input. Then it writes `file`.
+    #[cfg(unix)]
+    fn bridge_to_slow_end(ready: &str, file: &Path) -> (SshStdioBridge, crate::ipc::LocalStream) {
+        let script = format!(
+            "printf '{ready}up'; cat >/dev/null; sleep 0.5; echo over >'{}'",
+            file.display()
+        );
+        let endpoint = BridgeEndpoint::new().unwrap();
+        let socket = endpoint.path.clone();
+        let bridge = SshStdioBridge::start_program(
+            move || {
+                let mut command = Command::new("/bin/sh");
+                command.args(["-c", &script]);
+                Ok(command)
+            },
+            endpoint,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let client = crate::ipc::connect_local_stream(&socket).unwrap();
+        (bridge, client)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_says_its_last_words_after_its_window_left() {
+        let folder = BridgeEndpoint::new().unwrap();
+        let file = folder.path.with_extension("over");
+        let ready = format!("{REMOTE_OUTPUT_READY_MARKER}\\n");
+        let (bridge, mut client) = bridge_to_slow_end(&ready, &file);
+        let mut up = [0; 2];
+        client.read_exact(&mut up).unwrap();
+
+        let started = Instant::now();
+        drop(bridge);
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "the window waited for it"
+        );
+        let end = Instant::now() + Duration::from_secs(10);
+        while !file.exists() {
+            assert!(Instant::now() < end, "it was killed before its last words");
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::remove_file(file).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_never_got_ready_is_killed_at_once() {
+        let folder = BridgeEndpoint::new().unwrap();
+        let file = folder.path.with_extension("over");
+        let (bridge, _client) = bridge_to_slow_end("", &file);
+        thread::sleep(Duration::from_millis(200));
+        drop(bridge);
+        thread::sleep(Duration::from_secs(1));
+        assert!(!file.exists());
     }
 
     #[test]

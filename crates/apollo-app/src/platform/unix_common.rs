@@ -206,6 +206,15 @@ pub(crate) fn forward_remote_bridge_stdio(stream: crate::ipc::LocalStream) -> st
     use interprocess::TryClone as _;
 
     let mut socket_to_stdout = stream.try_clone()?;
+    // A terminal that closes hangs up on this process as well. It ends as if its window left, as
+    // it still has to give back what it holds.
+    let crate::ipc::LocalStream::UdSocket(hung_up) = stream.try_clone()?;
+    let handled = ctrlc::set_handler(move || {
+        let _ = hung_up.inner().shutdown(std::net::Shutdown::Both);
+    });
+    if handled.is_err() {
+        tracing::error!("no signal handler: a killed engine gives nothing back");
+    }
     let mut stdin_to_socket = stream;
     let _upload = std::thread::spawn(move || {
         let _ = copy_flush(&mut std::io::stdin(), &mut stdin_to_socket);

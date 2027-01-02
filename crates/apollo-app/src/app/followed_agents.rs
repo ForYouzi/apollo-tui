@@ -304,7 +304,7 @@ impl App {
     }
 
     pub(crate) fn status_times(&self) -> std::collections::BTreeMap<String, u64> {
-        let terminals = self.state.terminals.keys();
+        let terminals = self.state.programs();
         terminals.filter_map(|id| Some((id.to_string(), self.status_since(id.as_str())?))).collect()
     }
 
@@ -379,7 +379,7 @@ impl App {
     }
 
     pub(super) fn follow_all_agents(&mut self) {
-        let terminals: Vec<TerminalId> = self.state.terminals.keys().cloned().collect();
+        let terminals: Vec<TerminalId> = self.state.programs().cloned().collect();
         for terminal in terminals {
             self.follow_agent(&terminal);
         }
@@ -432,7 +432,7 @@ impl App {
                 }
             }
         }
-        for id in self.state.terminals.keys().cloned().collect::<Vec<_>>() {
+        for id in self.state.programs().cloned().collect::<Vec<_>>() {
             self.observe_command(&id);
         }
     }
@@ -623,20 +623,24 @@ impl App {
     /// Whether a terminal that is about to end has to go on because an agent runs in it. What
     /// is known can be late, so this asks core. Without an answer until then, it goes on.
     pub(super) fn has_to_go_on(&mut self, id: &TerminalId, until: Instant) -> bool {
+        self.runs_agent(id, until).unwrap_or(true)
+    }
+
+    /// The same, and nothing when core did not say it in time.
+    pub(super) fn runs_agent(&mut self, id: &TerminalId, until: Instant) -> Option<bool> {
         let is_agent = |app: &Self| {
             let terminal = app.state.terminals.get(id);
             terminal.is_some_and(TerminalState::is_agent_terminal)
         };
         let Some(core) = self.core().filter(|_| !is_agent(self)) else {
-            return is_agent(self);
+            return Some(is_agent(self));
         };
         let patience = until.saturating_duration_since(Instant::now());
         let list = super::idle_shell::processes_within(&core, id.as_str(), patience);
-        let Some(list) = list.filter(|_| !patience.is_zero()) else {
-            return true;
-        };
+        let list = list.filter(|_| !patience.is_zero())?;
         self.recognize_agent_in(id, &list);
-        list.has_agent(&crate::detect::Here).unwrap_or(true) || is_agent(self)
+        let found = list.has_agent(&crate::detect::Here);
+        if is_agent(self) { Some(true) } else { found }
     }
 
     /// Changes what is known about the agent in a terminal, and tells core and the others.

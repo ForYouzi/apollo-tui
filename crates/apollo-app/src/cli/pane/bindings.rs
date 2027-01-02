@@ -118,6 +118,14 @@ pub(crate) fn optional_direction() -> Input<Option<crate::api::schema::PaneDirec
     .configure(|arg| choices(arg, DIRECTIONS))
 }
 
+pub(crate) fn side() -> Input<PaneDirection> {
+    Input::value("side", "SIDE", |slot, value| {
+        *slot = parse_choice(DIRECTIONS, "side", value)?;
+        Ok(())
+    })
+    .configure(|arg| choices(arg, DIRECTIONS))
+}
+
 pub(crate) fn split_direction() -> Input<SplitDirection> {
     Input::value("direction", "DIRECTION", |slot, value| {
         *slot = parse_choice(SPLITS, "split direction", value)?;
@@ -336,6 +344,21 @@ pub(crate) fn destination() -> Field<PaneMoveDestination> {
         workspace_id: None,
         label: None,
     })
+    .input(
+        value("direction", "DIRECTION")
+            .help("One step to this side, which can change the splits")
+            .configure(|arg| {
+                choices(arg, DIRECTIONS).conflicts_with_all([
+                    "tab", "new-tab", "new-workspace", "split", "target-pane", "ratio", "workspace", "label", "tab-label",
+                    "focus", "no-focus",
+                ])
+            }),
+    )
+    .input(
+        value("beside", "ID")
+            .help("To this side of that pane instead, which can be in another tab")
+            .configure(|arg| arg.requires("direction")),
+    )
     .input(value("tab", "TAB_ID").configure(|arg| {
         arg.conflicts_with_all(["new-tab", "new-workspace"])
             .requires("split")
@@ -403,7 +426,7 @@ impl Leaf {
         let command = projection::command(self.name, (self.arguments)()).about(self.about);
         match self.name {
             "input" => command.group(clap::ArgGroup::new("selector").args(["pane_id", "pane", "current"]).required(true)),
-            "move" => command.group(clap::ArgGroup::new("destination").args(["tab", "new-tab", "new-workspace"]).required(true)),
+            "move" => command.group(clap::ArgGroup::new("destination").args(["tab", "new-tab", "new-workspace", "direction"]).required(true)),
             "send-text" => command.after_help("next: apollo pane run <PANE_ID> <COMMAND> sends text and Enter in one call"),
             "send-keys" => command.after_help("Use esc as the canonical Escape key name; escape is also accepted."),
             "wait-output" => command.after_help("The selected snapshot is searched immediately, including existing output, then polled. Without --timeout, this waits indefinitely."),

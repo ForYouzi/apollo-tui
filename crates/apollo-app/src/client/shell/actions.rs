@@ -172,6 +172,10 @@ impl ClientShellState {
                     action,
                     crate::input::KeybindAction::EnterResizeMode
                         | crate::input::KeybindAction::CopyMode
+                        | crate::input::KeybindAction::MovePaneLeft
+                        | crate::input::KeybindAction::MovePaneDown
+                        | crate::input::KeybindAction::MovePaneUp
+                        | crate::input::KeybindAction::MovePaneRight
                 );
                 if on_panes && self.peeked().is_some() {
                     outcome.repaint |= self.push_endpoint_notice(
@@ -256,6 +260,7 @@ impl ClientShellState {
                     selection,
                 };
                 if action == crate::protocol::ClientShellCommandAction::Popup {
+                    self.waits_for_popup();
                     self.popup_pending = true;
                     self.popup_pending_deadline = None;
                     if !self.push_endpoint_method_with_kind(
@@ -408,19 +413,25 @@ impl ClientShellState {
                 let endpoints = &mut self.endpoints.iter();
                 let endpoint = endpoints.find(|e| e.endpoint_id == self.active_endpoint_id);
                 let facts = endpoint.and_then(|endpoint| endpoint.facts.as_deref());
-                !facts.is_some_and(|facts| facts.children.contains_key(&target.pane_id))
+                !facts.is_some_and(|facts| {
+                    let mut far = facts.from_far.iter();
+                    facts.children.contains_key(&target.pane_id)
+                        || far.any(|far| far.agent.pane_id == target.pane_id)
+                })
             }
             crate::api::schema::Method::WorkspaceCreate(params) => params.focus,
             crate::api::schema::Method::TabCreate(params) => params.focus,
             crate::api::schema::Method::PaneSplit(params) => params.focus,
             crate::api::schema::Method::AgentReattach(params) => params.focus,
             crate::api::schema::Method::PaneMove(params) => params.focus,
+            crate::api::schema::Method::TabJoin(params) => params.focus,
+            crate::api::schema::Method::PaneStep(params) => params.focus,
             _ => false,
         };
-        if let Some(pin) = self.tree.pin.as_ref() {
+        if self.tree.pin.is_some() {
             use crate::api::schema::Method;
             let allowed = match &method {
-                Method::WorkspaceFocus(t) => pin.matches(&self.active_endpoint_id, &t.workspace_id),
+                Method::WorkspaceFocus(t) => self.pin_has(&self.active_endpoint_id, &t.workspace_id),
                 Method::TabFocus(t) => self.pin_allows_target(
                     &self.active_endpoint_id,
                     &ClientEndpointFocusTarget::Tab(t.tab_id.clone()),
@@ -442,7 +453,7 @@ impl ClientShellState {
                             ),
                             NewTab { workspace_id, .. } => workspace_id
                                 .as_deref()
-                                .is_none_or(|id| pin.matches(&self.active_endpoint_id, id)),
+                                .is_none_or(|id| self.pin_has(&self.active_endpoint_id, id)),
                             NewWorkspace { .. } => false,
                         }
                 }
@@ -451,7 +462,7 @@ impl ClientShellState {
                         || params
                             .workspace_id
                             .as_deref()
-                            .is_some_and(|ws_id| pin.matches(&self.active_endpoint_id, ws_id))
+                            .is_some_and(|ws_id| self.pin_has(&self.active_endpoint_id, ws_id))
                         || params.tab_id.as_deref().is_some_and(|tab_id| {
                             self.pin_allows_target(
                                 &self.active_endpoint_id,
@@ -491,6 +502,12 @@ impl ClientShellState {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return false;
         };
+        let step = match &method {
+            crate::api::schema::Method::PaneStep(step) if step.beside_pane_id.is_none() => {
+                Some(step.direction)
+            }
+            _ => None,
+        };
         let (confirmation_workspace_id, confirmation_detach_tab) = match &method {
             crate::api::schema::Method::TabClose(target) => (
                 snapshot
@@ -522,8 +539,12 @@ impl ClientShellState {
         self.next_request_id = self.next_request_id.saturating_add(1);
         let request_id = format!("client-shell:{request_id}");
         let boot_id = snapshot.boot_id.clone();
-        if changes_focus {
+        // An agent without a pane gets the keys too, in its card.
+        if changes_focus || matches!(method, crate::api::schema::Method::PaneFocus(_)) {
             self.note_focus_request(&method, &request_id);
+        }
+        if changes_focus {
+            self.moved_at = Some(std::time::Instant::now());
         }
         self.pending_requests.insert(
             request_id.clone(),
@@ -533,6 +554,7 @@ impl ClientShellState {
                 method_name,
                 confirmation_workspace_id,
                 confirmation_detach_tab,
+                step,
                 kind,
             },
         );
@@ -636,7 +658,17 @@ impl ClientShellState {
         outcome.actions
     }
 
+    /// Nobody can do this now.
+    pub(crate) fn refuse_endpoint_request(&mut self, request: &str, why: String) -> bool {
+        let boot_id = self.pending_requests.get(request).map(|pending| pending.boot_id.clone());
+        let error = ClientShellEndpointError { code: Some("server_unavailable".into()), message: why };
+        boot_id.is_some_and(|boot_id| self.handle_endpoint_result(&boot_id, request, Err(error)).0)
+    }
+
     pub(crate) fn cancel_endpoint_request(&mut self, request_id: &str) -> bool {
+        if self.is_elsewhere(request_id) {
+            return self.elsewhere_lost(request_id);
+        }
         let Some(pending) = self.pending_requests.get(request_id) else {
             return false;
         };
@@ -772,7 +804,7 @@ impl ClientShellState {
                         .tree
                         .pending_pin
                         .as_ref()
-                        .is_some_and(|p| p.request_id == request_id)
+                        .is_some_and(|p| p.request_id.as_deref() == Some(request_id))
                 {
                     self.tree.pending_pin = None;
                 }
@@ -1100,6 +1132,21 @@ impl ClientShellState {
             }
         }
         let repaint = match result {
+            Ok(crate::api::schema::ResponseResult::PaneMove { move_result })
+                if move_result.reason.is_some() =>
+            {
+                use crate::api::schema::{PaneDirection, PaneMoveReason};
+                let why = match (move_result.reason, pending.step) {
+                    (Some(PaneMoveReason::OnlyPane), _) => "The tab has no other pane",
+                    (_, Some(PaneDirection::Left)) => "Already at the left",
+                    (_, Some(PaneDirection::Right)) => "Already at the right",
+                    (_, Some(PaneDirection::Up)) => "Already at the top",
+                    (_, Some(PaneDirection::Down)) => "Already at the bottom",
+                    _ => return (false, Vec::new()),
+                };
+                self.say_why_not(why);
+                true
+            }
             Ok(_) => false,
             Err(error)
                 if self.config.confirm_close
@@ -1137,6 +1184,9 @@ impl ClientShellState {
         &mut self,
         action: crate::input::KeybindAction,
     ) -> Option<crate::api::schema::Method> {
+        if self.groups_by_workspace() {
+            self.project_tree();
+        }
         let method = self.project_binding_method(action)?;
         if let crate::api::schema::Method::WorkspaceFocus(t) = &method {
             self.reveal_workspace(&t.workspace_id);
@@ -1162,7 +1212,7 @@ impl ClientShellState {
     ) -> Option<crate::api::schema::Method> {
         use crate::api::schema::{
             Method, PaneDirection, PaneFocusDirectionParams, PaneResizeParams, PaneSplitParams,
-            PaneSwapParams, PaneTarget, PaneZoomMode, PaneZoomParams, SplitDirection,
+            PaneStepParams, PaneTarget, PaneZoomMode, PaneZoomParams, SplitDirection,
             TabCreateParams, TabMoveParams, TabTarget, WorkspaceTarget,
         };
         use crate::input::KeybindAction;
@@ -1173,16 +1223,16 @@ impl ClientShellState {
         let focused_pane = snapshot.focused_pane_id.clone();
         let direction = |action| match action {
             KeybindAction::FocusPaneLeft
-            | KeybindAction::SwapPaneLeft
+            | KeybindAction::MovePaneLeft
             | KeybindAction::ResizePaneLeft => Some(PaneDirection::Left),
             KeybindAction::FocusPaneDown
-            | KeybindAction::SwapPaneDown
+            | KeybindAction::MovePaneDown
             | KeybindAction::ResizePaneDown => Some(PaneDirection::Down),
             KeybindAction::FocusPaneUp
-            | KeybindAction::SwapPaneUp
+            | KeybindAction::MovePaneUp
             | KeybindAction::ResizePaneUp => Some(PaneDirection::Up),
             KeybindAction::FocusPaneRight
-            | KeybindAction::SwapPaneRight
+            | KeybindAction::MovePaneRight
             | KeybindAction::ResizePaneRight => Some(PaneDirection::Right),
             _ => None,
         };
@@ -1329,14 +1379,14 @@ impl ClientShellState {
                     direction: direction(action)?,
                 }))
             }
-            KeybindAction::SwapPaneLeft
-            | KeybindAction::SwapPaneDown
-            | KeybindAction::SwapPaneUp
-            | KeybindAction::SwapPaneRight => Some(Method::PaneSwap(PaneSwapParams {
+            KeybindAction::MovePaneLeft
+            | KeybindAction::MovePaneDown
+            | KeybindAction::MovePaneUp
+            | KeybindAction::MovePaneRight => Some(Method::PaneStep(PaneStepParams {
                 pane_id: focused_pane,
-                direction: Some(direction(action)?),
-                source_pane_id: None,
-                target_pane_id: None,
+                direction: direction(action)?,
+                beside_pane_id: None,
+                focus: false,
             })),
             KeybindAction::SplitVertical | KeybindAction::SplitHorizontal => {
                 Some(Method::PaneSplit(PaneSplitParams {

@@ -317,14 +317,23 @@ pub(super) fn navigator_rows(
         words.iter().all(|word| value.contains(word))
     };
     let filtering = navigator.filter.is_some() || !query.is_empty();
-    let federated = endpoints.len() > 1 && navigator.scope.is_none();
+    // The list of one workspace has only its machines.
+    let has_part = |endpoint: &ClientShellEndpoint| {
+        navigator.scope.as_ref().is_none_or(|p| {
+            let mut all = endpoint.snapshot.iter().flat_map(|snapshot| &snapshot.workspaces);
+            all.any(|one| {
+                let other = (&endpoint.endpoint_id, one.workspace_id.as_str());
+                spaces::is_one(endpoints, (&p.endpoint_id, &p.workspace_id), other)
+            })
+        })
+    };
+    let federated = endpoints.iter().filter(|endpoint| has_part(endpoint)).count() > 1;
     let depth_offset = u8::from(federated);
     let mut rows = Vec::new();
 
-    for endpoint in endpoints {
-        if navigator.scope.as_ref().is_some_and(|p| {
-            p.endpoint_id != endpoint.endpoint_id
-                || Some(&p.boot_id) != endpoint.snapshot.as_ref().map(|s| &s.boot_id)
+    for endpoint in endpoints.iter().filter(|endpoint| has_part(endpoint)) {
+        if navigator.scope.as_ref().filter(|p| p.endpoint_id == endpoint.endpoint_id).is_some_and(|p| {
+            Some(&p.boot_id) != endpoint.snapshot.as_ref().map(|s| &s.boot_id)
                 || p.generation != endpoint.snapshot_generation
         }) {
             continue;
@@ -387,7 +396,10 @@ pub(super) fn navigator_rows(
                 if navigator
                     .scope
                     .as_ref()
-                    .is_some_and(|p| p.workspace_id != workspace.workspace_id)
+                    .is_some_and(|p| {
+                        let (one, other) = ((&p.endpoint_id, &*p.workspace_id), (&endpoint.endpoint_id, &*workspace.workspace_id));
+                        !spaces::is_one(endpoints, one, other)
+                    })
                 {
                     continue;
                 }

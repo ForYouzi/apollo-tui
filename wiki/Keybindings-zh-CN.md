@@ -14,7 +14,7 @@
 
 先按前缀键，再按 `Shift+Up` 或 `Shift+Down`，可将当前工作区向前或向后移动一位，焦点不变。父工作区与关联的工作树一起移动；子工作树不能单独移动。在列表边界不会移动。已有的快捷键配置优先。
 
-在桌面布局中展开侧边栏后，先按前缀键，再按 `Shift+Left` 或 `Shift+Right` 可将侧边栏缩窄或加宽一列。也可以用 `Ctrl+Left` 和 `Ctrl+Right`，但 macOS 默认用它们切换空间，按键可能不会到达终端。`prefix+Ctrl+Home` 恢复配置中的宽度。`prefix+F6` 可在分组排序和优先级排序之间切换；脚本或插件设置了自己的智能体视图时不可切换。关闭鼠标捕获也可使用这些快捷键，已有的快捷键配置优先。
+在桌面布局中展开侧边栏后，先按前缀键，再按 `Shift+Left` 或 `Shift+Right` 可将侧边栏缩窄或加宽一列。也可以用 `Ctrl+Left` 和 `Ctrl+Right`，但 macOS 默认用它们切换空间，按键可能不会到达终端。`prefix+Ctrl+Home` 恢复配置中的宽度。`prefix+F6` 可在 `in order` 和 `priority` 两种排序之间切换；脚本或插件设置了自己的智能体视图时不可切换。`prefix+m` 可让列表[在按机器和按工作区之间切换](Usage-zh-CN#按机器或工作区分组)。关闭鼠标捕获也可使用这些快捷键，已有的快捷键配置优先。
 
 如需在不切换机器的情况下收起或展开某台机器的工作区，请展开桌面侧边栏，打开导航器（默认 `prefix+g`），用 `Up` 或 `Down` 选中机器标题，再按 `Space`。导航器会关闭，焦点仍在原来的窗格上。在搜索框中，`Space` 仍然输入空格。
 
@@ -59,6 +59,8 @@
 | `Go to newest alert` | 转到最近一个等你处理或完成后还没看过的智能体 |
 | `Move pane to tab · <tab>` / `Move pane to new tab` | 在工作区内移动当前窗格 |
 | `Move pane to workspace · <workspace>` / `Move pane to new workspace` | 把当前窗格移到那里的新标签页 |
+| `Move tab to tab · <tab>` | 把当前标签页[放进另一个标签页](Usage-zh-CN#移动标签页和窗格)的右侧 |
+| `Move pane...` | 选择[另一个窗格旁边的位置](Usage-zh-CN#移动标签页和窗格) |
 | `Swap pane with · <pane>` | 与标签页里的另一个窗格交换位置 |
 | `Clear pane name` | 去掉你给窗格起的名称 |
 | `Send right-clicks to pane` / `Use Apollo right-click menu` | 决定窗格里的右键点击交给谁 |
@@ -87,6 +89,8 @@
 
 下表列出内置 `[keys]` 配置项及其默认快捷键。破折号表示默认未绑定。用户配置的快捷键和自定义命令可能不同，可打开快捷键帮助（默认 `prefix+?`）查看。上文介绍的 Apollo 专用快捷键不属于 `[keys]` 配置项。
 
+`move_pane_left`、`move_pane_down`、`move_pane_up`、`move_pane_right` 以前叫 `swap_pane_left` 等。Apollo 仍会读取旧名称；两者都有时以新名称为准。
+
 旧版 `[keys.indexed]` 表使用修饰键，而不是完整的快捷键。例如，`tabs = "ctrl"` 会将切换标签页的快捷键从默认的 `prefix+1..9` 改为直接按 `ctrl+1` 至 `ctrl+9`。新配置建议使用 `[keys]` 中的 `switch_tab`、`switch_workspace` 和 `focus_agent`。
 
 <!-- BEGIN GENERATED: keybindings -->
@@ -112,9 +116,11 @@
 | Apollo (expanded sidebar, no custom agent view) | `agent_order` | `prefix+f6` |
 | Apollo (focused agent) | `rename_agent` | `prefix+a` |
 | Apollo (focused pane) | `pane_menu` | `prefix+f9` |
+| Apollo (focused tab) | `join_tab` | `prefix+shift+t` |
 | Apollo (focused tab) | `tab_menu` | `prefix+f8` |
 | Apollo (focused workspace) | `workspace_menu` | `prefix+f7` |
 | Apollo (global menu, release notes) | `whats_new` | `Enter` |
+| Apollo (list in the sidebar) | `group_by` | `prefix+m` |
 | Apollo (manual sidebar width) | `sidebar_reset` | `prefix+ctrl+home` |
 | Apollo (navigator machine header) | `machine_fold` | `Space` |
 | Apollo (selected or focused pane) | `inspect_sidebar` | `prefix+i` |
@@ -149,6 +155,10 @@
 | Panes | `focus_pane_right` | `prefix+l` |
 | Panes | `focus_pane_up` | `prefix+k` |
 | Panes | `last_pane` | `prefix+tab` / `prefix+;` |
+| Panes | `move_pane_down` | `prefix+alt+j` |
+| Panes | `move_pane_left` | `prefix+alt+h` |
+| Panes | `move_pane_right` | `prefix+alt+l` |
+| Panes | `move_pane_up` | `prefix+alt+k` |
 | Panes | `rename_pane` | `prefix+shift+p` |
 | Panes | `resize_mode` | `prefix+shift+r` |
 | Panes | `resize_pane_down` | `prefix+shift+j` |
@@ -157,10 +167,6 @@
 | Panes | `resize_pane_up` | `prefix+shift+k` |
 | Panes | `split_horizontal` | `prefix+-` |
 | Panes | `split_vertical` | `prefix+|` |
-| Panes | `swap_pane_down` | `prefix+alt+j` |
-| Panes | `swap_pane_left` | `prefix+alt+h` |
-| Panes | `swap_pane_right` | `prefix+alt+l` |
-| Panes | `swap_pane_up` | `prefix+alt+k` |
 | Panes | `zoom` | `prefix+z` |
 | Remote | `remote_image_paste` | `ctrl+v` |
 | Sidebar | `toggle_sidebar` | `prefix+b` |

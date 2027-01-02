@@ -1467,6 +1467,49 @@ fn on_the_other_machine(world: &World) -> Window {
     window
 }
 
+/// A person goes from one machine to the other and types on, sometimes without any pause.
+#[test]
+fn what_is_typed_right_after_going_to_another_machine_arrives_there() {
+    let Some(world) = World::new("go") else {
+        return;
+    };
+    let mut window = on_the_other_machine(&world);
+    let files = [world.path("there/h/typed"), world.path("here/h/typed")];
+    for (label, file) in ["faraway", "nearby"].into_iter().zip(&files) {
+        window.goes_to(label, PATIENCE);
+        window.press(&format!("cat >'{}'\r", file.display()));
+        wait("cat", || file.exists().then_some(()));
+    }
+
+    let mut expected = [String::new(), String::new()];
+    for (round, pause) in [0, 0, 0, 0, 2, 2, 5, 5, 10, 10, 20, 20]
+        .into_iter()
+        .enumerate()
+    {
+        let at = round % 2;
+        let line = format!("line {round} after {pause}ms");
+        expected[at] += &format!("{line}\n");
+        if pause == 0 {
+            window.click_and_type(["faraway", "nearby"][at], &format!("{line}\r"));
+        } else {
+            window.click(["faraway", "nearby"][at]);
+            std::thread::sleep(Duration::from_millis(pause));
+            window.press(&format!("{line}\r"));
+        }
+        let end = Instant::now() + SOON;
+        let typed = || [0, 1].map(|at| std::fs::read_to_string(&files[at]).unwrap());
+        while typed() != expected {
+            let shown = window.shown();
+            assert!(
+                Instant::now() < end,
+                "{:?} is not {expected:?}\n{shown}",
+                typed()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// Looks like Claude Code in the list of processes, and notes how it was started.
 fn agent(world: &World) -> String {
     // By its path: the shell of a pane can have a real Node before it in `PATH`.
@@ -1778,14 +1821,15 @@ fn a_machine_that_hangs_does_not_hold_up_this_one() {
     all.extend(world.signal_bridges(libc::SIGSTOP));
     let stopped = GoOn(all);
     window.goes_to("nearby", SOON);
-    window.sees_within("reconnecting", Duration::from_secs(40));
+    // What runs there stays in the list, so only the sign says it.
+    window.sees_within("office ◐", Duration::from_secs(40));
     window.types_until("echo still-he''llo", "still-hello", SOON);
 
     // It answers again: the shell there is the same.
     world.program("here/bin/ssh", &ssh);
     drop(stopped);
     let end = Instant::now() + PATIENCE;
-    while window.shown().contains("reconnecting") {
+    while window.shown().contains("◐") {
         assert!(Instant::now() < end, "{}", window.shown());
         std::thread::sleep(Duration::from_millis(100));
     }

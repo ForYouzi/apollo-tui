@@ -34,10 +34,10 @@ previous_tab = "prefix+p"
 next_tab = "prefix+n"
 close_tab = "prefix+shift+x"
 copy_mode = "prefix+["
-swap_pane_left = "prefix+shift+h"
-swap_pane_down = "prefix+shift+j"
-swap_pane_up = "prefix+shift+k"
-swap_pane_right = "prefix+shift+l"
+move_pane_left = "prefix+shift+h"
+move_pane_down = "prefix+shift+j"
+move_pane_up = "prefix+shift+k"
+move_pane_right = "prefix+shift+l"
 cycle_pane_next = "prefix+tab"
 last_pane = []
 split_vertical = "prefix+v"
@@ -369,9 +369,13 @@ fn surface_with_popup() -> PaneSurfaceFrame {
 
 mod agents_worktrees_notifications;
 mod settings_file;
+mod by_space;
+mod far_close;
+mod far_input;
 mod chrome_context;
 mod close_pane;
 mod close_tab;
+mod closing;
 mod control_mode;
 mod command_lines;
 mod command_palette;
@@ -381,6 +385,7 @@ mod endpoints;
 mod graphics;
 mod host_links;
 mod input_conformance;
+mod last_seen;
 #[path = "input.rs"]
 mod input_domain;
 mod keybindings_settings;
@@ -392,10 +397,13 @@ mod link_hover;
 mod machines;
 mod mobile;
 mod mouse_selection;
+mod names_and_moves;
 mod peek;
 mod popup_focus_projection;
 mod start_agent;
 mod startup_overlays;
 mod tab_golden;
 mod tab_look;
+mod tab_place;
+mod typed_owner;
 mod typing_ahead;

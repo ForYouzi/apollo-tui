@@ -795,6 +795,8 @@ impl HeadlessServer {
                 && client.writer.is_some()
                 && client.direct_graphics
                 && client.pixel_mouse
+                // They are for the one whose tab is in front.
+                && self.app.state.places.is_empty()
         })
     }
 
@@ -1952,7 +1954,7 @@ impl HeadlessServer {
                     client.cell_size = observed;
                 }
                 client.pixel_mouse = pixel_mouse && observed.is_known();
-                if !client.shell_surface_active {
+                if !client.shell_surface_active || !self.app.state.places.is_empty() {
                     return false;
                 }
                 client.request_repaint();
@@ -2037,6 +2039,9 @@ impl HeadlessServer {
                 client.shell_mouse_capture = enabled;
                 client.host_mouse_capture_active = None;
                 true
+            }
+            ServerEvent::ClientShellTogether { client_id, what } => {
+                self.show_together(client_id, what)
             }
             ServerEvent::ClientShellPresentationSync { client_id, token } => {
                 let Some(client) = self.clients.get_mut(&client_id) else {
@@ -2354,13 +2359,21 @@ impl HeadlessServer {
     }
 
     fn handle_server_event_with_render_impact(&mut self, ev: ServerEvent) -> RenderImpact {
-        if matches!(
-            ev,
+        let is_shown = |client_id: &u64| {
+            self.clients.get(client_id).is_some_and(ClientConnection::is_active_shell_client)
+        };
+        let is_use = match &ev {
             ServerEvent::ClientShellPaneInput { .. }
-                | ServerEvent::ClientShellPopupInput { .. }
-                | ServerEvent::ClientShellFocus { focused: true, .. }
-                | ServerEvent::ClientShellEndpointRequest { .. }
-        ) {
+            | ServerEvent::ClientShellPopupInput { .. }
+            | ServerEvent::ClientShellFocus { focused: true, .. } => true,
+            // A start from elsewhere is none, but a window that comes here is.
+            ServerEvent::ClientShellEndpointRequest { client_id, request, .. } => {
+                is_shown(client_id)
+                    || matches!(&request.method, api::schema::Method::ClientShellSurfaceSet(set) if set.active)
+            }
+            _ => false,
+        };
+        if is_use {
             self.app.note_window_use();
         }
         if self.handle_server_event(ev) {
@@ -2557,6 +2570,7 @@ impl HeadlessServer {
             _ => {}
         }
 
+        self.app.close_rules = crate::app::closes::Rules { by_window: client_local, limit: msg.limit.clone() };
         let mut changed = metadata_expired | api::request_changes_ui(&msg.request);
         changed |= self.drain_all_internal_events_with_forwarding();
 

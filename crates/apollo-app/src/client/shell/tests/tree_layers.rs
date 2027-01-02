@@ -1058,7 +1058,7 @@ fn titles_name_each_machine_and_the_others_share_one_row() {
     assert_eq!(
         shown,
         [
-            "Agents \u{e0ba} \u{f109} Local \u{e0bc} 2",
+            "Agents ▾ \u{e0ba} \u{f109} Local \u{e0bc} 2",
             "Agents \u{e0ba} \u{f233} build-host \u{e0bc} 2",
             "Terminals \u{e0ba} \u{f109} Local \u{e0bc} 2",
             "Terminals \u{e0ba} \u{f233} build-host \u{e0bc} 1",
@@ -1109,7 +1109,7 @@ fn this_computer_is_named_also_when_it_is_the_only_machine() {
     let lines = sidebar_lines(&mut shell, 40);
     let icon = shell.config.sidebar_icons.local.clone();
     let pill = format!("\u{e0ba} {icon} Local \u{e0bc}");
-    assert!(lines[0].starts_with(&format!("  Agents {pill}")) && lines[0].ends_with(" 2"), "{}", lines[0]);
+    assert!(lines[0].starts_with(&format!("  Agents ▾ {pill}")) && lines[0].ends_with(" 2"), "{}", lines[0]);
     assert!(lines.iter().any(|line| line.starts_with(&format!("  Terminals {pill}"))), "{lines:?}");
     preview_tree(&mut shell, 0);
     let lines = sidebar_lines(&mut shell, 40);
@@ -1201,7 +1201,7 @@ fn the_fixed_heading_names_the_machine_at_the_top_of_the_list() {
         let lines = sidebar_lines(&mut shell, 14);
         let title = |line: &str| {
             let words: Vec<_> = line.split_whitespace().collect();
-            (words.len() > 3).then(|| format!("{} {}", words[0], words[3]))
+            (words.len() > 4 && words[1] == "▾").then(|| format!("{} {}", words[0], words[4]))
         };
         let heading = title(&lines[0]).unwrap();
         if seen.last() != Some(&heading) {
@@ -1394,7 +1394,7 @@ fn an_empty_or_offline_computer_on_its_own_keeps_its_name() {
     let lines = sidebar_lines(&mut shell, 40);
     let shown: Vec<_> = lines.iter().filter(|line| !line.is_empty()).collect();
     assert_eq!(shown.len(), 4, "{lines:?}");
-    assert!(shown[0].starts_with(&format!("  Agents {pill}")) && shown[0].ends_with(" 0"), "{lines:?}");
+    assert!(shown[0].starts_with(&format!("  Agents ▾ {pill}")) && shown[0].ends_with(" 0"), "{lines:?}");
     assert!(shown[1].contains("No agents"));
     assert!(shown[2].starts_with(&format!("  Terminals {pill}")) && shown[2].ends_with(" 0"), "{lines:?}");
     assert!(shown[3].contains("No terminals"));

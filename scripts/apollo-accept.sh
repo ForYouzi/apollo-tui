@@ -407,7 +407,7 @@ display_state() {
     (set -o pipefail; cap "$1" | "$PYTHON_BIN" -I -c '
 import re, sys, unicodedata
 cols = int(sys.argv[1])
-pat = re.compile(r"^» new +workspaces +(grouped|priority) +menu *$")
+pat = re.compile(r"^» new +workspaces +(in order|priority) +menu *$")
 def width(s):
     return sum(0 if unicodedata.combining(c) else (2 if unicodedata.east_asian_width(c) in ("W", "F") else 1) for c in s)
 for line in sys.stdin:
@@ -415,19 +415,20 @@ for line in sys.stdin:
     if len(parts) == 2:
         m = pat.match(parts[1])
         if m:
-            print(f"{cols - width(parts[0])}:{m.group(1)}")
+            order = {"in order": "ordered"}.get(m.group(1), m.group(1))
+            print(f"{cols - width(parts[0])}:{order}")
 ' "$cols")
 }
 
 check_keyboard_display() {
     local win=$1 initial width step want deadline
     initial=$(display_state "$win")
-    case "$initial" in *:grouped) width=${initial%:*};; *) not_ok display "$win: expected grouped agent header, got $initial"; return;; esac
+    case "$initial" in *:ordered) width=${initial%:*};; *) not_ok display "$win: expected the order of the list, got $initial"; return;; esac
     # One prefix, then bare keys: control mode lasts until Escape.
     tm send-keys -t "$SESSION:$win" C-q || { not_ok display "$win: could not send the prefix"; return; }
-    for step in "S-Left:$((width-1)):grouped" "S-Left:$((width-2)):grouped" "S-Right:$((width-1)):grouped" \
-        "C-Left:$((width-2)):grouped" "C-Right:$((width-1)):grouped" \
-        "C-Home:$width:grouped" "F6:$width:priority" "F6:$width:grouped"; do
+    for step in "S-Left:$((width-1)):ordered" "S-Left:$((width-2)):ordered" "S-Right:$((width-1)):ordered" \
+        "C-Left:$((width-2)):ordered" "C-Right:$((width-1)):ordered" \
+        "C-Home:$width:ordered" "F6:$width:priority" "F6:$width:ordered"; do
         want=${step#*:}
         tm send-keys -t "$SESSION:$win" "${step%%:*}" || { not_ok display "$win: could not send ${step%%:*}"; return; }
         deadline=$(($(date +%s)+5))
@@ -442,9 +443,9 @@ check_keyboard_display() {
 check_sidebar_drag() {
     local win=$1 initial width cols divider dest y=4 want deadline
     initial=$(display_state "$win")
-    case "$initial" in *:grouped) width=${initial%:*};; *) not_ok drag "$win: cannot locate right sidebar"; return;; esac
+    case "$initial" in *:ordered) width=${initial%:*};; *) not_ok drag "$win: cannot locate right sidebar"; return;; esac
     cols=$(tm display-message -p -t "$SESSION:$win" '#{pane_width}') || { not_ok drag "$win: no screen size"; return; }
-    divider=$((cols-width+1)); dest=$((divider-4)); want="$((width+4)):grouped"
+    divider=$((cols-width+1)); dest=$((divider-4)); want="$((width+4)):ordered"
     tm send-keys -t "$SESSION:$win" -l "$(printf '\033[<0;%s;%sM\033[<32;%s;%sM\033[<0;%s;%sm' "$divider" "$y" "$dest" "$y" "$dest" "$y")"
     deadline=$(($(date +%s)+5))
     while [ "$(date +%s)" -le "$deadline" ] && [ "$(display_state "$win")" != "$want" ]; do sleep 0.1; done

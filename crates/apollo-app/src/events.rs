@@ -44,8 +44,12 @@ pub struct ApiWorktreeRemoveRequest {
     pub checkout_key: std::path::PathBuf,
     /// The panes that go with the checkout.
     pub panes: Vec<crate::layout::PaneId>,
+    /// What ran in them then. Another program there by the end is none of these.
+    pub programs: std::collections::HashMap<crate::layout::PaneId, crate::terminal::TerminalId>,
     /// Those of them whose programs ended before.
     pub shutdown_panes: Vec<crate::layout::PaneId>,
+    /// What the answer says about programs that one sees on another machine, or of another one.
+    pub notes: Vec<String>,
     pub respond_to: std::sync::mpsc::Sender<String>,
     pub(crate) lease: Option<RepositoryLease>,
 }
@@ -119,6 +123,8 @@ pub(crate) enum CoreNews {
     Away,
     /// Nobody told what this version of the layout means.
     Silent(u64),
+    /// The connection was lost just now. It can be back in a moment.
+    LineLost,
     /// The connection was lost and is back, perhaps to a core that started again.
     Reconnected,
     /// An event for the subscribers of all processes.

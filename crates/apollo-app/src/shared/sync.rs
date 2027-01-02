@@ -12,6 +12,8 @@ use serde_json::Value;
 use super::apply::{apply, pane_of_terminal, restore_view, view, Applied, Channels, Known, View};
 use super::capture::{capture, closing};
 use super::events::LayoutEvent;
+use apollo_layout::{Intent, Made, Refused};
+
 use super::layout::{Extra, Layout, Pane, Pending, Spot, DOCUMENT};
 use super::names;
 use super::lease::Owner;
@@ -25,6 +27,26 @@ use crate::terminal::TerminalId;
 const TRIES: usize = 8;
 /// A change of a person or a script goes on for this long when others write at the same time.
 const PATIENCE_MS: u64 = 3_000;
+
+/// What of a write still counts in this layout. Somebody can have taken a workspace out of its group, or
+/// put it into another one, since the window looked that wants to give it a mark.
+pub(crate) fn as_seen<'a>(
+    layout: &Layout,
+    wanted: &'a crate::protocol::endpoint::EndpointLayoutWrite,
+) -> Result<Vec<&'a Intent>, (usize, Refused)> {
+    let is_in = |workspace: &str, group: &Option<String>| {
+        *group == layout.space(workspace).and_then(|space| space.group()).map(|now| now.id)
+    };
+    // Also what this write does not change can have to be as it was.
+    if !wanted.skips && !wanted.groups.iter().all(|(workspace, group)| is_in(workspace, group)) {
+        return Err((0, Refused::Changed));
+    }
+    let is_as_seen = |intent: &Intent| {
+        let Intent::Group { workspace, group: Some(_) } = intent else { return true };
+        wanted.groups.get(workspace).is_none_or(|group| is_in(workspace, group))
+    };
+    Ok(wanted.intents.iter().filter(|intent| is_as_seen(intent)).collect())
+}
 
 /// A topic that goes out with a write, so nobody sees one without the other.
 #[derive(Debug, Clone, PartialEq)]
@@ -205,6 +227,8 @@ pub(crate) struct Coming {
     /// The name of the tab or workspace that is made for it.
     pub name: Option<String>,
     pub worktree: Option<super::layout::Worktree>,
+    /// The mark of the workspace that it becomes a part of.
+    pub group: Option<apollo_layout::Group>,
     pub content: Pane,
 }
 
@@ -213,9 +237,10 @@ impl Coming {
         let mut to = self.to;
         match &mut to {
             Some(Spot::NewTab { name, .. }) => *name = self.name,
-            Some(Spot::NewWorkspace { name, worktree, .. }) => {
+            Some(Spot::NewWorkspace { name, worktree, group, .. }) => {
                 *name = self.name;
                 *worktree = self.worktree;
+                *group = self.group.map(Box::new);
             }
             _ => {}
         }
@@ -230,6 +255,8 @@ struct Core {
     layout: Layout,
     version: u64,
     connection: u64,
+    /// A copy of it for windows, and of which connection and version.
+    copy: Option<((u64, u64), Arc<Layout>)>,
     loaded: bool,
     changing: bool,
     /// The next pane whose program starts.
@@ -270,6 +297,7 @@ impl Shared {
                 layout: Layout::default(),
                 version: 0,
                 connection: 0,
+                copy: None,
                 loaded: false,
                 changing: false,
                 coming: Coming::default(),
@@ -304,6 +332,19 @@ impl Shared {
     pub(crate) fn layout(&self) -> (Layout, u64) {
         let core = self.core();
         (core.layout.clone(), core.version)
+    }
+
+    /// The same for a window, which also has those of other machines. One that did not change is not
+    /// copied again.
+    pub(crate) fn for_windows(&self) -> Arc<Layout> {
+        let mut core = self.core();
+        let version = (core.connection, core.version);
+        if let Some((_, layout)) = core.copy.as_ref().filter(|(of, _)| *of == version) {
+            return layout.clone();
+        }
+        let layout = Arc::new(core.layout.clone());
+        core.copy = Some((version, layout.clone()));
+        layout
     }
 
     /// Whether the state has this version of the layout, or a newer one, as this connection
@@ -361,6 +402,7 @@ impl Shared {
             host,
             |shared, host| {
                 host.state().closed_whole.clear();
+                host.state().keeps_starts = false;
                 let result = intent(host);
                 let hidden = host.hidden_panes();
                 let (last, now_ms, mut ended) = {
@@ -373,6 +415,7 @@ impl Shared {
                 };
                 let mut next = capture(host.state(), &last, &hidden, now_ms);
                 host.state().closed_whole.clear();
+                host.state().keeps_starts = false;
                 // Core keeps these for a while, so they are not to be forgotten there now.
                 ended.retain(|terminal| {
                     next.closing.contains_key(terminal) && !last.closing.contains_key(terminal)
@@ -427,6 +470,62 @@ impl Shared {
         )
     }
 
+    /// Changes the newest layout by a rule of the crate, for what the state can't say, such as panes
+    /// that only the app shows. `intent` is asked again when somebody else wrote in between.
+    pub(crate) fn intend<H: Host>(
+        &self,
+        host: &mut H,
+        intent: impl Fn(&Layout) -> Intent,
+    ) -> Result<Result<Made, Refused>, ChangeError> {
+        let made = self.intend_all(host, |_, layout| Ok(vec![intent(layout)]))?;
+        Ok(made.map(|mut made| made.pop().unwrap_or_default()).map_err(|(_, refused)| refused))
+    }
+
+    /// The same for several that go into one write. When one is refused, nothing is written: gives
+    /// which one.
+    pub(crate) fn intend_all<H: Host>(
+        &self,
+        host: &mut H,
+        mut intents: impl FnMut(&mut H, &Layout) -> Result<Vec<Intent>, (usize, Refused)>,
+    ) -> Result<Result<Vec<Made>, (usize, Refused)>, ChangeError> {
+        if self.core().changing {
+            return Err(ChangeError::Busy);
+        }
+        // A refusal writes nothing, so nobody would say that it is about an old layout.
+        let applied = self.refresh(host)?;
+        host.applied(applied);
+        self.cycle(
+            host,
+            |shared, host| {
+                let last = shared.core().layout.clone();
+                let (mut next, mut made, mut kill) = (last.clone(), Vec::new(), Vec::new());
+                let wanted = match intents(host, &last) {
+                    Ok(wanted) => wanted,
+                    Err(refused) => return Ok(Step { result: Err(refused), next: last, kill: Vec::new() }),
+                };
+                for (at, intent) in wanted.iter().enumerate() {
+                    match next.apply(intent) {
+                        Ok(done) => {
+                            next = done.layout;
+                            made.push(done.made);
+                            kill.extend(done.kill.iter().map(|id| TerminalId::from(id.as_str())));
+                        }
+                        Err(refused) => {
+                            let result = Err((at, refused));
+                            return Ok(Step { result, next: last, kill: Vec::new() });
+                        }
+                    }
+                }
+                let applied = shared.bring(host, Some(&last), &next);
+                let events = applied.events.clone();
+                host.applied(applied);
+                host.publish(&events);
+                Ok(Step { result: Ok(made), next, kill })
+            },
+            |_, _| {},
+        )
+    }
+
     /// From inside `change`: the programs of `panes` end, but the panes stay. `start` gives them
     /// new ones, or they are closed. They wait as long as `owner` lives.
     pub(crate) fn hold(&self, panes: &[String], owner: &Owner) {
@@ -448,6 +547,7 @@ impl Shared {
                         to: None,
                         by: None,
                         closed: false,
+                        group: Value::Null,
                         extra: Extra::from_iter([(OWNER.to_owned(), owner.clone())]),
                     },
                 );
@@ -539,6 +639,13 @@ impl Shared {
             let connection = core.connection;
             core.started_on.get_or_insert(connection);
             let mut next = core.layout.clone();
+            let home = pane.split_once(':').and_then(|(workspace, _)| next.space(workspace));
+            let group = match (&home, &to) {
+                (None, Some(Spot::NewWorkspace { group: Some(group), .. })) => {
+                    serde_json::to_value(group).unwrap_or_default()
+                }
+                _ => home.map(|home| home.group.clone()).unwrap_or_default(),
+            };
             next.reserve(pane);
             next.pending.insert(
                 op.clone(),
@@ -549,6 +656,7 @@ impl Shared {
                     to,
                     by: crate::engine::writer(),
                     closed: false,
+                    group,
                     extra: Extra::new(),
                 },
             );

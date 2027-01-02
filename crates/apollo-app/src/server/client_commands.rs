@@ -288,8 +288,19 @@ mod tests {
             ("agent.launch", "90dd5585b72f8ba5b020fb2e1b28c4ec4613baf194d3ae12647b2b8a64fe8661"),
             ("agent.message", "9134ebf6344acfc529b85a10e93a2c10a73c4ff682b4817d58b2db08b1f63027"),
             ("pane.move", "eaed63cf205db2dc043ecce9e1a79cdca7f6e2521b364226bbf3121affadce7c"),
+            ("pane.step", "9492910ce3fea160f3e420938412dc1034d778c82bb38b09771964118389f25f"),
             ("popup.close", "776d774a3cfd2da2ce9d937ac58549e6022f0c265832c67c7dd9bf300955d304"),
+            ("workspace.add_part", "d3b19f204b6fd29198efb88b32a204cfff518a2371714fd1246caf165b3d511e"),
+            ("tab.join", "44e22e5a2efeb898a92faa5c47a3187ec24aa36c74ee0cd5259d991220159f62"),
         ] {
+            assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");
+        }
+
+        // A window gives these their new fields only for an engine that tells its layout, and no released
+        // one does. The fields are not required.
+        let mut expected = expected;
+        for (method, digest) in [("workspace.rename", "0ec7e64dc8b1903c616fae52242d8f7d69018e7a0c8d7d73f29f7575cb97d942"), ("worktree.remove", "e3bdd57bb25d01c3bce920bf8ea85db8b37185ab05684068e66381415ec12a80")] {
+            assert!(expected.remove(method).is_some());
             assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");
         }
 

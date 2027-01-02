@@ -3,10 +3,12 @@ use std::time::{Duration, Instant};
 mod agent_view;
 pub(super) use agent_view::AGENT_VIEW;
 mod agents;
+mod close_notes;
 mod env;
 mod integrations;
 mod layouts;
 mod mailbox;
+mod moves;
 mod panes;
 mod paths;
 pub(crate) mod plugins;
@@ -15,6 +17,7 @@ mod scrolled;
 pub(crate) use scrolled::ScrolledRead;
 mod session;
 mod tabs;
+pub(super) use tabs::LOOK_FOR_AGENTS;
 mod workspaces;
 mod worktrees;
 
@@ -877,7 +880,11 @@ impl App {
         &mut self,
         request: crate::api::schema::Request,
     ) -> String {
-        self.answer_changing_layout(request, Self::answer_api_request)
+        // The layout can be another one in each round, and the last one counts.
+        self.answer_changing_layout(request, |app, request| {
+            let notes = app.notes_of_close(&request.method);
+            close_notes::with_notes(app.answer_api_request(request), notes)
+        })
     }
 
     fn answer_api_request(&mut self, request: crate::api::schema::Request) -> String {
@@ -913,6 +920,9 @@ impl App {
             Method::SessionSnapshot(_) => return self.handle_session_snapshot(request.id),
             Method::WorkspaceList(_) => return self.handle_workspace_list(request.id),
             Method::WorkspaceGet(target) => return self.handle_workspace_get(request.id, target),
+            Method::WorkspaceAddPart(params) => {
+                return self.handle_workspace_add_part(request.id, params);
+            }
             Method::WorkspaceCreate(params) => {
                 return self.handle_workspace_create(request.id, params);
             }
@@ -970,6 +980,10 @@ impl App {
             Method::TabFocus(target) => return self.handle_tab_focus(request.id, target),
             Method::TabRename(params) => return self.handle_tab_rename(request.id, params),
             Method::TabMove(params) => return self.handle_tab_move(request.id, params),
+            // With core these have their answer already.
+            Method::TabJoin(_) | Method::PaneStep(_) => {
+                return responses::encode_error(request.id, "no_core", "this needs apollo-core");
+            }
             Method::TabClose(target) => return self.handle_tab_close(request.id, target),
             Method::TabDetachClose(params) => {
                 return self.handle_tab_detach_close(request.id, params);

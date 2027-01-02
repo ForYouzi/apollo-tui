@@ -8,7 +8,8 @@ pub(crate) mod actions;
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
 mod agents;
-pub(crate) use agents::{current_unix_ms, follow_clock_of_core, validate_agent_name};
+pub(crate) use agents::{
+    core_is_ahead_ms, current_unix_ms, follow_clock_of_core, local_unix_ms, validate_agent_name};
 pub(crate) use windows::save_view;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 mod api;
@@ -18,7 +19,7 @@ pub(crate) use api::test_support::exiting_test_command;
 pub(crate) use api::responses::encode_error;
 mod api_helpers;
 pub(crate) use api_helpers::MAX_METADATA_TOKEN_KEYS_PER_RESOURCE;
-mod closes;
+pub(crate) mod closes;
 mod creation;
 mod command_places;
 pub(crate) mod children;
@@ -136,6 +137,8 @@ pub struct App {
     pub(crate) api_rx: tokio::sync::mpsc::UnboundedReceiver<crate::api::ApiRequestMessage>,
     pub(crate) event_hub: crate::api::EventHub,
     on_core: Option<on_core::OnCore>,
+    /// Who asks now, for a close.
+    pub(crate) close_rules: closes::Rules,
     pub(crate) last_focus: Option<(usize, crate::layout::PaneId)>,
     pub(crate) policy: AppPolicy,
     pub(crate) agent_server_id: String,
@@ -425,6 +428,8 @@ impl App {
 
         let state = AppState {
             terminals: std::collections::HashMap::new(),
+            places: Vec::new(),
+            seen_elsewhere: std::collections::HashSet::new(),
             direct_attach_resize_locks: std::collections::HashSet::new(),
             pane_id_aliases: std::collections::HashMap::new(),
             public_pane_id_aliases: std::collections::HashMap::new(),
@@ -463,6 +468,7 @@ impl App {
             cjk_ime_cursor_shape: config.experimental.cjk_ime_cursor_shape.to_decscusr(),
             kitty_graphics_enabled: config.kitty_graphics_enabled(),
             closed_whole: Default::default(),
+            keeps_starts: false,
             default_shell: config.terminal.default_shell.clone(),
             shell_mode: config.terminal.shell_mode,
             new_terminal_cwd: config.terminal.new_cwd.clone(),
@@ -547,6 +553,7 @@ impl App {
             api_rx,
             event_hub,
             on_core: None,
+            close_rules: Default::default(),
             last_focus: None,
             policy,
             render_notify,
@@ -1604,7 +1611,7 @@ mod tests {
             .keybinds
             .previous_workspace
             .matches_prefix(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT)));
-        assert!(app.state.keybinds.swap_pane_right.bindings.is_empty());
+        assert!(app.state.keybinds.move_pane_right.bindings.is_empty());
         assert!(report.diagnostics.is_empty());
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);

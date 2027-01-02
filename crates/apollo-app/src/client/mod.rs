@@ -125,7 +125,7 @@ use attach::AttachEscapeState;
 use attach::{write_attach_semantic_action, AttachInputAction};
 pub(crate) use clipboard_images::named_paths;
 pub(crate) use host_links::{never_stat, path_in_word};
-use clipboard_images::{
+use clipboard_images::{takes_files, ToTarget,
     brings, client_remote_image_paste_key, endpoint_accepts_local_images,
     write_remote_image_to_server, Brings,
 };
@@ -244,19 +244,18 @@ fn run_client_with_mode(
         apollo_ui: loaded_config.config.apollo.ui.clone(),
     };
 
-    let mut endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
-        crate::core::active()
-            .map_or_else(
-                || Ok(endpoint::EndpointCatalog::default()),
-                |core| endpoint::EndpointCatalog::load(core),
-            )
-            .unwrap_or_else(|_| {
-                error!("cannot read the list of machines: they are missing from this window");
-                endpoint::EndpointCatalog::default()
-            })
-    } else {
-        endpoint::EndpointCatalog::default()
-    };
+    let core = crate::core::active().filter(|_| client_rendered_shell && !is_remote_client_process());
+    let listed = core.and_then(|core| {
+        let listed = endpoint::EndpointCatalog::load(core);
+        if listed.is_err() {
+            error!("cannot read the list of machines: they are missing from this window");
+        }
+        listed.ok()
+    });
+    if let (Some(listed), Some(shell)) = (&listed, &loop_config.shell_config) {
+        shell.forget_removed_machines(&listed.ssh);
+    }
+    let mut endpoint_catalog = listed.unwrap_or_default();
     if workspace.is_some() {
         endpoint_catalog.selected_profile = None;
     }
@@ -522,6 +521,7 @@ async fn run_client_loop(
         shell_mouse_capture_preference: config.mouse_capture_active,
         direct_keyboard_protocol: crate::terminal_modes::DirectHostKeyboardState::default(),
         pane_keyboard_report_all: false,
+        far_modes: Default::default(),
         keyboard_report_all_active: false,
         reported_size: (cols, rows),
         reported_cell_size: (initial_cell_width_px, initial_cell_height_px),
@@ -546,7 +546,6 @@ async fn run_client_loop(
         redraw_on_focus_gained: config.redraw_on_focus_gained,
         repaint_pending: false,
         presentation_frozen: false,
-        dropped_line: None,
         deferred_local_activation: None,
         draw_host_cursor,
         detached_process_children: Vec::new(),
@@ -929,10 +928,35 @@ async fn run_client_loop(
                 shell.timer_delay(std::time::Instant::now(), quiet)
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
-        let immediate_event = scheduled_activation.take().or_else(|| {
-            let shell = state.shell.as_mut()?;
-            shell.typed_ahead(now).map(ClientLoopEvent::TypedAhead)
-        });
+        let waited = shell_runtime::sync_far_panes(
+            &mut state,
+            &mut write_stream,
+            pending_activation.is_some(),
+            &host_mouse_capture_active,
+            &host_sgr_pixels_active,
+        )?;
+        if !waited.is_empty() {
+            dispatch_client_shell_actions(
+                waited,
+                &mut endpoint_commands,
+                &mut write_stream,
+                state.shell.as_mut(),
+                &mut state.detached_process_children,
+                &mut scheduled_activation,
+            )?;
+        }
+        if let Some(shell) = state.shell.as_mut() {
+            if let Some(ClientLoopEvent::ActivateEndpoint { endpoint_id, target, .. }) = &scheduled_activation {
+                shell.goes_to_machine(endpoint_id, target.as_ref(), now);
+            }
+            let goes_on = scheduled_activation.is_some() || pending_activation.is_some();
+            let takes_keys = shell.endpoint_is_online(write_stream.active_id())
+                && write_stream.active_surface_available();
+            state.settle_machine_change(goes_on, takes_keys, now);
+        }
+        let immediate_event = scheduled_activation
+            .take()
+            .or_else(|| state.typed_ahead(now).map(ClientLoopEvent::TypedAhead));
         #[cfg(windows)]
         let event = if let Some(event) = immediate_event {
             event
@@ -989,16 +1013,21 @@ async fn run_client_loop(
                         break;
                     };
                     let key = state.remote_image_paste_key;
-                    match brings(shell, &event, key).filter(|_| bridges) {
+                    let brought = brings(shell, &event, key);
+                    let bridges = shell
+                        .far_machine_of(brought.as_ref().map(|(target, _)| target))
+                        .map_or(bridges, |machine| takes_files(&write_stream, &machine));
+                    match brought.filter(|_| bridges) {
                         Some((target, Brings::Picture)) => {
                             if let Some(image) = crate::platform::read_clipboard_image() {
-                                write_remote_image_to_server(&mut write_stream, target, image)?;
+                                let mut to = ToTarget(Some(shell), &mut write_stream);
+                                write_remote_image_to_server(&mut to, target, image)?;
                                 continue;
                             }
                         }
                         Some((target, Brings::Files(text))) => {
                             let files = ClientMessage::DroppedFiles { target, text };
-                            write_to_server(&mut write_stream, &files)
+                            write_to_server(&mut ToTarget(Some(shell), &mut write_stream), &files)
                                 .map_err(ClientError::ConnectionLost)?;
                             continue;
                         }
@@ -1046,6 +1075,12 @@ async fn run_client_loop(
                         .shell
                         .as_ref()
                         .and_then(|shell| shell.clipboard_image_target());
+                    let far = state
+                        .shell
+                        .as_ref()
+                        .and_then(|shell| shell.far_machine_of(image_target.as_ref()));
+                    let image_bridge_active =
+                        far.map_or(image_bridge_active, |machine| takes_files(&write_stream, &machine));
                     if let Some(target) = image_target.clone() {
                         if should_bridge_clipboard_image_paste(
                             &data,
@@ -1054,7 +1089,7 @@ async fn run_client_loop(
                         ) {
                             if let Some(image) = crate::platform::read_clipboard_image() {
                                 write_remote_image_to_server(
-                                    &mut write_stream,
+                                    &mut ToTarget(state.shell.as_mut(), &mut write_stream),
                                     target,
                                     image,
                                 )?;
@@ -1064,7 +1099,8 @@ async fn run_client_loop(
                         }
                         if let Some(text) = dropped_text(&data, image_bridge_active) {
                             let files = ClientMessage::DroppedFiles { target, text };
-                            write_to_server(&mut write_stream, &files)
+                            let mut to = ToTarget(state.shell.as_mut(), &mut write_stream);
+                            write_to_server(&mut to, &files)
                                 .map_err(ClientError::ConnectionLost)?;
                             continue;
                         }
@@ -1357,6 +1393,12 @@ async fn run_client_loop(
                         .shell
                         .as_ref()
                         .and_then(|shell| shell.clipboard_image_target());
+                    let far = state
+                        .shell
+                        .as_ref()
+                        .and_then(|shell| shell.far_machine_of(image_target.as_ref()));
+                    let image_bridge_active =
+                        far.map_or(image_bridge_active, |machine| takes_files(&write_stream, &machine));
                     if let Some(target) = image_target.clone() {
                         if should_bridge_clipboard_image_events(
                             &events,
@@ -1365,7 +1407,7 @@ async fn run_client_loop(
                         ) {
                             if let Some(image) = crate::platform::read_clipboard_image() {
                                 write_remote_image_to_server(
-                                    &mut write_stream,
+                                    &mut ToTarget(state.shell.as_mut(), &mut write_stream),
                                     target,
                                     image,
                                 )?;
@@ -1376,7 +1418,8 @@ async fn run_client_loop(
                         if let Some(text) = dropped_text_in_events(&events, image_bridge_active)
                         {
                             let files = ClientMessage::DroppedFiles { target, text };
-                            write_to_server(&mut write_stream, &files)
+                            let mut to = ToTarget(state.shell.as_mut(), &mut write_stream);
+                            write_to_server(&mut to, &files)
                                 .map_err(ClientError::ConnectionLost)?;
                             continue;
                         }
@@ -1601,6 +1644,9 @@ async fn run_client_loop(
                     &endpoint::selection_path(),
                     &intent,
                 ) {
+                    if let Some(shell) = state.shell.as_mut() {
+                        shell.machine_refused(now);
+                    }
                     continue;
                 }
                 begin_endpoint_activation(
@@ -1671,7 +1717,23 @@ async fn run_client_loop(
                     ),
                     _ => false,
                 };
-                if !endpoint::accepts_endpoint_message(
+                let is_far = !endpoint_active
+                    && !activation_message
+                    && state
+                        .shell
+                        .as_ref()
+                        .is_some_and(|shell| shell.draws_far_panes(&endpoint_id, generation));
+                if is_far && shell_runtime::is_about_far_panes(&message) {
+                    shell_runtime::receive_about_far_panes(&mut state, &endpoint_id, *message);
+                    apply_client_shell_input_source_changes(&mut state, &mut prefix_input_source);
+                    continue;
+                }
+                let is_far_effect = is_far
+                    && matches!(
+                        message.as_ref(),
+                        ServerMessage::Clipboard { .. } | ServerMessage::TerminalBell { .. }
+                    );
+                if !is_far_effect && !endpoint::accepts_endpoint_message(
                     endpoint_active,
                     activation_message,
                     command_response,
@@ -2120,20 +2182,12 @@ async fn run_client_loop(
                         let (repaint, actions) = state.shell.as_mut().map_or_else(
                             || (false, Vec::new()),
                             |shell| {
-                                if completed.generation == generation
-                                    && shell.endpoint_is_active(&completed.endpoint_id)
-                                {
-                                    shell.handle_endpoint_result(
-                                        &completed.boot_id,
-                                        &completed.request_id,
-                                        completed.result,
-                                    )
-                                } else {
-                                    (
-                                        shell.cancel_endpoint_request(&completed.request_id),
-                                        Vec::new(),
-                                    )
-                                }
+                                shell.request_answered(
+                                    &completed.endpoint_id,
+                                    &completed.boot_id,
+                                    &completed.request_id,
+                                    completed.result,
+                                )
                             },
                         );
                         if let Some(shell) = state.shell.as_mut() {
@@ -2222,34 +2276,23 @@ async fn run_client_loop(
                     } => {
                         state.endpoint_mouse_capture_requested = enabled;
                         state.endpoint_sgr_pixels_requested = sgr_pixels;
-                        let enabled =
-                            effective_mouse_capture(enabled, state.direct_mouse_capture_preference);
-                        let next_sgr_pixels = effective_sgr_pixel_mouse(
-                            enabled,
-                            sgr_pixels,
-                            state.pixel_mouse_available(),
-                        );
-                        let mouse_mode_changed = enabled != state.mouse_capture_active
-                            || next_sgr_pixels != host_sgr_pixels_active.load(Ordering::Acquire);
                         #[cfg(windows)]
                         if enabled && is_ssh_session() {
                             _terminal_guard
                                 .recover_windows_virtual_terminal_input()
                                 .map_err(ClientError::ConnectionFailed)?;
                         }
-                        if mouse_mode_changed {
-                            set_mouse_capture(enabled, next_sgr_pixels)
-                                .map_err(ClientError::ConnectionFailed)?;
-                        }
+                        shell_runtime::apply_mouse_modes(
+                            &mut state,
+                            &host_mouse_capture_active,
+                            &host_sgr_pixels_active,
+                        )?;
                         #[cfg(windows)]
-                        if enabled && !is_ssh_session() {
+                        if state.mouse_capture_active && !is_ssh_session() {
                             _terminal_guard
                                 .recover_windows_virtual_terminal_input()
                                 .map_err(ClientError::ConnectionFailed)?;
                         }
-                        state.mouse_capture_active = enabled;
-                        host_mouse_capture_active.store(enabled, Ordering::Release);
-                        host_sgr_pixels_active.store(next_sgr_pixels, Ordering::Release);
                     }
                     ServerMessage::DirectTerminalKeyboardProtocol {
                         flags,
@@ -2314,6 +2357,23 @@ async fn run_client_loop(
                                         generation,
                                         projection,
                                     );
+                                }
+                                continue;
+                            }
+                            Ok(endpoint::EndpointControlMessage::LayoutWritten(written)) => {
+                                let says = state.shell.as_mut().is_some_and(|shell| {
+                                    shell.receive_layout_written(&endpoint_id, generation, written)
+                                });
+                                let (cols, rows) = state.reported_size;
+                                let frame = state.shell.as_mut().filter(|_| says);
+                                if let Some(frame) = frame.and_then(|shell| shell.compose(cols, rows)) {
+                                    state.present_frame(frame);
+                                }
+                                continue;
+                            }
+                            Ok(endpoint::EndpointControlMessage::Placed(placed)) => {
+                                if let Some(shell) = state.shell.as_mut() {
+                                    shell.far_is_placed(&endpoint_id, generation, placed);
                                 }
                                 continue;
                             }
@@ -2384,14 +2444,14 @@ async fn run_client_loop(
                                 scheduled_activation = Some(event);
                             }
                         }
-                        if endpoint_id.is_local() && !projection_pending {
+                        if !projection_pending {
                             if let Some(shell) = state
                                 .shell
                                 .as_mut()
                                 .filter(|s| s.launch_workspace.is_some())
                             {
                                 let outcome = shell
-                                    .resolve_launch_workspace()
+                                    .resolve_launch_workspace(now)
                                     .map_err(ClientError::Workspace)?;
                                 let _ = dispatch_client_shell_actions(
                                     outcome.actions,
@@ -2561,16 +2621,18 @@ async fn run_client_loop(
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let mut outcome = shell.tick_selection_autoscroll(now);
                         for expired in expired_endpoints {
-                            if !shell.endpoint_is_active(&expired.endpoint_id) {
-                                continue;
-                            }
-                            let (repaint, actions) = shell.handle_endpoint_result(
+                            let (repaint, actions) = shell.request_answered(
+                                &expired.endpoint_id,
                                 &expired.boot_id,
                                 &expired.request_id,
                                 expired.result,
                             );
                             outcome.repaint |= repaint;
                             outcome.actions.extend(actions);
+                        }
+                        if shell.launch_is_due(now) {
+                            let launched = shell.resolve_launch_workspace(now).map_err(ClientError::Workspace)?;
+                            outcome.actions.extend(launched.actions);
                         }
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint

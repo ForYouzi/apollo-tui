@@ -2,7 +2,9 @@
 //! finds the agents among them under the agent that started them, looks at one over the tab, and
 //! can give it a tab.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -63,6 +65,74 @@ pub(crate) struct ChildAgent {
     pub starter: Starter,
     /// It lives on when that one ends.
     pub goes_on: bool,
+    /// The one where it all began runs on another machine.
+    pub is_from_far: bool,
+}
+
+/// The cores that the core of this process has names for. It says a starter on one of them with
+/// that name. Only a helper with such a starter makes it worth asking.
+static KNOWN_CORES: Mutex<KnownCores> = Mutex::new(KnownCores::new());
+
+struct KnownCores {
+    ids: BTreeMap<String, String>,
+    /// The names that core was asked about, and answered.
+    answered: BTreeSet<String>,
+    /// Those that somebody asks about now.
+    asking: BTreeSet<String>,
+}
+
+impl KnownCores {
+    const fn new() -> Self {
+        Self { ids: BTreeMap::new(), answered: BTreeSet::new(), asking: BTreeSet::new() }
+    }
+
+    /// Whether one of these is new. Then whoever asked here asks core.
+    fn takes(&mut self, names: &BTreeSet<String>) -> bool {
+        let is_new = names.iter().any(|name| !self.answered.contains(name) && !self.asking.contains(name));
+        if is_new {
+            self.asking.extend(names.iter().cloned());
+        }
+        is_new
+    }
+}
+
+/// Asks until there is an answer, with a longer and longer pause: without it a helper would stand
+/// below nobody, and a close of its starter would not name it.
+fn learn_cores(
+    known: &Mutex<KnownCores>,
+    names: BTreeSet<String>,
+    mut ask: impl FnMut() -> Option<BTreeMap<String, String>>,
+    mut pause: impl FnMut(Duration),
+) {
+    let mut wait = Duration::from_secs(1);
+    let ids = loop {
+        match ask() {
+            Some(ids) => break ids,
+            None => pause(wait),
+        }
+        wait = (wait * 2).min(Duration::from_secs(30));
+    };
+    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    known.ids = ids;
+    known.asking.retain(|name| !names.contains(name));
+    known.answered.extend(names);
+}
+
+pub(super) fn known_cores() -> BTreeMap<String, String> {
+    KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner).ids.clone()
+}
+
+/// The name of a core in the address of a starter, if it is not its id.
+fn name_of_core(starter: &str) -> Option<&str> {
+    let (core, _) = starter.split_once('/')?;
+    let is_id = core.len() == 32 && core.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (!is_id).then_some(core)
+}
+
+/// Whether this terminal runs on the machine of another core: then its id comes first, or the name
+/// that the core here has for it.
+fn is_far(id: &str) -> bool {
+    id.contains('/')
 }
 
 /// The pane that shows a terminal, or the id that a child has in place of one.
@@ -71,14 +141,14 @@ pub(super) fn pane_showing(state: &AppState, id: &TerminalId) -> Option<PaneId> 
     pane_of_terminal(state, id).or_else(|| Some(state.children.iter().find(child)?.pane_id))
 }
 
-/// Who started `id`, up to the first one with a place. None when that way ends somewhere else.
+/// Who started `id`, up to the first one with a place, or on another machine. None when that way ends somewhere else.
 fn starters(records: &Records, id: &str, placed: &HashSet<&str>) -> Option<Vec<TerminalId>> {
     let mut found = Vec::new();
     let mut record = records.get(id)?;
     while found.len() < CHAIN_MAX {
         let parent = record.parent.as_deref()?;
         found.push(TerminalId::of_core(parent));
-        if placed.contains(parent) {
+        if placed.contains(parent) || is_far(parent) {
             return Some(found);
         }
         record = records.get(parent).filter(|record| record.pid.is_some())?;
@@ -152,11 +222,43 @@ impl App {
         given.or_else(|| self.name_from_starter(id))
     }
 
+    /// Asks core which machines have these names, until it says so once for each name.
+    fn ask_who_has(&self, names: BTreeSet<String>) {
+        let Some(core) = self.core().filter(|_| !names.is_empty()) else { return };
+        if !KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner).takes(&names) {
+            return;
+        }
+        let (dirty, notify) = (self.render_dirty.clone(), self.render_notify.clone());
+        let given_back = names.clone();
+        let asks = move || {
+            let ask = || {
+                let answer = core.call("machine.list", json!({})).ok()?;
+                let machines = answer["machines"].as_array()?.iter();
+                let named = |machine: &serde_json::Value| {
+                    let text = |key: &str| machine[key].as_str().map(str::to_owned);
+                    Some((text("name")?, text("id").filter(|id| !id.is_empty())?))
+                };
+                Some(machines.filter_map(named).collect())
+            };
+            learn_cores(&KNOWN_CORES, names, ask, std::thread::sleep);
+            dirty.request_generic();
+            notify.notify_one();
+        };
+        if crate::thread_spawn::spawn_named("apollo-cores", asks).is_err() {
+            let mut known = KNOWN_CORES.lock().unwrap_or_else(PoisonError::into_inner);
+            known.asking.retain(|name| !given_back.contains(name));
+        }
+    }
+
     /// Finds the programs that the panes started, and forgets those that ended.
     pub(super) fn follow_children(&mut self) {
         let Some(on) = &mut self.on_core else { return };
         on.look_for_orphans = true;
         let next = children(&on.agents.records, &self.state);
+        let starters = next.iter().filter_map(|child| child.starters.last());
+        let names: BTreeSet<String> =
+            starters.filter_map(|id| name_of_core(id.as_str())).map(str::to_owned).collect();
+        self.ask_who_has(names);
         if next == self.state.children {
             return;
         }
@@ -258,6 +360,13 @@ impl App {
     }
 
     /// The agents among the children. Each comes after the one that started it.
+    /// The programs without a pane that end when these do.
+    pub(crate) fn children_that_end_with(&self, ends: &HashSet<TerminalId>) -> Vec<TerminalId> {
+        let children = self.state.children.iter().filter(|child| !self.goes_on(child));
+        let below = children.filter(|child| child.starters.iter().any(|starter| ends.contains(starter)));
+        below.map(|child| child.terminal_id.clone()).collect()
+    }
+
     pub(crate) fn child_agents(&self) -> Vec<ChildAgent> {
         let children = self.state.children.iter();
         children
@@ -267,6 +376,7 @@ impl App {
                     info: self.child_info(&child.terminal_id)?,
                     starter: self.starter_of(child)?,
                     goes_on: self.goes_on(child),
+                    is_from_far: child.starters.last().is_some_and(|id| is_far(id.as_str())),
                 })
             })
             .collect()
@@ -284,6 +394,11 @@ impl App {
                 },
             })
             .collect()
+    }
+
+    pub(super) fn is_from_far(&self, id: &TerminalId) -> bool {
+        let first = self.child(id).and_then(|child| child.starters.last());
+        first.is_some_and(|first| is_far(first.as_str()))
     }
 
     /// The next agent above a child, or the pane where a person started it.
@@ -311,6 +426,10 @@ impl App {
     }
 
     fn starter(&self, id: &TerminalId) -> Option<Starter> {
+        if is_far(id.as_str()) {
+            // Only a window that has both machines knows what it is called.
+            return Some(Starter { id: id.to_string(), name: id.to_string() });
+        }
         let pane = pane_of_terminal(&self.state, id);
         let pane = pane.and_then(|pane| self.public_pane_id(self.find_pane(pane)?.0, pane));
         Some(Starter {
@@ -353,6 +472,15 @@ impl App {
     /// The workspace that a child belongs to: that of the pane where it all began.
     fn home_of(&self, child: &Child) -> Option<String> {
         let first = child.starters.last()?;
+        if is_far(first.as_str()) {
+            // The part here of the workspace that it has the mark of.
+            let record = self.on_core.as_ref()?.agents.record(child.terminal_id.as_str())?;
+            let group = record.label(apollo_layout::GROUP_LABEL)?;
+            let shared = self.layout_for_windows()?;
+            let mut parts = shared.layout.workspaces.iter();
+            let part = parts.find(|space| space.group().is_some_and(|mark| mark.id == group))?;
+            return Some(part.id.clone());
+        }
         let pane_id = pane_of_terminal(&self.state, first)?;
         if let Some((ws_idx, _)) = self.find_pane(pane_id) {
             return Some(self.public_workspace_id(ws_idx));
@@ -404,21 +532,41 @@ impl App {
     /// Whether a program ends together with the one that started it. One that goes on alone comes
     /// back with core, as every pane does.
     pub(super) fn tie(&mut self, id: &TerminalId, ties: bool) {
-        let Some(core) = self.core() else { return };
-        let keep = json!({"terminal": id.as_str(), "keep": !ties, "outlive_parent": !ties});
-        let untied = if ties { "" } else { "1" };
-        let label = json!({"terminal": id.as_str(), "labels": {UNTIED: untied}});
         // Whoever sees the label can rely on it.
-        let done = core
-            .call("terminal.keep", keep)
-            .and_then(|_| core.call("terminal.label", label));
-        match done {
-            Ok(record) => self.take_record(&record),
-            Err(error) => crate::logging::core_failed!(
-                error,
-                "core doesn't know whether {} goes on alone",
-                crate::logging::terminal(id.as_str())
-            ),
+        if self.outlives(id, !ties) {
+            self.say_untied(id, !ties);
+        }
+    }
+
+    /// Whether core says that this program goes on without its starter, or ends with it again.
+    pub(super) fn outlives(&mut self, id: &TerminalId, goes_on: bool) -> bool {
+        let keep = json!({"terminal": id.as_str(), "keep": goes_on, "outlive_parent": goes_on});
+        self.tell_about(id, "terminal.keep", keep)
+    }
+
+    /// The label says that it has a place of its own. On one without a pane it would let a repair of
+    /// the other client tie it to its starter again, so it comes after the pane.
+    pub(super) fn say_untied(&mut self, id: &TerminalId, is_untied: bool) -> bool {
+        let untied = if is_untied { "1" } else { "" };
+        let label = json!({"terminal": id.as_str(), "labels": {UNTIED: untied}});
+        self.tell_about(id, "terminal.label", label)
+    }
+
+    fn tell_about(&mut self, id: &TerminalId, method: &str, params: serde_json::Value) -> bool {
+        let Some(core) = self.core() else { return false };
+        match core.call(method, params) {
+            Ok(record) => {
+                self.take_record(&record);
+                true
+            }
+            Err(error) => {
+                crate::logging::core_failed!(
+                    error,
+                    "core doesn't know whether {} goes on alone",
+                    crate::logging::terminal(id.as_str())
+                );
+                false
+            }
         }
     }
 
@@ -459,7 +607,7 @@ impl App {
             record.pid.is_some()
                 && !record.ends_with_parent
                 && record.label(POPUP_OF_APP).is_none()
-                && starter.is_some_and(|starter| !lives(starter))
+                && starter.is_some_and(|starter| !is_far(starter) && !lives(starter))
                 && !layout.closing.contains_key(*id)
         });
         let ids = candidates.map(|(id, _)| TerminalId::of_core(id));
@@ -622,9 +770,12 @@ impl App {
             Method::AgentFocus(target) => self.child_target(&target.target).is_none(),
             Method::WorkspaceFocus(_) | Method::TabFocus(_) | Method::PaneFocusDirection(_) => true,
             Method::WorkspaceCreate(params) => params.focus,
+            Method::WorkspaceAddPart(params) => params.focus,
             Method::TabCreate(params) => params.focus,
             Method::PaneSplit(params) => params.focus,
             Method::AgentReattach(params) => params.focus,
+            Method::TabJoin(params) => params.focus,
+            Method::PaneStep(params) => params.focus,
             _ => false,
         };
         if goes {
@@ -648,5 +799,37 @@ fn without_pane(child: Child, home: Option<String>) -> DetachedTerminalState {
         seen: true,
         detached_at_unix_ms: super::agents::current_unix_ms(),
         was: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_of_a_machine_is_asked_about_until_core_answers() {
+        let known = Mutex::new(KnownCores::new());
+        let names = BTreeSet::from(["hawk".to_owned()]);
+        let takes = || known.lock().unwrap().takes(&names);
+        assert!(takes());
+        assert!(!takes(), "somebody asks already");
+        let (mut left, mut pauses) = (2, Vec::new());
+        let ask = || {
+            assert!(!takes());
+            left -= 1;
+            (left < 0).then(|| BTreeMap::from([("hawk".into(), "1f".into())]))
+        };
+        learn_cores(&known, names.clone(), ask, |pause| pauses.push(pause.as_secs()));
+        assert_eq!(pauses, [1, 2], "a call that failed is no answer");
+        assert_eq!(known.lock().unwrap().ids["hawk"], "1f");
+        assert!(!takes(), "it is known");
+        assert!(known.lock().unwrap().takes(&BTreeSet::from(["owl".to_owned()])));
+    }
+
+    #[test]
+    fn a_name_is_told_from_an_id() {
+        assert_eq!(name_of_core("hawk/t1"), Some("hawk"));
+        assert_eq!(name_of_core("fc6c89df8ae41e0bab925af581f66e6c/t1"), None);
+        assert_eq!(name_of_core("t1"), None);
     }
 }

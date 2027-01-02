@@ -313,6 +313,7 @@ fn a_person_closes_one_client_and_goes_on_in_the_other() {
             worktree: None,
             asked_for: None,
             tab_asked_for: None,
+            group: None,
             at: None,
         };
         let (shop, one) = app.starts("op-1", "one-of-app", &folder, new("shop"));
@@ -754,6 +755,7 @@ fn a_script_hears_what_the_app_changes() {
     app.does(&Intent::Close {
         what: What::Tab(tab.id),
         by: Writer::here("another"),
+        named: None,
         layout: None,
         now_ms: now_ms(),
     });
@@ -900,7 +902,8 @@ fn a_program_with_a_pane_stays_when_its_starter_ends() {
         return;
     };
     let core = world.core.join("apollo-core");
-    let start = format!("{} run --bg sleep 300; exec sleep 300", core.display());
+    // Core can be installed in a folder with a space in its name.
+    let start = format!("'{}' run --bg sleep 300; exec sleep 300", core.display());
     let run = json!({"argv": ["/bin/sh", "-c", start], "no_parent": true});
     let starter = world.call("terminal.run", run)["address"].take();
     let mut found = None;
@@ -927,6 +930,7 @@ fn a_program_with_a_pane_stays_when_its_starter_ends() {
             worktree: None,
             asked_for: None,
             tab_asked_for: None,
+            group: None,
             at: None,
         },
     };

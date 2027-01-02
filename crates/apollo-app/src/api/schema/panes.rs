@@ -91,6 +91,19 @@ crate::cli::projection::cli_params! {
     }
 }
 
+/// The pane goes one step to this side, which can change the splits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneStepParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    pub direction: PaneDirection,
+    /// It goes to this side of that pane instead, which can be in another tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside_pane_id: Option<String>,
+    #[serde(default)]
+    pub focus: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PaneMoveDestination {
@@ -616,6 +629,10 @@ pub struct PaneMoveResult {
 pub enum PaneMoveReason {
     SameTab,
     ZoomedTab,
+    /// The pane is at the edge of its tab on that side.
+    Edge,
+    /// Its tab has no other pane.
+    OnlyPane,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

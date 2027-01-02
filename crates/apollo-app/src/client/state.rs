@@ -47,6 +47,8 @@ pub(super) struct ClientState {
     pub(super) shell_mouse_capture_preference: bool,
     pub(super) direct_keyboard_protocol: crate::terminal_modes::DirectHostKeyboardState,
     pub(super) pane_keyboard_report_all: bool,
+    /// What the programs of far panes want of the terminal, as it was applied last.
+    pub(super) far_modes: super::shell::FarModes,
     pub(super) keyboard_report_all_active: bool,
     pub(super) reported_size: (u16, u16),
     pub(super) reported_cell_size: (u32, u32),
@@ -78,8 +80,6 @@ pub(super) struct ClientState {
     /// During a source-off-first handoff the currently blitted frame remains authoritative until
     /// an acknowledged target snapshot/surface pair commits.
     pub(super) presentation_frozen: bool,
-    /// When keys for a pane were dropped last whose line did not end yet.
-    pub(super) dropped_line: Option<std::time::Instant>,
     /// Latest explicit Local selection awaiting this client's replacement Local connection.
     pub(super) deferred_local_activation: Option<endpoint::EndpointActivationIntent>,
     pub(super) draw_host_cursor: bool,
@@ -108,6 +108,9 @@ pub(super) struct ClientState {
 
 impl Drop for ClientState {
     fn drop(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            shell.keep_last_seen(std::time::Instant::now(), true);
+        }
         if self.attach_escape.is_some() {
             let _ = crate::terminal_modes::set_direct_host_keyboard_protocol(
                 &mut io::stdout(),
@@ -137,6 +140,7 @@ impl ClientState {
             shell_mouse_capture_preference: false,
             direct_keyboard_protocol: Default::default(),
             pane_keyboard_report_all: false,
+            far_modes: Default::default(),
             keyboard_report_all_active: false,
             reported_size: (100, 30),
             reported_cell_size: (0, 0),
@@ -161,7 +165,6 @@ impl ClientState {
             redraw_on_focus_gained: false,
             repaint_pending: false,
             presentation_frozen: false,
-            dropped_line: None,
             deferred_local_activation: None,
             draw_host_cursor: false,
             detached_process_children: Vec::new(),
@@ -372,6 +375,39 @@ impl ClientState {
         if switching {
             self.present_frame(frame);
         } else {
+            self.present_frozen_chrome(frame);
+        }
+    }
+
+    /// See [`ClientShellState::machine_change`]. What it says must show in the middle of a switch
+    /// too, or a person types on and nobody gets it.
+    pub(super) fn settle_machine_change(
+        &mut self,
+        goes_on: bool,
+        takes_keys: bool,
+        now: std::time::Instant,
+    ) {
+        if let Some(shell) = self.shell.as_mut() {
+            let is_told = shell.machine_change(goes_on, takes_keys, now);
+            self.draw_told(is_told);
+        }
+    }
+
+    /// The keys that waited, once what they are for is there.
+    pub(super) fn typed_ahead(&mut self, now: std::time::Instant) -> Option<Vec<crate::raw_input::RawInputEvent>> {
+        let shell = self.shell.as_mut()?;
+        let keys = shell.typed_ahead(now);
+        let is_told = shell.take_told();
+        self.draw_told(is_told);
+        keys
+    }
+
+    fn draw_told(&mut self, is_told: bool) {
+        let (cols, rows) = self.reported_size;
+        let Some(shell) = self.shell.as_mut().filter(|_| is_told) else {
+            return;
+        };
+        if let Some(frame) = shell.compose(cols, rows) {
             self.present_frozen_chrome(frame);
         }
     }

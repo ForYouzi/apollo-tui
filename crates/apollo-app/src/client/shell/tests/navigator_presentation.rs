@@ -1116,6 +1116,8 @@ fn rejected_palette_activation_notifies_without_capturing_input_or_sending_to_re
     assert!(local.lock().unwrap().is_empty() && remote.lock().unwrap().is_empty());
     let shell = state.shell.as_mut().unwrap();
     assert!(shell.overlay.is_none() && shell.visible_endpoint_notice.is_some());
+    // As the main loop does in its next round, where no change goes on.
+    shell.machine_change(false, true, std::time::Instant::now());
     shell.handle_input_bytes(b"\x1b");
     let next = shell.handle_input_bytes(b"y");
     assert!(

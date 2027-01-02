@@ -4,13 +4,18 @@ use crate::{api::schema::AgentStatus, config::AgentPanelSortConfig};
 use std::time::Instant;
 use tree_age::{Age, Ages};
 
+/// The folds of the list by workspace are kept apart from those of each machine.
+pub(super) const BY_SPACE: &str = "by workspace";
+
 #[path = "roster.rs"]
 mod roster;
-pub(super) use roster::{MachineTitle, Roster, RosterEntry};
+pub(super) use roster::by_space::BySpace;
+pub(super) use roster::{Chip, MachineTitle, Roster, RosterEntry, RosterPane};
 #[path = "pane_details.rs"]
 pub(super) mod pane_details;
 pub(super) use pane_details::TerminalDetail;
-use pane_details::{detached_workspace, terminal_name};
+use pane_details::detached_workspace;
+pub(in crate::client::shell) use pane_details::terminal_name;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TreeId {
@@ -140,6 +145,10 @@ impl TreeId {
                 };
                 let mut agents = s.agents.iter().filter(|a| a.pane_id == *pane_id);
                 if tab.is_empty() {
+                    let mut far = endpoint.facts.iter().flat_map(|facts| &facts.from_far);
+                    if far.any(|far| far.agent.pane_id == *pane_id) {
+                        return true;
+                    }
                     return unique(agents)
                         .is_some_and(|a| !a.has_pane() && a.workspace_id == *workspace);
                 }
@@ -223,11 +232,15 @@ impl FocusPane {
         tree: &Tree,
     ) -> Option<Self> {
         let workspaces = &endpoint.snapshot.as_deref()?.workspaces;
-        let ws = unique(workspaces.iter().filter(|w| w.workspace_id == agent.workspace_id))?;
+        // One from another machine belongs to no workspace here.
+        let ws = unique(workspaces.iter().filter(|w| w.workspace_id == agent.workspace_id));
+        if ws.is_none() && !agent.workspace_id.is_empty() {
+            return None;
+        }
         Some(Self {
             id: TreeId::agent(endpoint, agent),
             name: short_name(endpoint.facts.as_deref(), agent).to_owned(),
-            workspace_label: ws.label.clone(),
+            workspace_label: ws.map(|ws| ws.label.clone()).unwrap_or_default(),
             workspace_ink: None,
             cli: cli_kind(agent),
             status: Some(agent.agent_status),
@@ -236,12 +249,19 @@ impl FocusPane {
         })
     }
 
-    fn from_endpoint(endpoint: &ClientShellEndpoint, tree: &Tree) -> Option<Self> {
-        if endpoint.status != ClientEndpointStatus::Online {
+    /// The pane with the focus. One that shows a program of another machine is that program.
+    fn from_endpoint(
+        endpoint: &ClientShellEndpoint,
+        tree: &Tree,
+        far: Option<(&ClientShellEndpoint, &str)>,
+    ) -> Option<Self> {
+        let is_far = far.is_some();
+        let (endpoint, far) = far.map_or((endpoint, None), |(endpoint, pane)| (endpoint, Some(pane)));
+        if !is_far && endpoint.status != ClientEndpointStatus::Online {
             return None;
         }
         let s = endpoint.snapshot.as_deref()?;
-        let pane_id = s.focused_pane_id.as_deref()?;
+        let pane_id = far.or(s.focused_pane_id.as_deref())?;
         let pane = unique(s.panes.iter().filter(|p| p.pane_id == pane_id))?;
         let tab = unique(s.tabs.iter().filter(|t| t.tab_id == pane.tab_id))?;
         let ws = unique(
@@ -249,10 +269,9 @@ impl FocusPane {
                 .iter()
                 .filter(|w| w.workspace_id == pane.workspace_id),
         )?;
-        if tab.workspace_id != ws.workspace_id
-            || s.focused_workspace_id.as_deref() != Some(&ws.workspace_id)
-            || s.focused_tab_id.as_deref() != Some(&tab.tab_id)
-        {
+        let is_in_front = s.focused_workspace_id.as_deref() == Some(&ws.workspace_id)
+            && s.focused_tab_id.as_deref() == Some(&tab.tab_id);
+        if tab.workspace_id != ws.workspace_id || !(is_far || is_in_front) {
             return None;
         }
         let mut agents = s.agents.iter().filter(|a| a.pane_id == pane_id);
@@ -295,6 +314,18 @@ fn parse_detached_status(status: &str) -> AgentStatus {
         "done" => AgentStatus::Done,
         _ => AgentStatus::Unknown,
     }
+}
+
+/// The panes that are no terminals in the lists: every detected agent occupies its pane, even when
+/// a custom view hides it, and a pane that shows a program of another machine has none of its own.
+pub(super) fn no_terminals<'a>(
+    endpoint: &'a ClientShellEndpoint,
+    snapshot: &'a ClientShellSnapshot,
+) -> HashSet<&'a str> {
+    let shared = endpoint.facts.as_deref().and_then(|facts| facts.shared.as_ref());
+    let panes = shared.into_iter().flat_map(|shared| shared.layout.panes());
+    let places = panes.filter(|(.., pane)| pane.shows().is_some()).map(|(_, _, id, _)| id);
+    snapshot.agents.iter().map(|agent| agent.pane_id.as_str()).chain(places).collect()
 }
 
 /// What people read as the name of what runs in a pane.
@@ -359,6 +390,24 @@ pub(super) fn agent_label(a: &crate::protocol::ClientShellAgent) -> &str {
     .unwrap_or("agent")
 }
 
+/// The branch of a workspace, unless its name says it, and how far that is from its remote.
+fn git_text(workspace: &crate::protocol::ClientShellWorkspace, label: &str) -> String {
+    use std::fmt::Write as _;
+    let says_more = |branch: &&str| {
+        !branch.is_empty() && *branch != label && branch.strip_prefix("worktree/") != Some(label)
+    };
+    let mut git = workspace.branch.as_deref().filter(says_more).unwrap_or_default().to_owned();
+    if let Some((ahead, behind)) = workspace.git_ahead_behind {
+        if ahead > 0 {
+            let _ = write!(git, " ↑{ahead}");
+        }
+        if behind > 0 {
+            let _ = write!(git, " ↓{behind}");
+        }
+    }
+    git
+}
+
 #[derive(Default)]
 pub(super) struct Tree {
     pub(super) highlights: tree_render::TreeHighlights,
@@ -368,6 +417,8 @@ pub(super) struct Tree {
     pub focus: Option<FocusPane>,
     pub workspace_only: bool,
     pub(super) pin: Option<WorkspaceNavigationTarget>,
+    /// The core of the pinned workspace. Another one has other things with the same ids.
+    pub(super) pin_core: Option<String>,
     pub(super) pending_pin: Option<workspace_pin::PendingPin>,
     pub roster: Roster,
     pub(super) index_preview: Option<TreeId>,
@@ -376,6 +427,10 @@ pub(super) struct Tree {
     pub(super) hover: Option<TreeId>,
     pub(super) dirty: bool,
     sort: Option<AgentPanelSortConfig>,
+    group_by: Option<crate::config::SidebarGroupByConfig>,
+    pub(super) spaces: super::spaces::Spaces,
+    /// When a machine that is out of reach is so for long enough to say it.
+    pub(super) away_at: Option<Instant>,
     pub(super) folded: HashSet<TreeId>,
     pub(super) times: HashMap<ClientEndpointId, Ages>,
     pub(super) deadline: Option<Instant>,
@@ -427,6 +482,14 @@ impl ClientShellState {
         Some(soonest.map_or(next, |at| next.max(at)))
     }
     pub(crate) fn tick_tree_age(&mut self, now: Instant) -> bool {
+        if self.tree.away_at.is_some_and(|at| now >= at) {
+            self.tree.away_at = None;
+            self.tree.dirty = true;
+            return true;
+        }
+        if self.hits.veils_change.take_if(|at| now >= *at).is_some() {
+            return true;
+        }
         if self.tree.deadline.is_some_and(|d| now >= d) {
             self.tree.deadline = None;
             self.tree.ticked_at = Some(now);
@@ -436,9 +499,12 @@ impl ClientShellState {
     }
     pub(super) fn project_tree(&mut self) {
         self.tree.highlights.refresh(&self.config.palette);
-        if !self.tree.dirty && self.tree.sort == Some(self.config.agent_panel_sort) {
+        let group_by = self.config.sidebar_group_by;
+        let same = self.tree.sort == Some(self.config.agent_panel_sort) && self.tree.group_by == Some(group_by);
+        if !self.tree.dirty && same {
             return;
         }
+        self.tree.group_by = Some(group_by);
         self.tree.sort = Some(self.config.agent_panel_sort);
         self.tree.dirty = false;
         #[cfg(test)]
@@ -451,10 +517,17 @@ impl ClientShellState {
             .find(|e| e.endpoint_id == self.active_endpoint_id);
         let peeked = self.peeked_id();
         let mut focus = active.and_then(|e| {
-            let agents = &e.snapshot.as_deref()?.agents;
-            match agents.iter().find(|a| Some(&a.pane_id) == peeked.as_ref()) {
+            match peeked.as_deref().and_then(|id| e.agent(id)) {
                 Some(agent) => FocusPane::of_child(e, agent, &self.tree),
-                None => FocusPane::from_endpoint(e, &self.tree),
+                None => {
+                    let place = e.snapshot.as_deref()?.focused_pane_id.as_deref();
+                    let far = place.and_then(|place| self.far_target(place));
+                    let far = far.as_ref().and_then(|(machine, pane)| {
+                        let there = self.endpoints.iter().find(|one| one.endpoint_id == *machine)?;
+                        Some((there, pane.as_str()))
+                    });
+                    FocusPane::from_endpoint(e, &self.tree, far)
+                }
             }
         });
         let pin = self.tree.pin.as_ref();
@@ -477,7 +550,9 @@ impl ClientShellState {
             });
         let in_scope = |endpoint: &ClientEndpointId, ws: &str| {
             !workspace_only
-                || (endpoint == scoped_endpoint && scope.is_some_and(|w| w.workspace_id == ws))
+                || scope.is_some_and(|w| {
+                    spaces::is_one(&self.endpoints, (scoped_endpoint, &w.workspace_id), (endpoint, ws))
+                })
         };
         let view = aggregate_navigation::active_agent_view(active);
         let server_sorted = matches!(view,Some(Ok(Some(v))) if !v.sort.is_empty());
@@ -502,25 +577,51 @@ impl ClientShellState {
             &self.active_endpoint_id,
             AgentPanelSortConfig::Spaces,
         );
-        let workspace_inks = roster::workspace_inks(&self.endpoints, &self.sidebar_memory);
+        let now = Instant::now();
+        let by_space = group_by == crate::config::SidebarGroupByConfig::Workspace;
+        let spaces = spaces::Spaces::of(&self.endpoints);
+        let helpers = spaces::far_helpers(&self.endpoints);
+        let mut workspace_inks = roster::workspace_inks(&self.endpoints, &self.sidebar_memory);
+        spaces.share_inks(&mut workspace_inks);
         if let Some(focus) = focus.as_mut() {
             focus.workspace_ink = self
                 .endpoints
                 .iter()
-                .position(|e| e.endpoint_id == self.active_endpoint_id)
+                .position(|e| &e.endpoint_id == focus.id.target.endpoint())
                 .zip(focus.id.parent.as_ref())
                 .and_then(|(i, parent)| workspace_inks.get(&(i, parent.0.as_str())).copied());
         }
-        let mut roster = Roster::project(
-            &self.endpoints,
-            &workspace_inks,
-            &agent_rows,
-            &self.tree,
-            focus.as_ref(),
-            in_scope,
-            &self.active_endpoint_id,
-            workspace_only,
-        );
+        let mut roster = if by_space {
+            let scoped_at = self.endpoints.iter().position(|e| &e.endpoint_id == scoped_endpoint);
+            let only = scope.zip(scoped_at).and_then(|(w, at)| spaces.position(at, &w.workspace_id));
+            let of = BySpace {
+                endpoints: &self.endpoints,
+                spaces: &spaces,
+                inks: &workspace_inks,
+                agents: &agent_rows,
+                helpers: &helpers,
+                tree: &self.tree,
+                focus: focus.as_ref(),
+                front: (&self.active_endpoint_id, active),
+                only,
+                has_own_order: server_sorted,
+                folded: &|key| self.sidebar_memory.is_folded(BY_SPACE, key),
+                now,
+            };
+            Roster::by_space(&of)
+        } else {
+            Roster::project(
+                &self.endpoints,
+                &workspace_inks,
+                &agent_rows,
+                &self.tree,
+                focus.as_ref(),
+                in_scope,
+                &self.active_endpoint_id,
+                workspace_only,
+                (&spaces, &helpers, now),
+            )
+        };
         for row in agent_rows {
             if row.endpoint.stale() {
                 continue;
@@ -626,12 +727,7 @@ impl ClientShellState {
                 .iter()
                 .map(|tab| (tab.tab_id.as_str(), tab))
                 .collect();
-            // Every detected agent occupies its pane, even when a custom view hides it.
-            let occupied: HashSet<_> = s
-                .agents
-                .iter()
-                .map(|agent| agent.pane_id.as_str())
-                .collect();
+            let occupied = no_terminals(e, s);
             let mut plain = HashMap::<&str, Vec<_>>::new();
             for pane in &s.panes {
                 if !occupied.contains(pane.pane_id.as_str())
@@ -666,7 +762,7 @@ impl ClientShellState {
             let shown_indices: HashSet<usize> = shown_entries.iter().map(|entry| entry.index).collect();
             for (ws_index, w) in s.workspaces.iter().enumerate() {
                 if shown_indices.contains(&ws_index)
-                    || pin.is_some_and(|p| !p.matches(id, &w.workspace_id))
+                    || !self.pin_has(id, &w.workspace_id)
                 {
                     continue;
                 }
@@ -680,7 +776,7 @@ impl ClientShellState {
             }
             for entry in shown_entries {
                 let w = &s.workspaces[entry.index];
-                if pin.is_some_and(|p| !p.matches(id, &w.workspace_id)) {
+                if !self.pin_has(id, &w.workspace_id) {
                     continue;
                 }
                 let workspace_ink = workspace_inks.get(&(i, w.workspace_id.as_str())).copied();
@@ -719,26 +815,9 @@ impl ClientShellState {
                         status = a.agent_status;
                     }
                 }
-                let label = w.label.as_str();
-                let mut git = w
-                    .branch
-                    .as_deref()
-                    .filter(|branch| {
-                        !branch.is_empty()
-                            && *branch != label
-                            && branch.strip_prefix("worktree/") != Some(label)
-                    })
-                    .unwrap_or_default()
-                    .to_owned();
-                if let Some((ahead, behind)) = w.git_ahead_behind {
-                    use std::fmt::Write as _;
-                    if ahead > 0 {
-                        let _ = write!(git, " ↑{ahead}");
-                    }
-                    if behind > 0 {
-                        let _ = write!(git, " ↓{behind}");
-                    }
-                }
+                let space = spaces.of_part(i, &w.workspace_id);
+                let label = space.map_or(w.label.as_str(), |space| space.name.as_str());
+                let git = git_text(w, label);
                 if fold || parent_folded {
                     collapsed_roster.insert(target.clone());
                 }
@@ -805,11 +884,11 @@ impl ClientShellState {
             }
             if let Some(facts) = e.facts.as_deref() {
                 for detached in &facts.detached_agents {
-                    if pin.is_some_and(|p| {
+                    if pin.is_some_and(|_| {
                         !detached
                             .origin_workspace_id
                             .as_deref()
-                            .is_some_and(|ws_id| p.matches(id, ws_id))
+                            .is_some_and(|ws_id| self.pin_has(id, ws_id))
                     }) {
                         continue;
                     }
@@ -856,17 +935,28 @@ impl ClientShellState {
         }
         // A collapsed machine remains reachable from the notebook. Reuse its
         // checked identity, badge and status row instead of a second renderer.
-        roster.add_fold_controls(
-            &rows,
-            &heights,
-            scoped_endpoint,
-            scope.map(|w| w.workspace_id.as_str()),
-            scope
-                .and_then(|w| w.worktree.as_ref())
-                .map(|g| g.key.as_str()),
-            workspace_only,
-            &collapsed_roster,
-        );
+        if by_space {
+            let machines = rows.iter().enumerate().filter(|(_, row)| {
+                matches!(row.kind, RowKind::Machine { .. }) && !row.id.target.endpoint().is_local()
+            });
+            roster.add_machines(machines.map(|(at, _)| at).collect());
+        } else {
+            roster.add_fold_controls(
+                &rows,
+                &heights,
+                in_scope,
+                |machine| {
+                    let mut all = self.endpoints.iter().filter(|one| one.endpoint_id == *machine);
+                    let mut all = all.by_ref().flat_map(|one| &one.snapshot).flat_map(|there| &there.workspaces);
+                    machine == scoped_endpoint || all.any(|one| in_scope(machine, &one.workspace_id))
+                },
+                scope
+                    .and_then(|w| w.worktree.as_ref())
+                    .map(|g| g.key.as_str()),
+                workspace_only,
+                &collapsed_roster,
+            );
+        }
         if self.tree_selecting() && self.tree.retired_at.is_none() {
             if let Some(id) = &self.tree.selected {
                 if !rows.iter().any(|r| &r.id == id) {
@@ -883,6 +973,15 @@ impl ClientShellState {
             self.tree.index_preview = None;
         }
         self.tree.roster = roster;
+        self.tree.spaces = spaces;
+        self.project_tab_bar(now);
+        let out_of_reach = self.endpoints.iter().filter(|e| {
+            spaces::is_listed(e) && e.reach() != ClientEndpointStatus::Online
+        });
+        self.tree.away_at = out_of_reach
+            .filter_map(|e| Some(e.away_since? + spaces::BLINK))
+            .filter(|at| *at > now)
+            .min();
         self.tree.rows = rows;
         self.tree.heights = heights;
         self.tree.compact_heights = compact_heights;

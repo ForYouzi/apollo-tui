@@ -88,7 +88,7 @@ fn opening_typing_and_closing_act_in_the_order_they_were_pressed() {
 }
 
 #[test]
-fn who_clicks_elsewhere_meanwhile_types_there_whole() {
+fn who_clicks_elsewhere_meanwhile_ends_no_old_line_there_and_types_the_next_one_whole() {
     let Some((world, window)) = desk("ahead-else") else {
         return;
     };
@@ -99,6 +99,10 @@ fn who_clicks_elsewhere_meanwhile_types_there_whole() {
     window.types("\x14echo half");
     // On the old program at the left.
     click(10);
+    // Without a pause this is still the line that nobody got.
+    window.types(" of it\r");
+    window.wait_for("Your keys were not sent");
+    std::thread::sleep(Duration::from_millis(1100));
     window.types("for the old one\r");
     wait_until("it arrives whole", || !file(&world, "old").is_empty());
     std::thread::sleep(Duration::from_secs(1));

@@ -219,14 +219,7 @@ impl App {
         if in_command() {
             return no_window(id);
         }
-        let is_focused = self.state.active == Some(ws_idx)
-            && self
-                .state
-                .workspaces
-                .get(ws_idx)
-                .and_then(crate::workspace::Workspace::focused_pane_id)
-                == Some(pane_id);
-        if !is_focused {
+        if self.state.pane_in_use() != Some((ws_idx, pane_id)) {
             return encode_error(id, "stale_pane_target", "pane is no longer focused");
         }
         match self.open_focused_scrollback_in_editor() {

@@ -209,7 +209,7 @@ fn keyboard_display_shift_arrows_resize_like_ctrl_arrows() {
 #[test]
 fn the_help_lists_every_prefix_and_the_keys_in_use() {
     let config = legacy_shell_config_with(
-        "[keys]\nprefix = ['ctrl+space', 'ctrl+s']\nswap_pane_left = ['prefix+f2', 'ctrl+f3']\nswap_pane_right = ''",
+        "[keys]\nprefix = ['ctrl+space', 'ctrl+s']\nmove_pane_left = ['prefix+f2', 'ctrl+f3']\nmove_pane_right = ''",
     );
     let help = ClientShellConfig::from_config(&config).command_help();
     let all: Vec<_> = help.into_iter().flat_map(|(_, entries)| entries).collect();
@@ -221,6 +221,6 @@ fn the_help_lists_every_prefix_and_the_keys_in_use() {
             .find(|(_, shown)| shown.to_lowercase().starts_with(label));
         found.unwrap_or_else(|| panic!("no {label}")).0.as_str()
     };
-    assert_eq!(keys("swap pane left"), "prefix+f2 / ctrl+f3");
-    assert_eq!(keys("swap pane right"), "unset");
+    assert_eq!(keys("move pane left"), "prefix+f2 / ctrl+f3");
+    assert_eq!(keys("move pane right"), "unset");
 }

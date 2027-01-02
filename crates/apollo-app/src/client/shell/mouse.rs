@@ -1,3 +1,4 @@
+use super::tab_place::{Dragged, Moved};
 use super::*;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
@@ -346,6 +347,7 @@ impl ClientShellState {
         now: std::time::Instant,
     ) -> ClientShellInput {
         let mut outcome = ClientShellInput::default();
+        self.tick_held_tab(now, &mut outcome);
         if self
             .selection_repaint_deadline
             .is_some_and(|deadline| now >= deadline)
@@ -444,6 +446,27 @@ impl ClientShellState {
             }
         };
         ((pointer + grab_offset - origin) as f32 / f32::from(length.max(1))).clamp(0.1, 0.9)
+    }
+
+    /// The pane that this row can take along.
+    fn pane_of_row(&self, id: &tree::TreeId) -> Option<(ClientEndpointId, String)> {
+        let ClientNavigatorTarget::Pane { endpoint_id, pane_id } = &id.target else {
+            return None;
+        };
+        let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == *endpoint_id)?;
+        let snapshot = match *endpoint_id == self.active_endpoint_id {
+            true => self.snapshot.as_deref()?,
+            false => endpoint.snapshot.as_deref()?,
+        };
+        let is_there = snapshot.panes.iter().any(|pane| pane.pane_id == *pane_id) && !id.detached;
+        is_there.then(|| (endpoint_id.clone(), pane_id.clone()))
+    }
+
+    /// A tab in the bar that another machine keeps.
+    pub(super) fn far_tab_at(&self, point: (u16, u16)) -> Option<(ClientEndpointId, String)> {
+        let mut tabs = self.hits.far_tabs.iter();
+        let (_, machine, tab) = tabs.find(|(rect, ..)| super::contains(*rect, point))?;
+        Some((machine.clone(), tab.clone()))
     }
 
     fn tab_drop_index_at(&self, point: (u16, u16)) -> Option<usize> {
@@ -702,6 +725,10 @@ impl ClientShellState {
             self.start_agent_mouse(mouse, outcome);
             return;
         }
+        if matches!(self.overlay, Some(ClientShellOverlay::Place(_))) {
+            self.place_mouse(mouse, outcome);
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
@@ -848,7 +875,12 @@ impl ClientShellState {
         if self.popup_pending {
             return;
         }
-        if self.peeked().is_some() {
+        // A tab that is dragged already is let go wherever that is.
+        let goes_on = self.drags_a_program()
+            && matches!(mouse.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_));
+        if goes_on {
+            // Below.
+        } else if self.peeked().is_some() {
             if self.peek_mouse(mouse, outcome) {
                 return;
             }
@@ -856,7 +888,7 @@ impl ClientShellState {
             self.popup_mouse(hit, mouse, outcome);
             return;
         }
-        if self.popup_terminal_id.is_some() && self.peeked().is_none() {
+        if self.popup_terminal_id.is_some() && self.peeked().is_none() && !goes_on {
             return;
         }
         if self.config.mouse_capture
@@ -929,6 +961,13 @@ impl ClientShellState {
             && super::contains(self.hits.notification_toast, point)
         {
             self.focus_visible_notification(outcome);
+            return;
+        }
+        if self.overlay.is_none()
+            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && !super::contains(self.hits.notification_toast, point)
+            && self.veil_click(point, outcome)
+        {
             return;
         }
         // A click on a message never reaches the pane below it.
@@ -1107,8 +1146,17 @@ impl ClientShellState {
                     }
                     return;
                 }
-                Some(ClientChromeDrag::Tab { .. }) => {
-                    let insert_index = self.tab_drop_index_at(point);
+                Some(ClientChromeDrag::Pane { machine, pane_id, .. }) => {
+                    let moved = Moved::Pane((machine.clone(), pane_id.clone()));
+                    outcome.repaint |= self.drag_over(&moved, point, std::time::Instant::now());
+                    return;
+                }
+                Some(ClientChromeDrag::Tab { machine, tab_id, .. }) => {
+                    let moved = Moved::Tab((machine.clone(), tab_id.clone()));
+                    let is_own = *machine == self.active_endpoint_id;
+                    outcome.repaint |= self.drag_over(&moved, point, std::time::Instant::now());
+                    // Only tabs of one machine change places with each other.
+                    let insert_index = self.tab_drop_index_at(point).filter(|_| is_own);
                     if let Some(ClientChromeDrag::Tab {
                         insert_index: current,
                         ..
@@ -1157,15 +1205,35 @@ impl ClientShellState {
                     .column
                     .abs_diff(press.start_column)
                     .max(mouse.row.abs_diff(press.start_row));
-                if delta >= 1 {
-                    if let Some(insert_index) = self.tab_drop_index_at(point) {
-                        self.chrome_drag = Some(ClientChromeDrag::Tab {
-                            tab_id: press.tab_id.clone(),
-                            workspace_id: press.workspace_id.clone(),
-                            insert_index: Some(insert_index),
-                        });
-                        outcome.repaint = true;
-                    }
+                let moved = Moved::Tab((press.machine.clone(), press.tab_id.clone()));
+                let is_own = press.machine == self.active_endpoint_id;
+                // A hand that only clicks can slip by a row.
+                let in_the_bar = is_own && self.tab_drop_index_at(point).is_some();
+                if delta >= 1 && in_the_bar || mouse.row.abs_diff(press.start_row) >= 2 {
+                    self.chrome_drag = Some(ClientChromeDrag::Tab {
+                        machine: press.machine.clone(),
+                        tab_id: press.tab_id.clone(),
+                        workspace_id: press.workspace_id.clone(),
+                        insert_index: self.tab_drop_index_at(point).filter(|_| is_own),
+                        dragged: Dragged::default(),
+                    });
+                    self.drag_over(&moved, point, std::time::Instant::now());
+                    outcome.repaint = true;
+                }
+                return;
+            }
+            if let Some(press) = self.row_press.as_ref() {
+                // A hand that only clicks can slip by a cell.
+                let slip = mouse.column.abs_diff(press.start.0).max(mouse.row.abs_diff(press.start.1));
+                if slip >= 2 {
+                    let moved = Moved::Pane((press.machine.clone(), press.pane_id.clone()));
+                    self.chrome_drag = Some(ClientChromeDrag::Pane {
+                        machine: press.machine.clone(),
+                        pane_id: press.pane_id.clone(),
+                        dragged: Dragged::default(),
+                    });
+                    self.drag_over(&moved, point, std::time::Instant::now());
+                    outcome.repaint = true;
                 }
                 return;
             }
@@ -1174,12 +1242,23 @@ impl ClientShellState {
             if let Some(drag) = self.chrome_drag.take() {
                 let press = self.workspace_press.take();
                 self.tab_press = None;
+                self.row_press = None;
                 match drag {
+                    ClientChromeDrag::Pane { machine, pane_id, dragged } => {
+                        self.drop_at(&Moved::Pane((machine, pane_id)), point, dragged.back, outcome);
+                    }
                     ClientChromeDrag::Tab {
+                        machine,
                         tab_id,
                         workspace_id,
+                        dragged,
                         ..
                     } => {
+                        let is_own = machine == self.active_endpoint_id;
+                        let moved = Moved::Tab((machine, tab_id.clone()));
+                        if self.drop_at(&moved, point, dragged.back, outcome) || !is_own {
+                            return;
+                        }
                         let insert_index = self.tab_drop_index_at(point);
                         let valid_drop = self.snapshot.as_deref().is_some_and(|snapshot| {
                             snapshot.focused_workspace_id.as_deref() == Some(workspace_id.as_str())
@@ -1263,8 +1342,10 @@ impl ClientShellState {
                         last_sent_ratio,
                         ..
                     } => {
-                        let target_is_current =
-                            self.pane_split_target_is_current(&hit, &tab_id) == Some(true);
+                        // The picture of the last step can still be on its way.
+                        let front = self.snapshot.as_deref().and_then(|s| s.focused_tab_id.as_deref());
+                        let target_is_current = front == Some(tab_id.as_str())
+                            && self.pane_split_target_is_current(&hit, &tab_id) != Some(false);
                         let ratio = Self::pane_split_ratio(&hit, grab_offset, point);
                         if target_is_current
                             && last_sent_ratio
@@ -1293,11 +1374,18 @@ impl ClientShellState {
                 }
                 return;
             }
+            if self.row_press.take().is_some() {
+                return;
+            }
             if let Some(press) = self.workspace_press.take() {
                 self.finish_endpoint_workspace_press(press, outcome);
                 return;
             }
             if let Some(press) = self.tab_press.take() {
+                if press.machine != self.active_endpoint_id {
+                    self.focus_far_tab((press.machine, press.tab_id), outcome);
+                    return;
+                }
                 self.push_endpoint_method(
                     crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget {
                         tab_id: press.tab_id,
@@ -1652,6 +1740,12 @@ impl ClientShellState {
         }
         if self.overlay.is_some() {
             if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+                let lines = match mouse.kind {
+                    MouseEventKind::ScrollUp => -3,
+                    MouseEventKind::ScrollDown => 3,
+                    _ => return,
+                };
+                outcome.repaint |= self.scroll_close_question(lines);
                 return;
             }
             if super::contains(self.hits.overlay_primary, point) {
@@ -1726,7 +1820,13 @@ impl ClientShellState {
                     contains(*r, point) && !id.detached && matches!(id.target, ClientNavigatorTarget::Pane { .. })
                 }) {
                     if self.config.mouse_capture && self.navigator_frame.presented() {
-                        self.open_sidebar_pane_menu(id.clone(), mouse.column, mouse.row);
+                        let id = id.clone();
+                        if let Some((machine, helper)) = self.far_helper_of_row(&id) {
+                            // All that one can do with it is in its card.
+                            self.focus_catalog_target(machine, ClientEndpointFocusTarget::Pane(helper), outcome);
+                            return;
+                        }
+                        self.open_sidebar_pane_menu(id, mouse.column, mouse.row);
                         outcome.repaint = true;
                     }
                     return;
@@ -1827,6 +1927,12 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if let Some(machine) = self.far_tab_at(point).map(|(machine, _)| machine) {
+                    let label = self.endpoint_label(&machine).to_owned();
+                    self.receive_endpoint_unavailable(format!("Go to this tab first, it is on {label}"));
+                    outcome.repaint = true;
+                    return;
+                }
                 let tab_id = self
                     .hits
                     .tabs
@@ -1855,6 +1961,7 @@ impl ClientShellState {
                     .tabs
                     .iter()
                     .any(|(rect, _)| super::contains(*rect, point))
+                    || self.far_tab_at(point).is_some()
                     || super::contains(self.hits.tab_scroll_left, point)
                     || super::contains(self.hits.tab_scroll_right, point)
                     || super::contains(self.hits.new_tab, point) =>
@@ -1870,6 +1977,7 @@ impl ClientShellState {
                     .tabs
                     .iter()
                     .any(|(rect, _)| super::contains(*rect, point))
+                    || self.far_tab_at(point).is_some()
                     || super::contains(self.hits.tab_scroll_left, point)
                     || super::contains(self.hits.tab_scroll_right, point)
                     || super::contains(self.hits.new_tab, point) =>
@@ -1923,6 +2031,7 @@ impl ClientShellState {
                 let previous_pane_click = self.last_pane_click.take();
                 self.workspace_press = None;
                 self.tab_press = None;
+                self.row_press = None;
                 self.chrome_drag = None;
                 // The toggle is painted over the agent scrollbar's last cell.
                 if super::contains(self.hits.sidebar_toggle, point) {
@@ -2020,6 +2129,11 @@ impl ClientShellState {
                     );
                     return;
                 }
+                if super::contains(self.hits.list_menu, point) {
+                    self.open_list_menu();
+                    outcome.repaint = true;
+                    return;
+                }
                 if super::contains(self.hits.agent_sort_toggle, point) {
                     self.toggle_agent_sort(outcome);
                     return;
@@ -2053,19 +2167,18 @@ impl ClientShellState {
                             .iter()
                             .any(|m| contains(m.collapse_toggle, point))
                     {
-                        if let Some(fold) = self
-                            .tree
-                            .rows
-                            .iter()
-                            .find(|r| r.id == id)
-                            .and_then(|r| r.folded)
-                        {
+                        if let Some(fold) = self.folded_in_view(&id) {
                             self.fold_tree(&id, !fold, outcome);
                         }
                         return;
                     }
                     if !matches!(id.target, ClientNavigatorTarget::Workspace { .. }) {
                         self.accept_tree(&id, outcome);
+                        self.row_press = self.pane_of_row(&id).map(|(machine, pane_id)| ClientRowPress {
+                            machine,
+                            pane_id,
+                            start: point,
+                        });
                         return;
                     }
                 }
@@ -2099,19 +2212,7 @@ impl ClientShellState {
                     return;
                 }
                 if super::contains(self.hits.tab_scroll_right, point) {
-                    let tab_count = self
-                        .snapshot
-                        .as_deref()
-                        .and_then(|snapshot| {
-                            snapshot.focused_workspace_id.as_deref().map(|id| {
-                                snapshot
-                                    .tabs
-                                    .iter()
-                                    .filter(|tab| tab.workspace_id == id)
-                                    .count()
-                            })
-                        })
-                        .unwrap_or(0);
+                    let tab_count = self.bar_targets().0.len();
                     self.tab_scroll = self
                         .tab_scroll
                         .saturating_add(1)
@@ -2150,6 +2251,17 @@ impl ClientShellState {
                     self.workspace_press = Some(workspace_press);
                     return;
                 }
+                if let Some((machine, tab_id)) = self.far_tab_at(point) {
+                    // It comes to the front when the button goes up, as it can be dragged too.
+                    self.tab_press = Some(ClientTabPress {
+                        machine,
+                        tab_id,
+                        workspace_id: String::new(),
+                        start_column: mouse.column,
+                        start_row: mouse.row,
+                    });
+                    return;
+                }
                 let tab_press = self
                     .config
                     .mouse_capture
@@ -2166,6 +2278,7 @@ impl ClientShellState {
                                     .iter()
                                     .find(|tab| tab.tab_id == *tab_id)?;
                                 Some(ClientTabPress {
+                                    machine: self.active_endpoint_id.clone(),
                                     tab_id: tab.tab_id.clone(),
                                     workspace_id: tab.workspace_id.clone(),
                                     start_column: mouse.column,

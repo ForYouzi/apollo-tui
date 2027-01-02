@@ -39,10 +39,10 @@ impl KeybindMatch {
                     | FocusPaneDown
                     | FocusPaneUp
                     | FocusPaneRight
-                    | SwapPaneLeft
-                    | SwapPaneDown
-                    | SwapPaneUp
-                    | SwapPaneRight
+                    | MovePaneLeft
+                    | MovePaneDown
+                    | MovePaneUp
+                    | MovePaneRight
                     | ResizePaneLeft
                     | ResizePaneDown
                     | ResizePaneUp
@@ -84,10 +84,10 @@ pub(crate) enum KeybindAction {
     FocusPaneDown,
     FocusPaneUp,
     FocusPaneRight,
-    SwapPaneLeft,
-    SwapPaneDown,
-    SwapPaneUp,
-    SwapPaneRight,
+    MovePaneLeft,
+    MovePaneDown,
+    MovePaneUp,
+    MovePaneRight,
     SplitVertical,
     SplitHorizontal,
     ClosePane,
@@ -160,6 +160,7 @@ pub(crate) enum ApolloCommand {
     InspectSidebar,
     WorkspaceMenu,
     TabMenu,
+    JoinTab,
     PaneMenu,
     GlobalMenu,
     Earlier,
@@ -168,6 +169,7 @@ pub(crate) enum ApolloCommand {
     Wider,
     ResetWidth,
     AgentOrder,
+    GroupBy,
     IndexNext,
     IndexPrevious,
     FoldMachine,
@@ -252,10 +254,10 @@ commands! {
     focus_pane_down, FocusPaneDown, "Panes", "focus pane down";
     focus_pane_up, FocusPaneUp, "Panes", "focus pane up";
     focus_pane_right, FocusPaneRight, "Panes", "focus pane right";
-    swap_pane_left, SwapPaneLeft, "Panes", "swap pane left";
-    swap_pane_down, SwapPaneDown, "Panes", "swap pane down";
-    swap_pane_up, SwapPaneUp, "Panes", "swap pane up";
-    swap_pane_right, SwapPaneRight, "Panes", "swap pane right";
+    move_pane_left, MovePaneLeft, "Panes", "move pane left";
+    move_pane_down, MovePaneDown, "Panes", "move pane down";
+    move_pane_up, MovePaneUp, "Panes", "move pane up";
+    move_pane_right, MovePaneRight, "Panes", "move pane right";
     last_pane, LastPane, "Panes", "last pane";
     cycle_pane_next, CyclePaneNext, "Panes", "cycle pane next";
     cycle_pane_previous, CyclePanePrevious, "Panes", "cycle pane previous";
@@ -287,6 +289,7 @@ commands! {
     inspect_sidebar, InspectSidebar, "Sidebar", "Inspect sidebar entry", "prefix+i", "selected or focused pane";
     workspace_menu, WorkspaceMenu, "Workspaces", "workspace menu", "prefix+f7", "focused workspace";
     tab_menu, TabMenu, "Tabs", "tab menu", "prefix+f8", "focused tab";
+    join_tab, JoinTab, "Tabs", "Move into a tab...", "prefix+shift+t", "focused tab";
     pane_menu, PaneMenu, "Panes", "pane menu", "prefix+f9", "focused pane";
     global_menu, GlobalMenu, "Global", "global menu", "prefix+f10", "connected endpoint";
     workspace_earlier, Earlier, "Workspaces", "move workspace earlier", "prefix+shift+up", "adjacent workspace group";
@@ -294,6 +297,7 @@ commands! {
     sidebar_narrower, Narrower, "Sidebar", "narrow sidebar", "prefix+shift+left / prefix+ctrl+left", "expanded desktop sidebar";
     sidebar_wider, Wider, "Sidebar", "widen sidebar", "prefix+shift+right / prefix+ctrl+right", "expanded desktop sidebar";
     sidebar_reset, ResetWidth, "Sidebar", "restore sidebar width", "prefix+ctrl+home", "manual sidebar width";
+    group_by, GroupBy, "Sidebar", "switch grouping", "prefix+m", "list in the sidebar";
     agent_order, AgentOrder, "Agents", "switch agent order", "prefix+f6", "expanded sidebar, no custom agent view";
     index_next, IndexNext, "Agents", "preview next agent", "prefix+alt+down", "expanded agent index";
     index_previous, IndexPrevious, "Agents", "preview previous agent", "prefix+alt+up", "expanded agent index";
@@ -438,7 +442,7 @@ mod tests {
                 &keybinds,
                 &TerminalKey::new(KeyCode::Char('k'), KeyModifiers::ALT)
             ),
-            Some(KeybindMatch::Action(KeybindAction::SwapPaneUp))
+            Some(KeybindMatch::Action(KeybindAction::MovePaneUp))
         ));
     }
 

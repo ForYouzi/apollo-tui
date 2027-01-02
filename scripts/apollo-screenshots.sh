@@ -16,7 +16,7 @@
 # Scenes, each a `capture-pane -p -e` to $T/out/<name>.ansi: hero, prefix,
 # workspace-tree, command-palette, shortcut-help, navigator, links, split, zoom,
 # start-agent, agent-children, agent-card, agent-question, background-agents,
-# remote, and the ledger-* and focus-* views of the sidebar. Each is rendered to SVG by apollo-ansi-to-svg.py
+# remote, several-machines, and the ledger-* and focus-* views of the sidebar. Each is rendered to SVG by apollo-ansi-to-svg.py
 # (links twice: `links` underlines the cells inside OSC 8 links, which the
 # capture keeps; `links-plain` does not). tmux keeps no images, so the local
 # client runs under apollo-graphics-host.py, which acts as a Kitty graphics
@@ -182,7 +182,7 @@ done
 chmod 700 "$RHOME/run"
 for f in "$AE_CONFIG" "$AE_HOME/.shrc" "$AE_HOME/.gitconfig" "$RHOME/.shrc" "$RHOME/.profile" \
     "$RHOME/.config/apollo/config.toml" "$T/bin/isolated" "$T/bin/claude" "$T/bin/review-demo" \
-    "$T/bin/codex" "$T/bin/pi" "$T/bin/docs-demo" "$T/bin/notes-demo" "$T/bin/bench-demo" \
+    "$T/bin/codex" "$T/bin/pi" "$T/bin/docs-demo" "$T/bin/notes-demo" "$T/bin/bench-demo" "$T/bin/orders-demo" \
     "$T/ask" "$T/kept" "$AE_HOME/.profile" \
     "$T/fakebin/ssh" "$T/bin/apollo" "$T/bin/apollo-core" "$T/rbin/apollo-core" "$T/offline"; do
     guard_path "$f"
@@ -408,7 +408,18 @@ printf '\033]0;Measure the start time\007\033]7501;state=working:app=codex\007'
 printf '• Ran cargo build --release\n'
 while :; do sleep 60; done
 EOF
-chmod 755 "$T/bin/claude" "$T/bin/review-demo" "$T/bin/codex" "$T/bin/docs-demo" "$T/bin/notes-demo" "$T/bin/bench-demo"
+# This one runs on the other machine.
+cat >"$T/bin/orders-demo" <<'EOF'
+#!/bin/sh
+stty -echo
+printf '\033]0;Orders API\007\033]7501;state=working:app=claude-code\007\033[H\033[2J'
+printf ' ● Added GET /orders to src/main.rs.\n\n'
+printf ' ● The migration drops a column. May I run it?\n\n   1. Yes\n   2. No, show it to me first\n'
+sleep 2
+printf '\033]7501;state=blocked:app=claude-code\007'
+while :; do sleep 60; done
+EOF
+chmod 755 "$T/bin/claude" "$T/bin/review-demo" "$T/bin/codex" "$T/bin/docs-demo" "$T/bin/notes-demo" "$T/bin/bench-demo" "$T/bin/orders-demo"
 
 # `isolated CMD...` runs CMD under exactly the isolated env, with the fake
 # user, the resolved HOME and the prompt file.
@@ -902,8 +913,49 @@ hcli machine enable "$build_host" >/dev/null || true
 wait_for ui 'build-host ◐ reconnecting' 16 || scene_failed ui "fixture did not enter reconnecting state"
 shoot ui ledger-reconnecting
 
+# --- 8 one workspace on two machines ------------------------------------------------
+tm kill-window -t "$SESSION:remote" || die "could not close the remote window"
+hcli machine remove "$build_host" >/dev/null || die "could not remove the machine"
+hcli machine add demo-host --label devbox >/dev/null </dev/null || die "could not add devbox"
+wait_for ui ' devbox ' 20 || scene_failed ui "devbox is not in the list"
+wait_absent ui 'build-host|reconnecting' 10 || scene_failed ui "the other machine stayed"
+# Codex works on the tests there, without a question.
+rm -f "$T/ask"
+created=$(hcli tab create --workspace "$REVIEW_WS" --cwd "$SHOP_REAL" --focus) || die "no tab for the tests"
+shop_pane=$(printf '%s' "$created" | jget result.root_pane.pane_id)
+hcli pane wait-output "$shop_pane" --match 'demo@apollo' --timeout 10000 >/dev/null || die "shell for the tests not ready"
+hcli pane run "$shop_pane" codex >/dev/null || die "could not start the tests"
+wait_agent "$shop_pane" working || die "the tests do not run"
+prefix ui m
+wait_for ui 'Workspaces ▾' 5 || scene_failed ui "the list is not by workspace"
+prefix ui p
+tm send-keys -t "$SESSION:ui" -l 'New terminal on devbox'
+wait_for ui 'New terminal on devbox +' 5 || scene_failed ui "no start on devbox"
+sleep 0.5
+tm send-keys -t "$SESSION:ui" Enter
+wait_for ui 'Folder' 8 || scene_failed ui "no question for the folder"
+tm send-keys -t "$SESSION:ui" C-u
+# shellcheck disable=SC2088 # the other machine resolves it
+tm send-keys -t "$SESSION:ui" -l '~/web-api'
+tm send-keys -t "$SESSION:ui" Enter
+wait_for ui 'demo@demo-host:~/web-api' 20 || scene_failed ui "no terminal on devbox"
+typing ui
+tm send-keys -t "$SESSION:ui" -l "$T/bin/orders-demo"
+tm send-keys -t "$SESSION:ui" Enter
+wait_for ui 'Orders API' 15 || scene_failed ui "the agent on devbox is not listed"
+prefix ui T
+tm send-keys -t "$SESSION:ui" -l 'Run the tests'
+sleep 0.5
+tm send-keys -t "$SESSION:ui" Enter
+sleep 0.5
+tm send-keys -t "$SESSION:ui" Enter
+wait_for ui 'Run the tests · Working.*Orders API · Needs you' 15 || scene_failed ui "no tab with both"
+typing ui
+sleep 1
+shoot ui several-machines
+
 # --- render, gate, write PNGs -------------------------------------------------------
-for name in hero prefix links workspace-tree command-palette shortcut-help navigator split zoom start-agent agent-children agent-card agent-question background-agents remote ledger-overview ledger-folded ledger-long-names ledger-reconnecting focus-single focus-preview focus-blocked; do
+for name in hero prefix links workspace-tree command-palette shortcut-help navigator split zoom start-agent agent-children agent-card agent-question background-agents remote several-machines ledger-overview ledger-folded ledger-long-names ledger-reconnecting focus-single focus-preview focus-blocked; do
     flags=()
     [ "$name" = links ] && flags+=(--underline-links)
     [ -f "$OUT/graphics/$name.json" ] && flags+=("--graphics=$OUT/graphics/$name.json")

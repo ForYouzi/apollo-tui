@@ -349,7 +349,7 @@ fn context_menus_capture_stable_targets_and_route_actions() {
     assert!(matches!(
         state.overlay,
         Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            target: ClientRenameTarget::Workspace { ref workspace_id },
+            target: ClientRenameTarget::Workspace { ref workspace_id, .. },
             ..
         })) if workspace_id == "ws_1"
     ));

@@ -25,6 +25,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
+    pub(super) sidebar_group_by: crate::config::SidebarGroupByConfig,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
     pub(super) sound_enabled: bool,
     pub(super) toast_delivery: crate::config::ToastDelivery,
@@ -101,6 +102,10 @@ pub(super) struct ShellHitMap {
     pub(super) tree_selected: Option<tree::TreeId>,
     pub(super) tree_toggles: Vec<(Rect, tree::TreeId)>,
     pub(super) tree_age_deadline: Option<std::time::Instant>,
+    /// The words over panes whose machine is out of reach, and that machine.
+    pub(super) veils: Vec<(Rect, ClientEndpointId)>,
+    /// When one of them comes, or its words change.
+    pub(super) veils_change: Option<std::time::Instant>,
     pub(super) tree_rows: Vec<(Rect, tree::TreeId)>,
     /// Surface revision used to compose the copy cursor and its chrome occlusion.
     pub(super) copy_link_surface: Option<u64>,
@@ -112,6 +117,8 @@ pub(super) struct ShellHitMap {
     pub(super) workspace_max_scroll: usize,
     pub(super) tabs: Vec<(Rect, String)>,
     pub(super) panes: Vec<PaneHit>,
+    /// The machine whose panes these are.
+    pub(super) panes_of: Option<ClientEndpointId>,
     /// Chrome drawn over panes (banners, toasts, popups, the mode bar,
     /// overlays); apollo host links never link text under these.
     pub(super) link_covered: Vec<Rect>,
@@ -130,10 +137,14 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
+    /// The heading of the list, which opens the menu of its order.
+    pub(super) list_menu: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
     pub(super) new_workspace: Rect,
+    /// Tabs that another machine keeps, in the same bar.
+    pub(super) far_tabs: Vec<(Rect, ClientEndpointId, String)>,
     pub(super) new_tab: Rect,
     pub(super) tab_scroll_left: Rect,
     pub(super) tab_scroll_right: Rect,
@@ -215,10 +226,19 @@ pub(super) struct ClientWorkspacePress {
 }
 
 pub(super) struct ClientTabPress {
+    /// The machine that keeps it.
+    pub(super) machine: ClientEndpointId,
     pub(super) tab_id: String,
     pub(super) workspace_id: String,
     pub(super) start_column: u16,
     pub(super) start_row: u16,
+}
+
+/// A press on the row of a pane in the sidebar.
+pub(super) struct ClientRowPress {
+    pub(super) machine: ClientEndpointId,
+    pub(super) pane_id: String,
+    pub(super) start: (u16, u16),
 }
 
 pub(super) enum ClientChromeDrag {
@@ -237,9 +257,17 @@ pub(super) enum ClientChromeDrag {
         grab_row_offset: u16,
     },
     Tab {
+        machine: ClientEndpointId,
         tab_id: String,
         workspace_id: String,
         insert_index: Option<usize>,
+        dragged: super::tab_place::Dragged,
+    },
+    /// A pane, by its row in the sidebar.
+    Pane {
+        machine: ClientEndpointId,
+        pane_id: String,
+        dragged: super::tab_place::Dragged,
     },
     Workspace {
         source_workspace_id: String,
@@ -283,6 +311,11 @@ pub(crate) enum ClientShellAction {
         endpoint_id: ClientEndpointId,
         target: Option<ClientEndpointFocusTarget>,
     },
+    /// For a machine that is not in front.
+    Elsewhere {
+        endpoint_id: ClientEndpointId,
+        request: Box<crate::api::schema::Request>,
+    },
     ReplayMouse(Vec<crossterm::event::MouseEvent>),
     Keybind(crate::input::KeybindAction),
 }
@@ -324,6 +357,7 @@ pub(super) enum ClientShellOverlayKind {
     Settings,
     Machine,
     StartAgent,
+    Place,
 }
 
 #[derive(Debug)]
@@ -335,6 +369,8 @@ pub(super) enum ClientRenameTarget {
     },
     Workspace {
         workspace_id: String,
+        /// Its group when the person began: empty for none, and not there when nobody says it.
+        seen_group: Option<String>,
     },
     NewTab {
         workspace_id: String,
@@ -637,6 +673,8 @@ pub(super) struct ClientWorktreeRemoveOverlay {
     pub(super) error: Option<String>,
     pub(super) removing: bool,
     pub(super) force_confirmation: bool,
+    /// What the person was told that ends with it.
+    pub(super) asked: Option<super::close_plan::Said>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -661,12 +699,22 @@ pub(super) enum ClientContextMenuAction {
     RenamePane,
     ClearPaneName,
     SwapWithFocusedPane,
+    MoveInto,
     SplitRight,
     SplitDown,
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
     CloseKeepAgents,
+    /// A line over the next ones, which does nothing.
+    Heading,
+    JoinWorkspace,
+    /// One of its parts, by the place in the menu's list of them.
+    Separate(usize),
+    GroupByMachine,
+    GroupByWorkspace,
+    SortInOrder,
+    SortByPriority,
     ReattachDetachedAgent,
     StopDetachedAgent,
 }
@@ -682,11 +730,23 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        /// There are other machines.
+        can_join: bool,
+        /// Its parts on other machines, when there is more than one part.
+        parts: Vec<(super::joining::Home, String)>,
+        /// By machine a heading stands for what runs there.
+        close_on: Option<String>,
     },
     Tab {
         tab_id: String,
         workspace_id: String,
         can_keep_agents: bool,
+    },
+    /// How the list in the sidebar is arranged.
+    List {
+        group_by: crate::config::SidebarGroupByConfig,
+        /// None while a script or a plugin has an order of its own.
+        sort: Option<crate::config::AgentPanelSortConfig>,
     },
     Pane {
         pane_id: String,
@@ -747,6 +807,12 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) ends_too: Option<String>,
     pub(super) title: String,
     pub(super) detail: String,
+    /// The question for parts on several machines, which names each program.
+    pub(super) space: Option<Box<super::space_close::CloseQuestion>>,
+    /// The programs of a tab or a pane with something on another machine, in place of `detail`.
+    pub(super) list: Option<Box<super::space_close::CloseQuestion>>,
+    /// What the person was told. None where the engine there says nothing about it.
+    pub(super) asked: Option<Box<(super::close_plan::CloseScope, super::close_plan::Said)>>,
 }
 
 #[derive(Debug)]
@@ -766,6 +832,8 @@ pub(super) enum ClientShellOverlay {
     Settings(ClientSettingsOverlay),
     Machine(Box<super::machine_box::MachineBox>),
     StartAgent(Box<super::start_agent::StartAgent>),
+    /// Where a tab or a pane goes.
+    Place(super::tab_place::PlaceOverlay),
 }
 
 impl ClientShellOverlay {
@@ -786,6 +854,7 @@ impl ClientShellOverlay {
             Self::Settings(_) => ClientShellOverlayKind::Settings,
             Self::Machine(_) => ClientShellOverlayKind::Machine,
             Self::StartAgent(_) => ClientShellOverlayKind::StartAgent,
+            Self::Place(_) => ClientShellOverlayKind::Place,
         }
     }
 }
@@ -864,6 +933,8 @@ pub(super) struct PendingEndpointRequest {
     pub(super) confirmation_workspace_id: Option<String>,
     pub(super) confirmation_detach_tab: Option<crate::api::schema::TabDetachCloseParams>,
     pub(super) kind: PendingEndpointKind,
+    /// The side to which a pane goes one step.
+    pub(super) step: Option<crate::api::schema::PaneDirection>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1049,6 +1120,7 @@ pub(crate) struct ClientShellState {
     /// Hosts from the SSH files, read when the command palette opens.
     pub(super) ssh_hosts: Vec<String>,
     pub(super) machine_targets: HashMap<ClientEndpointId, String>,
+    pub(super) last_seen: super::last_seen::LastSeen,
     /// The updates of apollo-core that still run, with the name of the computer.
     pub(super) core_updates: HashMap<u64, String>,
     pub(super) next_machine_box: u64,
@@ -1065,6 +1137,8 @@ pub(crate) struct ClientShellState {
     /// A future projection surface waits here until its matching snapshot arrives. The visible
     /// pane surface always remains an exact snapshot pair.
     pub(super) pending_pane_surface: Option<PaneSurfaceFrame>,
+    pub(super) far: super::far_panes::FarPanes,
+    pub(super) layout_writes: super::layout_writes::LayoutWrites,
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
@@ -1076,10 +1150,14 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_section_split: f32,
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
+    pub(super) sidebar_group_by_manual: bool,
+    /// Where the list was in the other grouping.
+    pub(super) other_scroll: usize,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
+    pub(super) row_press: Option<ClientRowPress>,
     pub(super) collapsed_groups: HashSet<String>,
     pub(super) remote_collapsed_groups: HashMap<ClientEndpointId, HashSet<String>>,
     pub(super) workspace_scroll: usize,
@@ -1116,6 +1194,8 @@ pub(crate) struct ClientShellState {
     pub(super) reveal_navigation_workspace: bool,
     pub(super) overlay: Option<ClientShellOverlay>,
     pub(super) previous_pane_id: Option<String>,
+    /// The pane to which a drag without a drop goes back, and the one before that.
+    pub(super) goes_back: Option<((ClientEndpointId, String), Option<String>)>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
     pub(super) url_click_consumes_until_up: bool,
@@ -1151,6 +1231,16 @@ pub(crate) struct ClientShellState {
     pub(super) host_mouse_pixels: Option<crate::input::mouse::HostPixels>,
     pub(super) input_leases: ClientInputLeases,
     pub(super) ahead: super::typing_ahead::TypingAhead,
+    pub(super) tab_bar: super::space_tabs::TabBar,
+    pub(super) elsewhere: super::elsewhere::Elsewhere,
+    /// The workspace in front with its other parts, as they were when the last layouts came.
+    pub(super) front_space: Option<super::joining::FrontSpace>,
+    /// The tab in front, and since when.
+    pub(super) front_tab: Option<(ClientEndpointId, String, std::time::Instant)>,
+    /// The one before, for a moment: the next one can come in front before the layout says why.
+    pub(super) left_space: Option<(super::joining::FrontSpace, std::time::Instant)>,
+    /// When this window last asked for another pane, tab or workspace.
+    pub(super) moved_at: Option<std::time::Instant>,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
     // A prepared palette dialog is offered only until the next deliberate input.
@@ -1209,6 +1299,9 @@ impl ClientShellState {
         if let Some(sort) = preferences.agent_panel_sort {
             config.agent_panel_sort = sort;
         }
+        if let Some(by) = preferences.sidebar_group_by {
+            config.sidebar_group_by = by;
+        }
         let mut remote_collapsed_groups = HashMap::<ClientEndpointId, HashSet<String>>::new();
         for saved in preferences.remote_collapsed_groups {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {
@@ -1224,6 +1317,7 @@ impl ClientShellState {
             machine_events: None,
             ssh_hosts: Vec::new(),
             machine_targets: HashMap::new(),
+            last_seen: Default::default(),
             core_updates: HashMap::new(),
             next_machine_box: 0,
             tree: Default::default(),
@@ -1245,6 +1339,8 @@ impl ClientShellState {
             pane_surface_generation: None,
             pane_surface: None,
             pending_pane_surface: None,
+            far: super::far_panes::FarPanes::default(),
+            layout_writes: Default::default(),
             graphics: crate::kitty_graphics::surface::ClientState::new(),
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
                 width_px: 1,
@@ -1259,10 +1355,19 @@ impl ClientShellState {
             sidebar_section_split,
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
+            sidebar_group_by_manual: preferences.sidebar_group_by.is_some(),
+            other_scroll: 0,
+            tab_bar: Default::default(),
+            elsewhere: Default::default(),
+            front_space: None,
+            front_tab: None,
+            left_space: None,
+            moved_at: None,
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,
+            row_press: None,
             collapsed_groups: preferences.collapsed_groups.into_iter().collect(),
             remote_collapsed_groups,
             workspace_scroll: 0,
@@ -1295,6 +1400,7 @@ impl ClientShellState {
             reveal_navigation_workspace: false,
             overlay,
             previous_pane_id: None,
+            goes_back: None,
             pane_mouse_gesture: None,
             link_hover: None,
             url_click_consumes_until_up: false,
@@ -1428,9 +1534,9 @@ impl ClientShellState {
                     .unwrap_or(&empty_collapsed_groups),
             )
         };
-        if let Some(pin) = &self.tree.pin {
+        if self.tree.pin.is_some() {
             entries.retain(|e| {
-                pin.matches(
+                self.pin_has(
                     &self.active_endpoint_id,
                     &snapshot.workspaces[e.index].workspace_id,
                 )
@@ -1487,6 +1593,7 @@ impl ClientShellState {
         self.chrome_drag = None;
         self.workspace_press = None;
         self.tab_press = None;
+        self.row_press = None;
         self.workspace_scroll = 0;
         self.agent_scroll = 0;
         self.tab_scroll = 0;
@@ -1510,7 +1617,9 @@ impl ClientShellState {
         self.popup_pending_deadline = None;
         self.pending_integration_installs = 0;
         self.endpoint_notice_seen.clear();
-        self.visible_endpoint_notice = None;
+        if !self.tells_about_keys() {
+            self.visible_endpoint_notice = None;
+        }
         self.endpoint_error = None;
         self.endpoint_error_deadline = None;
         self.navigate_workspace_id = None;
@@ -1528,7 +1637,9 @@ impl ClientShellState {
                 .startup_onboarding
                 .then_some(ClientShellOverlay::Onboarding);
         }
-        self.previous_pane_id = None;
+        // A drag that ended on another machine leaves no trace here.
+        self.goes_back.take_if(|((machine, _), _)| *machine != self.active_endpoint_id);
+        self.previous_pane_id = self.goes_back.as_ref().and_then(|(_, previous)| previous.clone());
         self.pane_mouse_gesture = None;
         self.link_hover = None;
         self.url_click_consumes_until_up = false;
@@ -1656,7 +1767,8 @@ impl ClientShellState {
             .and_then(|current| current.focused_pane_id.as_ref())
             .filter(|previous| Some(previous.as_str()) != snapshot.focused_pane_id.as_deref())
         {
-            self.previous_pane_id = Some(previous.clone());
+            let previous = previous.clone();
+            self.note_previous_pane(previous, snapshot.focused_pane_id.as_ref());
         }
         if snapshot_keybindings_changed {
             if let Err(err) = self.config.apply_snapshot_keybindings(
@@ -1701,7 +1813,7 @@ impl ClientShellState {
                             // The title of a session is in a name; only a width
                             // change moves the tabs, so attention alone keeps
                             // a manual scroll.
-                            || look.width_using(left, current, previous_titles.as_deref()) != look.width(right, &snapshot)
+                            || look.width_using(left, current, previous_titles.as_deref(), None) != look.width(right, &snapshot)
                     })
                 || render::tab_bar_status_widths(current, &self.config, session, control_mode)
                     != render::tab_bar_status_widths(&snapshot, &self.config, session, control_mode)
@@ -1825,7 +1937,7 @@ impl ClientShellState {
                     && surface.projection_revision == snapshot.revision
             });
             if matching {
-                self.install_pane_surface(surface, false);
+                self.install_pane_surface(surface, false, true);
             } else if self.snapshot.as_ref().is_some_and(|snapshot| {
                 surface.boot_id == snapshot.boot_id
                     && surface.projection_revision > snapshot.revision
@@ -1867,10 +1979,16 @@ impl ClientShellState {
         // A surface that skips one or more revisions supersedes any retained pair, but is still
         // not rendered until its matching snapshot arrives. Retain it monotonically so delayed
         // intermediate surfaces cannot replace it.
-        self.install_pane_surface(surface, true);
+        self.install_pane_surface(surface, true, true);
     }
 
-    fn install_pane_surface(&mut self, mut surface: PaneSurfaceFrame, retain_future: bool) {
+    /// `is_new` is false when only the far panes in it changed.
+    pub(super) fn install_pane_surface(
+        &mut self,
+        mut surface: PaneSurfaceFrame,
+        retain_future: bool,
+        is_new: bool,
+    ) {
         let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
@@ -1887,9 +2005,14 @@ impl ClientShellState {
         {
             return;
         }
+        let revision = snapshot.revision;
+        if is_new {
+            self.note_far_rooms(&surface);
+        }
+        self.fill_far_rooms(&mut surface);
         // A retained future surface is not presentable yet. Clear hit targets immediately; the
         // exact-pair compose guard prevents it from replacing the visible frame.
-        if surface.projection_revision != snapshot.revision {
+        if surface.projection_revision != revision {
             self.hits = ShellHitMap::default();
         }
         self.acknowledge_active_surface_agents(&surface);
@@ -1942,6 +2065,7 @@ impl ClientShellState {
             self.chrome_drag = None;
             self.workspace_press = None;
             self.tab_press = None;
+            self.row_press = None;
             if self.pane_mouse_gesture.as_ref().is_some_and(|gesture| {
                 gesture.hit.popup && previous_popup.as_deref() == Some(gesture.hit.pane_id.as_str())
             }) {
@@ -2044,8 +2168,10 @@ impl ClientShellState {
             self.selection_highlight_clear_deadline = None;
         }
         self.popup_terminal_id = next_popup;
-        self.graphics
-            .set_scene(std::mem::take(&mut surface.graphics));
+        let scene = std::mem::take(&mut surface.graphics);
+        if is_new {
+            self.graphics.set_scene(scene);
+        }
         self.pane_surface = Some(surface);
         self.pane_surface_generation = self.active_snapshot_generation;
         if had_peek && self.peeked().is_none() {

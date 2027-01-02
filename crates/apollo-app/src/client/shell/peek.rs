@@ -307,6 +307,7 @@ impl ClientShellState {
     }
 
     pub(super) fn keep_child(&mut self, target: String, out: &mut ClientShellInput) {
+        self.note_kept(&target);
         let method = self.reattach_method(target);
         self.push_endpoint_method(method, out);
     }
@@ -316,15 +317,14 @@ impl ClientShellState {
     }
 
     pub(super) fn ask_to_end_agent(&mut self, target: String, out: &mut ClientShellInput) {
-        let agents = self.snapshot.as_deref().map(|snapshot| &snapshot.agents);
-        let agent = agents.and_then(|agents| agents.iter().find(|agent| agent.pane_id == target));
-        let Some(agent) = agent else { return };
         let active = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
+        let Some(agent) = active.and_then(|endpoint| endpoint.agent(&target)) else { return };
         let facts = active.and_then(|endpoint| endpoint.facts.as_deref());
         let name = tree::full_name(facts, agent);
         if !self.config.confirm_close {
             return self.request_stop_detached_agent(target, out);
         }
+        let home = (self.active_endpoint_id.clone(), target.clone());
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 origin: None,
@@ -334,6 +334,9 @@ impl ClientShellState {
                 detach_close_params: None,
                 title: format!("End {}?", name),
                 detail: "Its program ends now.".into(),
+                space: None,
+                list: None,
+                asked: self.told_about(close_plan::CloseScope::Agent(home), "", "").0,
                 ends_too: self.ends_with(vec![target.clone()]),
                 end_agent: Some(target),
             },

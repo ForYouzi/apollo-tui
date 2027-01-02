@@ -12,6 +12,7 @@ pub(in crate::client::shell) use overlays::help_lines;
 
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
 pub(super) use overlays::{
+    wrap_words,
     render_client_overlay, render_command_palette, render_context_menu, render_global_menu,
     render_machine_overlay, render_start_agent_overlay,
     render_rename_overlay,
@@ -275,6 +276,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) workspace_scroll: &'a mut usize,
     pub(super) agent_scroll: &'a mut usize,
     pub(super) tab_scroll: &'a mut usize,
+    pub(super) tab_bar: &'a super::space_tabs::TabBar,
     pub(super) reveal_focused_workspace: &'a mut bool,
     pub(super) reveal_focused_tab: &'a mut bool,
     pub(super) sidebar_collapsed: bool,
@@ -308,6 +310,7 @@ impl ShellRenderState<'_> {
             input_to_pane: self.input_to_pane,
             reveal,
             now: self.now,
+            icons: &config.sidebar_icons,
         }
         .draw(buffer, area, config, self.workspace_scroll, hits);
         if let Some(y) = self
@@ -379,6 +382,7 @@ pub(super) fn render_shell(
             buffer,
             layout.tab_bar,
             snapshot,
+            (state.tab_bar, state.endpoints, state.active_endpoint_id, &state.tree.highlights),
             config,
             state.tab_scroll,
             state.reveal_focused_tab,
@@ -393,6 +397,7 @@ pub(super) fn render_shell(
         hits.workspace_scrollbar = Rect::default();
         hits.agent_scrollbar = Rect::default();
         hits.agent_sort_toggle = Rect::default();
+        hits.list_menu = Rect::default();
         hits.new_workspace = Rect::default();
         hits.machines.clear();
         hits.workspaces.clear();

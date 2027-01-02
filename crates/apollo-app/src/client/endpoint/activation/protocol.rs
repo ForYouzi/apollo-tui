@@ -10,6 +10,11 @@ pub(super) fn focus_result_matches(
             Some(crate::client::shell::ClientEndpointFocusTarget::Pane(expected)),
             crate::api::schema::ResponseResult::PaneInfo { pane },
         ) => pane.focused && &pane.pane_id == expected,
+        // One without a pane is shown in a card.
+        (
+            Some(crate::client::shell::ClientEndpointFocusTarget::Pane(expected)),
+            crate::api::schema::ResponseResult::AgentInfo { agent },
+        ) => &agent.terminal_id == expected,
         #[cfg(windows)]
         (
             Some(crate::client::shell::ClientEndpointFocusTarget::Notification {

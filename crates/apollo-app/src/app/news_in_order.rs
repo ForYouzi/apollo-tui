@@ -51,7 +51,7 @@ impl App {
         };
         match news {
             // No answer comes until this is over.
-            CoreNews::Away => Some(news),
+            CoreNews::Away | CoreNews::LineLost => Some(news),
             CoreNews::Came => on.news.came(),
             _ => {
                 on.news.waiting.push_back(news);

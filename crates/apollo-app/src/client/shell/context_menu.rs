@@ -71,10 +71,32 @@ impl ClientContextMenuOverlay {
                     item("New tab", Action::NewTab),
                     item("Start an agent...", Action::StartAgent),
                     item("Rename", Action::Rename),
+                    item("Move into a tab...", Action::MoveInto),
                     item("Close", Action::Close),
                 ];
                 if *can_keep_agents {
                     items.push(item("Close tab (keep agents)", Action::CloseKeepAgents));
+                }
+                items
+            }
+            ClientContextMenuTarget::List { group_by, sort } => {
+                use crate::config::{AgentPanelSortConfig as Sort, SidebarGroupByConfig as By};
+                let choice = |label: &str, is_on: bool, action| ClientContextMenuItem {
+                    label: format!(" {label}{}", if is_on { " ✓" } else { "" }).into(),
+                    action,
+                };
+                let by_workspace = *group_by == By::Workspace;
+                let mut items = vec![
+                    item("Group by", Action::Heading),
+                    choice("Machine", !by_workspace, Action::GroupByMachine),
+                    choice("Workspace", by_workspace, Action::GroupByWorkspace),
+                ];
+                if let Some(sort) = sort {
+                    items.extend([
+                        item("Sort", Action::Heading),
+                        choice("In order", *sort == Sort::Spaces, Action::SortInOrder),
+                        choice("Priority", *sort == Sort::Priority, Action::SortByPriority),
+                    ]);
                 }
                 items
             }
@@ -136,6 +158,7 @@ impl ClientContextMenuOverlay {
                 if source_pane_id.is_some() {
                     items.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
                 }
+                items.push(item("Move pane...", Action::MoveInto));
                 items.extend([
                     item("Split right", Action::SplitRight),
                     item("Split down", Action::SplitDown),
@@ -153,6 +176,23 @@ impl ClientContextMenuOverlay {
                 items
             }
         };
+        if let ClientContextMenuTarget::Workspace { can_join, parts, close_on, .. } = &self.target {
+            // Before the line that closes it.
+            let close = items.iter().position(|item| item.action == Action::Close);
+            if let Some((machine, close)) = close_on.as_ref().zip(close) {
+                items[close].label = format!("Close on {machine}...").into();
+            }
+            let mut more = Vec::new();
+            if *can_join {
+                more.push(item("Join with another workspace...", Action::JoinWorkspace));
+            }
+            more.extend(parts.iter().enumerate().map(|(at, (_, machine))| ClientContextMenuItem {
+                label: format!("Separate {machine} again").into(),
+                action: Action::Separate(at),
+            }));
+            let at = close.unwrap_or(items.len());
+            items.splice(at..at, more);
+        }
         if let ClientContextMenuTarget::Workspace {
             pin_target: Some(_),
             is_pinned,
@@ -236,6 +276,8 @@ impl ClientShellState {
         let worktree = workspace.worktree.as_ref();
         let group = self.worktree_group(snapshot, workspace);
         let close_group = super::sidebar::workspace_close_is_group(snapshot, workspace);
+        let home = (self.active_endpoint_id.clone(), workspace_id.clone());
+        let parts = self.other_parts(&home);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 pin_target: self.navigation_target(&self.active_endpoint_id, &workspace_id),
@@ -246,6 +288,10 @@ impl ClientShellState {
                 has_worktree_children: group.is_some(),
                 close_group,
                 collapsed: group.is_some_and(|(_, collapsed)| collapsed),
+                can_join: self.endpoints.len() > 1,
+                close_on: (!self.groups_by_workspace() && !parts.is_empty())
+                    .then(|| self.machine_word(&home.0)),
+                parts,
             },
             x,
             y,
@@ -272,6 +318,21 @@ impl ClientShellState {
             x,
             y,
             highlighted: 0,
+        }));
+    }
+
+    pub(super) fn open_list_menu(&mut self) {
+        let at = self.hits.list_menu;
+        let has_own_order = self.snapshot.as_deref().is_some_and(|s| s.agent_view_label.is_some());
+        let group_by = self.config.sidebar_group_by;
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::List {
+                group_by,
+                sort: (!has_own_order).then_some(self.config.agent_panel_sort),
+            },
+            x: at.x + 2,
+            y: at.bottom(),
+            highlighted: if self.groups_by_workspace() { 2 } else { 1 },
         }));
     }
 
@@ -312,6 +373,15 @@ impl ClientShellState {
             let mut agents = facts.detached_agents.iter();
             agents.any(|agent| agent.terminal_id == terminal && agent.agent_status == "working")
         })
+    }
+
+    /// A helper that somebody on another machine started, while its own machine is not in front.
+    pub(super) fn far_helper_of_row(&self, id: &tree::TreeId) -> Option<super::joining::Home> {
+        let ClientNavigatorTarget::Pane { endpoint_id, pane_id } = &id.target else { return None };
+        let endpoint = self.endpoints.iter().find(|e| e.endpoint_id == *endpoint_id)?;
+        let mut far = endpoint.facts.as_deref()?.from_far.iter();
+        let is_far = *endpoint_id != self.active_endpoint_id && far.any(|far| far.agent.pane_id == *pane_id);
+        is_far.then(|| (endpoint_id.clone(), pane_id.clone()))
     }
 
     pub(super) fn open_sidebar_pane_menu(&mut self, id: tree::TreeId, x: u16, y: u16) {
@@ -363,7 +433,8 @@ impl ClientShellState {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
         };
-        let agent = snapshot.agents.iter().find(|agent| agent.pane_id == pane_id);
+        let front = self.endpoints.iter().find(|e| e.endpoint_id == self.active_endpoint_id);
+        let agent = front.and_then(|endpoint| endpoint.agent(&pane_id));
         let works =
             agent.is_some_and(|a| a.agent_status == crate::api::schema::AgentStatus::Working);
         let Some(pane) = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id) else {
@@ -415,12 +486,21 @@ impl ClientShellState {
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
         };
-        let item_count = menu.items().len();
-        if item_count == 0 {
-            return;
+        let items = menu.items();
+        let is_choice = |at: &isize| {
+            let item = usize::try_from(*at).ok().and_then(|at| items.get(at));
+            item.is_some_and(|item| item.action != ClientContextMenuAction::Heading)
+        };
+        let step = delta.signum();
+        let from = menu.highlighted as isize + step;
+        let last = if step < 0 { 0 } else { items.len() as isize - 1 };
+        let mut on_the_way = (from.min(last)..=from.max(last)).collect::<Vec<_>>();
+        if step < 0 {
+            on_the_way.reverse();
         }
-        menu.highlighted = (menu.highlighted as isize + delta)
-            .clamp(0, item_count.saturating_sub(1) as isize) as usize;
+        if let Some(next) = on_the_way.into_iter().find(is_choice) {
+            menu.highlighted = next as usize;
+        }
     }
 
     pub(super) fn activate_context_menu_item(
@@ -440,8 +520,17 @@ impl ClientShellState {
                 workspace_id,
                 close_group,
                 pin_target,
+                parts,
                 ..
             } => match action {
+                ClientContextMenuAction::JoinWorkspace => {
+                    self.open_join((self.active_endpoint_id.clone(), workspace_id), outcome);
+                }
+                ClientContextMenuAction::Separate(at) => {
+                    if let Some((part, _)) = parts.into_iter().nth(at) {
+                        self.separate(part, outcome);
+                    }
+                }
                 ClientContextMenuAction::FocusWorkspace => {
                     if let Some(target) = pin_target {
                         self.request_workspace_pin(target, outcome);
@@ -460,6 +549,20 @@ impl ClientShellState {
                 workspace_id,
                 ..
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            ClientContextMenuTarget::List { .. } => {
+                use crate::config::{AgentPanelSortConfig as Sort, SidebarGroupByConfig as By};
+                match action {
+                    ClientContextMenuAction::GroupByMachine => self.set_group_by(By::Machine, outcome),
+                    ClientContextMenuAction::GroupByWorkspace => self.set_group_by(By::Workspace, outcome),
+                    ClientContextMenuAction::SortInOrder if self.config.agent_panel_sort != Sort::Spaces => {
+                        self.toggle_agent_sort(outcome);
+                    }
+                    ClientContextMenuAction::SortByPriority if self.config.agent_panel_sort != Sort::Priority => {
+                        self.toggle_agent_sort(outcome);
+                    }
+                    _ => {}
+                }
+            }
             ClientContextMenuTarget::Machine(id) => {
                 // It may have been removed in another window.
                 if self.saved_machines().any(|saved| saved == &id) {
@@ -534,6 +637,9 @@ impl ClientShellState {
                     None
                 };
                 match action {
+                    ClientContextMenuAction::MoveInto => {
+                        return self.open_goals(super::tab_place::Moved::Pane((self.active_endpoint_id.clone(), pane_id)), outcome);
+                    }
                     ClientContextMenuAction::Interrupt => {
                         return self.interrupt_agent(pane_id, outcome);
                     }
@@ -617,11 +723,12 @@ impl ClientShellState {
                         overlay_input::given_label(workspace.custom_label, &workspace.label).to_owned()
                     });
                 if let Some(label) = label {
+                    let seen_group = self.seen_group(&workspace_id);
                     self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
                         origin: None,
                         title: "rename workspace",
                         input: TextEditor::new(&label, false),
-                        target: ClientRenameTarget::Workspace { workspace_id },
+                        target: ClientRenameTarget::Workspace { workspace_id, seen_group },
                     }));
                 }
             }
@@ -724,6 +831,9 @@ impl ClientShellState {
                     }));
                 }
             }
+            ClientContextMenuAction::MoveInto => {
+                self.open_goals(super::tab_place::Moved::Tab((self.active_endpoint_id.clone(), tab_id)), outcome);
+            }
             ClientContextMenuAction::Close => {
                 self.request_tab_close(tab_id, outcome);
             }
@@ -739,14 +849,15 @@ impl ClientShellState {
         tab_id: String,
         outcome: &mut ClientShellInput,
     ) {
-        self.push_endpoint_method(
-            crate::api::schema::Method::TabDetachClose(crate::api::schema::TabDetachCloseParams {
-                tab_id,
-                all_panes: false,
-                close_group: false,
-            }),
-            outcome,
-        );
+        let params = crate::api::schema::TabDetachCloseParams { tab_id, all_panes: false, close_group: false };
+        let home = (self.active_endpoint_id.clone(), params.tab_id.clone());
+        let is_done = self.cannot_close(&close_plan::CloseScope::Tab(home, close_plan::Keep::Agents))
+            || (self.config.confirm_close && self.ask_to_keep_agents(params.clone()));
+        if is_done {
+            outcome.repaint = true;
+            return;
+        }
+        self.push_endpoint_method(crate::api::schema::Method::TabDetachClose(params), outcome);
     }
 
     pub(super) fn request_reattach_detached_agent(
@@ -754,6 +865,7 @@ impl ClientShellState {
         terminal_id: String,
         outcome: &mut ClientShellInput,
     ) {
+        self.note_kept(&terminal_id);
         let method = self.reattach_method(terminal_id);
         self.push_endpoint_method(method, outcome);
     }
@@ -766,8 +878,12 @@ impl ClientShellState {
         if let Some(ends_too) = self.ends_with(vec![terminal_id.clone()]) {
             let name = self.name_of_detached(&terminal_id).unwrap_or(&terminal_id);
             let detail = name.to_owned();
+            let home = (self.active_endpoint_id.clone(), terminal_id.clone());
             self.overlay = Some(ClientShellOverlay::ConfirmClose(
                 ClientConfirmCloseOverlay {
+                    space: None,
+                    list: None,
+                    asked: self.told_about(close_plan::CloseScope::Agent(home), "", "").0,
                     origin: None,
                     workspace_id: String::new(),
                     close_group: false,

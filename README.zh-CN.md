@@ -24,6 +24,14 @@
   <sub><b>两个工作区，一个视图。</b>在当前标签页工作时，也能看到另一边哪个智能体在等待批准。智能体绘制的图片直接显示在窗格中。</sub>
 </p>
 
+<p align="center">
+  <a href="assets/screenshots/several-machines.png">
+    <img src="assets/screenshots/several-machines.png" alt="一个标签页中，本机的智能体 Run the tests 与机器 devbox 上的 Orders API 并排显示；侧栏在工作区 storefront 中列出两者，Orders API 带有 devbox 标签" width="100%"/>
+  </a>
+  <br/>
+  <sub><b>一个工作区，多台机器。</b><code>Run the tests</code> 在本机运行，<code>Orders API</code> 在 <code>devbox</code> 上运行，两者并排显示在同一个标签页中。侧栏按工作区分组，每个智能体仍在自己的机器上运行。</sub>
+</p>
+
 ## 快速开始
 
 在 **Apple 芯片的 Mac**（macOS 11 或更新版本）或 **Linux**（x86_64 或 arm64）上，一行命令即可安装：
@@ -71,7 +79,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/apollo-dev-tools/a
 - **智能体标签页。** 每个标签页显示自己的位置和其中智能体的名称，例如 `2 Fix the login`。你起的名称优先。Apollo 应用和 `apc ls` 使用相同的名称。会话胶囊标签显示所连主机，不再显示 `default`；在标签模板里加上 `{status}` 即可显示标记（`!` 被阻塞，`*` 工作中）。
 - **tmux 的习惯。** Powerline 标签栏，类似 vim 的控制模式，标签栏会变红，按 `Esc` 退出，放大的标签页显示 ` ZOOM`。
 - **一份配置文件。** 所有设置都在 `~/.config/apollo/config.toml`；客户端外观写在其中的 `[apollo.ui]` 表里。
-- **本地和远程。** 按 `prefix+p` 并选择 `Connect to remote`，即可添加另一台机器、更改用户名或转到那台机器。它的智能体会显示在本机智能体旁边。Apollo 在窗口中显示 SSH 的问题，并且只有在你确认后才会在那里安装 apollo-core。`apollo --remote <host>` 连接一台机器，但不保存它。
+- **本地和远程。** 按 `prefix+p` 并选择 `Connect to remote`，即可添加另一台机器、更改用户名或转到那台机器。它的智能体会显示在本机智能体旁边。Apollo 在窗口中显示 SSH 的问题，并且只有在你确认后才会在那里安装 apollo-core。`apollo --remote <host>` 连接一台机器，但不保存它。[多台机器](https://github.com/apollo-dev-tools/apollo-tui/wiki/Several-Machines-zh-CN)的智能体可以在同一个工作区中，也可以在同一个标签页中。
 
 ## 细节一览
 

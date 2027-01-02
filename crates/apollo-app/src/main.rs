@@ -192,10 +192,10 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # focus_pane_down = "prefix+j"
 # focus_pane_up = "prefix+k"
 # focus_pane_right = "prefix+l"
-# swap_pane_left = "prefix+alt+h"
-# swap_pane_down = "prefix+alt+j"
-# swap_pane_up = "prefix+alt+k"
-# swap_pane_right = "prefix+alt+l"
+# move_pane_left = "prefix+alt+h"
+# move_pane_down = "prefix+alt+j"
+# move_pane_up = "prefix+alt+k"
+# move_pane_right = "prefix+alt+l"
 # cycle_pane_next = "prefix+o"
 # cycle_pane_previous = "prefix+shift+tab"
 # last_pane = ["prefix+tab", "prefix+;"]
@@ -458,6 +458,7 @@ const DEFAULT_CONFIG: &str = r##"# apollo configuration
 # tab_caps = ["", ""]
 # tab_separator = ""
 # tab_bar_new_tab_button = false
+# sidebar_group_by = "machine"
 # tab_bar_left = [{ type = "session", pad = 1, fg = "#141617", bg = "#fabd2f", bold = true }]
 # tab_bar_right = [{ type = "datetime", format = "%H:%M", pad = 1, fg = "#d5c4a1", bg = "#141617" }]
 
@@ -1102,8 +1103,8 @@ mod tests {
                 _ => None,
             })
         };
-        assert!(is_in(None, "apollo 1.0.3"));
-        assert!(!is_in(Some(APOLLO_ENV_VALUE), "apollo 1.0.3"));
+        assert!(is_in(None, "apollo 1.1.0"));
+        assert!(!is_in(Some(APOLLO_ENV_VALUE), "apollo 1.1.0"));
         assert!(!is_in(None, "0.42.0"));
     }
 

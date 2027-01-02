@@ -1,5 +1,17 @@
 use super::*;
 
+/// What a window asks for before it goes here: it starts something, and nothing else changes.
+fn starts_elsewhere(method: &api::schema::Method) -> bool {
+    use api::schema::Method;
+    match method {
+        Method::TabCreate(params) => !params.focus,
+        Method::WorkspaceCreate(params) => !params.focus,
+        Method::WorkspaceAddPart(params) => !params.focus,
+        Method::AgentLaunch(_) | Method::AgentFindInstalled(_) => true,
+        _ => false,
+    }
+}
+
 impl HeadlessServer {
     pub(super) fn handle_client_shell_endpoint_request(
         &mut self,
@@ -37,6 +49,8 @@ impl HeadlessServer {
         }
         let surface_active = client.shell_surface_active;
         if let api::schema::Method::ClientShellSurfaceSet(params) = &request.method {
+            // This is about a whole tab.
+            self.app.state.places.clear();
             let Some((changed, projection_revision)) =
                 self.set_client_shell_surface_active(client_id, params.active)
             else {
@@ -65,7 +79,7 @@ impl HeadlessServer {
             self.send_to_client(client_id, message);
             return false;
         }
-        if !surface_active {
+        if !surface_active && !starts_elsewhere(&request.method) {
             let message = crate::server::client_commands::error_message(
                 boot_id,
                 request_id,
@@ -119,11 +133,18 @@ impl HeadlessServer {
                 deferred_worktree.then(|| api_request_id.clone());
             client.shell_deferred_navigation_response = deferred_navigation.then(Vec::new);
         }
+        if !surface_active {
+            // Nothing of this server is in front of the person, so the focus, the sizes and who leads
+            // stay as they are.
+            let message = api::ApiRequestMessage { limit: None, request: *request, respond_to };
+            return self.handle_api_request_with_shutdown_check_inner(message, false, true);
+        }
         let foreground_changed = self.promote_client_to_foreground(client_id);
         foreground_changed
             | self.handle_client_shell_api_request(
                 client_id,
                 api::ApiRequestMessage {
+                    limit: None,
                     request: *request,
                     respond_to,
                 },

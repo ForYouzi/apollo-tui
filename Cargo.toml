@@ -4,7 +4,7 @@ members = ["crates/apollo-app", "crates/ghostty-vt"]
 default-members = ["crates/apollo-app", "crates/ghostty-vt"]
 
 [workspace.package]
-version = "1.0.3"
+version = "1.1.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/apollo-dev-tools/apollo-tui"
@@ -16,7 +16,7 @@ unused_dependencies = "deny"
 # Of apollo-core: what Apollo TUI and the Apollo app share.
 apollo-agents = { version = "0.0.2", default-features = false }
 apollo-hooks = "0.0.2"
-apollo-layout = "0.0.4"
+apollo-layout = "0.0.5"
 
 # Internal
 ghostty-vt = { path = "crates/ghostty-vt" }

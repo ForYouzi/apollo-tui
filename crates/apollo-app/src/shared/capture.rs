@@ -5,12 +5,15 @@ use std::path::Path;
 
 use ratatui::layout::Direction;
 
+use apollo_layout::{Group, Intent};
+
 use super::layout::{
     Closing, Detached, Extra, Layout, Pane, Plugin, Space, Split, Spot, Tab, Tree, Worktree,
 };
 use super::unseen;
 use crate::app::state::{AppState, PluginPaneRecord};
 use crate::layout::{Node, PaneId};
+use crate::terminal::TerminalId;
 use crate::workspace::{
     public_pane_id_for_number, public_tab_id_for_number, public_workspace_number, Workspace,
     WorktreeSpaceMembership,
@@ -70,7 +73,9 @@ pub(crate) fn capture(
         })
         .collect();
     unseen::put_back(all, &mut layout, &state.closed_whole);
-    end_starts_in(&state.closed_whole, all, &mut layout);
+    if !state.keeps_starts {
+        end_starts_in(&state.closed_whole, all, &mut layout);
+    }
     let ids = state
         .workspaces
         .iter()
@@ -83,6 +88,7 @@ pub(crate) fn capture(
             .terminals()
             .into_iter()
             .filter(|terminal| !left.contains(terminal) && !state.released.contains(*terminal))
+            .filter(|terminal| !TerminalId::from(*terminal).is_showing())
             .map(str::to_owned)
             .collect();
         gone.sort();
@@ -94,11 +100,30 @@ pub(crate) fn capture(
             .entry(terminal)
             .or_insert_with(|| closing(now_ms));
     }
+    unseen::without_shown(&mut layout);
     capture_moved(state, all, &mut layout);
     for space in &mut layout.workspaces {
         space.number_panes();
     }
-    layout
+    with_named_marks(last, layout, now_ms)
+}
+
+/// A new name of a workspace with a mark is the newest one of all its parts.
+fn with_named_marks(last: &Layout, layout: Layout, now_ms: u64) -> Layout {
+    let renamed = layout.workspaces.iter().filter_map(|space| {
+        let old = last.space(&space.id).filter(|old| old.name != space.name)?;
+        let group = old.group()?;
+        let named_ms = now_ms.max(group.named_ms + 1);
+        Some(Intent::Group {
+            workspace: space.id.clone(),
+            group: Some(Group { name: space.name.clone(), named_ms, ..group }),
+        })
+    });
+    let renamed: Vec<_> = renamed.collect();
+    renamed.iter().fold(layout, |layout, intent| match layout.apply(intent) {
+        Ok(done) => done.layout,
+        Err(_) => layout,
+    })
 }
 
 /// What somebody starts in a tab or workspace that was closed as a whole ends as soon as it runs.
@@ -146,6 +171,13 @@ impl From<&WorktreeSpaceMembership> for Worktree {
             extra: Extra::new(),
         }
     }
+}
+
+/// The mark of the part that its first program was started for.
+fn started_for(last: &Layout, workspace: &str) -> serde_json::Value {
+    let mut starts = last.pending.values().filter(|start| !start.group.is_null());
+    let is_in = |pane: &str| pane.split_once(':').is_some_and(|(home, _)| home == workspace);
+    starts.find(|start| is_in(&start.pane)).map(|start| start.group.clone()).unwrap_or_default()
 }
 
 fn text(path: &Path) -> String {
@@ -223,6 +255,7 @@ fn capture_space(
             |old| same_name(&old.name, &workspace.custom_name),
         ),
         asked_for: old.and_then(|old| old.asked_for.clone()),
+        group: old.map_or_else(|| started_for(last, &workspace.id), |old| old.group.clone()),
         cwd,
         worktree: workspace.worktree_space.as_ref().map(|space| Worktree {
             extra: old

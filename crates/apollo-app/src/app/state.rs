@@ -912,6 +912,11 @@ pub enum TabBarStatusSegment {
 pub struct AppState {
     pub terminals:
         std::collections::HashMap<crate::terminal::TerminalId, crate::terminal::TerminalState>,
+    /// What the window shows of this machine in a tab of another one, when it does that. An engine
+    /// works for one window only.
+    pub(crate) places: Vec<crate::ui::PlacedPane>,
+    /// The panes that the window shows in tabs of other machines.
+    pub(crate) seen_elsewhere: std::collections::HashSet<PaneId>,
     /// Terminal ids whose size is currently owned by a direct attach client.
     pub direct_attach_resize_locks: std::collections::HashSet<crate::terminal::TerminalId>,
     pub(crate) pane_id_aliases: std::collections::HashMap<u32, PaneId>,
@@ -964,6 +969,8 @@ pub struct AppState {
     /// The ids of the tabs and workspaces that a person closed as a whole in the change that is
     /// going on: what only the app shows there goes too.
     pub(crate) closed_whole: std::collections::HashSet<String>,
+    /// What starts in these goes on, with the agents that were in them.
+    pub(crate) keeps_starts: bool,
     pub default_shell: String,
     pub shell_mode: crate::config::ShellModeConfig,
     pub new_terminal_cwd: NewTerminalCwdConfig,
@@ -1066,12 +1073,37 @@ impl AppState {
 
     /// Returns true when the given (workspace, tab, pane) refers to the
     /// currently focused pane in the active workspace's active tab.
+    /// The terminals that core has. A pane with a program of another machine has none.
+    pub(crate) fn programs(&self) -> impl Iterator<Item = &crate::terminal::TerminalId> {
+        self.terminals.keys().filter(|terminal| !terminal.is_showing())
+    }
+
+    /// The pane that a person uses, and its workspace: in places the one with the focus there.
+    pub(crate) fn pane_in_use(&self) -> Option<(usize, PaneId)> {
+        if !self.places.is_empty() {
+            let pane = self.places.iter().find(|place| place.focused)?.pane;
+            return Some((self.workspace_of(pane)?, pane));
+        }
+        let at = self.active?;
+        Some((at, self.workspaces.get(at)?.focused_pane_id()?))
+    }
+
+    pub(crate) fn workspace_of(&self, pane_id: PaneId) -> Option<usize> {
+        let mut workspaces = self.workspaces.iter();
+        workspaces.position(|workspace| workspace.terminal_id(pane_id).is_some())
+    }
+
     pub(crate) fn runtime_for_pane_in_workspace<'a>(
         &'a self,
         terminal_runtimes: &'a crate::terminal::TerminalRuntimeRegistry,
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
     ) -> Option<&'a crate::terminal::TerminalRuntime> {
+        // Those in places can be of several workspaces.
+        let ws_idx = match self.places.is_empty() {
+            true => ws_idx,
+            false => self.workspace_of(pane_id)?,
+        };
         #[cfg(test)]
         if let Some(runtime) = self.workspaces.get(ws_idx)?.test_runtimes.get(&pane_id) {
             return Some(runtime);
@@ -1095,6 +1127,9 @@ impl AppState {
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
     ) -> bool {
+        if !self.places.is_empty() {
+            return self.places.iter().any(|place| place.pane == pane_id);
+        }
         if self.active != Some(ws_idx) {
             return false;
         }
@@ -1156,6 +1191,8 @@ impl AppState {
     pub fn test_new() -> Self {
         Self {
             terminals: std::collections::HashMap::new(),
+            places: Vec::new(),
+            seen_elsewhere: std::collections::HashSet::new(),
             direct_attach_resize_locks: std::collections::HashSet::new(),
             pane_id_aliases: std::collections::HashMap::new(),
             public_pane_id_aliases: std::collections::HashMap::new(),
@@ -1197,6 +1234,7 @@ impl AppState {
             cjk_ime_cursor_shape: 2, // steady_block
             kitty_graphics_enabled: false,
             closed_whole: Default::default(),
+            keeps_starts: false,
             default_shell: String::new(),
             shell_mode: crate::config::ShellModeConfig::Auto,
             new_terminal_cwd: NewTerminalCwdConfig::Follow,

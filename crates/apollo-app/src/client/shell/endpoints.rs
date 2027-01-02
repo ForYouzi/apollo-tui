@@ -25,8 +25,42 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) methods: Option<HashSet<String>>,
     pub(super) facts: Option<std::sync::Arc<crate::protocol::endpoint::SessionFacts>>,
     pub(super) facts_received_at: Option<std::time::Instant>,
+    /// Its snapshot is from a window before this one. It is shown until the machine answers.
+    pub(super) is_remembered: bool,
+    /// Something in the snapshot is not written for the next window.
+    pub(super) is_news: bool,
+    /// How often the line to it was lost.
+    pub(super) losses: u64,
+    /// Since when it is out of reach.
+    pub(super) away_since: Option<std::time::Instant>,
+    pub(super) unsent: Option<super::typing_ahead::Unsent>,
     /// The saved machine's apollo session; `None` for Local.
     pub(crate) session: Option<String>,
+}
+
+impl ClientShellEndpoint {
+    /// Its status as a person has it: the process for it here can be there while its line is lost.
+    pub(super) fn reach(&self) -> ClientEndpointStatus {
+        let is_lost = self.facts.as_ref().is_some_and(|facts| facts.line_lost);
+        match self.status {
+            ClientEndpointStatus::Online if is_lost || self.is_remembered => ClientEndpointStatus::Reconnecting,
+            status => status,
+        }
+    }
+
+    /// An agent there, also one without a pane that somebody on another machine started.
+    pub(super) fn agent(&self, id: &str) -> Option<&crate::protocol::ClientShellAgent> {
+        let agents = self.snapshot.iter().flat_map(|snapshot| &snapshot.agents);
+        let far = self.facts.iter().flat_map(|facts| &facts.from_far).map(|far| &far.agent);
+        agents.chain(far).find(|agent| agent.pane_id == id)
+    }
+
+    fn note_reach(&mut self) {
+        let is_lost = self.reach() != ClientEndpointStatus::Online;
+        self.losses += u64::from(is_lost && self.away_since.is_none());
+        self.away_since = is_lost.then(|| self.away_since.unwrap_or_else(std::time::Instant::now));
+        self.unsent = self.unsent.filter(|_| is_lost);
+    }
 }
 
 pub(super) struct MachineHit {
@@ -71,7 +105,19 @@ impl ClientShellState {
                 .filter(|endpoint| {
                     profile.enabled && endpoint.status != ClientEndpointStatus::Disabled
                 });
+            let seen = match (&self.config.preferences_path, previous) {
+                (Some(path), None) if profile.enabled => super::last_seen::read(path, profile),
+                _ => None,
+            };
+            let seen_at = seen.as_ref().map(|seen| seen.at);
+            let is_remembered = previous.map_or(seen.is_some(), |endpoint| endpoint.is_remembered);
+            let (snapshot, facts) = seen.map_or((None, None), |seen| {
+                (Some(seen.snapshot), seen.facts.map(std::sync::Arc::new))
+            });
             next.push(ClientShellEndpoint {
+                is_remembered,
+                losses: previous.map_or(0, |endpoint| endpoint.losses),
+                is_news: previous.is_some_and(|endpoint| endpoint.is_news),
                 endpoint_id,
                 label: profile.label.clone(),
                 status: previous.map_or(
@@ -82,7 +128,9 @@ impl ClientShellState {
                     },
                     |endpoint| endpoint.status,
                 ),
-                snapshot: previous.and_then(|endpoint| endpoint.snapshot.clone()),
+                away_since: previous.map_or(seen_at, |endpoint| endpoint.away_since),
+                unsent: previous.and_then(|endpoint| endpoint.unsent),
+                snapshot: previous.map_or(snapshot, |endpoint| endpoint.snapshot.clone()),
                 snapshot_generation: previous.and_then(|endpoint| endpoint.snapshot_generation),
                 server_version: previous.and_then(|endpoint| endpoint.server_version.clone()),
                 agent_recency: previous
@@ -98,8 +146,8 @@ impl ClientShellState {
                 agent_view_projection_supported: previous
                     .is_some_and(|endpoint| endpoint.agent_view_projection_supported),
                 methods: previous.and_then(|endpoint| endpoint.methods.clone()),
-                facts: previous.and_then(|e| e.facts.clone()),
-                facts_received_at: previous.and_then(|e| e.facts_received_at),
+                facts: previous.map_or(facts, |e| e.facts.clone()),
+                facts_received_at: previous.map_or(seen_at, |e| e.facts_received_at),
                 session: Some(profile.session.clone()),
             });
         }
@@ -109,6 +157,11 @@ impl ClientShellState {
             .any(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
         {
             self.select_unavailable_local();
+        }
+        let is_gone = |id: &&ClientEndpointId| next.iter().all(|endpoint| endpoint.endpoint_id != **id);
+        let gone: Vec<_> = self.endpoints.iter().map(|one| &one.endpoint_id).filter(is_gone).cloned().collect();
+        for endpoint_id in gone {
+            self.drop_moves_of(&endpoint_id, super::tab_place::GONE);
         }
         self.collapsed_endpoints.retain(|endpoint_id| {
             next.iter()
@@ -157,6 +210,7 @@ impl ClientShellState {
 
     pub(crate) fn retire_endpoint(&mut self, endpoint_id: &ClientEndpointId) {
         self.retire_navigator_endpoint(endpoint_id);
+        self.drop_moves_of(endpoint_id, super::tab_place::GONE);
         self.tree.dirty = true;
         self.tree.times.remove(endpoint_id);
         self.clear_machine_diagnostic(endpoint_id);
@@ -174,6 +228,7 @@ impl ClientShellState {
         {
             endpoint.status = ClientEndpointStatus::Disabled;
             endpoint.snapshot = None;
+            endpoint.is_remembered = false;
             endpoint.facts = None;
             endpoint.facts_received_at = None;
             endpoint.snapshot_generation = None;
@@ -203,9 +258,6 @@ impl ClientShellState {
         }
         if self.endpoint_status(endpoint_id) != Some(status) {
             self.tree.dirty = true;
-            if status != ClientEndpointStatus::Online {
-                self.tree.times.remove(endpoint_id);
-            }
         }
         if self.navigator_guard_active() && self.endpoint_status(endpoint_id) != Some(status) {
             self.retire_navigator_endpoint(endpoint_id);
@@ -225,7 +277,15 @@ impl ClientShellState {
             .iter()
             .position(|endpoint| &endpoint.endpoint_id == endpoint_id)
         {
-            self.endpoints[index].status = status;
+            let endpoint = &mut self.endpoints[index];
+            endpoint.status = status;
+            endpoint.note_reach();
+            // The process that kept them is gone.
+            let waited = endpoint.unsent == Some(super::typing_ahead::Unsent::Wait);
+            if waited && status != ClientEndpointStatus::Online {
+                self.tell_unsent(endpoint_id);
+                self.kept_is_lost(endpoint_id);
+            }
             if status == ClientEndpointStatus::Online {
                 self.sync_sidebar_memory_for_endpoint(index);
             } else {
@@ -295,10 +355,18 @@ impl ClientShellState {
             &endpoint.endpoint_id == endpoint_id
                 && endpoint.status == ClientEndpointStatus::Online
                 && endpoint.snapshot.is_some()
+                && !endpoint.is_remembered
         })
     }
 
     pub(crate) fn activate_endpoint_projection(&mut self, endpoint_id: &ClientEndpointId) -> bool {
+        let moving = self.take_moving();
+        let is_active = self.activate_projection(endpoint_id);
+        self.moves_on(moving);
+        is_active
+    }
+
+    fn activate_projection(&mut self, endpoint_id: &ClientEndpointId) -> bool {
         let pending_agent_reveal = self
             .pending_agent_reveal
             .take_if(|(target_endpoint, _)| target_endpoint == endpoint_id);
@@ -330,7 +398,6 @@ impl ClientShellState {
         if switching_endpoint {
             // The aggregate agent list belongs to the client, not one endpoint.
             self.agent_scroll = agent_scroll;
-            self.begin_early_line();
         }
         if let Some((_, pane_id)) = pending_agent_reveal {
             self.reveal_endpoint_agent(endpoint_id, &pane_id, agent_body_height);
@@ -352,7 +419,7 @@ impl ClientShellState {
         self.endpoints
             .iter()
             .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
-            .is_some_and(|endpoint| endpoint.snapshot.is_some())
+            .is_some_and(|endpoint| endpoint.snapshot.is_some() && !endpoint.is_remembered)
     }
 
     pub(crate) fn endpoint_is_online(&self, endpoint_id: &ClientEndpointId) -> bool {
@@ -704,6 +771,11 @@ impl ClientShellState {
         if boot_changed {
             self.retire_endpoint_notifications(endpoint_id);
         }
+        let core = |facts: Option<&crate::protocol::endpoint::SessionFacts>| Some(facts?.shared.as_ref()?.core.clone());
+        let before = core(self.endpoints[index].facts.as_deref());
+        if before.is_some() && core(facts.as_ref()).is_some_and(|now| Some(now) != before) {
+            self.drop_moves_of(endpoint_id, crate::app::on_core::ANOTHER_CORE);
+        }
         self.endpoints[index]
             .agent_presentation
             .project_snapshot_for_generation(&mut snapshot, generation);
@@ -732,6 +804,8 @@ impl ClientShellState {
         self.check_rename_snapshot(endpoint_id, &snapshot, facts.as_ref(), generation);
         let previous = self.endpoints[index].snapshot.as_deref();
         let facts_changed = self.endpoints[index].facts.as_deref() != facts.as_ref();
+        // A machine that is back can say what it said before, and the others have a newer name.
+        self.layout_writes.has_news |= facts_changed || self.endpoints[index].snapshot_generation != generation;
         let last = self.endpoints[index].facts.as_ref().and_then(|facts| facts.notice.as_ref());
         let notice = facts.as_ref().and_then(|facts| facts.notice.clone());
         let notice = notice.filter(|notice| last != Some(notice));
@@ -789,6 +863,9 @@ impl ClientShellState {
         endpoint.facts_received_at = facts.as_ref().map(|_| std::time::Instant::now());
         endpoint.facts = facts.map(std::sync::Arc::new);
         endpoint.snapshot = Some(snapshot);
+        endpoint.is_remembered = false;
+        endpoint.is_news = true;
+        endpoint.note_reach();
         let pending_matches =
             endpoint
                 .pending_agent_view_projection
@@ -941,6 +1018,11 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
         label: "Local".into(),
         status: ClientEndpointStatus::Online,
+        is_remembered: false,
+        is_news: false,
+        losses: 0,
+        away_since: None,
+        unsent: None,
         snapshot: None,
         snapshot_generation: None,
         server_version: None,

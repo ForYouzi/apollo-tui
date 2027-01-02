@@ -42,6 +42,101 @@ impl ClientShellState {
         }
     }
 
+    /// The tabs where it can go.
+    fn goal_rows(&self, moved: &super::super::tab_place::Moved, query: &str) -> Vec<PaletteRow> {
+        let query = query.to_lowercase();
+        let far = self.far_tabs_for(moved);
+        let own = self.tabs_for(moved).into_iter().map(|(into, workspace)| {
+            let name = self.tab_name(&into);
+            ((self.active_endpoint_id.clone(), into), name, workspace)
+        });
+        let tabs = own.chain(far).map(|(into, name, workspace)| {
+            let action = PaletteAction::Place { moved: moved.clone(), into };
+            let label = format!("{name} · {workspace}");
+            self.catalog_row("move_into_tab", "Tabs", label, String::new(), action)
+        });
+        tabs.filter(|row| query.split_whitespace().all(|word| row.label.to_lowercase().contains(word)))
+            .collect()
+    }
+
+    /// The workspaces that it can become one with.
+    fn join_rows(&self, home: &super::super::joining::Home, query: &str) -> Vec<PaletteRow> {
+        let query = query.to_lowercase();
+        let all = self.joinable(home).into_iter().map(|other| {
+            let label = format!("{} · {}", other.name, other.machines);
+            let action = PaletteAction::Join { one: home.clone(), other: other.home };
+            let mut row = self.catalog_row("join_workspace", "Workspaces", label, String::new(), action);
+            row.disabled = other.why_not;
+            row
+        });
+        all.filter(|row| query.split_whitespace().all(|word| row.label.to_lowercase().contains(word)))
+            .collect()
+    }
+
+    /// A start on another machine, in the workspace in front.
+    fn start_lines(&self) -> Vec<PaletteRow> {
+        let home = self.workspace_action_id().map(|id| (self.active_endpoint_id.clone(), id));
+        let machines = self.start_machines().into_iter().map(|e| &e.endpoint_id);
+        let others = machines.filter(|machine| **machine != self.active_endpoint_id);
+        others
+            .flat_map(|machine| {
+                let word = self.machine_word(machine);
+                let terminal = PaletteAction::TerminalOn(super::super::elsewhere::StartThere {
+                    machine: machine.clone(),
+                    home: home.clone(),
+                    agent: None,
+                    folder: None,
+                    wait: String::new(),
+                });
+                let agent = PaletteAction::StartOn(machine.clone());
+                [
+                    ("start_agent", "Agents", format!("Start an agent on {word}..."), agent),
+                    ("new_tab", "Tabs", format!("New terminal on {word}"), terminal),
+                ]
+            })
+            .map(|(id, group, label, action)| self.catalog_row(id, group, label, String::new(), action))
+            .collect()
+    }
+
+    /// What one can do with the parts of the workspace in front.
+    fn part_lines(&self) -> Vec<PaletteRow> {
+        let Some(workspace) = self.workspace_action_id() else {
+            return Vec::new();
+        };
+        let home = (self.active_endpoint_id.clone(), workspace);
+        let line = |id, label: String, action| {
+            self.catalog_row(id, "Workspaces", label, String::new(), action)
+        };
+        let join = PaletteAction::Joinable(home.clone());
+        let mut rows = vec![line("join_workspace", "Join with another workspace...".into(), join)];
+        rows[0].disabled = (self.endpoints.len() < 2).then_some("no other machine");
+        let parts = self.other_parts(&home);
+        if parts.is_empty() {
+            let action = PaletteAction::Separate(home.clone());
+            let mut row = line("separate_workspace", "Separate a machine again".into(), action);
+            row.disabled = Some("on one machine only");
+            rows.push(row);
+        }
+        rows.extend(parts.into_iter().map(|(part, machine)| {
+            let action = PaletteAction::Separate(part);
+            line("separate_workspace", format!("Separate {machine} again"), action)
+        }));
+        let space = self.space_of(&home).filter(|space| space.parts.len() > 1);
+        let close = |id, label: String, scope| line(id, label, PaletteAction::CloseSpace(scope));
+        if let Some(space) = space {
+            use super::super::close_plan::CloseScope;
+            let all = format!("Close {} on all machines...", space.name);
+            rows.push(close("close_workspace", all, CloseScope::Space(home.clone())));
+            rows.extend(space.parts.iter().map(|part| {
+                let machine = self.endpoints[part.endpoint].endpoint_id.clone();
+                let label = format!("Close on {}...", self.machine_word(&machine));
+                let scope = CloseScope::Machine((machine, part.workspace.clone()));
+                close("close_on_machine", label, scope)
+            }));
+        }
+        rows
+    }
+
     pub(in crate::client::shell) fn palette_rows(
         &self,
         palette: &CommandPalette,
@@ -49,6 +144,11 @@ impl ClientShellState {
         let Some(s) = self.snapshot.as_deref() else {
             return Vec::new();
         };
+        match &palette.goal {
+            Some(Goal::Move(moved)) => return self.goal_rows(moved, &palette.query),
+            Some(Goal::Join(home)) => return self.join_rows(home, &palette.query),
+            None => {}
+        }
         let keys = &self.config.keybinds.keybinds;
         let mut rows = Vec::new();
         for spec in crate::input::COMMANDS {
@@ -366,6 +466,10 @@ impl ClientShellState {
                 }
                 WorkspaceMenu if row.workspace.is_none() => Some(spec.context),
                 TabMenu if row.tab.is_none() => Some(spec.context),
+                JoinTab if s.tabs.len() < 2 => Some("no other tab"),
+                JoinTab if !self.supports_endpoint_method_name("tab.join") => {
+                    Some("not supported by endpoint")
+                }
                 PaneMenu if row.pane.is_none() => Some(spec.context),
                 _ => None,
             };
@@ -378,6 +482,18 @@ impl ClientShellState {
             String::new(),
             PaletteAction::About,
         ));
+        rows.extend(self.start_lines());
+        rows.extend(self.part_lines());
+        for (by, id, label) in [
+            (crate::config::SidebarGroupByConfig::Machine, "group_by_machine", "Group by machine"),
+            (crate::config::SidebarGroupByConfig::Workspace, "group_by_workspace", "Group by workspace"),
+        ] {
+            let action = PaletteAction::GroupBy(by);
+            let mut row = self.catalog_row(id, "Sidebar", label.into(), String::new(), action);
+            let is_on = self.config.sidebar_group_by == by;
+            row.disabled = is_on.then_some("already selected");
+            rows.push(row);
+        }
         for (only, id, label) in [
             (true, "agents_this_workspace", "Focus workspace"),
             (false, "agents_all_workspaces", "All workspaces"),
@@ -401,10 +517,12 @@ impl ClientShellState {
                 String::new(),
                 PaletteAction::TabDetachClose,
             );
-            let tab_has_agent = row
-                .tab
-                .as_deref()
-                .is_some_and(|tab_id| s.agents.iter().any(|agent| agent.tab_id == tab_id));
+            // What runs on another machine is known there.
+            let is_far = |pane: &str| self.far.content(&self.active_endpoint_id, pane).is_some();
+            let tab_has_agent = row.tab.as_deref().is_some_and(|tab_id| {
+                s.agents.iter().any(|agent| agent.tab_id == tab_id)
+                    || s.panes.iter().any(|pane| pane.tab_id == tab_id && is_far(&pane.pane_id))
+            });
             row.disabled = if row.tab.is_none() {
                 Some("no focused tab")
             } else if !self.supports_endpoint_method_name("tab.detach_close") {

@@ -29,6 +29,11 @@ impl App {
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
     ) -> Option<String> {
+        // Those in places can be of several workspaces.
+        let ws_idx = match self.state.places.is_empty() {
+            true => ws_idx,
+            false => self.state.workspace_of(pane_id)?,
+        };
         let ws = self.state.workspaces.get(ws_idx)?;
         let pane_number = ws.public_pane_number(pane_id)?;
         Some(crate::workspace::public_pane_id_for_number(

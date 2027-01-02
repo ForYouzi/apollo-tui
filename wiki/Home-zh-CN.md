@@ -16,6 +16,7 @@ apollo 默认读取 `~/.config/apollo/config.toml`（macOS 和 Linux）或 `%APP
 - [安装](Install-zh-CN)
 - [快捷键](Keybindings-zh-CN)
 - [远程](Remote-zh-CN)
+- [多台机器](Several-Machines-zh-CN)
 - [团队](Teams-zh-CN)
 - [用法](Usage-zh-CN)
 - [Wiki 发布](Wiki-Publication-zh-CN)

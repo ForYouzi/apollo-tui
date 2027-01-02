@@ -458,6 +458,27 @@ impl App {
         Ok((ws_idx, space))
     }
 
+    /// Everything in the workspace has to be what was read before the yes, in each round anew.
+    fn may_end_with_checkout(&mut self, params: &WorktreeRemoveParams, ws_idx: usize) -> Result<(), ApiFailure> {
+        if let Some(why) = self.beyond_limit(&Method::WorktreeRemove(params.clone())) {
+            return Err(ApiFailure::new("not_named", why));
+        }
+        let Some(approved) = &params.approved else { return Ok(()) };
+        let until = std::time::Instant::now() + super::super::LOOK_FOR_AGENTS;
+        let panes = self.state.pane_ids_for_workspace(ws_idx);
+        let programs = panes.into_iter().filter_map(|pane| self.state.terminal_id_for_pane(ws_idx, pane));
+        let mut programs = programs.filter(|id| !id.is_showing()).collect::<Vec<_>>().into_iter();
+        let is_known = programs.all(|id| self.is_approved(id.as_str(), approved, until));
+        let starts = self.starts_in(&Method::WorktreeRemove(WorktreeRemoveParams {
+            workspace_id: self.public_workspace_id(ws_idx),
+            ..params.clone()
+        }));
+        if is_known && starts.iter().all(|start| approved.starts.contains(start)) {
+            return Ok(());
+        }
+        Err(ApiFailure::new("worktree_changed", "something else runs in the worktree now"))
+    }
+
     fn start_api_worktree_remove(
         &mut self,
         id: String,
@@ -491,13 +512,15 @@ impl App {
         let ends =
             Self::should_shutdown_workspace_terminal_runtimes_for_worktree_remove(params.force);
         let (ended, all_ended) = std::sync::mpsc::channel();
-        let mut shutdown_panes = Vec::new();
+        let (mut shutdown_panes, mut notes) = (Vec::new(), Vec::new());
         // Another process may have moved a pane meanwhile. The newest layout says what ends, and
         // it can't change before these programs are told to.
         let claimed = self
             .change_layout_then(
                 |app| {
                     let (ws_idx, space) = app.worktree_remove_target(&params, about)?;
+                    app.may_end_with_checkout(&params, ws_idx)?;
+                    notes = app.notes_of_close(&Method::WorktreeRemove(params.clone()));
                     let owner = lease.as_ref().filter(|_| ends).map(RepositoryLease::owner);
                     let programs = app.claim_panes_for_worktree_remove(ws_idx, owner);
                     Ok((ws_idx, space, programs))
@@ -514,7 +537,8 @@ impl App {
             Ok(claimed) => claimed,
             Err(err) => return Self::send_api_response(respond_to, err.answer(id)),
         };
-        let panes = programs.into_iter().map(|(pane_id, _)| pane_id).collect();
+        let panes = programs.iter().map(|(pane_id, _)| *pane_id).collect();
+        let programs = programs.into_iter().collect();
         let workspace_internal_id = self.state.workspaces[ws_idx].id.clone();
         let checkout_key = crate::worktree::canonical_or_original(&space.checkout_path);
 
@@ -536,7 +560,9 @@ impl App {
             operation_id,
             checkout_key,
             panes,
+            programs,
             shutdown_panes,
+            notes,
             respond_to,
             lease,
         };
@@ -732,6 +758,7 @@ impl App {
             })
             .unwrap_or_else(|error| ApiFailure::from(error).answer(api.id.clone()));
         drop(api.lease);
+        let response = super::super::close_notes::with_notes(response, api.notes);
         Self::send_api_response(api.respond_to, response);
         released
     }
@@ -779,14 +806,27 @@ impl App {
                         .cloned()
                         .map(|space| self.worktree_info_for_membership(&space, None));
                 }
+                let is_another = |pane_id: &PaneId| {
+                    let now = self.state.terminal_id_for_pane(ws_idx, *pane_id);
+                    now.zip(api.programs.get(pane_id)).is_some_and(|(now, then)| now != *then)
+                };
                 let (gone, came_later): (Vec<_>, Vec<_>) = self
                     .state
                     .pane_ids_for_workspace(ws_idx)
                     .into_iter()
                     .partition(|pane_id| {
-                        api.panes.contains(pane_id) || self.overlay_panes.contains_key(pane_id)
+                        (api.panes.contains(pane_id) && !is_another(pane_id)) || self.overlay_panes.contains_key(pane_id)
                     });
-                if came_later.is_empty() {
+                // What starts there now came later, too.
+                let workspace_id = workspace_id.clone();
+                let starts = self.starts_in(&Method::WorktreeRemove(WorktreeRemoveParams {
+                    workspace_id: workspace_id.clone(),
+                    force: false,
+                    trust_repository: false,
+                    approved: None,
+                    named: None,
+                }));
+                if came_later.is_empty() && starts.is_empty() {
                     self.close_removed_linked_worktree_workspace(ws_idx);
                     self.shutdown_detached_terminal_runtimes();
                     self.emit_event(EventEnvelope {

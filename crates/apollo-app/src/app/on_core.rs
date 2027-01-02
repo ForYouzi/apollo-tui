@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use apollo_layout::{Intent, Made, Refused, What};
 use serde_json::{json, Value};
 
 use super::followed_agents::Agents;
@@ -25,6 +26,7 @@ use crate::engine::Role;
 use crate::events::{AppEvent, CoreNews};
 use crate::layout::PaneId;
 use crate::persist::plugin_registry;
+use crate::protocol::endpoint::EndpointLayoutError;
 use crate::shared::agents;
 use crate::shared::apply::{Applied, Channels};
 use crate::shared::events::LayoutEvent;
@@ -300,7 +302,8 @@ impl Viewer for TerminalNews {
 fn changes_layout(method: &Method) -> bool {
     matches!(
         method.operation().name,
-        "workspace.create"
+        "workspace.add_part"
+            | "workspace.create"
             | "workspace.rename"
             | "workspace.move"
             | "workspace.move_block"
@@ -381,6 +384,26 @@ pub(crate) fn ask_ahead(core: &Arc<Core>) {
     core.open_ahead("events.subscribe", about_terminals());
 }
 
+/// With the one who is responsible here, and his time.
+/// What a window hears that wants something of a core that is not there any more.
+pub(crate) const ANOTHER_CORE: &str = "Another computer answers there now.";
+
+fn signed(mut intent: Intent, me: &apollo_layout::Writer, now: u64) -> Intent {
+    match &mut intent {
+        Intent::Begin { by, now_ms, .. }
+        | Intent::Close { by, now_ms, .. }
+        | Intent::Ended { by, now_ms, .. } => {
+            by.clone_from(me);
+            *now_ms = now;
+        }
+        Intent::Started { now_ms, .. }
+        | Intent::Detach { now_ms, .. }
+        | Intent::Attach { now_ms, .. } => *now_ms = now,
+        _ => {}
+    }
+    intent
+}
+
 impl App {
     /// Takes over the layout of core, and follows it from now on.
     pub(crate) fn join_core(
@@ -425,9 +448,12 @@ impl App {
         });
         let window = crate::engine::role() == Some(Role::Window);
         let events = self.event_tx.clone();
-        crate::core::machines::when_away(move || {
+        crate::core::machines::when_away(move |away| {
+            use crate::core::machines::Away;
             let news = match crate::core::machines::elsewhere() {
+                Some(_) if away == Away::JustNow => CoreNews::LineLost,
                 Some(_) => CoreNews::Away,
+                None if away == Away::JustNow => return,
                 // Nobody told it: core was stopped by itself.
                 None => CoreNews::Told(STOP_TOPIC.to_owned(), Box::default()),
             };
@@ -511,6 +537,12 @@ impl App {
 
     pub(super) fn core(&self) -> Option<Arc<Core>> {
         self.on_core.as_ref().map(|on| on.core.clone())
+    }
+
+    /// Whether the line to the machine of this process is lost. The core of this computer is started
+    /// again at once.
+    pub(crate) fn is_line_lost(&self) -> bool {
+        crate::core::machines::elsewhere().is_some() && self.core().is_some_and(|core| core.is_away())
     }
 
     pub(super) fn store(&self) -> Option<Arc<dyn Store>> {
@@ -724,6 +756,110 @@ impl App {
         self.settle(result)
     }
 
+    /// The shared layout, for a window that shows several machines.
+    pub(crate) fn layout_for_windows(&self) -> Option<crate::protocol::endpoint::SharedLayout> {
+        let on = self.on_core.as_ref()?;
+        Some(crate::protocol::endpoint::SharedLayout {
+            core: self.core()?.id().to_owned(),
+            name: self.core()?.name().to_owned(),
+            cores: super::children::known_cores(),
+            ahead_ms: crate::app::core_is_ahead_ms(),
+            layout: on.shared.for_windows(),
+        })
+    }
+
+    /// The group of the workspace that gets a name, as it is now and as it has to be. Who gives the name
+    /// says what it was then, and else it is the one when the request came.
+    fn group_to_rename(&self, method: &Method) -> Option<(String, String)> {
+        let Method::WorkspaceRename(params) = method else { return None };
+        let id = self.public_workspace_id(self.parse_workspace_id(&params.workspace_id)?);
+        let now = self.group_of(&id).unwrap_or_default();
+        Some((now.clone(), params.seen_group.clone().unwrap_or(now)))
+    }
+
+    /// The group of this workspace, when it has parts on several machines.
+    pub(super) fn group_of(&self, workspace: &str) -> Option<String> {
+        Some(self.on_core.as_ref()?.shared.for_windows().space(workspace)?.group()?.id)
+    }
+
+    /// Changes the shared layout by a rule of the crate, which also moves what this program doesn't
+    /// show. What the state has and nobody wrote yet comes before it.
+    pub(super) fn change_by_rule(
+        &mut self,
+        intent: impl Fn(&Layout) -> Intent,
+    ) -> Result<Result<Made, Refused>, ChangeError> {
+        self.change_layout(|_| ())?;
+        let Some(shared) = self.on_core.as_ref().map(|on| on.shared.clone()) else {
+            return Err(ChangeError::Store("this needs apollo-core".into()));
+        };
+        let result = shared.intend(self, intent);
+        self.settle(result)
+    }
+
+    /// The same for what a window wants here as its part of a change to several machines.
+    pub(crate) fn write_layout(
+        &mut self,
+        wanted: &crate::protocol::endpoint::EndpointLayoutWrite,
+    ) -> Result<Vec<Made>, EndpointLayoutError> {
+        let failed = |error: &dyn std::fmt::Display| EndpointLayoutError {
+            refused: None,
+            message: error.to_string(),
+        };
+        self.change_layout(|_| ()).map_err(|error| failed(&error))?;
+        let shared = self.on_core.as_ref().map(|on| on.shared.clone());
+        let (Some(shared), Some(me)) = (shared, crate::engine::writer()) else {
+            return Err(failed(&"this needs apollo-core"));
+        };
+        let until = Instant::now() + super::api::LOOK_FOR_AGENTS;
+        let mut is_another_core = false;
+        // All of this is asked again for each layout that the write is tried on.
+        let result = shared.intend_all(self, |app, layout| {
+            is_another_core = wanted.core.is_some() && wanted.core.as_deref() != app.core().as_ref().map(|core| core.id());
+            if is_another_core {
+                return Err((0, Refused::Changed));
+            }
+            let now = crate::app::current_unix_ms();
+            let intents = crate::shared::sync::as_seen(layout, wanted)?;
+            let intents = intents.into_iter().map(|intent| signed(intent.clone(), &me, now)).collect();
+            let intents = match wanted.keep_agents {
+                Some(all) => sparing(layout, intents, |id| all || app.has_to_go_on(&TerminalId::of_core(id), until)),
+                None => intents,
+            };
+            if let Some(approved) = &wanted.approved {
+                for (at, intent) in intents.iter().enumerate() {
+                    let mut ends = members(layout, &intents[..at], intent).into_iter();
+                    if !ends.all(|id| app.is_approved(id, approved, until)) {
+                        return Err((at, Refused::Changed));
+                    }
+                }
+            }
+            Ok(intents)
+        });
+        match self.settle(result) {
+            Ok(Ok(made)) => Ok(made),
+            Ok(Err((at, refused))) => {
+                let message = if is_another_core { ANOTHER_CORE.to_owned() } else { refused.to_string() };
+                Err(EndpointLayoutError { refused: Some((at, refused)), message })
+            }
+            Err(error) => Err(failed(&error)),
+        }
+    }
+
+    /// Whether this is the program that somebody read about before the yes. In a terminal that was a shell
+    /// an agent can run by now.
+    pub(super) fn is_approved(&mut self, id: &str, approved: &crate::api::schema::ApprovedClose, until: Instant) -> bool {
+        let Some(said) = approved.programs.get(id) else { return false };
+        let id = TerminalId::of_core(id);
+        if said.agent.is_none() && self.runs_agent(&id, until) == Some(true) {
+            return false;
+        }
+        self.state.terminals.get(&id).is_none_or(|terminal| {
+            let given = terminal.shown_names().filter(|names| names.given).map(|names| names.short);
+            let agent = terminal.effective_agent_label();
+            (agent, given.as_deref()) == (said.agent.as_deref(), said.name.as_deref())
+        })
+    }
+
     /// The end of a change: its events count, or never happened.
     fn settle<R>(&mut self, result: Result<R, ChangeError>) -> Result<R, ChangeError> {
         self.settle_events(&result);
@@ -902,7 +1038,13 @@ impl App {
         request: crate::api::schema::Request,
         mut answer: impl FnMut(&mut Self, crate::api::schema::Request) -> String,
     ) -> String {
-        if self.on_core.is_none() || !changes_layout(&request.method) {
+        if self.on_core.is_none() {
+            return answer(self, request);
+        }
+        if let Some(answer) = self.answer_move_by_rule(&request) {
+            return answer;
+        }
+        if !changes_layout(&request.method) {
             return answer(self, request);
         }
         let request = match self.bind_target(request) {
@@ -918,6 +1060,7 @@ impl App {
         let id = request.id.clone();
         let request = self.with_lasting_ids(request);
         let closes = self.closes(&request.method);
+        let renamed = self.group_to_rename(&request.method);
         let kept = match &request.method {
             Method::AgentDetach(target) => self.kept_child(&target.target),
             _ => None,
@@ -928,18 +1071,27 @@ impl App {
         };
         if let Some(id) = &adopted {
             // First, so that it never ends while it has a tab.
-            self.tie(id, false);
+            if !self.outlives(id, true) {
+                let text = "apollo-core did not say that it goes on without its starter, so it got no tab";
+                return super::api::responses::encode_error(request.id, "agent_not_kept", text);
+            }
         }
-        let answer = self.answer_as_change(id, |app, _| {
+        let answer = self.answer_as_change(id, |app, id| {
+            if app.group_to_rename(&request.method).map(|now| now.0) != renamed.as_ref().map(|seen| seen.1.clone()) {
+                let text = "the workspace is in another group now";
+                return super::api::responses::encode_error(id, "workspace_changed", text);
+            }
             app.answer_close(closes.as_ref(), request.clone(), &mut answer)
         });
         if let Some(id) = adopted {
             if self.child(&id).is_none() {
+                self.say_untied(&id, true);
                 self.seed_agents(&[id]);
                 self.show_missing_terminals();
-            } else {
-                // It didn't get a place.
-                self.tie(&id, true);
+            } else if self.change_layout(|_| ()).is_ok() && self.child(&id).is_some() {
+                // It surely didn't get a place. While nobody knows, it goes on: that is better than
+                // one that ends by mistake.
+                self.outlives(&id, false);
             }
         }
         // It ends with its starter again, but only once it is back there.
@@ -1068,6 +1220,7 @@ impl App {
             CoreNews::Ask(_)
             | CoreNews::Told(..)
             | CoreNews::Ended(_)
+            | CoreNews::LineLost
             | CoreNews::Away
             | CoreNews::Settings(_) => return,
             CoreNews::Reply(message) => {
@@ -1129,8 +1282,7 @@ impl App {
     fn show_missing_terminals(&mut self) {
         let missing: Vec<_> = self
             .state
-            .terminals
-            .keys()
+            .programs()
             .filter(|terminal| self.terminal_runtimes.get(terminal).is_none())
             .filter_map(|terminal| {
                 let pane = crate::shared::apply::pane_of_terminal(&self.state, terminal)?;
@@ -1537,9 +1689,155 @@ impl Host for App {
     }
 }
 
+fn is_in(layout: &Layout, what: &What, (space, tab, pane): (&apollo_layout::Space, &apollo_layout::Tab, &str)) -> bool {
+    match what {
+        What::Workspace(id) => space.id == *id,
+        What::Tab(id) => tab.id == *id,
+        What::Pane(id) => pane == layout.resolve(id),
+        What::Detached(_) => false,
+    }
+}
+
+/// The programs that this ends, or takes out of their panes. What the same write moved before is not
+/// in a tab or a workspace any more.
+fn members<'a>(layout: &'a Layout, before: &[Intent], intent: &Intent) -> Vec<&'a str> {
+    let what = match intent {
+        Intent::Close { what, .. } => what.clone(),
+        Intent::Detach { pane, .. } => What::Pane(pane.clone()),
+        _ => return Vec::new(),
+    };
+    let is_moved = |pane: &str| {
+        let mut moves = before.iter();
+        moves.any(|one| matches!(one, Intent::MovePane { pane: moved, .. } if layout.resolve(moved) == pane))
+    };
+    let all = layout.panes().filter(|(space, tab, id, _)| is_in(layout, &what, (space, tab, id)) && !is_moved(id));
+    all.filter_map(|(.., pane)| pane.terminal.as_deref()).collect()
+}
+
+/// Each close goes pane by pane: a program that goes on leaves its pane, and a start that is not done
+/// keeps its place or finds one in the same workspace.
+fn sparing(layout: &Layout, intents: Vec<Intent>, mut goes_on: impl FnMut(&str) -> bool) -> Vec<Intent> {
+    let mut spared = Vec::new();
+    // What the same write put elsewhere before is not in there any more.
+    let mut moved = HashSet::new();
+    for intent in intents {
+        let Intent::Close { what, named, by, now_ms, .. } = &intent else {
+            if let Intent::MovePane { pane, .. } = &intent {
+                moved.insert(layout.resolve(pane).to_owned());
+            }
+            spared.push(intent);
+            continue;
+        };
+        for (space, tab, id, pane) in layout.panes() {
+            let starts = layout.pending.values().any(|start| {
+                matches!(&start.to, Some(apollo_layout::Spot::Again { pane }) if layout.resolve(pane) == id)
+            });
+            if !is_in(layout, what, (space, tab, id)) || moved.contains(id) || starts {
+                continue;
+            }
+            let pane_id = id.to_owned();
+            spared.push(match pane.terminal.as_deref().is_some_and(&mut goes_on) {
+                true => Intent::Detach { pane: pane_id, now_ms: 0 },
+                false => Intent::Close {
+                    what: What::Pane(pane_id),
+                    layout: None,
+                    named: named.clone(),
+                    by: by.clone(),
+                    now_ms: *now_ms,
+                },
+            });
+        }
+    }
+    spared
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_write_moved_before_is_no_member_of_what_it_closes() {
+        let pane = |terminal: &str| json!({"terminal": terminal, "number": 1});
+        let value = json!({"schema": 1, "next_ws": 2, "workspaces": [{
+            "id": "w1", "cwd": "/repo", "next_tab": 3, "next_pane": 9, "tabs": [{
+                "id": "w1:t1", "root": "w1:p1",
+                "layout": {"split": "right", "ratio": 0.5, "first": {"pane": "w1:p1"}, "second": {"pane": "w1:p2"}},
+                "panes": {"w1:p1": pane("t1"), "w1:p2": pane("t2")},
+            }],
+        }]});
+        let layout = Layout::read(value).unwrap();
+        let to = apollo_layout::Spot::NewTab { workspace: "w1".into(), name: None, automatic: false, asked_for: None, at: None };
+        let leaves = Intent::MovePane { pane: "w1:p2".into(), to };
+        let by = apollo_layout::Writer::here("core");
+        let close = |what| Intent::Close { what, layout: None, named: None, by: by.clone(), now_ms: 0 };
+        let tab = close(What::Tab("w1:t1".into()));
+        assert_eq!(members(&layout, &[], &tab), ["t1", "t2"]);
+        assert_eq!(members(&layout, &[leaves], &tab), ["t1"]);
+        assert_eq!(members(&layout, &[], &Intent::Detach { pane: "w1:p2".into(), now_ms: 0 }), ["t2"]);
+    }
+
+    #[test]
+    fn a_close_that_spares_agents_keeps_them_and_what_still_starts() {
+        let pane = |terminal: &str, number: usize| json!({"terminal": terminal, "number": number});
+        let value = json!({"schema": 1, "next_ws": 2, "workspaces": [{
+            "id": "w1", "cwd": "/repo", "next_tab": 3, "next_pane": 9, "tabs": [{
+                "id": "w1:t1", "root": "w1:p1",
+                "layout": {"split": "right", "ratio": 0.5, "first": {"pane": "w1:p1"}, "second": {
+                    "split": "down", "ratio": 0.5, "first": {"pane": "w1:p2"}, "second": {"pane": "w1:p3"},
+                }},
+                "panes": {"w1:p1": pane("agent", 1), "w1:p2": pane("shell", 2), "w1:p3": pane("moved", 3)},
+            }],
+        }]});
+        let layout = Layout::read(value).unwrap();
+        let writer = || apollo_layout::Writer::here("core");
+        let begin = Intent::Begin {
+            op: "op-1".into(),
+            content: Box::default(),
+            to: apollo_layout::Spot::Beside {
+                pane: "w1:p2".into(),
+                split: apollo_layout::Split::Right,
+                ratio: 0.5,
+                before: false,
+            },
+            by: writer(),
+            now_ms: 1,
+        };
+        let layout = layout.apply(&begin).unwrap().layout;
+        let close = |programs: &[&str]| Intent::Close {
+            what: What::Tab("w1:t1".into()),
+            layout: None,
+            named: Some(apollo_layout::Named {
+                programs: programs.iter().map(|one| (*one).to_owned()).collect(),
+                starts: vec!["op-1".into()],
+            }),
+            by: writer(),
+            now_ms: 2,
+        };
+        let leaves = Intent::MovePane {
+            pane: "w1:p3".into(),
+            to: apollo_layout::Spot::NewTab {
+                workspace: "w1".into(),
+                name: None,
+                automatic: false,
+                asked_for: None,
+                at: None,
+            },
+        };
+        let spared = sparing(&layout, vec![leaves, close(&["agent", "shell"])], |terminal| terminal != "shell");
+        let after = spared.iter().fold(layout.clone(), |layout, intent| layout.apply(intent).unwrap().layout);
+        assert_eq!(after.closing.keys().collect::<Vec<_>>(), ["shell"]);
+        assert_eq!(after.detached.iter().map(|one| &one.terminal).collect::<Vec<_>>(), ["agent"]);
+        assert!(after.panes().any(|(.., pane)| pane.has("moved")));
+        assert!(!after.pending["op-1"].closed, "it can be an agent");
+        let started = Intent::Started { op: "op-1".into(), terminal: "new".into(), now_ms: 3 };
+        let after = after.apply(&started).unwrap().layout;
+        assert!(after.panes().any(|(.., pane)| pane.has("new")) && !after.closing.contains_key("new"));
+
+        // Another program than the person was told of ends nothing.
+        let spared = sparing(&layout, vec![close(&["agent"])], |terminal| terminal == "agent");
+        let result = spared.iter().try_fold(layout, |layout, intent| Ok::<_, Refused>(layout.apply(intent)?.layout));
+        assert_eq!(result.unwrap_err(), Refused::Changed);
+    }
 
     #[test]
     fn an_event_in_two_pieces_is_one_event() {

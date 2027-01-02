@@ -46,7 +46,12 @@ impl ClientShellState {
             .endpoints
             .iter()
             .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
-            .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online);
+            .filter(|endpoint| endpoint.status != ClientEndpointStatus::Online)
+            // The panes say it themselves.
+            .filter(|endpoint| {
+                let has_panes = self.pane_surface.as_ref().is_some_and(|tab| !tab.panes.is_empty());
+                endpoint.away_since.is_none() || !has_panes
+            });
         if let Some(endpoint) = active_lifecycle {
             taken.push(endpoint_notices::render_lifecycle_banner(
                 buffer,
@@ -152,6 +157,7 @@ impl ClientShellState {
             workspace_scroll: &mut self.workspace_scroll,
             agent_scroll: &mut self.agent_scroll,
             tab_scroll: &mut self.tab_scroll,
+            tab_bar: &self.tab_bar,
             reveal_focused_workspace: &mut self.reveal_focused_workspace,
             reveal_focused_tab: &mut self.reveal_focused_tab,
             sidebar_collapsed: false,
@@ -283,6 +289,7 @@ impl ClientShellState {
         cols: u16,
         rows: u16,
     ) -> Option<crate::client::frame_output::ComposedFrame> {
+        self.look_at_place();
         let navigator_frame = self.begin_navigator_frame();
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
@@ -296,7 +303,9 @@ impl ClientShellState {
         self.last_composed_size = Some((cols, rows));
         let selector = self.tree_selecting();
         self.tree.deadline = None;
-        if selector || (!self.sidebar_collapsed && !self.layout(cols, rows).sidebar.is_empty()) {
+        let has_list = !self.sidebar_collapsed && !self.layout(cols, rows).sidebar.is_empty();
+        // The bar has the tabs of all machines also without the list.
+        if selector || has_list || self.endpoints.len() > 1 {
             self.project_tree();
         }
         let valid_navigation_target = !self.tree_selecting()
@@ -388,6 +397,7 @@ impl ClientShellState {
                 workspace_scroll: &mut self.workspace_scroll,
                 agent_scroll: &mut self.agent_scroll,
                 tab_scroll: &mut self.tab_scroll,
+                tab_bar: &self.tab_bar,
                 reveal_focused_workspace: &mut self.reveal_focused_workspace,
                 reveal_focused_tab: &mut self.reveal_focused_tab,
                 sidebar_collapsed: self.sidebar_collapsed,
@@ -410,6 +420,7 @@ impl ClientShellState {
                 },
             },
         );
+        self.hits.panes_of = Some(self.active_endpoint_id.clone());
         self.hits.panes = surface
             .panes
             .iter()
@@ -515,6 +526,7 @@ impl ClientShellState {
         };
         if mode_bar == Some(layout.tab_bar) {
             self.hits.tabs.clear();
+            self.hits.far_tabs.clear();
             self.hits.new_tab = Rect::default();
             self.hits.tab_scroll_left = Rect::default();
             self.hits.tab_scroll_right = Rect::default();
@@ -526,6 +538,15 @@ impl ClientShellState {
         });
         blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        if self.has_far_chrome() {
+            let cursor = frame.cursor.clone();
+            let mut composed = frame.to_ratatui_buffer()?;
+            let drawn = self.draw_far_chrome(&mut composed);
+            let cursor = cursor.filter(|_| !drawn.hides_cursor);
+            self.hits.veils = drawn.veils;
+            self.hits.veils_change = drawn.next;
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
+        }
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
         let has_selection = self
             .selection
@@ -784,6 +805,7 @@ impl ClientShellState {
                     now: self
                         .last_composed_at
                         .unwrap_or_else(std::time::Instant::now),
+                    icons: &self.config.sidebar_icons,
                 }
                 .draw(
                     &mut composed,
@@ -840,8 +862,16 @@ impl ClientShellState {
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
         }
-        let mut about_max_scroll = None;
-        if let Some(overlay) = self.overlay.as_ref() {
+        let (mut about_max_scroll, mut close_max_scroll) = (None, None);
+        if self.marked_place().is_some() {
+            let mut composed = frame.to_ratatui_buffer()?;
+            if let Some(field) = self.draw_place(&mut composed) {
+                occlusion.cover(field);
+                frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+            }
+        }
+        let overlay = self.overlay.as_ref();
+        if let Some(overlay) = overlay.filter(|one| !matches!(one, ClientShellOverlay::Place(_))) {
             let mut composed = frame.to_ratatui_buffer()?;
             let cursor = if let ClientShellOverlay::ContextMenu(menu) = overlay {
                 let rendered =
@@ -878,10 +908,13 @@ impl ClientShellState {
                 rendered.cursor
             } else if let ClientShellOverlay::StartAgent(view) = overlay {
                 let programs = self.programs_in(view);
+                let machines = self.start_machines();
+                let machines = machines.iter().map(|e| (e.label.clone(), e.endpoint_id == view.machine));
+                let machines: Vec<_> = machines.collect();
                 let rendered = render::render_start_agent_overlay(
                     &mut composed,
                     view,
-                    programs,
+                    (programs, &machines),
                     &self.config.palette,
                 )?;
                 occlusion.cover(rendered.area);
@@ -923,6 +956,7 @@ impl ClientShellState {
                 self.hits.help_scrollbar = rendered.help_scrollbar;
                 self.hits.help_scroll_metrics = rendered.help_scroll_metrics;
                 self.hits.help_max_scroll = rendered.help_max_scroll;
+                close_max_scroll = rendered.close_list_lines;
                 about_max_scroll = rendered.about_max_scroll;
                 self.hits.settings_popup = rendered.settings_popup;
                 self.hits.settings_tabs = rendered.settings_tabs;
@@ -934,6 +968,11 @@ impl ClientShellState {
         if let (Some(ClientShellOverlay::Inspection(view)), Some(max)) = (self.overlay.as_mut(), about_max_scroll) {
             view.max_scroll = max;
             view.scroll = view.scroll.min(max);
+        }
+        if let (Some(ClientShellOverlay::ConfirmClose(confirm)), Some(max)) = (self.overlay.as_mut(), close_max_scroll) {
+            if let Some(list) = confirm.space.as_mut().or(confirm.list.as_mut()) {
+                list.note_drawn(max.0, max.1);
+            }
         }
         if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
             help.scroll = help.scroll.min(self.hits.help_max_scroll);

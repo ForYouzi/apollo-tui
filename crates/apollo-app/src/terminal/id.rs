@@ -10,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TerminalId(String);
 
+const SHOWS: &str = "shows:";
+
 static NEXT_TERMINAL_ID: AtomicU64 = AtomicU64::new(1);
 
 impl TerminalId {
@@ -28,6 +30,16 @@ impl TerminalId {
 
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// What a pane has here in place of a program when it shows one of another machine. Core does
+    /// not know it, and nothing of it is written: see `shared::unseen`.
+    pub(crate) fn showing(shows: &apollo_layout::Shows) -> Self {
+        Self(format!("{SHOWS}{}/{}", shows.core, shows.view))
+    }
+
+    pub(crate) fn is_showing(&self) -> bool {
+        self.0.starts_with(SHOWS)
     }
 }
 

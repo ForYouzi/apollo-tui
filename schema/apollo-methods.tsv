@@ -14,6 +14,7 @@ workspace.create	workspace create	stays	tests/cli/api.rs::workspace_list_and_cre
 workspace.list	workspace list	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 workspace.get	workspace get	stays	tests/cli/api.rs::workspace_list_and_create_round_trip
 workspace.focus	workspace focus	stays	src/server/headless/tests/mod.rs::public_workspace_focus_preserves_each_clients_remembered_tabs
+workspace.add_part	api call	stays	tests/core_parts.rs::a_part_has_its_mark_with_its_first_program
 workspace.rename	workspace rename	stays	tests/core_events.rs::a_command_without_a_window_tells_every_process_once
 workspace.move	api call	stays	src/app/api/workspaces.rs::api_workspace_move_reorders_workspaces
 workspace.move_block	api call	stays	src/app/api/workspaces.rs::api_workspace_move_block_reorders_atomically
@@ -29,6 +30,7 @@ tab.get	tab get	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
 tab.focus	tab focus	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
 tab.rename	tab rename	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
 tab.move	api call	stays	src/app/api/tabs.rs::api_tab_move_reorders_tabs_in_target_workspace
+tab.join	tab join	stays	tests/core_moves.rs::a_tab_goes_into_another_tab_and_its_programs_run_on
 tab.close	tab close	stays	tests/cli/api.rs::tab_methods_round_trip_over_socket
 tab.detach_close	tab close	stays	tests/core_agents.rs::closing_a_tab_keeps_an_agent_that_nobody_has_seen_yet
 agent.list	agent list	stays	tests/core_agents.rs::of_two_agents_that_get_one_name_at_once_one_has_it
@@ -49,6 +51,7 @@ agent.reattach	agent reattach	stays	tests/core_agents.rs::an_agent_in_the_backgr
 agent.stop	agent stop	stays	tests/core_agents.rs::a_late_stop_ends_no_other_agent
 pane.split	pane split	stays	tests/core_events.rs::a_command_without_a_window_tells_every_process_once
 pane.swap	pane swap	stays	src/app/api/panes.rs::api_pane_swap_explicit_source_and_target_preserves_focus_and_returns_layout
+pane.step	pane move	stays	tests/core_moves.rs::a_pane_moves_by_steps_and_beside_any_other_pane
 pane.move	pane move	stays	src/app/api/panes.rs::api_pane_move_to_existing_tab_preserves_internal_pane_and_terminal
 pane.zoom	pane zoom	stays	src/app/api/panes.rs::api_pane_zoom_on_and_off_are_idempotent
 pane.layout	pane layout	stays	src/app/api/panes.rs::api_pane_layout_returns_public_ids_rects_and_splits

@@ -97,6 +97,7 @@ pub(super) fn apply_profiles(
     let pixel_mouse_available = state.pixel_mouse_available();
     if let Some(shell) = state.shell.as_mut() {
         shell.set_endpoint_catalog(&catalog.ssh);
+        shell.forget_removed_machines(&catalog.ssh);
         if endpoints.active_surface_available()
             && previous_size
                 != Some(shell.surface_size(state.reported_size.0, state.reported_size.1))

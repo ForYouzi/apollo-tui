@@ -1,17 +1,46 @@
 //! Panes that only the Apollo app can show, such as its files. The state never has them: it gets a
 //! layout without them, and they are put back where they were before it is written.
+//!
+//! A pane that shows a program of another machine is in the state. There it has an id of its own in
+//! place of a program, which is taken away again before it is written.
 
 use std::collections::{BTreeMap, HashSet};
 
 use super::layout::{Layout, Pane, Tab, Tree};
+use crate::terminal::TerminalId;
 
-fn is_seen(tab: &Tab, id: &str) -> bool {
-    tab.panes.get(id).is_some_and(|pane| pane.terminal.is_some())
+fn is_unseen(pane: &Pane) -> bool {
+    pane.terminal.is_none() && pane.shows().is_none()
 }
 
-/// The layout with programs only. Tabs and workspaces without one are left out.
+fn is_seen(tab: &Tab, id: &str) -> bool {
+    tab.panes.get(id).is_some_and(|pane| !is_unseen(pane))
+}
+
+fn is_showing(program: &str) -> bool {
+    TerminalId::from(program).is_showing()
+}
+
+/// The panes of a state no longer name what they show as if it was a program of this machine.
+pub(super) fn without_shown(layout: &mut Layout) {
+    for tab in layout.workspaces.iter_mut().flat_map(|space| &mut space.tabs) {
+        for pane in tab.panes.values_mut() {
+            pane.terminal.take_if(|program| is_showing(program));
+        }
+    }
+}
+
+/// The layout with programs only, and with the places of those of other machines. Tabs and workspaces
+/// without one are left out.
 pub(super) fn seen(layout: &Layout) -> Layout {
     let mut seen = layout.clone();
+    for tab in seen.workspaces.iter_mut().flat_map(|space| &mut space.tabs) {
+        for pane in tab.panes.values_mut() {
+            if let Some(shows) = pane.shows() {
+                pane.terminal = Some(TerminalId::showing(&shows).to_string());
+            }
+        }
+    }
     seen.workspaces.retain_mut(|space| {
         space.tabs.retain_mut(|tab| {
             let all = tab.clone();
@@ -30,7 +59,7 @@ pub(super) fn put_back(last: &Layout, next: &mut Layout, closed: &HashSet<String
             let unseen: BTreeMap<String, Pane> = tab
                 .panes
                 .iter()
-                .filter(|(_, pane)| pane.terminal.is_none())
+                .filter(|(_, pane)| is_unseen(pane))
                 .map(|(id, pane)| (id.clone(), pane.clone()))
                 .collect();
             if unseen.is_empty() || closed.contains(&tab.id) || closed.contains(&space.id) {

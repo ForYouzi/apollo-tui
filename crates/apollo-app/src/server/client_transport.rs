@@ -671,6 +671,11 @@ pub(crate) enum ServerEvent {
     ClientShellMouseCapture { client_id: u64, enabled: bool },
     /// The committed shell asks the server to replay presentation effects before input resumes.
     ClientShellPresentationSync { client_id: u64, token: String },
+    /// The client shows panes of several machines in one tab.
+    ClientShellTogether {
+        client_id: u64,
+        what: Together,
+    },
     /// A client-owned shell invoked one endpoint operation through this connection.
     ClientShellEndpointRequest {
         client_id: u64,
@@ -699,6 +704,30 @@ pub(crate) enum ServerEvent {
     ClientDisconnected { client_id: u64 },
     /// A client writer drained its render slot and can accept another render.
     ClientWriterDrained { client_id: u64 },
+}
+
+/// What a window says about a tab with panes of several machines.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Together {
+    /// It shows these panes of this server beside those of another one.
+    Places(crate::protocol::endpoint::EndpointSurfacePlaces),
+    SeenElsewhere(crate::protocol::endpoint::EndpointPanes),
+    Used,
+    /// Changes the shared layout here as its part of a change to several machines.
+    Write(crate::protocol::endpoint::EndpointLayoutWrite),
+}
+
+impl Together {
+    fn read(kind: &str, data: &str) -> Option<Self> {
+        use crate::protocol::endpoint as known;
+        match kind {
+            known::SURFACE_PLACES_KIND => serde_json::from_str(data).ok().map(Self::Places),
+            known::SEEN_ELSEWHERE_KIND => serde_json::from_str(data).ok().map(Self::SeenElsewhere),
+            known::SURFACE_USED_KIND => Some(Self::Used),
+            known::LAYOUT_WRITE_KIND => serde_json::from_str(data).ok().map(Self::Write),
+            _ => None,
+        }
+    }
 }
 
 /// Clamp client-reported terminal dimensions to a minimum viable size.
@@ -1446,6 +1475,13 @@ fn client_read_loop_with_endpoint_controls(
                 }
             }
             ClientMessage::EndpointControl { kind, data } => {
+                if let Some(what) = Together::read(&kind, &data) {
+                    let event = ServerEvent::ClientShellTogether { client_id, what };
+                    if server_event_tx.blocking_send(event).is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let Some(response) = crate::server::client_endpoint_control::response(&kind, data)
                 else {
                     tracing::debug!("a window asked for something unknown");

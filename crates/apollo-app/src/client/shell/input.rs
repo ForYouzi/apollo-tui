@@ -244,6 +244,7 @@ impl ClientShellState {
             outcome.repaint = true;
         }
         for event in events {
+            self.note_machine_change(&outcome.actions);
             // A key earlier in this same batch can open what the next ones are for.
             let Some(event) = self.hold(event, std::time::Instant::now()) else {
                 continue;
@@ -297,6 +298,10 @@ impl ClientShellState {
                 RawInputEvent::Key(key) => {
                     let key = self.host_erase_key(key);
                     self.handle_key(key, &mut outcome)
+                }
+                RawInputEvent::Text(_) | RawInputEvent::Paste(_) if self.place_takes_text(&event, &mut outcome) => {
+                    outcome.repaint = true;
+                    self.reconcile_input_source();
                 }
                 RawInputEvent::Text(text) => {
                     let text = text.into_string();
@@ -432,6 +437,8 @@ impl ClientShellState {
             }
             self.reconcile_input_source();
         }
+        self.note_machine_change(&outcome.actions);
+        outcome.repaint |= self.say_unsent();
         if host_palette_changed {
             outcome.repaint |= self.refresh_host_palette();
         }
@@ -750,6 +757,16 @@ impl ClientShellState {
                 );
             if key.kind == KeyEventKind::Press || held {
                 self.route_overlay_key(key, outcome);
+            }
+            return None;
+        }
+        if key.kind == KeyEventKind::Press && self.key_ends_drag(key, outcome) {
+            outcome.repaint = true;
+            return None;
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::Place(_))) {
+            if key.kind != KeyEventKind::Release {
+                self.place_key(key, outcome);
             }
             return None;
         }
@@ -1339,7 +1356,11 @@ impl ClientShellState {
     pub(crate) fn clipboard_image_target(
         &self,
     ) -> Option<crate::protocol::ClientClipboardImageTarget> {
-        if self.awaiting_workspace() || self.types_ahead() || self.ends_early_line() {
+        if self.awaiting_workspace()
+            || self.types_ahead()
+            || self.ends_early_line()
+            || self.drags_a_program()
+        {
             return None;
         }
         if matches!(
@@ -1349,6 +1370,7 @@ impl ClientShellState {
                     | ClientShellOverlay::Inspection(_)
                     | ClientShellOverlay::Machine(_)
                     | ClientShellOverlay::StartAgent(_)
+                    | ClientShellOverlay::Place(_)
             )
         ) || self
             .copy_mode
@@ -1372,7 +1394,9 @@ impl ClientShellState {
         if self.popup_pending || self.overlay.is_some() || self.mode != ClientShellMode::Terminal {
             return None;
         }
+        // It waits like the keys when the engine there does not have the pane yet.
         self.focused_pane_id()
+            .filter(|pane| self.is_confirmed_there(pane))
             .map(crate::protocol::ClientClipboardImageTarget::Pane)
     }
 

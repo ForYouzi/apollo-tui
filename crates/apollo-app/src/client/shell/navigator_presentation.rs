@@ -197,7 +197,7 @@ impl ClientShellState {
             Some(ClientEndpointFocusTarget::Pane(id)) => {
                 supports("pane.focus")
                     && (snapshot.panes.iter().any(|p| &p.pane_id == id)
-                        || snapshot.agents.iter().any(|a| &a.pane_id == id))
+                        || endpoint.agent(id).is_some())
             }
             Some(ClientEndpointFocusTarget::Tab(id)) => {
                 supports("tab.focus") && snapshot.tabs.iter().any(|t| &t.tab_id == id)

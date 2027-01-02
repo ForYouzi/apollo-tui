@@ -16,6 +16,7 @@ apollo reads `~/.config/apollo/config.toml` by default on macOS and Linux and `%
 - [Install](Install)
 - [Keybindings](Keybindings)
 - [Remote](Remote)
+- [Several Machines](Several-Machines)
 - [Teams](Teams)
 - [Usage](Usage)
 - [Wiki Publication](Wiki-Publication)

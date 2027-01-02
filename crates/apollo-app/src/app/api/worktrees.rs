@@ -2093,6 +2093,8 @@ mod tests {
             workspace_id: child.id.clone(),
             force: false,
             trust_repository: false,
+            approved: None,
+            named: None,
         };
         app.state.workspaces.push(child);
         app.state.ensure_test_terminals();
@@ -2150,6 +2152,8 @@ mod tests {
                     workspace_id: child_id.clone(),
                     force: false,
                     trust_repository: false,
+                    approved: None,
+                    named: None,
                 }),
             },
         );
@@ -2166,6 +2170,8 @@ mod tests {
                     workspace_id: child_id,
                     force: true,
                     trust_repository: false,
+                    approved: None,
+                    named: None,
                 }),
             },
         );
@@ -2178,6 +2184,86 @@ mod tests {
         assert!(!checkout.exists());
         assert_eq!(app.state.workspaces.len(), 1);
 
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn a_worktree_goes_only_with_the_programs_that_somebody_read_about() {
+        use crate::api::schema::{ApprovedClose, ApprovedProgram};
+        let repo = create_committed_repo("api-worktree-approved-repo");
+        let checkout = unique_temp_path("api-worktree-approved-checkout");
+        let to = checkout.to_str().unwrap();
+        run_git(&repo, &["worktree", "add", "--quiet", "-b", "worktree/approved", to, "HEAD"]);
+        let mut app = app_with_parent(&repo);
+        let mut child = Workspace::test_new("child");
+        child.identity_cwd = checkout.clone();
+        child.worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
+            key: crate::workspace::git_space_metadata(&repo).unwrap().key,
+            label: "approved".into(),
+            repo_root: repo.clone(),
+            checkout_path: checkout.clone(),
+            is_linked_worktree: true,
+        });
+        let (child_id, pane) = (child.id.clone(), child.tabs[0].root_pane);
+        let terminal = child.terminal_id(pane).unwrap().clone();
+        app.state.workspaces.push(child);
+        app.state.ensure_test_terminals();
+        let shell = ApprovedProgram::default();
+        let agent = ApprovedProgram { agent: Some("claude".into()), name: None };
+        let remove = |app: &mut App, programs: Vec<(String, ApprovedProgram)>, named: Option<Vec<String>>| {
+            let approved = Some(ApprovedClose { programs: programs.into_iter().collect(), starts: Vec::new() });
+            let workspace_id = child_id.clone();
+            let params = WorktreeRemoveParams { workspace_id, force: true, trust_repository: false, approved, named };
+            let method = crate::api::schema::Method::WorktreeRemove(params);
+            run_deferred_api_request(app, Request { id: "req".into(), method })
+        };
+        // Another window started something there since.
+        let id = terminal.to_string();
+        assert!(remove(&mut app, vec![], None).contains("worktree_changed"));
+        assert!(remove(&mut app, vec![(id.clone(), shell.clone())], Some(vec![])).contains("not_named"));
+        let known = app.state.terminals.get_mut(&terminal).unwrap();
+        known.set_detected_state(Some(crate::detect::Agent::Claude), crate::detect::AgentState::Working);
+        assert!(remove(&mut app, vec![(id.clone(), shell)], None).contains("worktree_changed"), "an agent by now");
+        assert!(checkout.exists() && app.state.workspaces.len() == 2);
+        let answer = remove(&mut app, vec![(id, agent)], None);
+        assert!(answer.contains("worktree_removed"), "{answer}");
+        assert!(!checkout.exists());
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn a_program_that_came_into_a_pane_while_git_worked_stays() {
+        let repo = create_committed_repo("api-worktree-later-repo");
+        let checkout = unique_temp_path("api-worktree-later-checkout");
+        let to = checkout.to_str().unwrap();
+        run_git(&repo, &["worktree", "add", "--quiet", "-b", "worktree/later", to, "HEAD"]);
+        let mut app = app_with_parent(&repo);
+        let mut child = Workspace::test_new("child");
+        child.identity_cwd = checkout.clone();
+        child.worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
+            key: crate::workspace::git_space_metadata(&repo).unwrap().key,
+            label: "later".into(),
+            repo_root: repo.clone(),
+            checkout_path: checkout.clone(),
+            is_linked_worktree: true,
+        });
+        let (workspace_id, pane) = (child.id.clone(), child.tabs[0].root_pane);
+        app.state.workspaces.push(child);
+        app.state.ensure_test_terminals();
+        let (approved, named) = (None, None);
+        let params = WorktreeRemoveParams { workspace_id, force: false, trust_repository: false, approved, named };
+        let (respond_to, answers) = response_channel();
+        let method = crate::api::schema::Method::WorktreeRemove(params);
+        assert!(app.handle_deferred_worktree_api_request(Request { id: "req".into(), method }, respond_to, false));
+        let finished = wait_for_app_event(&mut app);
+        let other = crate::terminal::TerminalId::from("t-other");
+        app.state.workspaces[1].tabs[0].panes.get_mut(&pane).unwrap().attached_terminal_id = other.clone();
+        app.state.ensure_test_terminals();
+        app.handle_internal_event(finished);
+        let answer = answers.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(answer.contains("worktree_removed"), "{answer}");
+        assert_eq!(app.state.workspaces.len(), 2, "it stays for that one");
+        assert_eq!(app.state.workspaces[1].terminal_id(pane), Some(&other));
         let _ = std::fs::remove_dir_all(repo);
     }
 
@@ -2223,6 +2309,8 @@ mod tests {
                     workspace_id: child_id.clone(),
                     force: false,
                     trust_repository: false,
+                    approved: None,
+                    named: None,
                 }),
             },
         );
@@ -2309,6 +2397,8 @@ mod tests {
                     workspace_id: child_id.clone(),
                     force: false,
                     trust_repository: false,
+                    approved: None,
+                    named: None,
                 }),
             },
             respond_to,
@@ -2384,6 +2474,8 @@ mod tests {
                     workspace_id: child_id.clone(),
                     force: false,
                     trust_repository: false,
+                    approved: None,
+                    named: None,
                 }),
             },
             first_tx,
@@ -2396,6 +2488,8 @@ mod tests {
                     workspace_id: child_id,
                     force: false,
                     trust_repository: false,
+                    approved: None,
+                    named: None,
                 }),
             },
             second_tx,
@@ -2457,6 +2551,8 @@ mod tests {
                     workspace_id: first_id,
                     force: true,
                     trust_repository: false,
+                    approved: None,
+                    named: None,
                 }),
             },
             first_tx,
@@ -2469,6 +2565,8 @@ mod tests {
                     workspace_id: second_id,
                     force: true,
                     trust_repository: false,
+                    approved: None,
+                    named: None,
                 }),
             },
             second_tx,
@@ -2562,6 +2660,8 @@ mod tests {
                     workspace_id: child_id,
                     force: false,
                     trust_repository: false,
+                    approved: None,
+                    named: None,
                 }),
             },
             respond_to,
@@ -2650,7 +2750,9 @@ mod tests {
                 operation_id: 7,
                 checkout_key,
                 panes: shutdown_panes.clone(),
+                programs: Default::default(),
                 shutdown_panes,
+                notes: Vec::new(),
                 respond_to,
                 lease: None,
             }),
@@ -2737,7 +2839,9 @@ mod tests {
                 operation_id: 7,
                 checkout_key: crate::worktree::canonical_or_original(&checkout),
                 panes: vec![child_pane_id],
+                programs: Default::default(),
                 shutdown_panes: vec![child_pane_id],
+                notes: Vec::new(),
                 respond_to,
                 lease: None,
             }),
@@ -2809,7 +2913,9 @@ mod tests {
                 operation_id: 7,
                 checkout_key: crate::worktree::canonical_or_original(&checkout),
                 panes: vec![child_pane_id],
+                programs: Default::default(),
                 shutdown_panes: vec![child_pane_id],
+                notes: Vec::new(),
                 respond_to,
                 lease: None,
             }),

@@ -1023,7 +1023,7 @@ fn prefix_p_opens_commands_in_apollo_without_switching_the_previous_tab() {
     let activate = shell.handle_input_bytes(b"\r");
     assert!(activate.actions.is_empty() && activate.requests.is_empty());
     assert!(
-        matches!(&shell.overlay,Some(ClientShellOverlay::Rename(ClientRenameOverlay {target:ClientRenameTarget::Workspace {workspace_id},..})) if workspace_id == "ws_1")
+        matches!(&shell.overlay,Some(ClientShellOverlay::Rename(ClientRenameOverlay {target:ClientRenameTarget::Workspace {workspace_id, ..},..})) if workspace_id == "ws_1")
     );
 }
 
@@ -1345,6 +1345,7 @@ fn palette_recents_persist_only_successful_submissions_with_opaque_identities() 
                 workspace_id: "ws_1".into(),
                 number: 1,
                 label: "private label".into(),
+                group_id: None,
                 focused: true,
                 pane_count: 1,
                 tab_count: 1,

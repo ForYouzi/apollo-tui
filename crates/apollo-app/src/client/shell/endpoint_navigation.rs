@@ -74,6 +74,10 @@ impl ClientShellState {
         };
         let endpoint_id = hit.endpoint_id.clone();
         let collapse_toggle = super::contains(hit.collapse_toggle, point);
+        if self.lists_by_workspace() && endpoint_id == self.active_endpoint_id && self.endpoint_is_online(&endpoint_id) {
+            // There is nothing of its own to fold in this list.
+            return true;
+        }
         if collapse_toggle
             || (endpoint_id == self.active_endpoint_id
                 && (endpoint_id.is_local()
@@ -121,6 +125,19 @@ impl ClientShellState {
         if !self.multi_endpoint_active() {
             return false;
         }
+        if matches!(
+            action,
+            KeybindAction::SwitchTab(_) | KeybindAction::NextTab | KeybindAction::PreviousTab
+        ) {
+            self.project_tree();
+            if !self.has_far_tabs() && self.tab_bar.hidden.is_empty() {
+                return false;
+            }
+            if let Some(target) = self.bar_target(action) {
+                self.focus_far_tab(target, outcome);
+            }
+            return true;
+        }
         if !matches!(
             action,
             KeybindAction::PreviousWorkspace
@@ -132,6 +149,9 @@ impl ClientShellState {
                 | KeybindAction::FocusAgent(_)
         ) {
             return false;
+        }
+        if self.groups_by_workspace() {
+            self.project_tree();
         }
         if let Some((id, t)) = self.relative_endpoint_target(action) {
             self.focus_catalog_target(id, t, outcome);
@@ -178,7 +198,9 @@ impl ClientShellState {
             action,
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
         ) {
-            let workspaces = self
+            let workspaces = match self.groups_by_workspace() {
+                true => self.space_targets(),
+                false => self
                 .endpoints
                 .iter()
                 .filter(|endpoint| endpoint.status == ClientEndpointStatus::Online)
@@ -200,7 +222,8 @@ impl ClientShellState {
                                 .collect()
                         })
                 })
-                .collect::<Vec<_>>();
+                .collect::<Vec<_>>(),
+            };
             if workspaces.is_empty() {
                 return None;
             }
@@ -208,9 +231,10 @@ impl ClientShellState {
                 .snapshot
                 .as_deref()
                 .and_then(|snapshot| snapshot.focused_workspace_id.as_deref());
-            let current = workspaces.iter().position(|(endpoint_id, workspace_id)| {
+            let is_current = |(endpoint_id, workspace_id): &(ClientEndpointId, String)| {
                 endpoint_id == &self.active_endpoint_id && Some(workspace_id.as_str()) == focused
-            });
+            };
+            let current = workspaces.iter().position(is_current);
             let next = match (current, action) {
                 (Some(index), KeybindAction::PreviousWorkspace) => {
                     (index + workspaces.len() - 1) % workspaces.len()
@@ -235,6 +259,10 @@ impl ClientShellState {
                 | KeybindAction::FocusAgent(_)
         ) {
             if let KeybindAction::FocusAgent(index) = action {
+                if let Some(agents) = self.listed_targets(false) {
+                    let (endpoint_id, pane_id) = agents.get(index)?.clone();
+                    return Some((endpoint_id, ClientEndpointFocusTarget::Pane(pane_id)));
+                }
                 let mut agents = super::aggregate_navigation::online_agent_targets(
                     &self.endpoints,
                     &self.active_endpoint_id,
@@ -312,6 +340,7 @@ impl ClientShellState {
             outcome.repaint |= self.receive_endpoint_unavailable(
                 "Choose All workspaces before switching machines".into(),
             );
+            self.choice_refused();
             return false;
         }
         self.pending_workspace_highlight = None;
@@ -319,6 +348,7 @@ impl ClientShellState {
         let online = self.endpoint_is_online(&endpoint_id);
         if !online && !endpoint_id.is_local() {
             self.select_unready_machine(&endpoint_id, outcome);
+            self.choice_refused();
             return false;
         }
         if (endpoint_id.is_local() && (self.multi_endpoint_active() || !online))
@@ -343,6 +373,7 @@ impl ClientShellState {
             outcome.repaint |= self.receive_endpoint_unavailable(
                 "Choose All workspaces before switching workspaces".into(),
             );
+            self.choice_refused();
             return false;
         }
         #[cfg(windows)]
@@ -354,6 +385,7 @@ impl ClientShellState {
         let online = self.endpoint_is_online(&endpoint_id);
         if !online && !endpoint_id.is_local() {
             self.select_unready_machine(&endpoint_id, outcome);
+            self.choice_refused();
             return false;
         }
         // Local can still be displayed while a remote activation is pending.

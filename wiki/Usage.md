@@ -18,7 +18,7 @@ The report shows the client version, build, channel, the version of core as `Ser
 
 ## List agents and panes
 
-`apollo agent list`, `apollo workspace list`, `apollo tab list`, and `apollo pane list` print tables when stdout is a terminal. The first column is the ID you can use in another command. A missing label or folder is shown as `-`.
+`apollo agent list`, `apollo workspace list`, `apollo tab list`, and `apollo pane list` print tables when stdout is a terminal. The first column is the ID you can use in another command. A missing label or folder is shown as `-`. `workspace list` also shows the group of a workspace that [several machines](Several-Machines) have: it is the same on each of them.
 
 Use `--json` on any of these lists for the full response. Piping or redirecting stdout also keeps the original JSON. `tab list` and `pane list` still accept `--workspace`. `apollo session list` is unchanged.
 
@@ -122,7 +122,19 @@ When agents are sorted by priority, they are one list without workspace headers.
 
 A plain terminal has two lines: name and status, then command and duration. An agent never appears again as a plain terminal. Agent icons use their product's own color, for example orange for Claude Code. Products with a black or white logo, or without a known color, use the text color. Apollo adjusts a color only when it would be hard to read. Adjacent entries have no blank row between them. One plain blank row separates the Agents section from the Terminals heading. There are four workspace colors; more workspaces repeat them. Workspace colors and workspace folds are saved for each machine and stay the same after a restart.
 
-Workspace colors match across both views. `>` and the selection highlight mark keyboard preview without redirecting input. Hover changes the row background only; the focused entry keeps its tint. The tint is gone while a menu or dialog takes your keys. The title of each section names the machine in a pill and counts its entries, for example `Agents`, `Local`, `2`. `Local` is this computer. With more than one machine, both sections start again for each of them. The title above the list follows the scroll position. Click the icon in the pill to fold the machine; it then keeps one title with `▸`, its agent count, and its most urgent state. Click the name to go to the machine. Right-click the name of another machine to [rename it](Remote#manage-machines); `Local` keeps its name. Machines without entries share the last row with their state, for example `lab ◐`. Words such as `reconnecting` show when all of them fit, and `+2` means two more machines; the `workspaces` view lists every machine. Disconnected machines show connection state, not stale panes. In the spaces list, a repository parent with worktrees shows the same folder before its name; click it to fold its worktree group.
+Workspace colors match across both views. `>` and the selection highlight mark keyboard preview without redirecting input. Hover changes the row background only; the focused entry keeps its tint. The tint is gone while a menu or dialog takes your keys. The title of each section names the machine in a pill and counts its entries, for example `Agents`, `Local`, `2`. `Local` is this computer. With more than one machine, both sections start again for each of them. The title above the list follows the scroll position. Click the icon in the pill to fold the machine; it then keeps one title with `▸`, its agent count, and its most urgent state. Click the name to go to the machine. Right-click the name of another machine to [rename it](Remote#manage-machines); `Local` keeps its name. Machines without entries share the last row with their state, for example `lab ◐`. Words such as `reconnecting` show when all of them fit, and `+2` means two more machines; the `workspaces` view lists every machine. In the spaces list, a repository parent with worktrees shows the same folder before its name; click it to fold its worktree group.
+
+### Group by machine or workspace
+
+The sidebar lists what runs by machine or by workspace. Click its first heading, the one with `▾`, and choose `Machine` or `Workspace` below `Group by`. `prefix+m` switches directly, and the command palette has `Group by machine` and `Group by workspace`. Only the list changes: what is in front stays, and so do the tabs and all programs. Each window keeps its choice. Each list keeps its own scroll position and its own folds.
+
+**By machine** is the default. Each machine has its own **Agents** and **Terminals**. The pill of the machine that is in front is the bright one.
+
+**By workspace**, each workspace has its agents and then its terminals. What runs on another machine has the name of that machine at the right of its second line. The last row names the other machines.
+
+When another machine is out of reach, its name has `◐`. After three seconds its entries are dim and say what they did last: `Was working · 5m`, `Needed you` or `Was running`. The time says for how long it is away. They stay where they are, and go only when a person disconnects that machine.
+
+The same menu has the order of the agents: `In order` or `Priority`. By priority, the agents of all workspaces are one list with the most urgent one first.
 
 ### Inspect an entry
 
@@ -140,6 +152,8 @@ To open two windows on the same session, run one command in each terminal, using
 apollo --workspace 'Build team'
 apollo --workspace w2
 ```
+
+Apollo looks for the name on this computer first. When nothing has it there, it asks the other machines and waits up to 8 seconds until all have answered. When two different workspaces there have the name, Apollo says so and opens none. An ID is always one of this computer. A workspace with parts on several machines is shown with all of them, and you can go to each part.
 
 Press `prefix+w` or click `workspaces` to open the management view of the same sidebar. Each machine has a row with its name in the same pill and its state on the right. A folded machine shows `▸` in place of its icon. This computer has a row too, also when it is the only one. Machines contain workspace bands; agents and plain terminals use the same two-line entries as the everyday view. Workspace pills, cards, edges and the tint of the focused entry match the everyday view. The selected row has `>` and the selection highlight. Priority order affects siblings, not workspace order. In the everyday view, a custom view keeps its order: each run of agents from one workspace gets a header. Workspace headers fold without redirecting input. When space permits, headers show reported branch and ahead/behind counts. Folded groups summarize agent count and urgency. Offline machines remain visible without stale children; an agent with a missing workspace has a warning and cannot receive focus.
 
@@ -199,9 +213,31 @@ The same holds after core or the computer restarts. An empty shell is not an age
 
 The default template is `" {icon} {name}{zoom} "`, with Powerline caps and no `+` new-tab button. Until core tells the name of a tab, Apollo shows the name of its agent, else `Tab`. See [Configuration](Configuration) for every tab key.
 
+## Move tabs and panes
+
+The programs run on while you move them. Tabs and panes of [several machines](Several-Machines#panes-of-several-machines-in-one-tab) move the same way.
+
+**One step.** `prefix+alt+h`, `j`, `k` and `l` move the focused pane one step left, down, up or right. It goes past the pane beside it, into the column or row beside it, or out of its own one. So two panes side by side can become one above the other. At the edge Apollo says so, such as `Already at the left`. A zoomed tab ends its zoom first.
+
+**A tab into another tab.** The whole tab goes there with all its splits. Its name goes away. A tab with one pane gives the name that you gave it to that pane. A workspace closes with its last tab, and the yellow field says so before.
+
+- With the keys: press `prefix+shift+t`, choose the tab, and press `Enter`. Apollo shows that tab with a yellow field where yours goes. The arrows choose the side and `Tab` chooses another pane, or all of the tab. `Enter` puts it there. `Esc` goes back to where you were.
+- With the mouse: drag the tab onto a pane. The field marks the side nearest to the pointer. Hold the tab for half a second over another one to bring that to the front. `Esc`, or a drop on no pane, leaves all as it was. A drag along the tab bar sorts the tabs.
+
+**A pane beside another pane.** Drag its row in the sidebar onto a side of the other pane. Or choose `Move pane...` in its menu or in the palette, then a tab and a side. `Move pane to new tab` gives it a tab of its own.
+
+In a script:
+
+```sh
+apollo tab join <tab-id> --into <tab-id> [--target-pane <pane-id>] [--side left|right|up|down]
+apollo pane move <pane-id> --direction left|right|up|down [--beside <pane-id>]
+```
+
+Without `--beside` the pane goes one step. When it can't, the answer has `"changed": false`.
+
 ## Start an agent
 
-Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list.
+Type the name of an agent in a shell, or choose it from a list. The list opens with `Start an agent...` in the menu of a tab, with the same command in the palette, or with `prefix+shift+c`. It shows the agents that the shell of this machine finds, then the others in gray, which you can't choose. Type to search and select with `Up` / `Down`. `Enter` starts the agent in a new tab, and `Ctrl+w` in a new workspace with the folder of the current one. `Esc` closes the list. With other machines, `Left` and `Right` choose [where it starts](Several-Machines#start-something-on-a-machine).
 
 ![The list of agents to start: three installed ones, then the others in gray](https://raw.githubusercontent.com/apollo-dev-tools/apollo-tui/master/assets/screenshots/start-agent.png)
 
@@ -221,7 +257,11 @@ Closing a tab normally stops every terminal in it. To close a tab while keeping 
 apollo tab close <tab-id> --keep-agents
 ```
 
-Plain shell panes in the closed tab shut down as usual, while each agent terminal keeps running in core. Apollo looks for agents again before it closes anything. A terminal that it can't check in time goes to the background too. You can also detach a single agent directly:
+Plain shell panes in the closed tab shut down as usual, while each agent terminal keeps running in core. Apollo looks for agents again before it closes anything. A terminal that it can't check in time goes to the background too. A program of this tab that is shown in a tab of another machine runs on, and a program of another machine that was shown here does too. A workspace that closes ends all that belongs to it, also what is shown elsewhere. `notes` in the answer says which ones these were.
+
+A request to the API can limit what ends: with `"named": ["t5", "t7"]` in its `params`, nothing closes when another terminal would end too. `pane.close`, `tab.close`, `tab.detach_close`, `workspace.close` and `worktree.remove` take it.
+
+You can also detach a single agent directly:
 
 ```sh
 apollo agent detach <target>

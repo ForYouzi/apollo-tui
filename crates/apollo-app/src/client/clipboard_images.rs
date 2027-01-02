@@ -38,6 +38,45 @@ pub(super) fn client_remote_image_paste_key(
     config.remote_image_paste_key().ok().flatten()
 }
 
+/// Whether a program of this machine, which is seen in a tab of another one, needs a copy of what is
+/// on this computer.
+pub(super) fn takes_files(
+    endpoints: &super::endpoint::EndpointRegistry,
+    machine: &super::endpoint::ClientEndpointId,
+) -> bool {
+    !machine.is_local() && endpoints.connection(machine).is_some()
+}
+
+/// Sends what is pasted or dropped to the machine of the program that it is for. When nobody gets
+/// it, the rest of its line is dropped too.
+pub(super) struct ToTarget<'a>(
+    pub(super) Option<&'a mut super::shell::ClientShellState>,
+    pub(super) &'a mut super::endpoint::EndpointRegistry,
+);
+
+impl super::ClientMessageSink for ToTarget<'_> {
+    fn send_client_message(&mut self, message: &ClientMessage) -> std::io::Result<()> {
+        use super::shell_runtime::{send_far, Sent};
+        let Some(shell) = self.0.as_mut() else {
+            return self.1.send_client_message(message);
+        };
+        let (now, mut dropped) = (std::time::Instant::now(), None);
+        let sent = send_far(shell, self.1, message.clone(), true, &mut dropped, now);
+        if dropped.is_some() {
+            shell.line_is_lost(now);
+        }
+        match sent {
+            Sent::Front(message) => {
+                if self.1.send(&message) != super::endpoint::EndpointSendOutcome::Sent {
+                    shell.not_brought();
+                }
+            }
+            Sent::Far { is_told, .. } => shell.note_told(is_told),
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn endpoint_accepts_local_images(
     remote_client_process: bool,
     endpoint_id: &super::endpoint::ClientEndpointId,

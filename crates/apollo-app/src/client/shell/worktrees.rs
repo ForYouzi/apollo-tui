@@ -1,3 +1,4 @@
+use super::close_plan::{CloseScope, Keep, NoPlan};
 use super::*;
 
 fn checkout_path_preview(root: &str, repo: &str, branch: &str) -> String {
@@ -20,6 +21,9 @@ impl ClientShellOverlay {
             Self::WorktreeCreate(p) => Some(&mut p.origin),
             Self::WorktreeOpen(p) => Some(&mut p.origin),
             Self::WorktreeRemove(p) => Some(&mut p.origin),
+            Self::ConfirmClose(p) if p.space.as_ref().is_some_and(|list| list.removes_folder()) => {
+                Some(&mut p.origin)
+            }
             _ => None,
         }
     }
@@ -253,6 +257,12 @@ impl ClientShellState {
         create.error = None;
     }
 
+    pub(super) fn set_worktree_origin(&mut self, origin: Option<ActionOrigin>) {
+        if let Some(place) = self.overlay.as_mut().and_then(ClientShellOverlay::worktree_origin_mut) {
+            *place = origin;
+        }
+    }
+
     fn worktree_origin(&self) -> Option<ActionOrigin> {
         match self.overlay.as_ref()? {
             ClientShellOverlay::WorktreeCreate(p) => p.origin.clone(),
@@ -388,12 +398,36 @@ impl ClientShellState {
             return;
         }
         let start = outcome.actions.len();
-        let Some(ClientShellOverlay::WorktreeRemove(remove)) = self.overlay.as_mut() else {
+        let Some(ClientShellOverlay::WorktreeRemove(remove)) = self.overlay.as_ref() else {
             return;
         };
         if remove.removing {
             return;
         }
+        let machine = self.active_endpoint_id.clone();
+        let scope = CloseScope::Workspaces(machine, vec![remove.workspace_id.clone()], Keep::Nothing);
+        let plan = self.close_plan(&scope);
+        let is_same = match (&plan, &remove.asked) {
+            (Ok(plan), Some(said)) => plan.said == *said,
+            (Err(NoPlan::Older), None) => true,
+            _ => false,
+        };
+        if !is_same {
+            let (path, told) = (remove.path.clone(), remove.asked.clone().unwrap_or_default());
+            self.overlay = None;
+            self.ask_worktree_remove(scope, path, Some(&told));
+            if self.overlay.is_some() {
+                self.say_not_done("The worktree was not removed yet", "Something changed there. Look again.");
+            }
+            self.set_worktree_origin(origin);
+            outcome.repaint = true;
+            return;
+        }
+        let core = self.core_of(&self.active_endpoint_id);
+        let Some(ClientShellOverlay::WorktreeRemove(remove)) = self.overlay.as_mut() else {
+            return;
+        };
+        let approved = core.zip(remove.asked.as_ref()).map(|(core, said)| said.approved(&core));
         let workspace_id = remove.workspace_id.clone();
         let forced = remove.force_confirmation;
         remove.removing = true;
@@ -403,6 +437,8 @@ impl ClientShellState {
                 workspace_id,
                 force: forced,
                 trust_repository: false,
+                approved,
+                named: None,
             }),
             PendingEndpointKind::WorktreeRemove { forced },
             outcome,
@@ -499,16 +535,9 @@ impl ClientShellState {
                     .find(|entry| entry.open_workspace_id.as_deref() == Some(&workspace_id))
                     .map(|entry| entry.path);
                 if let Some(path) = path {
-                    self.overlay = Some(ClientShellOverlay::WorktreeRemove(
-                        ClientWorktreeRemoveOverlay {
-                            origin: None,
-                            workspace_id,
-                            path,
-                            error: None,
-                            removing: false,
-                            force_confirmation: false,
-                        },
-                    ));
+                    let machine = self.active_endpoint_id.clone();
+                    let scope = CloseScope::Workspaces(machine, vec![workspace_id], Keep::Nothing);
+                    self.ask_worktree_remove(scope, path, None);
                 } else {
                     self.set_endpoint_error(
                         "This workspace is not a Apollo-managed worktree checkout.",
@@ -561,6 +590,20 @@ impl ClientShellState {
                     remove.force_confirmation = true;
                     remove.error = None;
                 }
+                true
+            }
+            // Something began there after the last look of this window.
+            (PendingEndpointKind::WorktreeRemove { .. }, Err(error))
+                if error.code.as_deref() == Some("worktree_changed")
+                    && matches!(self.overlay, Some(ClientShellOverlay::WorktreeRemove(_))) =>
+            {
+                let origin = self.worktree_origin();
+                let Some(ClientShellOverlay::WorktreeRemove(remove)) = self.overlay.take() else { return false };
+                let machine = self.active_endpoint_id.clone();
+                let scope = CloseScope::Workspaces(machine, vec![remove.workspace_id], Keep::Nothing);
+                self.ask_worktree_remove(scope, remove.path, remove.asked.as_ref());
+                self.say_not_done("The worktree was not removed yet", "Something changed there. Look again.");
+                self.set_worktree_origin(origin);
                 true
             }
             (PendingEndpointKind::WorktreeRemove { .. }, Err(error)) => {

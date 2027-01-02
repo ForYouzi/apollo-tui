@@ -31,6 +31,120 @@ pub const AGENT_VIEW_PROJECTION_KIND: &str = "endpoint.agent-view.v1";
 pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
 pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
 
+/// A window can show panes of several machines in one tab. Each engine then draws only its own ones,
+/// at their places in a picture that is as large as that of the tab. So both have the same cells.
+pub const SURFACE_PLACES_CAPABILITY: &str = "surface_places";
+/// What the client wants to see there from now on, as [`EndpointSurfacePlaces`]. Without a place the
+/// connection shows nothing any more.
+pub const SURFACE_PLACES_KIND: &str = "endpoint.surface.places.v1";
+/// The answer, as [`EndpointSurfacePlaced`]: which pictures are for these places.
+pub const SURFACE_PLACED_KIND: &str = "endpoint.surface.placed.v1";
+/// The panes that no tab of this server has room for, as [`EndpointPanes`]: the client shows them in
+/// a tab of another machine.
+pub const SEEN_ELSEWHERE_KIND: &str = "endpoint.panes.seen-elsewhere.v1";
+/// A person used the tab that this server draws a part of, in another part of it. Has no data.
+pub const SURFACE_USED_KIND: &str = "endpoint.surface.used.v1";
+
+/// A window changes the shared layout of a machine by rules of `apollo-layout`, for what no request
+/// of the API can say because it is about two machines. Works also while the client shows nothing of
+/// that machine.
+pub const LAYOUT_WRITE_CAPABILITY: &str = "layout_write";
+pub const LAYOUT_WRITE_KIND: &str = "endpoint.layout.write.v1";
+/// The answer, as [`EndpointLayoutWritten`].
+pub const LAYOUT_WRITTEN_KIND: &str = "endpoint.layout.written.v1";
+
+/// All of it goes into one write, one after the other, or none of it. Without intents it only reads,
+/// and the answer has the layout. The server puts itself and its
+/// time into each intent that has such fields: only it knows its clock and who is responsible there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EndpointLayoutWrite {
+    pub boot_id: String,
+    pub id: u64,
+    pub intents: Vec<apollo_layout::Intent>,
+    /// The agents in what these close go on without a pane, and with `true` all programs. Only the
+    /// server knows at that moment what is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_agents: Option<bool>,
+    /// The id of the core that the window saw there: another one writes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<String>,
+    /// What these closes may end, or take out of its pane. With anything else in there nothing is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<crate::api::schema::ApprovedClose>,
+    /// Workspaces that get a mark, with the group that the window saw each of them in. The server looks
+    /// at that in each layout that it reads for this write. In another group nothing is written.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub groups: std::collections::BTreeMap<String, Option<String>>,
+    /// Those that are in another group now are left out, and the rest is written.
+    #[serde(default)]
+    pub skips: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EndpointLayoutWritten {
+    pub boot_id: String,
+    pub id: u64,
+    /// What each intent made.
+    #[serde(default)]
+    pub made: Vec<apollo_layout::Made>,
+    /// What was read for a write without intents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layout: Option<SharedLayout>,
+    /// Then nothing was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<EndpointLayoutError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointLayoutError {
+    /// Which intent a rule refused, and why. Without it the layout could not be written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<(usize, apollo_layout::Refused)>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointSurfacePlaces {
+    pub boot_id: String,
+    /// Of the whole tab. It comes with the places, so that no program gets a size in between.
+    pub surface_size: ClientSurfaceSize,
+    #[serde(default)]
+    pub cell_width_px: u32,
+    #[serde(default)]
+    pub cell_height_px: u32,
+    #[serde(default)]
+    pub pixel_mouse: bool,
+    pub places: Vec<EndpointSurfacePlace>,
+    /// The answer names it.
+    #[serde(default)]
+    pub serial: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointSurfacePlaced {
+    pub boot_id: String,
+    pub serial: u64,
+    /// Of the last picture before. Those with a greater one are for these places.
+    pub surface_revision: u64,
+    /// The panes that the server knows.
+    pub panes: Vec<String>,
+}
+
+/// The room of one pane inside its frame, in cells of the picture of the tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointSurfacePlace {
+    pub pane_id: String,
+    pub rect: super::SurfaceRect,
+    #[serde(default)]
+    pub focused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointPanes {
+    pub boot_id: String,
+    pub panes: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointAgentCompletions {
     pub boot_id: String,
@@ -154,6 +268,83 @@ pub(crate) struct SessionFacts {
     /// The last of its own notices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) notice: Option<OwnNotice>,
+    /// The agents without a pane that somebody on another machine started, and those that they
+    /// started. They are not among the agents: an older window has no place for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "decode_optional_list")]
+    pub(crate) from_far: Vec<FarAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "decode_optional")]
+    pub(crate) shared: Option<SharedLayout>,
+    /// The line to the machine of this server is lost. It waits for it for some seconds, and what is
+    /// typed meanwhile waits too. Then it ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) line_lost: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FarAgent {
+    /// Its terminal is in place of a pane.
+    pub(crate) agent: super::ClientShellAgent,
+    /// The terminal of the one that started it. On another machine the id of its core is before it.
+    pub(crate) starter: String,
+}
+
+/// The layout that all clients of a machine share. A window that has several machines shows with it
+/// what belongs together.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SharedLayout {
+    pub(crate) core: String,
+    /// What that core calls itself. Another core says a starter there with this name.
+    #[serde(default)]
+    pub(crate) name: String,
+    /// The cores that it knows by a name of its own, and their ids.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) cores: std::collections::BTreeMap<String, String>,
+    /// How far the clock of that core is ahead of the one here.
+    #[serde(default)]
+    pub(crate) ahead_ms: i64,
+    #[serde(serialize_with = "write_layout", deserialize_with = "read_layout")]
+    pub(crate) layout: std::sync::Arc<apollo_layout::Layout>,
+}
+
+impl PartialEq for SharedLayout {
+    fn eq(&self, other: &Self) -> bool {
+        // Two copies of one version are the same thing in the process that sends it.
+        let same = std::sync::Arc::ptr_eq(&self.layout, &other.layout);
+        (&self.core, &self.name, self.ahead_ms) == (&other.core, &other.name, other.ahead_ms)
+            && self.cores == other.cores
+            && (same || self.layout == other.layout)
+    }
+}
+
+impl Eq for SharedLayout {}
+
+fn write_layout<S: serde::Serializer>(
+    layout: &std::sync::Arc<apollo_layout::Layout>,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    layout.as_ref().serialize(to)
+}
+
+fn read_layout<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<std::sync::Arc<apollo_layout::Layout>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    let layout = apollo_layout::Layout::read(value);
+    layout.map(std::sync::Arc::new).map_err(serde::de::Error::custom)
+}
+
+/// What a newer version writes in another form is as if it was not there.
+fn decode_optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+fn decode_optional_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let all = value.as_array().into_iter().flatten();
+    Ok(all.filter_map(|one| serde_json::from_value(one.clone()).ok()).collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +512,8 @@ impl EndpointServerWelcome {
                 HEALTH_CHECK_CAPABILITY.into(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.into(),
                 AGENT_COMPLETIONS_CAPABILITY.into(),
+                SURFACE_PLACES_CAPABILITY.into(),
+                LAYOUT_WRITE_CAPABILITY.into(),
             ],
             error: None,
         }
@@ -649,6 +842,8 @@ mod tests {
                 HEALTH_CHECK_CAPABILITY.to_string(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.to_string(),
                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
+                SURFACE_PLACES_CAPABILITY.to_string(),
+                LAYOUT_WRITE_CAPABILITY.to_string(),
             ]
         );
     }

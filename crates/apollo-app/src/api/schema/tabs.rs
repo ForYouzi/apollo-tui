@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use super::common::AgentStatus;
+use super::PaneDirection;
 use crate::cli::projection::{cli_params, Field, Input};
 use crate::cli::workspace_bindings as bindings;
 
@@ -59,6 +60,47 @@ cli_params! {
 pub struct TabMoveParams {
     pub tab_id: String,
     pub insert_index: usize,
+}
+
+fn to_the_right() -> PaneDirection {
+    PaneDirection::Right
+}
+
+cli_params! {
+    /// The whole tab goes into another one, as one side of a new split.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct TabJoinParams => TabJoinProjection {
+        pub tab_id: String => Field::new(String::new()).input(tab_id()),
+        pub into_tab_id: String => Field::new(String::new()).input(Input::value("into", "TAB_ID", |slot: &mut String, value| {
+            *slot = crate::cli::normalize_tab_id(value);
+            Ok(())
+        }).required().help("The tab that it goes into")),
+        /// Beside this pane, and not beside all of the tab.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub target_pane_id: Option<String> => Field::new(None).input(Input::value("target-pane", "ID", |slot: &mut Option<String>, value| {
+            *slot = Some(crate::cli::normalize_pane_id(value));
+            Ok(())
+        }).help("Put it beside this pane, and not beside all of the tab")),
+        #[serde(default = "to_the_right")]
+        pub side: PaneDirection => Field::new(PaneDirection::Right).input(crate::cli::pane::bindings::side()),
+        #[serde(default)]
+        pub focus: bool => Field::new(true)
+            .input(bindings::boolean("focus", true))
+            .input(bindings::boolean("no-focus", false)),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TabJoinResult {
+    pub previous_tab_id: String,
+    pub previous_workspace_id: String,
+    /// The workspace of the tab, when this was its last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_workspace_id: Option<String>,
+    /// The pane that had the focus in the tab that went.
+    pub pane: Box<super::PaneInfo>,
+    pub tab: TabInfo,
+    pub layout: Box<super::PaneLayoutSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

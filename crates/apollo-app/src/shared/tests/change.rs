@@ -370,6 +370,7 @@ fn what_starts_in_a_closed_tab_ends_as_soon_as_it_runs() {
             to: Some(to),
             by: None,
             closed: false,
+            group: Value::Null,
             extra: Extra::default(),
         };
         let beside = |pane: &str| Spot::Beside {

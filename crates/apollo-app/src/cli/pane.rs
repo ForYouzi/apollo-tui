@@ -4,7 +4,7 @@ use clap::ArgMatches;
 
 use super::projection::ParseError;
 use crate::api::schema::panes::{PaneMetadataProjection, PaneMoveProjection, PaneSwapProjection};
-use crate::api::schema::{Method, PaneDirection, PaneMoveDestination};
+use crate::api::schema::{Method, PaneDirection, PaneMoveDestination, PaneStepParams};
 
 pub(crate) fn command() -> clap::Command {
     bindings::command()
@@ -147,6 +147,14 @@ fn move_pane(matches: &ArgMatches) -> Result<Method, ParseError> {
             .and_then(|mut values| values.next_back())
             .cloned()
     };
+    if let Some(direction) = text("direction") {
+        return Ok(Method::PaneStep(PaneStepParams {
+            pane_id: Some(params.pane_id),
+            direction: self::direction(&direction)?,
+            beside_pane_id: text("beside").map(|id| super::normalize_pane_id(&id)),
+            focus: false,
+        }));
+    }
     let ratio = text("ratio")
         .map(|value| finite("ratio", &value))
         .transpose()?;

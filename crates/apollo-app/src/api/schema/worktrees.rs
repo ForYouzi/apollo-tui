@@ -88,6 +88,12 @@ cli_params! {
         pub trust_repository: bool => Field::new(false)
             .input(bindings::boolean("trust-repository", true).order(2))
             .input(json_compatibility()),
+        /// With any other program or start in the workspace nothing ends, and the checkout stays.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub approved: Option<super::ApprovedClose> => Field::new(None::<super::ApprovedClose>),
+        /// The ids of the terminals that may end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub named: Option<Vec<String>> => Field::new(None::<Vec<String>>),
     }
 }
 

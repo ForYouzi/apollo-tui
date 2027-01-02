@@ -25,6 +25,8 @@ pub(crate) struct OverlayRender {
     pub(crate) help_scrollbar: Rect,
     pub(crate) help_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) help_max_scroll: usize,
+    /// How many lines of the list one sees, and how many there are.
+    pub(crate) close_list_lines: Option<(usize, usize)>,
     pub(crate) about_max_scroll: Option<u16>,
     pub(crate) settings_popup: Rect,
     pub(crate) settings_tabs: Vec<(Rect, ClientSettingsSection)>,
@@ -54,7 +56,7 @@ pub(crate) fn render_machine_overlay(
 pub(crate) fn render_start_agent_overlay(
     b: &mut Buffer,
     view: &super::super::start_agent::StartAgent,
-    programs: super::super::start_agent::Programs,
+    programs: (super::super::start_agent::Programs, &[(String, bool)]),
     p: &Palette,
 ) -> Option<OverlayRender> {
     dim_behind(b);
@@ -81,7 +83,10 @@ pub(crate) fn render_client_overlay(
     match o {
         ClientShellOverlay::Onboarding => render_onboarding_overlay(b, k, p),
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
-        ClientShellOverlay::ConfirmClose(v) => render_confirm_close_overlay(b, v, p),
+        ClientShellOverlay::ConfirmClose(v) => match v.space.as_ref().or(v.list.as_ref()) {
+            Some(question) => render_space_close(b, question, endpoints, config),
+            None => render_confirm_close_overlay(b, v, p),
+        },
         ClientShellOverlay::Help(v) => render_help_overlay(b, v, config, p),
         ClientShellOverlay::Inspection(v) if v.about => render_about(b, v, p),
         ClientShellOverlay::Inspection(v) => {
@@ -115,7 +120,8 @@ pub(crate) fn render_client_overlay(
         | ClientShellOverlay::ContextMenu(_)
         | ClientShellOverlay::GlobalMenu(_)
         | ClientShellOverlay::Machine(_)
-        | ClientShellOverlay::StartAgent(_) => None,
+        | ClientShellOverlay::StartAgent(_)
+        | ClientShellOverlay::Place(_) => None,
     }
 }
 
@@ -276,8 +282,14 @@ pub(crate) fn render_context_menu(
             break;
         }
         let row = Rect::new(inner.x, row_y, inner.width, 1);
-        let highlighted = index == menu.highlighted;
-        let style = if highlighted {
+        let is_heading = item.action == ClientContextMenuAction::Heading;
+        let highlighted = index == menu.highlighted && !is_heading;
+        let style = if is_heading {
+            Style::default()
+                .fg(palette.subtext0)
+                .bg(palette.panel_bg)
+                .add_modifier(Modifier::BOLD)
+        } else if highlighted {
             Style::default()
                 .fg(palette.accent_foreground())
                 .bg(palette.accent)
@@ -287,7 +299,9 @@ pub(crate) fn render_context_menu(
         };
         buffer.set_style(row, style);
         put_text(buffer, row.x, row.y, row.width, &item.label, style);
-        rows.push((row, index));
+        if !is_heading {
+            rows.push((row, index));
+        }
     }
     Some(OverlayRender {
         area: rect,
@@ -922,7 +936,7 @@ fn render_navigator_overlay(
 
 /// Splits `text` into rows of at most `width` characters, breaking at spaces
 /// where it can and inside a word only when the word alone is too long.
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_words(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
     let mut row = String::new();
@@ -1169,12 +1183,136 @@ fn render_help_overlay(
         ..OverlayRender::default()
     })
 }
+/// Names each program that a close is about, with its machine at the right.
+fn render_space_close(
+    b: &mut Buffer,
+    question: &super::super::space_close::CloseQuestion,
+    endpoints: &[ClientShellEndpoint],
+    config: &ClientShellConfig,
+) -> Option<OverlayRender> {
+    use super::super::space_close::Ends;
+    use crate::api::schema::AgentStatus;
+    use super::super::tree_render::{notebook::cli_icon, signal_color, TreeHighlights};
+    enum Line<'a> {
+        Gap,
+        Title(String, bool),
+        Program(&'a Ends),
+        Note(String),
+    }
+    let p = &config.palette;
+    let plan = &question.plan;
+    let mut sections = vec![("Ends now".to_owned(), true, &plan.now)];
+    let later = plan.later.iter();
+    sections.extend(later.map(|(machine, programs)| (format!("Ends when {machine} is back"), false, programs)));
+    sections.push(("Runs on".to_owned(), false, &plan.stays));
+    let mut lines = Vec::new();
+    for (title, is_now, programs) in sections.into_iter().filter(|(.., programs)| !programs.is_empty()) {
+        lines.push(Line::Gap);
+        lines.push(Line::Title(title, is_now));
+        lines.extend(programs.iter().map(Line::Program));
+    }
+    if let Some(note) = &question.note {
+        lines.push(Line::Gap);
+        lines.push(Line::Note(note.clone()));
+    }
+    let again = "Something changed there. Look again.";
+    let head = if question.again { 2 } else { 1 };
+    // The frame, the title, a gap, and the buttons.
+    let height = u16::try_from(lines.len() + head + 4).unwrap_or(u16::MAX);
+    let area = popup(b.area, 72, height)?;
+    let inner = panel(b, area, p.red, p.panel_bg)?;
+    let base = Style::default().fg(p.text).bg(p.panel_bg);
+    let red = base.fg(signal_color(p.red, p.panel_bg)).add_modifier(Modifier::BOLD);
+    let (x, right) = (inner.x + 1, inner.right().saturating_sub(1));
+    let end = put_cells(b, x, inner.y, right, &question.title, red);
+    put_cells(b, end, inner.y, right, &format!("  {}", question.about), base);
+    if question.again {
+        put_cells(b, x, inner.y + 1, right, again, base.fg(signal_color(p.yellow, p.panel_bg)));
+    }
+    let y = inner.y + head as u16;
+    let bottom = inner.bottom().saturating_sub(2);
+    let room = usize::from(bottom.saturating_sub(y));
+    if lines.len() > room {
+        // In a low window the blank lines go first, then it scrolls.
+        lines.retain(|line| !matches!(line, Line::Gap));
+    }
+    let all = lines.len().max(1);
+    let (mut max, mut shown_lines) = (0, all);
+    if lines.len() > room {
+        let shown = room.saturating_sub(1).max(1);
+        max = lines.len() - shown;
+        shown_lines = shown;
+        let first = question.scroll.min(max);
+        lines.drain(..first);
+        let more = lines.iter().skip(shown).filter(|line| matches!(line, Line::Program(_))).count();
+        lines.truncate(shown);
+        lines.push(Line::Note(match more {
+            0 => "↑ ↓ scrolls".to_owned(),
+            more => format!("↓ {more} more. Read them all before you say yes."),
+        }));
+    }
+    let is_read = question.is_read() || max == 0 || (question.scroll >= max && question.is_next_read(shown_lines, all));
+    let mut looks = TreeHighlights::default();
+    looks.refresh(p);
+    let quiet = base.fg(p.subtext0);
+    for (y, line) in (y..).zip(lines) {
+        match line {
+            Line::Gap => {}
+            Line::Title(text, is_now) => {
+                let ink = if is_now { p.text } else { signal_color(p.yellow, p.panel_bg) };
+                put_cells(b, x, y, right, &text, base.fg(ink).add_modifier(Modifier::BOLD));
+            }
+            Line::Note(text) => {
+                put_cells(b, x, y, right, &text, quiet);
+            }
+            Line::Program(program) => {
+                let endpoint = program.machine.as_ref().and_then(|machine| {
+                    endpoints.iter().find(|endpoint| endpoint.endpoint_id == *machine)
+                });
+                let free = (right - x) / 3;
+                let end = endpoint.map_or(right, |endpoint| {
+                    let mark = looks.machine_mark(endpoint, &config.sidebar_icons);
+                    mark.draw(b, (right, y), free, p.panel_bg, config).saturating_sub(1)
+                });
+                let (icon, color) = match program.cli {
+                    Some(cli) => cli_icon(Some(cli), &config.tab_look),
+                    None => (config.sidebar_icons.terminal.clone(), None),
+                };
+                let ink = color.map_or(quiet, |color| base.fg(signal_color(color, p.panel_bg)));
+                put_cells(b, x + 1, y, end, &icon, ink);
+                let middle = (x + 4 + free).min(end);
+                let name = crate::ui::truncate_end(&program.name, usize::from(free.saturating_sub(1)));
+                put_cells(b, x + 4, y, middle, &name, base.add_modifier(Modifier::BOLD));
+                let says = crate::ui::truncate_end(&program.says, usize::from(end - middle));
+                let ink = match program.status {
+                    AgentStatus::Blocked => base.fg(signal_color(p.red, p.panel_bg)),
+                    AgentStatus::Working => base.fg(signal_color(p.yellow, p.panel_bg)),
+                    _ => quiet,
+                };
+                put_cells(b, middle, y, end, &says, ink);
+            }
+        }
+    }
+    let ok = if is_read { format!(" ↵ {} ", question.button) } else { " ↓ more ".to_owned() };
+    let widths = [display_width(&ok), 12];
+    let buttons = row(inner, &widths, 2, inner.height.saturating_sub(1));
+    let [yes, cancel] = buttons.as_slice() else {
+        return None;
+    };
+    let bold = |fg, bg| Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
+    button(b, *yes, &ok, bold(p.fill_foreground(), p.red));
+    button(b, *cancel, " esc cancel ", bold(p.text, p.surface0));
+    let close_list_lines = Some((shown_lines, all));
+    Some(OverlayRender { area, primary: *yes, cancel: *cancel, close_list_lines, ..OverlayRender::default() })
+}
+
 fn render_confirm_close_overlay(
     b: &mut Buffer,
     c: &ClientConfirmCloseOverlay,
     p: &Palette,
 ) -> Option<OverlayRender> {
-    let more = u16::from(c.ends_too.is_some());
+    let ends_too: Vec<&str> = c.ends_too.iter().flat_map(|lines| lines.lines()).collect();
+    let more = ends_too.len() as u16;
     let q = popup(b.area, 64, 6 + more)?;
     let i = panel(b, q, p.red, p.panel_bg)?;
     put_text(
@@ -1196,9 +1334,9 @@ fn render_confirm_close_overlay(
         &format!(" {}", c.detail),
         Style::default().fg(p.text).bg(p.panel_bg),
     );
-    if let Some(ends_too) = &c.ends_too {
+    for (y, line) in (i.y + 2..).zip(ends_too) {
         let style = Style::default().fg(p.text).bg(p.panel_bg);
-        put_text(b, i.x, i.y + 2, i.width, &format!(" {ends_too}"), style);
+        put_text(b, i.x, y, i.width, &format!(" {line}"), style);
     }
     let rs = row(i, &[13, 12], 2, 3 + more);
     let [ok, cancel] = rs.as_slice() else {
@@ -1259,7 +1397,12 @@ pub(crate) fn render_command_palette(
         inner.x,
         inner.y,
         inner.width,
-        "Command palette",
+        match palette.goal {
+            None => "Command palette",
+            Some(command_palette::Goal::Move(super::super::tab_place::Moved::Tab(_))) => "Move this tab into",
+            Some(command_palette::Goal::Move(super::super::tab_place::Moved::Pane(_))) => "Move this pane into",
+            Some(command_palette::Goal::Join(_)) => "Join this workspace with",
+        },
         base.add_modifier(Modifier::BOLD),
     );
     rendered.cursor = text_editor::render(
@@ -1401,7 +1544,11 @@ pub(crate) fn render_command_palette(
             .unwrap_or(if selected.is_none() && palette.anchor.is_some() {
                 "Target changed; use arrows or search again"
             } else {
-                "Enter run"
+                match palette.goal {
+                    Some(command_palette::Goal::Move(_)) => "Enter show the place",
+                    Some(command_palette::Goal::Join(_)) => "Enter join, programs run on",
+                    None => "Enter run",
+                }
             });
         let available = control.x.saturating_sub(inner.x).saturating_sub(1);
         put_text(

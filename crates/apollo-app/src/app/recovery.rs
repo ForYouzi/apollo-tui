@@ -369,7 +369,7 @@ impl App {
     }
 
     pub(super) fn follow_folders(&mut self) {
-        let terminals: Vec<TerminalId> = self.state.terminals.keys().cloned().collect();
+        let terminals: Vec<TerminalId> = self.state.programs().cloned().collect();
         for terminal in terminals {
             self.follow_folder(&terminal);
         }

@@ -4,16 +4,16 @@ use crate::api::schema::Method;
 use crate::protocol::endpoint::{EndpointSnapshot, SessionFacts, Starter};
 use crate::protocol::{ClientShellPeek, PeekState};
 
-const CHILD: &str = "t7";
+pub(super) const CHILD: &str = "t7";
 
-struct Window {
-    shell: ClientShellState,
+pub(super) struct Window {
+    pub(super) shell: ClientShellState,
     size: (u16, u16),
     boot: &'static str,
 }
 
 impl Window {
-    fn new(status: AgentStatus) -> Self {
+    pub(super) fn new(status: AgentStatus) -> Self {
         let config = ClientShellConfig::from_config(&legacy_shell_config());
         let mut window = Self {
             shell: ClientShellState::new(config),
@@ -59,7 +59,7 @@ impl Window {
     }
 
     /// The picture of the card comes with what the window says about its program.
-    fn shows(&mut self, state: PeekState) {
+    pub(super) fn shows(&mut self, state: PeekState) {
         self.shows_child(CHILD, state);
     }
 
@@ -371,6 +371,8 @@ fn the_keys_of_the_commands_reach_the_agent_in_the_card() {
         panic!("its own tab: {kept:?}");
     };
     assert_eq!(place.target, CHILD);
+    assert!(requests(window.keys("\x02x")).is_empty(), "it waits for that tab");
+    let mut window = Window::new(AgentStatus::Working);
     let closed = requests(window.keys("\x02x"));
     assert!(
         matches!(closed[..], [(_, Method::PopupClose(_))]),
@@ -414,7 +416,7 @@ fn an_agent_that_is_not_ended_gets_the_keys_again() {
 
 #[test]
 fn what_works_on_a_pane_does_not_begin_behind_the_card() {
-    for key in ["[", "r"] {
+    for key in ["[", "r", "L"] {
         let mut window = Window::new(AgentStatus::Idle);
         window.keys("\x02");
         window.keys(key);
@@ -422,6 +424,27 @@ fn what_works_on_a_pane_does_not_begin_behind_the_card() {
         assert_eq!(mode, ClientShellMode::Prefix, "{key}");
         assert!(window.draw().contains("over the tab"), "{key}");
     }
+}
+
+#[test]
+fn a_tab_that_is_let_go_over_the_card_does_not_stick_to_the_pointer() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let mut window = Window::new(AgentStatus::Idle);
+    window.draw();
+    let tab = window.shell.hits.tabs[0].0;
+    let card = window.shell.hits.popup.as_ref().unwrap().rect;
+    let over = (card.x + card.width / 2, card.y + card.height / 2);
+    let mut mouse = |kind, (column, row)| {
+        let modifiers = crossterm::event::KeyModifiers::empty();
+        let event = crossterm::event::MouseEvent { kind, column, row, modifiers };
+        window.shell.handle_mouse(event, &mut ClientShellInput::default());
+    };
+    mouse(MouseEventKind::Down(MouseButton::Left), (tab.x + 1, tab.y));
+    mouse(MouseEventKind::Drag(MouseButton::Left), (tab.x + 2, tab.y));
+    mouse(MouseEventKind::Drag(MouseButton::Left), over);
+    mouse(MouseEventKind::Up(MouseButton::Left), over);
+    assert!(window.shell.chrome_drag.is_none());
+    assert!(window.shell.peeked().is_some(), "the card stays");
 }
 
 #[test]

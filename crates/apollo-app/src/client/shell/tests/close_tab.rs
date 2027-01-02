@@ -32,7 +32,7 @@ fn request_close(state: &mut ClientShellState, menu: bool) -> ClientShellInput {
     if menu {
         state.open_tab_context_menu("tab_1".into(), 30, 1);
         state.compose(106, 24).unwrap();
-        let close_row = state.hits.context_menu_rows[3].0;
+        let close_row = state.hits.context_menu_rows[4].0;
         click(state, close_row)
     } else {
         let mut outcome = ClientShellInput::default();
@@ -103,6 +103,9 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
 
     for overlay in [
         ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+            space: None,
+            list: None,
+            asked: None,
             origin: None,
             workspace_id: "ws_1".into(),
             close_group: false,
@@ -119,7 +122,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
             path: "path".into(),
             error: None,
             removing: false,
-            force_confirmation: false,
+            force_confirmation: false, asked: None,
         }),
     ] {
         let mut state = close_state(true, 1);

@@ -1276,11 +1276,13 @@ impl PendingEndpointActivation {
                         .any(|pane| pane.focused && &pane.pane_id == pane_id)
             }
             Some(crate::client::shell::ClientEndpointFocusTarget::Pane(pane_id)) => {
-                evidence.focused_pane_id.as_deref() == Some(pane_id)
-                    && surface
-                        .panes
-                        .iter()
-                        .any(|pane| pane.focused && &pane.pane_id == pane_id)
+                let card = surface.popup.as_ref().map(|card| &card.terminal_id);
+                card == Some(pane_id)
+                    || evidence.focused_pane_id.as_deref() == Some(pane_id)
+                        && surface
+                            .panes
+                            .iter()
+                            .any(|pane| pane.focused && &pane.pane_id == pane_id)
             }
             Some(crate::client::shell::ClientEndpointFocusTarget::Tab(tab_id)) => {
                 evidence.focused_tab_id.as_deref() == Some(tab_id)

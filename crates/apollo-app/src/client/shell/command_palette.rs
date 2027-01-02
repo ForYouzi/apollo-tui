@@ -15,6 +15,17 @@ pub(super) struct CommandPalette {
     pub anchor: Option<Box<PaletteRow>>,
     pub query: TextEditor,
     pub notice: Option<&'static str>,
+    /// The list has only what this can go to.
+    pub goal: Option<Goal>,
+}
+
+/// What a person looks for a place for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Goal {
+    /// A tab for it.
+    Move(super::tab_place::Moved),
+    /// Another workspace, to make both one.
+    Join(super::joining::Home),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +42,25 @@ enum PaletteAction {
     },
     WorkspaceScope(bool),
     TabDetachClose,
+    GroupBy(crate::config::SidebarGroupByConfig),
+    /// The list of tabs for it.
+    Goals(super::tab_place::Moved),
+    /// The list of workspaces that it can be joined with.
+    Joinable(super::joining::Home),
+    Join {
+        one: super::joining::Home,
+        other: super::joining::Home,
+    },
+    Separate(super::joining::Home),
+    CloseSpace(super::close_plan::CloseScope),
+    /// The box with the agents of another machine.
+    StartOn(ClientEndpointId),
+    TerminalOn(super::elsewhere::StartThere),
+    /// Marks the place in that tab.
+    Place {
+        moved: super::tab_place::Moved,
+        into: super::joining::Home,
+    },
     About,
     Apollo(ApolloCommand),
     /// The list of machines, with this search.
@@ -402,6 +432,33 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
+            PaletteAction::Goals(moved) => {
+                self.open_goals(moved.clone(), outcome);
+                return;
+            }
+            PaletteAction::Place { moved, into } => {
+                self.open_place(moved.clone(), into.clone(), outcome);
+                return;
+            }
+            PaletteAction::Joinable(home) => {
+                self.open_join(home.clone(), outcome);
+                return;
+            }
+            PaletteAction::Join { one, other } => self.join_spaces(one, other, outcome),
+            PaletteAction::Separate(home) => self.separate(home.clone(), outcome),
+            PaletteAction::CloseSpace(scope) => {
+                self.request_space_close(scope.clone(), outcome);
+                return;
+            }
+            PaletteAction::StartOn(machine) => {
+                self.open_start_agent_on(machine.clone(), None, outcome);
+                return;
+            }
+            PaletteAction::TerminalOn(start) => {
+                self.start_there(start.clone(), outcome);
+                return;
+            }
+            PaletteAction::GroupBy(by) => self.set_group_by(*by, outcome),
             PaletteAction::About => self.open_about(),
             PaletteAction::RenameAgent(id) => {
                 self.open_agent_rename_for(&shown.endpoint, id, outcome);
@@ -449,6 +506,9 @@ impl ClientShellState {
                 shown.action,
                 PaletteAction::Binding(KeybindAction::ToggleSidebar)
                     | PaletteAction::WorkspaceScope(_)
+                    | PaletteAction::GroupBy(_)
+                    | PaletteAction::Join { .. }
+                    | PaletteAction::Separate(_)
                     | PaletteAction::TreeFold { .. }
                     | PaletteAction::FoldWorktrees { .. }
                     | PaletteAction::Apollo(
@@ -456,6 +516,7 @@ impl ClientShellState {
                             | ApolloCommand::Wider
                             | ApolloCommand::ResetWidth
                             | ApolloCommand::AgentOrder
+                            | ApolloCommand::GroupBy
                             | ApolloCommand::IndexNext
                             | ApolloCommand::IndexPrevious
                     )
@@ -495,6 +556,12 @@ impl ClientShellState {
             WorkspaceMenu => self.open_focused_context_menu(7),
             TabMenu => self.open_focused_context_menu(8),
             PaneMenu => self.open_focused_context_menu(9),
+            JoinTab => {
+                let tab = self.snapshot.as_deref().and_then(|s| s.focused_tab_id.clone());
+                if let Some(tab) = tab {
+                    self.open_goals(super::tab_place::Moved::Tab((self.active_endpoint_id.clone(), tab)), out);
+                }
+            }
             GlobalMenu if self.snapshot.is_some() => self.toggle_global_menu(),
             GlobalMenu => {}
             Earlier | Later => self.reorder_focused_workspace(a == Earlier, out),
@@ -503,6 +570,7 @@ impl ClientShellState {
             ResetWidth => self.keyboard_display_control(KeyCode::Home, out),
             IndexNext | IndexPrevious => self.preview_index_agent(a == IndexPrevious),
             AgentOrder => self.keyboard_display_control(KeyCode::F(6), out),
+            GroupBy => self.toggle_group_by(out),
             // Always off, with its reason: the notes are on the web page of the release.
             WhatsNew => {}
             CopyLink => self.open_copy_link(out),
@@ -528,7 +596,7 @@ impl ClientShellState {
             .is_some_and(|pending| {
                 if matches!(pending.kind, PendingEndpointKind::PinWorkspace)
                     && !self.tree.pending_pin.as_ref().is_some_and(|pin| {
-                        pin.request_id == request.id && pin.target.endpoint_id == self.active_endpoint_id
+                        pin.request_id.as_ref() == Some(&request.id) && pin.target.endpoint_id == self.active_endpoint_id
                             && self.navigation_target_valid(&pin.target) && self.supports_endpoint_method(&request.method)
                     }) {
                     return false;

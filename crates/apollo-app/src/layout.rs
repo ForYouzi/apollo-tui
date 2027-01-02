@@ -1,6 +1,7 @@
 //! BSP tree layout for tiling panes within a workspace.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 use ratatui::{
     layout::{Direction, Rect},
@@ -89,9 +90,31 @@ pub struct TileLayout {
     /// (`split_pane`, `close_pane`, unfocused `insert_pane_near`) so internal
     /// focus excursions never corrupt it.
     prev_focus: Option<PaneId>,
+    /// Panes that are not drawn here, as their programs are seen in a tab of another machine. The
+    /// others have their room. They stay in the tree.
+    left_out: HashSet<PaneId>,
 }
 
 impl TileLayout {
+    /// Draws the tab without these panes. When nothing would be left, all are drawn.
+    pub(crate) fn leave_out(&mut self, panes: &HashSet<PaneId>) -> bool {
+        let ids = self.pane_ids();
+        let mut left_out: HashSet<_> = ids.iter().copied().filter(|id| panes.contains(id)).collect();
+        if left_out.len() == ids.len() {
+            left_out.clear();
+        }
+        let changed = self.left_out != left_out;
+        self.left_out = left_out;
+        if self.left_out.contains(&self.focus) {
+            let seen = ids.into_iter().find(|id| !self.left_out.contains(id));
+            self.focus = seen.unwrap_or(self.focus);
+        }
+        changed
+    }
+
+    pub(crate) fn is_left_out(&self, pane: PaneId) -> bool {
+        self.left_out.contains(&pane)
+    }
     /// Create a new layout with a single pane (globally unique ID).
     /// Returns (layout, root_pane_id) so the caller can create the pane.
     pub fn new() -> (Self, PaneId) {
@@ -101,6 +124,7 @@ impl TileLayout {
                 root: Node::Pane(root_id),
                 focus: root_id,
                 prev_focus: None,
+                left_out: HashSet::new(),
             },
             root_id,
         )
@@ -125,7 +149,7 @@ impl TileLayout {
     /// Compute rects for all panes given the available area.
     pub fn panes(&self, area: Rect) -> Vec<PaneInfo> {
         let mut result = Vec::new();
-        collect_panes(&self.root, area, self.focus, &mut result);
+        collect_panes(&self.root, area, self.focus, &self.left_out, &mut result);
         result
     }
 
@@ -155,7 +179,7 @@ impl TileLayout {
     /// Collect all split boundaries for mouse drag resize.
     pub fn splits(&self, area: Rect) -> Vec<SplitBorder> {
         let mut result = Vec::new();
-        collect_splits(&self.root, area, &mut Vec::new(), &mut result);
+        collect_splits(&self.root, area, &self.left_out, &mut Vec::new(), &mut result);
         result
     }
 
@@ -373,6 +397,7 @@ impl TileLayout {
             root,
             focus,
             prev_focus: None,
+            left_out: HashSet::new(),
         }
     }
 }
@@ -513,7 +538,32 @@ fn count_panes(node: &Node) -> usize {
     }
 }
 
-fn collect_panes(node: &Node, area: Rect, focus: PaneId, result: &mut Vec<PaneInfo>) {
+/// Whether a part of a tab has a pane that is drawn.
+fn has_drawn(node: &Node, left_out: &HashSet<PaneId>) -> bool {
+    match node {
+        Node::Pane(id) => !left_out.contains(id),
+        Node::Split { first, second, .. } => has_drawn(first, left_out) || has_drawn(second, left_out),
+    }
+}
+
+/// The sides of a split. One without a drawn pane has no room.
+fn split_sides(area: Rect, direction: Direction, ratio: f32, drawn: (bool, bool)) -> (Option<Rect>, Option<Rect>) {
+    match drawn {
+        (true, true) => {
+            let (first, second) = split_rect(area, direction, ratio);
+            (Some(first), Some(second))
+        }
+        (first, second) => (first.then_some(area), second.then_some(area)),
+    }
+}
+
+fn collect_panes(
+    node: &Node,
+    area: Rect,
+    focus: PaneId,
+    left_out: &HashSet<PaneId>,
+    result: &mut Vec<PaneInfo>,
+) {
     match node {
         Node::Pane(id) => {
             result.push(PaneInfo {
@@ -532,14 +582,24 @@ fn collect_panes(node: &Node, area: Rect, focus: PaneId, result: &mut Vec<PaneIn
             first,
             second,
         } => {
-            let (a, b) = split_rect(area, *direction, *ratio);
-            collect_panes(first, a, focus, result);
-            collect_panes(second, b, focus, result);
+            let drawn = (has_drawn(first, left_out), has_drawn(second, left_out));
+            let (a, b) = split_sides(area, *direction, *ratio, drawn);
+            for (side, area) in [(first, a), (second, b)] {
+                if let Some(area) = area {
+                    collect_panes(side, area, focus, left_out, result);
+                }
+            }
         }
     }
 }
 
-fn collect_splits(node: &Node, area: Rect, path: &mut Vec<bool>, result: &mut Vec<SplitBorder>) {
+fn collect_splits(
+    node: &Node,
+    area: Rect,
+    left_out: &HashSet<PaneId>,
+    path: &mut Vec<bool>,
+    result: &mut Vec<SplitBorder>,
+) {
     if let Node::Split {
         direction,
         ratio,
@@ -547,24 +607,27 @@ fn collect_splits(node: &Node, area: Rect, path: &mut Vec<bool>, result: &mut Ve
         second,
     } = node
     {
-        let (a, b) = split_rect(area, *direction, *ratio);
-        let pos = match direction {
-            Direction::Horizontal => a.x + a.width,
-            Direction::Vertical => a.y + a.height,
-        };
-        result.push(SplitBorder {
-            pos,
-            direction: *direction,
-            ratio: *ratio,
-            area,
-            path: path.clone(),
-        });
-        path.push(false);
-        collect_splits(first, a, path, result);
-        path.pop();
-        path.push(true);
-        collect_splits(second, b, path, result);
-        path.pop();
+        let drawn = (has_drawn(first, left_out), has_drawn(second, left_out));
+        let (a, b) = split_sides(area, *direction, *ratio, drawn);
+        if let (Some(a), Some(_)) = (a, b) {
+            result.push(SplitBorder {
+                pos: match direction {
+                    Direction::Horizontal => a.x + a.width,
+                    Direction::Vertical => a.y + a.height,
+                },
+                direction: *direction,
+                ratio: *ratio,
+                area,
+                path: path.clone(),
+            });
+        }
+        for (second_side, side, area) in [(false, first, a), (true, second, b)] {
+            if let Some(area) = area {
+                path.push(second_side);
+                collect_splits(side, area, left_out, path, result);
+                path.pop();
+            }
+        }
     }
 }
 
@@ -711,7 +774,7 @@ fn get_ratio_at(node: &Node, path: &[bool]) -> Option<f32> {
     }
 }
 
-fn split_rect(area: Rect, direction: Direction, ratio: f32) -> (Rect, Rect) {
+pub(crate) fn split_rect(area: Rect, direction: Direction, ratio: f32) -> (Rect, Rect) {
     match direction {
         Direction::Horizontal => {
             let first_w = ((area.width as f32) * ratio).round() as u16;
