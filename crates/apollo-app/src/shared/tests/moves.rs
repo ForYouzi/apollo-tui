@@ -153,3 +153,23 @@ fn a_mark_is_only_for_a_part_that_is_where_the_window_saw_it() {
     assert!(layout.space(&one).unwrap().group().is_none(), "{layout:?}");
     assert_eq!(layout.space(&one).unwrap().name.as_deref(), Some("Bazaar"));
 }
+
+#[test]
+fn what_starts_in_a_tab_that_keeps_its_agents_goes_on() {
+    for (method, ends) in [("tab.detach_close", false), ("tab.close", true)] {
+        let (fake, mut a, _b) = two();
+        let one = a.new_workspace("one");
+        a.new_tab(&one, "second");
+        let tab = fake.layout().space(&one).unwrap().tabs[0].clone();
+        let begin = json!({
+            "do": "begin", "op": "op-1", "content": {"number": 0}, "by": {"computer": "here", "pid": 1, "started_ms": 1},
+            "to": {"beside": {"pane": tab.root, "split": "right", "ratio": 0.5}}, "now_ms": 1_000_000,
+        });
+        let begin: Intent = serde_json::from_value(begin).unwrap();
+        a.intend(|_| begin.clone()).unwrap();
+        a.call(method, json!({"tab_id": tab.id}));
+        let layout = fake.layout();
+        assert!(layout.space(&one).unwrap().tabs.iter().all(|one| one.id != tab.id));
+        assert_eq!(layout.pending["op-1"].closed, ends, "{method}");
+    }
+}

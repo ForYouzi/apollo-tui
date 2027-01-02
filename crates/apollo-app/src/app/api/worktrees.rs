@@ -2232,6 +2232,42 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_came_into_a_pane_while_git_worked_stays() {
+        let repo = create_committed_repo("api-worktree-later-repo");
+        let checkout = unique_temp_path("api-worktree-later-checkout");
+        let to = checkout.to_str().unwrap();
+        run_git(&repo, &["worktree", "add", "--quiet", "-b", "worktree/later", to, "HEAD"]);
+        let mut app = app_with_parent(&repo);
+        let mut child = Workspace::test_new("child");
+        child.identity_cwd = checkout.clone();
+        child.worktree_space = Some(crate::workspace::WorktreeSpaceMembership {
+            key: crate::workspace::git_space_metadata(&repo).unwrap().key,
+            label: "later".into(),
+            repo_root: repo.clone(),
+            checkout_path: checkout.clone(),
+            is_linked_worktree: true,
+        });
+        let (workspace_id, pane) = (child.id.clone(), child.tabs[0].root_pane);
+        app.state.workspaces.push(child);
+        app.state.ensure_test_terminals();
+        let (approved, named) = (None, None);
+        let params = WorktreeRemoveParams { workspace_id, force: false, trust_repository: false, approved, named };
+        let (respond_to, answers) = response_channel();
+        let method = crate::api::schema::Method::WorktreeRemove(params);
+        assert!(app.handle_deferred_worktree_api_request(Request { id: "req".into(), method }, respond_to, false));
+        let finished = wait_for_app_event(&mut app);
+        let other = crate::terminal::TerminalId::from("t-other");
+        app.state.workspaces[1].tabs[0].panes.get_mut(&pane).unwrap().attached_terminal_id = other.clone();
+        app.state.ensure_test_terminals();
+        app.handle_internal_event(finished);
+        let answer = answers.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(answer.contains("worktree_removed"), "{answer}");
+        assert_eq!(app.state.workspaces.len(), 2, "it stays for that one");
+        assert_eq!(app.state.workspaces[1].terminal_id(pane), Some(&other));
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[test]
     fn api_worktree_remove_emits_close_event_and_drains_runtime_shutdowns() {
         let repo = create_committed_repo("api-worktree-remove-event-repo");
         let checkout = unique_temp_path("api-worktree-remove-event-checkout");
@@ -2714,6 +2750,7 @@ mod tests {
                 operation_id: 7,
                 checkout_key,
                 panes: shutdown_panes.clone(),
+                programs: Default::default(),
                 shutdown_panes,
                 notes: Vec::new(),
                 respond_to,
@@ -2802,6 +2839,7 @@ mod tests {
                 operation_id: 7,
                 checkout_key: crate::worktree::canonical_or_original(&checkout),
                 panes: vec![child_pane_id],
+                programs: Default::default(),
                 shutdown_panes: vec![child_pane_id],
                 notes: Vec::new(),
                 respond_to,
@@ -2875,6 +2913,7 @@ mod tests {
                 operation_id: 7,
                 checkout_key: crate::worktree::canonical_or_original(&checkout),
                 panes: vec![child_pane_id],
+                programs: Default::default(),
                 shutdown_panes: vec![child_pane_id],
                 notes: Vec::new(),
                 respond_to,

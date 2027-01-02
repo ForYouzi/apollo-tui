@@ -432,6 +432,8 @@ fn limit_of(method: &Method, line: &str) -> Result<Option<Vec<String>>, ()> {
         Method::PaneClose(_) | Method::TabClose(_) | Method::TabDetachClose(_) | Method::WorkspaceClose(_) => {
             serde_json::from_str::<Limited>(line).map(|limited| limited.params.named).map_err(|_| ())
         }
+        // It has a field for that, which takes `null` for nothing.
+        Method::WorktreeRemove(_) => serde_json::from_str::<Limited>(line).map(|_| None).map_err(|_| ()),
         _ => Ok(None),
     }
 }
@@ -1506,5 +1508,8 @@ mod tests {
         for wrong in ["null", "true", "\"t1\"", "[1]", "{}"] {
             assert_eq!(limit(&format!(r#","named":{wrong}"#)), Err(()), "{wrong}");
         }
+        let line = r#"{"id":"r","method":"worktree.remove","params":{"workspace_id":"w2","named":null}}"#;
+        let request: Request = serde_json::from_str(line).unwrap();
+        assert_eq!(limit_of(&request.method, line), Err(()));
     }
 }

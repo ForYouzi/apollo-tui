@@ -249,6 +249,10 @@ fn join_steps(
     let mut writes = writes;
     writes.sort_by_key(|write| place(write).unwrap_or(chosen.len()));
     let (mut steps, mut checks) = (Vec::new(), Vec::new());
+    // Nothing is written yet when the second one is somewhere else already.
+    if let Some(at) = look.at(&other.0) {
+        steps.push((other.0.clone(), Vec::new(), [(other.1.clone(), look.group_of(at, &other.1))].into()));
+    }
     for write in writes {
         let is_chosen = place(&write).is_some();
         let (at, Intent::Group { workspace, group }) = &write else { continue };

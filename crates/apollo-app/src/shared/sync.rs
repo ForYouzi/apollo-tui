@@ -402,6 +402,7 @@ impl Shared {
             host,
             |shared, host| {
                 host.state().closed_whole.clear();
+                host.state().keeps_starts = false;
                 let result = intent(host);
                 let hidden = host.hidden_panes();
                 let (last, now_ms, mut ended) = {
@@ -414,6 +415,7 @@ impl Shared {
                 };
                 let mut next = capture(host.state(), &last, &hidden, now_ms);
                 host.state().closed_whole.clear();
+                host.state().keeps_starts = false;
                 // Core keeps these for a while, so they are not to be forgotten there now.
                 ended.retain(|terminal| {
                     next.closing.contains_key(terminal) && !last.closing.contains_key(terminal)

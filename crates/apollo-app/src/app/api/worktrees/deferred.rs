@@ -537,7 +537,8 @@ impl App {
             Ok(claimed) => claimed,
             Err(err) => return Self::send_api_response(respond_to, err.answer(id)),
         };
-        let panes = programs.into_iter().map(|(pane_id, _)| pane_id).collect();
+        let panes = programs.iter().map(|(pane_id, _)| *pane_id).collect();
+        let programs = programs.into_iter().collect();
         let workspace_internal_id = self.state.workspaces[ws_idx].id.clone();
         let checkout_key = crate::worktree::canonical_or_original(&space.checkout_path);
 
@@ -559,6 +560,7 @@ impl App {
             operation_id,
             checkout_key,
             panes,
+            programs,
             shutdown_panes,
             notes,
             respond_to,
@@ -804,14 +806,27 @@ impl App {
                         .cloned()
                         .map(|space| self.worktree_info_for_membership(&space, None));
                 }
+                let is_another = |pane_id: &PaneId| {
+                    let now = self.state.terminal_id_for_pane(ws_idx, *pane_id);
+                    now.zip(api.programs.get(pane_id)).is_some_and(|(now, then)| now != *then)
+                };
                 let (gone, came_later): (Vec<_>, Vec<_>) = self
                     .state
                     .pane_ids_for_workspace(ws_idx)
                     .into_iter()
                     .partition(|pane_id| {
-                        api.panes.contains(pane_id) || self.overlay_panes.contains_key(pane_id)
+                        (api.panes.contains(pane_id) && !is_another(pane_id)) || self.overlay_panes.contains_key(pane_id)
                     });
-                if came_later.is_empty() {
+                // What starts there now came later, too.
+                let workspace_id = workspace_id.clone();
+                let starts = self.starts_in(&Method::WorktreeRemove(WorktreeRemoveParams {
+                    workspace_id: workspace_id.clone(),
+                    force: false,
+                    trust_repository: false,
+                    approved: None,
+                    named: None,
+                }));
+                if came_later.is_empty() && starts.is_empty() {
                     self.close_removed_linked_worktree_workspace(ws_idx);
                     self.shutdown_detached_terminal_runtimes();
                     self.emit_event(EventEnvelope {
